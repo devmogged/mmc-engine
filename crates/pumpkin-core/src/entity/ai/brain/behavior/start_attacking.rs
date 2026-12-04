@@ -71,6 +71,26 @@ fn create_with(
                     }
                     tick.state.set_optional(types::ATTACK_TARGET, target);
                 });
+            } else if crate::entity::mob::has_target_veto_hook() {
+                tick.defer_with_update(
+                    move |mob| {
+                        crate::entity::mob::target_veto_allows(
+                            mob,
+                            None,
+                            Some(target.as_ref()),
+                            TargetReason::Unknown,
+                        )
+                        .then_some(target)
+                    },
+                    |tick, target| {
+                        if let Some(target) = target
+                            && !tick.state.has_memory_value(types::ATTACK_TARGET.id())
+                        {
+                            tick.state.set(types::ATTACK_TARGET, target);
+                            tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
+                        }
+                    },
+                );
             } else {
                 tick.state.set(types::ATTACK_TARGET, target);
                 tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());

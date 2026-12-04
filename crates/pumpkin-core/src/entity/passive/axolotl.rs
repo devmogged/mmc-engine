@@ -579,7 +579,8 @@ impl Mob for AxolotlEntity {
         if !self.mob_entity.is_no_ai() {
             self.set_playing_dead(play_dead_ticks.is_some_and(|ticks| ticks > 0));
         }
-        self.mob_entity.set_target(attack_target);
+        // The Brain has already admitted this target. Mirror it without firing a second veto.
+        self.mob_entity.set_approved_target(attack_target);
     }
 
     fn mob_init_data_tracker(&self) {
