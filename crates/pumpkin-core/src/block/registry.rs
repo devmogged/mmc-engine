@@ -890,6 +890,7 @@ impl BlockRegistry {
             location,
             face,
             false,
+            None,
         )
     }
 
@@ -903,6 +904,37 @@ impl BlockRegistry {
         face: BlockDirection,
         yaw: f32,
         pitch: f32,
+    ) -> bool {
+        self.place_block_at_inner(world, stack, hit, face, yaw, pitch, None)
+    }
+
+    /// Native selection and admission followed by a caller-provided durable
+    /// commit of a single plain cell. Behaviours with additional placement
+    /// side effects must use a future multi-cell plan, never a partial debit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_block_at_journaled(
+        &self,
+        world: &Arc<World>,
+        stack: &ItemStack,
+        hit: &SUseItemOn,
+        face: BlockDirection,
+        yaw: f32,
+        pitch: f32,
+        commit: &mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool,
+    ) -> bool {
+        self.place_block_at_inner(world, stack, hit, face, yaw, pitch, Some(commit))
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn place_block_at_inner(
+        &self,
+        world: &Arc<World>,
+        stack: &ItemStack,
+        hit: &SUseItemOn,
+        face: BlockDirection,
+        yaw: f32,
+        pitch: f32,
+        commit: Option<&mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool>,
     ) -> bool {
         let location = hit.position;
         let Some(server) = world.server.upgrade() else {
@@ -926,11 +958,12 @@ impl BlockRegistry {
         actor
             .inventory()
             .set_stack_in_hand(pumpkin_util::Hand::Right, stack.clone());
-        self.place_block_inner(&actor, block, &server, hit, location, face, true)
+        self.place_block_inner(&actor, block, &server, hit, location, face, true, commit)
             .is_ok_and(|placed| placed.is_some())
     }
 
     #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
     fn place_block_inner(
         &self,
         player: &Arc<Player>,
@@ -940,6 +973,7 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
         exact_target: bool,
+        commit: Option<&mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool>,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
@@ -957,6 +991,25 @@ impl BlockRegistry {
         };
         let clicked_block =
             expected.map_or_else(|| world.get_block(&clicked_block_pos), Block::from_state_id);
+
+        // Until a behaviour supplies a replayable placement plan, admit only
+        // vanilla blocks with no registered behaviour or block entity and an
+        // empty destination. In particular, never execute a door/bed hook
+        // before an atomic source debit has been decided.
+        if commit.is_some()
+            && (expected != Some(BlockStateId::AIR)
+                || placed_block.id.as_u16() >= BlockId::COUNT
+                || placed_block.default_state.has_block_entity()
+                || self.get_pumpkin_block(placed_block.id).is_some()
+                || server
+                    .plugin_manager
+                    .has_handlers::<crate::plugin::block::block_can_build::BlockCanBuildEvent>()
+                || server
+                    .plugin_manager
+                    .has_handlers::<crate::plugin::block::block_place::BlockPlaceEvent>())
+        {
+            return Ok(None);
+        }
 
         match player.gamemode.load() {
             pumpkin_util::GameMode::Spectator => {
@@ -1189,7 +1242,19 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        if let (Some(stack), Some(expected)) = (portable, portable_expected) {
+        if let Some(commit) = commit {
+            let Some(expected) = expected else {
+                return Ok(None);
+            };
+            if !new_state.is_vanilla()
+                || new_state.to_state().has_block_entity()
+                || crate::world::is_protected_cell(new_state)
+                || portable.is_some()
+                || !commit(final_block_pos, expected, new_state)
+            {
+                return Ok(None);
+            }
+        } else if let (Some(stack), Some(expected)) = (portable, portable_expected) {
             let Some(saved) =
                 crate::block::entities::portable::placement_data(stack, new_state, final_block_pos)
             else {
