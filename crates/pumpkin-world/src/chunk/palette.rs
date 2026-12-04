@@ -1177,12 +1177,16 @@ impl BlockPalette {
                     palette.push(read_id(raw_id(buf)));
                     buf.advance(2);
                 }
+                if exact
+                    && buf[..Self::VOLUME]
+                        .iter()
+                        .any(|&i| i as usize >= palette_len)
+                {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                        "invalid saved palette index".into(),
+                    ));
+                }
                 if palette_len == 1 {
-                    if exact && buf[..Self::VOLUME].iter().any(|&i| i != 0) {
-                        return Err(super::ChunkParsingError::ErrorDeserializingChunk(
-                            "invalid saved palette index".into(),
-                        ));
-                    }
                     buf.advance(Self::VOLUME);
                     *removed |= missing;
                     return Ok(Self::Homogeneous(palette[0]));
@@ -1195,11 +1199,6 @@ impl BlockPalette {
                 let mut counts = vec![0; palette_len];
                 for idx in flat.iter_mut() {
                     if *idx as usize >= palette_len {
-                        if exact {
-                            return Err(super::ChunkParsingError::ErrorDeserializingChunk(
-                                "invalid saved palette index".into(),
-                            ));
-                        }
                         *idx = 0;
                     }
                     counts[*idx as usize] += 1;

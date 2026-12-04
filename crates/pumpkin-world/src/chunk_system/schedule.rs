@@ -973,12 +973,11 @@ impl GenerationSchedule {
             self.graph.drop_edge_chain(holder.occupied_by);
             holder.occupied_by = EdgeKey::null();
 
-            if holder.public {
-                if let Some(Chunk::Level(chunk)) = &holder.chunk
-                    && let Some(snapshot) = self.before_chunk_unload.get()
-                {
-                    snapshot(chunk);
-                }
+            if holder.public
+                && let Some(Chunk::Level(chunk)) = &holder.chunk
+                && let Some(snapshot) = self.before_chunk_unload.get()
+            {
+                snapshot(chunk);
             }
 
             // Publish queue admission before a snapshot reader can observe the

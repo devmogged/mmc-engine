@@ -715,15 +715,15 @@ impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
         match self {
             Self::Linear(io) => {
                 io.fetch_chunks_with(folder, coords, stream, decode, true)
-                    .await
+                    .await;
             }
             Self::Anvil(io) => {
                 io.fetch_chunks_with(folder, coords, stream, decode, true)
-                    .await
+                    .await;
             }
             Self::Pump(io) => {
                 io.fetch_chunks_with(folder, coords, stream, decode, true)
-                    .await
+                    .await;
             }
         }
     }

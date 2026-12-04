@@ -241,12 +241,12 @@ fn exact_palette_tags(tag: &pumpkin_nbt::tag::NbtTag) -> bool {
 
 fn valid_saved_palette(count: usize, data: Option<&[i64]>) -> bool {
     if count == 1 {
-        return data.is_none_or(|data| data.is_empty());
+        return data.is_none_or(<[i64]>::is_empty);
     }
     if !(2..=4096).contains(&count) {
         return false;
     }
-    let bits = ((usize::BITS - (count - 1).leading_zeros()) as usize).max(4);
+    let bits = ((count - 1).bit_width() as usize).max(4);
     let per_word = 64 / bits;
     let mask = (1u64 << bits) - 1;
     data.is_some_and(|data| {
