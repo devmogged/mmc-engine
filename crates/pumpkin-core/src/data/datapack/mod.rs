@@ -3292,7 +3292,7 @@ mod tests {
                     panic!("expected a noise generator");
                 };
                 assert_eq!(*generator.settings, expected);
-            }
+            };
             level.shutdown().await;
             assert_eq!(
                 read_world_gen_settings(world.path()).expect("saved worldgen"),

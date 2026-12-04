@@ -152,22 +152,23 @@ fn custom_kind(state: BlockStateId) -> Option<&'static str> {
 }
 
 fn valid_entity(state: BlockStateId, pos: BlockPos, entity: Option<&NbtCompound>) -> bool {
-    match entity {
-        Some(tag) => {
+    entity.map_or_else(
+        || !state.to_state().has_block_entity() && custom_kind(state).is_none(),
+        |tag| {
             custom_kind(state).is_some_and(|kind| tag.get_string("id") == Some(kind))
                 && tag.get_int("x") == Some(pos.0.x)
                 && tag.get_int("y") == Some(pos.0.y)
                 && tag.get_int("z") == Some(pos.0.z)
                 && tag.get("PumpkinCustomData").is_none()
                 && tag.get("BukkitValues").is_none()
-        }
-        None => !state.to_state().has_block_entity() && custom_kind(state).is_none(),
-    }
+        },
+    )
 }
 
 impl BlockCellCheckpoint<'_> {
     /// Read a live custom record and its matching chunk record. Refuse
     /// vanilla containers, lazy/unloaded entities and external plugin data.
+    #[must_use]
     pub fn snapshot(&self) -> Option<BlockCellSnapshot> {
         let (_, relative) = self.position.chunk_and_chunk_relative_position();
         let records = self.chunk.pending_block_entities.lock().ok()?;

@@ -3,7 +3,7 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 
 use super::Entity;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum SoundOverride {
     Silent,
     Vanilla(Sound),

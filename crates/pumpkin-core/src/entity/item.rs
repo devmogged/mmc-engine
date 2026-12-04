@@ -738,7 +738,7 @@ impl ItemEntity {
     }
 }
 
-fn replaceable_spawn(age: i32, pickup_delay: i32) -> bool {
+const fn replaceable_spawn(age: i32, pickup_delay: i32) -> bool {
     age == 0 && pickup_delay != INFINITE_PICKUP_DELAY
 }
 
@@ -963,6 +963,10 @@ impl EntityBase for ItemEntity {
         true
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pickup callback and fenced transfer must remain ordered"
+    )]
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
@@ -1239,7 +1243,7 @@ mod tests {
         }));
         assert!(!super::pickup_candidate(&stack, true, true, true, || true));
         assert!(!super::pickup_candidate(
-            &ItemStack::EMPTY,
+            ItemStack::EMPTY,
             false,
             true,
             true,

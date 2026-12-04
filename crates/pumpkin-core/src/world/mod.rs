@@ -38,6 +38,9 @@ pub mod loaded_volume;
 pub mod loot;
 pub mod map;
 mod neighbor_updater;
+
+/// Live and dormant chunk positions for a saved entity UUID.
+pub type EntityUuidLocations = (Vec<Vector2<i32>>, Vec<Vector2<i32>>);
 pub mod phantom_spawner;
 pub mod poi_scan;
 pub mod portal;
@@ -528,6 +531,10 @@ impl World {
     }
 
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "world construction initializes its fields in one place"
+    )]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -991,7 +998,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
-        }
+        };
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
@@ -5811,10 +5818,7 @@ impl World {
 
     /// A consistent live/dormant location snapshot, or None during an
     /// unindexed or in-flight unload. Multiple matches remain distinguishable.
-    pub fn entity_uuid_locations(
-        &self,
-        id: Uuid,
-    ) -> Option<(Vec<Vector2<i32>>, Vec<Vector2<i32>>)> {
+    pub fn entity_uuid_locations(&self, id: Uuid) -> Option<EntityUuidLocations> {
         self.level.entity_uuid_locations(id, || {
             let mut live = Vec::new();
             for entity in self.entities.load().iter() {
@@ -5911,11 +5915,11 @@ impl World {
     /// gate. The caller retains both the gate and the entity mutation fence.
     pub fn checkpointed_entity_record(
         &self,
-        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        gate: &tokio::sync::MutexGuard<'_, ()>,
         pos: Vector2<i32>,
         id: Uuid,
     ) -> Option<NbtCompound> {
-        self.checkpointed_root_record(_gate, pos, id).ok().flatten()
+        self.checkpointed_root_record(gate, pos, id).ok().flatten()
     }
 
     /// Distinguish an absent record from an unavailable or ambiguous chunk.
@@ -5998,7 +6002,7 @@ impl World {
                 .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
             replace_root_record(&mut data, id, Some(before), after)?;
             chunk.mark_dirty(true);
-        }
+        };
         self.level
             .write_entity_chunk_durable(pos, chunk)
             .await
@@ -6027,15 +6031,14 @@ impl World {
             let record = after.ok_or_else(|| "missing replacement".to_owned())?;
             entity_record_chunk(record).ok_or_else(|| "invalid entity position".to_owned())?
         };
-        if let Some(after) = after {
-            if after.get_uuid("UUID") != Some(id)
+        if let Some(after) = after
+            && (after.get_uuid("UUID") != Some(id)
                 || entity_record_chunk(after) != Some(pos)
                 || after
                     .get_list("Passengers")
-                    .is_some_and(|list| !list.is_empty())
-            {
-                return Err("invalid replacement identity or chunk".into());
-            }
+                    .is_some_and(|list| !list.is_empty()))
+        {
+            return Err("invalid replacement identity or chunk".into());
         }
         if before.is_some_and(|record| {
             record
@@ -6059,7 +6062,7 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             replace_root_record(&mut data, id, before, after)?;
             chunk.mark_dirty(true);
-        }
+        };
         self.level
             .write_entity_chunk_durable(pos, chunk.clone())
             .await
@@ -7201,6 +7204,10 @@ impl World {
         self.break_block_inner(position, None, flags, Some(expected))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep mutation fence, callbacks, drops and block transition ordered"
+    )]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -7208,7 +7215,7 @@ impl World {
         flags: BlockFlags,
         expected: Option<BlockStateId>,
     ) -> Option<BlockStateId> {
-        let _mutation = self.block_mutation();
+        let mutation = self.block_mutation();
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -7234,7 +7241,7 @@ impl World {
                 false,
             )
         {
-            drop(_mutation);
+            drop(mutation);
             crate::block::registry::resync_denied_block_action(
                 self,
                 player,
@@ -7272,7 +7279,7 @@ impl World {
         if is_protected_cell(broken_block_state.id) {
             // A guarded transition takes the exclusive checkpoint, never
             // enter the mod while holding the ordinary mutation read gate.
-            drop(_mutation);
+            drop(mutation);
             let (_, fluid) = self.get_fluid_and_fluid_state(position);
             let handled = PROTECTED_CELL
                 .get()
@@ -8500,7 +8507,7 @@ impl World {
     /// Replace an existing block entity record without changing its identity.
     /// Live custom entities retain their Arc and incarnation. Dormant edits
     /// operate on the saved chunk and never instantiate the block entity.
-    /// As with durable_block_entity_image, the caller owns mutation fences.
+    /// As with `durable_block_entity_image`, the caller owns mutation fences.
     pub async fn durable_replace_block_entity(
         &self,
         pos: BlockPos,
@@ -8539,7 +8546,7 @@ impl World {
                     return Err("stale block entity".into());
                 }
                 *current = after.clone();
-            }
+            };
             chunk
         };
         self.level
@@ -8627,6 +8634,10 @@ impl World {
     }
 
     /// Replace the live inventory only while the loaded lectern and exact snapshot match.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit preimage and replacement fields at the host boundary"
+    )]
     pub fn compare_lectern_book(
         self: &Arc<Self>,
         pos: &BlockPos,
@@ -8736,8 +8747,8 @@ impl World {
         replacement: &NbtCompound,
         prepare: impl Fn() -> Option<T>,
     ) -> Option<T> {
-        let _mutation = self.block_mutation();
         use crate::block::entities::content::ContentBlockEntity;
+        let _mutation = self.block_mutation();
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_pos, |chunk| {
@@ -8798,9 +8809,9 @@ impl World {
         destination: BlockStateId,
         replacement: Option<&NbtCompound>,
     ) -> bool {
-        let _mutation = self.block_mutation();
         use crate::block::entities::content::ContentBlockEntity;
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
+        let _mutation = self.block_mutation();
 
         if incarnation == 0
             || expected_state == destination
@@ -8910,8 +8921,8 @@ impl World {
         destination: BlockStateId,
         saved: &NbtCompound,
     ) -> bool {
-        let _mutation = self.block_mutation();
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
+        let _mutation = self.block_mutation();
 
         if expected == destination
             || !ordinary_cell_write_allowed(expected, destination)
@@ -9950,7 +9961,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
-        }
+        };
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities

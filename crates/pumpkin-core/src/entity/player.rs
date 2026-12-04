@@ -10631,6 +10631,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep the persistent-effect regression setup and assertions in one test"
+    )]
     async fn global_damage_veto_preserves_previous_hit_and_persistent_effect()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::{Player, install_player_pre_damage_hook};

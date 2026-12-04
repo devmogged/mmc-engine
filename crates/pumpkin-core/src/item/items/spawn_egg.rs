@@ -96,13 +96,7 @@ pub(crate) fn matches_spawn_target(
     if entity.get_entity().entity_type.id != carrier.id {
         return false;
     }
-    match kind {
-        Some(kind) => CUSTOM_EGGS.get().and_then(|eggs| eggs.kind(entity)) == Some(kind),
-        None => CUSTOM_EGGS
-            .get()
-            .and_then(|eggs| eggs.kind(entity))
-            .is_none(),
-    }
+    CUSTOM_EGGS.get().and_then(|eggs| eggs.kind(entity)) == kind
 }
 
 pub(crate) fn egg_kind(stack: &ItemStack) -> Option<&'static str> {
@@ -125,7 +119,7 @@ fn is_disallowed_in_peaceful(entity_type: &EntityType, world: &World) -> bool {
 /// Vanilla's `EntityTypes.OP_ONLY_CUSTOM_DATA`: types whose `entity_data` only a server
 /// operator may set. None of them has a spawn egg today, but a datapack-authored loot table
 /// can still hand out an item with this component, so the gate is checked here too.
-fn only_op_can_set_nbt(entity_type: &EntityType) -> bool {
+const fn only_op_can_set_nbt(entity_type: &EntityType) -> bool {
     entity_type.id == EntityType::FALLING_BLOCK.id
         || entity_type.id == EntityType::COMMAND_BLOCK_MINECART.id
         || entity_type.id == EntityType::SPAWNER_MINECART.id
@@ -315,7 +309,7 @@ pub(crate) fn prepare_egg_mob(
     apply_entity_variant(item, mob.as_ref(), user);
 }
 
-/// Resolve an actual egg, without treating arbitrary items carrying entity_data as eggs.
+/// Resolve an actual egg, without treating arbitrary items carrying `entity_data` as eggs.
 fn runtime_egg_type(stack: &ItemStack) -> Option<&'static EntityType> {
     if stack.is_empty()
         || stack.item_count > stack.get_max_stack_size()
@@ -368,46 +362,6 @@ pub fn spawn_egg_at(stack: &ItemStack, world: &Arc<World>, block: BlockPos) -> b
     }
     world.emit_game_event(GameEvent::EntityPlace.name(), block.to_f64());
     true
-}
-
-#[cfg(test)]
-mod runtime_egg_tests {
-    use super::*;
-
-    #[test]
-    fn op_only_entity_types_are_matched_by_stable_id() {
-        assert!(only_op_can_set_nbt(&EntityType::FALLING_BLOCK));
-        assert!(only_op_can_set_nbt(&EntityType::COMMAND_BLOCK_MINECART));
-        assert!(only_op_can_set_nbt(&EntityType::SPAWNER_MINECART));
-        assert!(!only_op_can_set_nbt(&EntityType::PIG));
-    }
-
-    #[test]
-    fn runtime_egg_resolution_requires_an_egg_and_preserves_its_override() {
-        let mut egg = ItemStack::new(2, &Item::PIG_SPAWN_EGG);
-        assert_eq!(
-            runtime_egg_type(&egg).map(|ty| ty.id),
-            Some(EntityType::PIG.id)
-        );
-        let data = EntityDataImpl {
-            entity_type: Some(&EntityType::COW),
-            nbt: None,
-        };
-        egg.set_data_component(data.clone());
-        assert_eq!(
-            runtime_egg_type(&egg).map(|ty| ty.id),
-            Some(EntityType::COW.id)
-        );
-        let mut stone = ItemStack::new(1, &Item::STONE);
-        stone.set_data_component(data);
-        assert!(runtime_egg_type(&stone).is_none());
-        egg.set_data_component(EntityDataImpl {
-            entity_type: Some(&EntityType::COMMAND_BLOCK_MINECART),
-            nbt: Some(NbtCompound::new()),
-        });
-        assert!(runtime_egg_type(&egg).is_none());
-        assert_eq!(egg.item_count, 2);
-    }
 }
 
 impl ItemBehaviour for SpawnEggItem {
@@ -621,5 +575,45 @@ impl ItemBehaviour for SpawnEggItem {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod runtime_egg_tests {
+    use super::*;
+
+    #[test]
+    fn op_only_entity_types_are_matched_by_stable_id() {
+        assert!(only_op_can_set_nbt(&EntityType::FALLING_BLOCK));
+        assert!(only_op_can_set_nbt(&EntityType::COMMAND_BLOCK_MINECART));
+        assert!(only_op_can_set_nbt(&EntityType::SPAWNER_MINECART));
+        assert!(!only_op_can_set_nbt(&EntityType::PIG));
+    }
+
+    #[test]
+    fn runtime_egg_resolution_requires_an_egg_and_preserves_its_override() {
+        let mut egg = ItemStack::new(2, &Item::PIG_SPAWN_EGG);
+        assert_eq!(
+            runtime_egg_type(&egg).map(|ty| ty.id),
+            Some(EntityType::PIG.id)
+        );
+        let data = EntityDataImpl {
+            entity_type: Some(&EntityType::COW),
+            nbt: None,
+        };
+        egg.set_data_component(data.clone());
+        assert_eq!(
+            runtime_egg_type(&egg).map(|ty| ty.id),
+            Some(EntityType::COW.id)
+        );
+        let mut stone = ItemStack::new(1, &Item::STONE);
+        stone.set_data_component(data);
+        assert!(runtime_egg_type(&stone).is_none());
+        egg.set_data_component(EntityDataImpl {
+            entity_type: Some(&EntityType::COMMAND_BLOCK_MINECART),
+            nbt: Some(NbtCompound::new()),
+        });
+        assert!(runtime_egg_type(&egg).is_none());
+        assert_eq!(egg.item_count, 2);
     }
 }

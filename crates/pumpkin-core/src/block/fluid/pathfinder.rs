@@ -140,7 +140,7 @@ pub fn get_in_flow_down_distance_iterative<T: FlowingFluid + Sync + ?Sized>(
 }
 
 fn search<const MAX_REACH: i32, const CELLS: usize>(
-    fluid_impl: &(impl FlowingFluid + Sync + ?Sized),
+    fluid_impl: &(impl FlowingFluid + ?Sized),
     world: &Arc<World>,
     fluid: &'static Fluid,
     start_pos: BlockPos,

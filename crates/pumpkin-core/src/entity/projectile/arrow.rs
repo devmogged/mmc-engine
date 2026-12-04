@@ -800,7 +800,7 @@ impl ArrowEntity {
                     self.get_base_damage(),
                     target
                         .get_mob()
-                        .is_some_and(|mob| mob.can_breathe_underwater()),
+                        .is_some_and(super::super::mob::Mob::can_breathe_underwater),
                 );
                 if wear > 0
                     && let Some(player) = target.get_player()
