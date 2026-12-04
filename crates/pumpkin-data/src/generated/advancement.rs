@@ -53,6 +53,7 @@ impl Advancement {
             13.25f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -88,6 +89,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -189,6 +191,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -217,6 +220,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -256,6 +260,7 @@ impl Advancement {
             5.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -284,6 +289,7 @@ impl Advancement {
             5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -312,6 +318,7 @@ impl Advancement {
             7f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -501,6 +508,7 @@ impl Advancement {
             8f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -538,6 +546,7 @@ impl Advancement {
             9f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -584,6 +593,7 @@ impl Advancement {
             1f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -621,6 +631,7 @@ impl Advancement {
             1.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -652,6 +663,7 @@ impl Advancement {
             7f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -680,6 +692,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -717,6 +730,7 @@ impl Advancement {
             1f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -748,6 +762,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -776,6 +791,7 @@ impl Advancement {
             4.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -804,6 +820,7 @@ impl Advancement {
             5.75f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -896,6 +913,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -997,6 +1015,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 50i32,
             recipes: &[],
         },
@@ -1222,6 +1241,7 @@ impl Advancement {
             4.25f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -1242,6 +1262,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -1259,6 +1280,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_bundle"],
         },
@@ -1294,6 +1316,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_bundle"],
         },
@@ -1329,6 +1352,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_bundle"],
         },
@@ -1364,6 +1388,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brush"],
         },
@@ -1399,6 +1424,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bundle"],
         },
@@ -1434,6 +1460,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:clock"],
         },
@@ -1469,6 +1496,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:compass"],
         },
@@ -1504,6 +1532,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_axe"],
         },
@@ -1539,6 +1568,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_hoe"],
         },
@@ -1574,6 +1604,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_pickaxe"],
         },
@@ -1609,6 +1640,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_shovel"],
         },
@@ -1644,6 +1676,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_bundle"],
         },
@@ -1679,6 +1712,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_axe"],
         },
@@ -1714,6 +1748,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_hoe"],
         },
@@ -1749,6 +1784,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_pickaxe"],
         },
@@ -1784,6 +1820,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_shovel"],
         },
@@ -1819,6 +1856,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:fishing_rod"],
         },
@@ -1854,6 +1892,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:flint_and_steel"],
         },
@@ -1905,6 +1944,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_axe"],
         },
@@ -1940,6 +1980,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_hoe"],
         },
@@ -1975,6 +2016,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_pickaxe"],
         },
@@ -2010,6 +2052,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_shovel"],
         },
@@ -2045,6 +2088,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_bundle"],
         },
@@ -2080,6 +2124,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_bundle"],
         },
@@ -2115,6 +2160,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_axe"],
         },
@@ -2150,6 +2196,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_hoe"],
         },
@@ -2185,6 +2232,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_pickaxe"],
         },
@@ -2220,6 +2268,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_shovel"],
         },
@@ -2255,6 +2304,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lead"],
         },
@@ -2290,6 +2340,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_bundle"],
         },
@@ -2325,6 +2376,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_bundle"],
         },
@@ -2360,6 +2412,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_bundle"],
         },
@@ -2395,6 +2448,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_bundle"],
         },
@@ -2430,6 +2484,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:name_tag"],
         },
@@ -2507,6 +2562,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_axe_smithing"],
         },
@@ -2544,6 +2600,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_hoe_smithing"],
         },
@@ -2581,6 +2638,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_pickaxe_smithing"],
         },
@@ -2618,6 +2676,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_shovel_smithing"],
         },
@@ -2655,6 +2714,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_bundle"],
         },
@@ -2690,6 +2750,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_bundle"],
         },
@@ -2725,6 +2786,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_bundle"],
         },
@@ -2760,6 +2822,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:recovery_compass"],
         },
@@ -2795,6 +2858,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_bundle"],
         },
@@ -2830,6 +2894,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:shears"],
         },
@@ -2865,6 +2930,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spyglass"],
         },
@@ -2900,6 +2966,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_axe"],
         },
@@ -2935,6 +3002,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_hoe"],
         },
@@ -2970,6 +3038,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_pickaxe"],
         },
@@ -3005,6 +3074,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_shovel"],
         },
@@ -3040,6 +3110,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_bundle"],
         },
@@ -3075,6 +3146,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wooden_axe"],
         },
@@ -3110,6 +3182,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wooden_hoe"],
         },
@@ -3145,6 +3218,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wooden_pickaxe"],
         },
@@ -3180,6 +3254,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wooden_shovel"],
         },
@@ -3215,6 +3290,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_bundle"],
         },
@@ -3250,6 +3326,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_boat"],
         },
@@ -3274,6 +3351,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_chest_boat"],
         },
@@ -3309,6 +3387,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:activator_rail"],
         },
@@ -3344,6 +3423,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_chest_raft"],
         },
@@ -3379,6 +3459,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_raft"],
         },
@@ -3403,6 +3484,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_boat"],
         },
@@ -3427,6 +3509,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_chest_boat"],
         },
@@ -3462,6 +3545,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:carrot_on_a_stick"],
         },
@@ -3497,6 +3581,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_boat"],
         },
@@ -3521,6 +3606,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_chest_boat"],
         },
@@ -3556,6 +3642,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chest_minecart"],
         },
@@ -3591,6 +3678,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_boat"],
         },
@@ -3615,6 +3703,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_chest_boat"],
         },
@@ -3650,6 +3739,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:detector_rail"],
         },
@@ -3685,6 +3775,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:furnace_minecart"],
         },
@@ -3720,6 +3811,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:hopper_minecart"],
         },
@@ -3755,6 +3847,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_boat"],
         },
@@ -3779,6 +3872,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_chest_boat"],
         },
@@ -3814,6 +3908,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_boat"],
         },
@@ -3838,6 +3933,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_chest_boat"],
         },
@@ -3873,6 +3969,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:minecart"],
         },
@@ -3908,6 +4005,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_boat"],
         },
@@ -3932,6 +4030,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_chest_boat"],
         },
@@ -3967,6 +4066,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_boat"],
         },
@@ -3991,6 +4091,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_chest_boat"],
         },
@@ -4026,6 +4127,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_boat"],
         },
@@ -4050,6 +4152,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_chest_boat"],
         },
@@ -4085,6 +4188,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:powered_rail"],
         },
@@ -4120,6 +4224,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:rail"],
         },
@@ -4155,6 +4260,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_boat"],
         },
@@ -4179,6 +4285,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_chest_boat"],
         },
@@ -4214,6 +4321,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tnt_minecart"],
         },
@@ -4249,6 +4357,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_fungus_on_a_stick"],
         },
@@ -4297,6 +4406,7 @@ impl Advancement {
             1.75f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -4339,6 +4449,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 500i32,
             recipes: &[],
         },
@@ -5262,6 +5373,7 @@ impl Advancement {
             10f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -5290,6 +5402,7 @@ impl Advancement {
             11f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -5348,6 +5461,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -5376,6 +5490,7 @@ impl Advancement {
             12f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -5404,6 +5519,7 @@ impl Advancement {
             13f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -5434,6 +5550,7 @@ impl Advancement {
             14f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -5494,6 +5611,7 @@ impl Advancement {
             9f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -5522,6 +5640,7 @@ impl Advancement {
             15f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -5550,6 +5669,7 @@ impl Advancement {
             16f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -6479,6 +6599,7 @@ impl Advancement {
             13.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -7408,6 +7529,7 @@ impl Advancement {
             14.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7436,6 +7558,7 @@ impl Advancement {
             18.75f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7468,6 +7591,7 @@ impl Advancement {
             21.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7505,6 +7629,7 @@ impl Advancement {
             25.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7544,6 +7669,7 @@ impl Advancement {
             19.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 50i32,
             recipes: &[],
         },
@@ -7582,6 +7708,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7619,6 +7746,7 @@ impl Advancement {
             26.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7660,6 +7788,7 @@ impl Advancement {
             15.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7698,6 +7827,7 @@ impl Advancement {
             15f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 50i32,
             recipes: &[],
         },
@@ -7741,6 +7871,7 @@ impl Advancement {
             16.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7772,6 +7903,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7811,6 +7943,7 @@ impl Advancement {
             6f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7854,6 +7987,7 @@ impl Advancement {
             17.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7889,6 +8023,7 @@ impl Advancement {
             18.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -7928,6 +8063,7 @@ impl Advancement {
             7f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 150i32,
             recipes: &[],
         },
@@ -8027,6 +8163,7 @@ impl Advancement {
             24.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 65i32,
             recipes: &[],
         },
@@ -8058,6 +8195,7 @@ impl Advancement {
             20.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8098,6 +8236,7 @@ impl Advancement {
             17.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8131,6 +8270,7 @@ impl Advancement {
             21.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8162,6 +8302,7 @@ impl Advancement {
             25.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8190,6 +8331,7 @@ impl Advancement {
             1.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8233,6 +8375,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8276,6 +8419,7 @@ impl Advancement {
             7f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8319,6 +8463,7 @@ impl Advancement {
             8f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8350,6 +8495,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 50i32,
             recipes: &[],
         },
@@ -8619,6 +8765,7 @@ impl Advancement {
             9f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8699,6 +8846,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8824,6 +8972,7 @@ impl Advancement {
             10f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8861,6 +9010,7 @@ impl Advancement {
             11f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8900,6 +9050,7 @@ impl Advancement {
             12f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -8931,6 +9082,7 @@ impl Advancement {
             13f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9031,6 +9183,7 @@ impl Advancement {
             5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9088,6 +9241,7 @@ impl Advancement {
             6f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9143,6 +9297,7 @@ impl Advancement {
             14f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9189,6 +9344,7 @@ impl Advancement {
             9f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9244,6 +9400,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9350,6 +9507,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9469,6 +9627,7 @@ impl Advancement {
             1f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -9499,6 +9658,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9536,6 +9696,7 @@ impl Advancement {
             3.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9573,6 +9734,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9612,6 +9774,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9675,6 +9838,7 @@ impl Advancement {
             5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9714,6 +9878,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9753,6 +9918,7 @@ impl Advancement {
             6f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9792,6 +9958,7 @@ impl Advancement {
             7f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 50i32,
             recipes: &[],
         },
@@ -9835,6 +10002,7 @@ impl Advancement {
             8.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9874,6 +10042,7 @@ impl Advancement {
             8f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9909,6 +10078,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -9955,6 +10125,7 @@ impl Advancement {
             7f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -9987,6 +10158,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blaze_powder"],
         },
@@ -10022,6 +10194,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brewing_stand"],
         },
@@ -10057,6 +10230,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cauldron"],
         },
@@ -10092,6 +10266,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:fermented_spider_eye"],
         },
@@ -10127,6 +10302,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:glass_bottle"],
         },
@@ -10162,6 +10338,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:glistering_melon_slice"],
         },
@@ -10199,6 +10376,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_carrot"],
         },
@@ -10234,6 +10412,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magma_cream"],
         },
@@ -10269,6 +10448,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_planks"],
         },
@@ -10304,6 +10484,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_slab"],
         },
@@ -10339,6 +10520,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_stairs"],
         },
@@ -10374,6 +10556,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_wood"],
         },
@@ -10409,6 +10592,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:amethyst_block"],
         },
@@ -10444,6 +10628,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:andesite"],
         },
@@ -10479,6 +10664,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:andesite_slab"],
         },
@@ -10516,6 +10702,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:andesite_slab_from_andesite_stonecutting"],
         },
@@ -10553,6 +10740,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:andesite_stairs"],
         },
@@ -10590,6 +10778,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:andesite_stairs_from_andesite_stonecutting"],
         },
@@ -10627,6 +10816,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_block"],
         },
@@ -10662,6 +10852,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_mosaic_slab"],
         },
@@ -10697,6 +10888,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_mosaic_stairs"],
         },
@@ -10732,6 +10924,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_planks"],
         },
@@ -10767,6 +10960,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_slab"],
         },
@@ -10802,6 +10996,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_stairs"],
         },
@@ -10837,6 +11032,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_planks"],
         },
@@ -10872,6 +11068,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_slab"],
         },
@@ -10907,6 +11104,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_stairs"],
         },
@@ -10942,6 +11140,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_wood"],
         },
@@ -10977,6 +11176,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_concrete_powder"],
         },
@@ -11028,6 +11228,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_concrete_slab"],
         },
@@ -11066,6 +11267,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:black_concrete_slab_from_black_concrete_stonecutting"],
             },
@@ -11105,6 +11307,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_concrete_stairs"],
         },
@@ -11143,6 +11346,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_concrete_stairs_from_black_concrete_stonecutting"],
         },
@@ -11180,6 +11384,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_stained_glass"],
         },
@@ -11215,6 +11420,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_terracotta"],
         },
@@ -11250,6 +11456,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_wool_slab"],
         },
@@ -11285,6 +11492,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_wool_stairs"],
         },
@@ -11320,6 +11528,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blackstone_slab"],
         },
@@ -11357,6 +11566,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blackstone_slab_from_blackstone_stonecutting"],
         },
@@ -11394,6 +11604,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blackstone_stairs"],
         },
@@ -11432,6 +11643,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:blackstone_stairs_from_blackstone_stonecutting"],
             },
@@ -11471,6 +11683,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_concrete_powder"],
         },
@@ -11522,6 +11735,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_concrete_slab"],
         },
@@ -11560,6 +11774,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:blue_concrete_slab_from_blue_concrete_stonecutting"],
             },
@@ -11599,6 +11814,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_concrete_stairs"],
         },
@@ -11637,6 +11853,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:blue_concrete_stairs_from_blue_concrete_stonecutting"],
             },
@@ -11676,6 +11893,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_ice"],
         },
@@ -11711,6 +11929,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_stained_glass"],
         },
@@ -11746,6 +11965,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_terracotta"],
         },
@@ -11781,6 +12001,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_wool_slab"],
         },
@@ -11816,6 +12037,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_wool_stairs"],
         },
@@ -11851,6 +12073,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bone_block"],
         },
@@ -11886,6 +12109,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bookshelf"],
         },
@@ -11921,6 +12145,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brick_slab"],
         },
@@ -11958,6 +12183,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brick_slab_from_bricks_stonecutting"],
         },
@@ -11995,6 +12221,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brick_stairs"],
         },
@@ -12032,6 +12259,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brick_stairs_from_bricks_stonecutting"],
         },
@@ -12069,6 +12297,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bricks"],
         },
@@ -12104,6 +12333,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_concrete_powder"],
         },
@@ -12155,6 +12385,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_concrete_slab"],
         },
@@ -12193,6 +12424,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:brown_concrete_slab_from_brown_concrete_stonecutting"],
             },
@@ -12232,6 +12464,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_concrete_stairs"],
         },
@@ -12270,6 +12503,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_concrete_stairs_from_brown_concrete_stonecutting"],
         },
@@ -12307,6 +12541,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_stained_glass"],
         },
@@ -12342,6 +12577,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_terracotta"],
         },
@@ -12377,6 +12613,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_wool_slab"],
         },
@@ -12412,6 +12649,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_wool_stairs"],
         },
@@ -12447,6 +12685,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_planks"],
         },
@@ -12482,6 +12721,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_slab"],
         },
@@ -12517,6 +12757,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_stairs"],
         },
@@ -12552,6 +12793,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_wood"],
         },
@@ -12587,6 +12829,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_bookshelf"],
         },
@@ -12622,6 +12865,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_cinnabar"],
         },
@@ -12659,6 +12903,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_cinnabar_from_cinnabar_stonecutting"],
         },
@@ -12696,6 +12941,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_copper"],
         },
@@ -12734,6 +12980,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_copper_from_copper_block_stonecutting"],
             },
@@ -12775,6 +13022,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_copper_from_cut_copper_stonecutting"],
         },
@@ -12812,6 +13060,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_deepslate"],
         },
@@ -12850,6 +13099,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_deepslate_from_cobbled_deepslate_stonecutting"],
         },
@@ -12890,6 +13140,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_deepslate_from_deepslate_stonecutting"],
             },
@@ -12929,6 +13180,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_nether_bricks"],
         },
@@ -12969,6 +13221,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_nether_bricks_from_nether_bricks_stonecutting"],
         },
@@ -13006,6 +13259,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_polished_blackstone"],
         },
@@ -13046,6 +13300,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_polished_blackstone_from_blackstone_stonecutting"],
         },
@@ -13084,6 +13339,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_quartz_block"],
         },
@@ -13164,6 +13420,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_quartz_block_from_quartz_block_stonecutting"],
             },
@@ -13203,6 +13460,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_red_sandstone"],
         },
@@ -13285,6 +13543,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_red_sandstone_from_red_sandstone_stonecutting"],
         },
@@ -13322,6 +13581,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_resin_bricks"],
         },
@@ -13360,6 +13620,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_resin_bricks_from_resin_bricks_stonecutting"],
             },
@@ -13399,6 +13660,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_sandstone"],
         },
@@ -13437,6 +13699,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_sandstone_from_sandstone_stonecutting"],
             },
@@ -13476,6 +13739,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_stone_bricks"],
         },
@@ -13514,6 +13778,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_stone_bricks_from_stone_bricks_stonecutting"],
             },
@@ -13556,6 +13821,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_stone_bricks_from_stone_stonecutting"],
             },
@@ -13595,6 +13861,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_sulfur"],
         },
@@ -13632,6 +13899,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_sulfur_from_sulfur_stonecutting"],
         },
@@ -13669,6 +13937,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_tuff"],
         },
@@ -13704,6 +13973,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_tuff_bricks"],
         },
@@ -13742,6 +14012,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_tuff_bricks_from_polished_tuff_stonecutting"],
             },
@@ -13784,6 +14055,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:chiseled_tuff_bricks_from_tuff_bricks_stonecutting"],
             },
@@ -13825,6 +14097,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_tuff_bricks_from_tuff_stonecutting"],
         },
@@ -13864,6 +14137,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chiseled_tuff_from_tuff_stonecutting"],
         },
@@ -13901,6 +14175,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_brick_slab"],
         },
@@ -13939,6 +14214,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cinnabar_brick_slab_from_cinnabar_bricks_stonecutting"],
             },
@@ -13981,6 +14257,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cinnabar_brick_slab_from_cinnabar_stonecutting"],
             },
@@ -14023,6 +14300,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_brick_slab_from_polished_cinnabar_stonecutting"],
         },
@@ -14060,6 +14338,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_brick_stairs"],
         },
@@ -14098,6 +14377,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_brick_stairs_from_cinnabar_bricks_stonecutting"],
         },
@@ -14138,6 +14418,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cinnabar_brick_stairs_from_cinnabar_stonecutting"],
             },
@@ -14180,6 +14461,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_brick_stairs_from_polished_cinnabar_stonecutting"],
         },
@@ -14217,6 +14499,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_bricks"],
         },
@@ -14254,6 +14537,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_bricks_from_cinnabar_stonecutting"],
         },
@@ -14294,6 +14578,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cinnabar_bricks_from_polished_cinnabar_stonecutting"],
             },
@@ -14333,6 +14618,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_slab"],
         },
@@ -14370,6 +14656,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_slab_from_cinnabar_stonecutting"],
         },
@@ -14407,6 +14694,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_stairs"],
         },
@@ -14444,6 +14732,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_stairs_from_cinnabar_stonecutting"],
         },
@@ -14481,6 +14770,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:clay"],
         },
@@ -14516,6 +14806,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coal_block"],
         },
@@ -14551,6 +14842,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coarse_dirt"],
         },
@@ -14589,6 +14881,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cobbled_deepslate_from_deepslate_stonecutting"],
             },
@@ -14628,6 +14921,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobbled_deepslate_slab"],
         },
@@ -14668,6 +14962,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobbled_deepslate_slab_from_cobbled_deepslate_stonecutting"],
         },
@@ -14708,6 +15003,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cobbled_deepslate_slab_from_deepslate_stonecutting"],
             },
@@ -14747,6 +15043,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobbled_deepslate_stairs"],
         },
@@ -14788,6 +15085,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cobbled_deepslate_stairs_from_deepslate_stonecutting"],
             },
@@ -14829,6 +15127,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_from_stone_stonecutting"],
         },
@@ -14866,6 +15165,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_slab"],
         },
@@ -14904,6 +15204,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cobblestone_slab_from_cobblestone_stonecutting"],
             },
@@ -14945,6 +15246,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_slab_from_stone_stonecutting"],
         },
@@ -14982,6 +15284,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_stairs"],
         },
@@ -15020,6 +15323,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cobblestone_stairs_from_cobblestone_stonecutting"],
             },
@@ -15061,6 +15365,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_stairs_from_stone_stonecutting"],
         },
@@ -15098,6 +15403,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_block"],
         },
@@ -15133,6 +15439,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_grate"],
         },
@@ -15170,6 +15477,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_grate_from_copper_block_stonecutting"],
         },
@@ -15207,6 +15515,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cracked_deepslate_bricks"],
         },
@@ -15244,6 +15553,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cracked_deepslate_tiles"],
         },
@@ -15281,6 +15591,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cracked_nether_bricks"],
         },
@@ -15318,6 +15629,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cracked_polished_blackstone_bricks"],
         },
@@ -15355,6 +15667,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cracked_stone_bricks"],
         },
@@ -15390,6 +15703,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_hyphae"],
         },
@@ -15425,6 +15739,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_planks"],
         },
@@ -15460,6 +15775,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_slab"],
         },
@@ -15495,6 +15811,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_stairs"],
         },
@@ -15530,6 +15847,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_copper"],
         },
@@ -15567,6 +15885,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_copper_from_copper_block_stonecutting"],
         },
@@ -15604,6 +15923,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_copper_slab"],
         },
@@ -15642,6 +15962,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cut_copper_slab_from_copper_block_stonecutting"],
             },
@@ -15683,6 +16004,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_copper_slab_from_cut_copper_stonecutting"],
         },
@@ -15720,6 +16042,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_copper_stairs"],
         },
@@ -15758,6 +16081,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cut_copper_stairs_from_copper_block_stonecutting"],
             },
@@ -15800,6 +16124,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cut_copper_stairs_from_cut_copper_stonecutting"],
             },
@@ -15839,6 +16164,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_red_sandstone"],
         },
@@ -15877,6 +16203,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cut_red_sandstone_from_red_sandstone_stonecutting"],
             },
@@ -15916,6 +16243,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_red_sandstone_slab"],
         },
@@ -15956,6 +16284,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_red_sandstone_slab_from_cut_red_sandstone_stonecutting"],
         },
@@ -15996,6 +16325,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_red_sandstone_slab_from_red_sandstone_stonecutting"],
         },
@@ -16033,6 +16363,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_sandstone"],
         },
@@ -16070,6 +16401,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_sandstone_from_sandstone_stonecutting"],
         },
@@ -16107,6 +16439,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cut_sandstone_slab"],
         },
@@ -16145,6 +16478,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cut_sandstone_slab_from_cut_sandstone_stonecutting"],
             },
@@ -16187,6 +16521,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cut_sandstone_slab_from_sandstone_stonecutting"],
             },
@@ -16226,6 +16561,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_concrete_powder"],
         },
@@ -16277,6 +16613,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_concrete_slab"],
         },
@@ -16315,6 +16652,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cyan_concrete_slab_from_cyan_concrete_stonecutting"],
             },
@@ -16354,6 +16692,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_concrete_stairs"],
         },
@@ -16392,6 +16731,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cyan_concrete_stairs_from_cyan_concrete_stonecutting"],
             },
@@ -16431,6 +16771,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_stained_glass"],
         },
@@ -16466,6 +16807,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_terracotta"],
         },
@@ -16501,6 +16843,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_wool_slab"],
         },
@@ -16536,6 +16879,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_wool_stairs"],
         },
@@ -16571,6 +16915,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_planks"],
         },
@@ -16606,6 +16951,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_slab"],
         },
@@ -16641,6 +16987,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_stairs"],
         },
@@ -16676,6 +17023,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_wood"],
         },
@@ -16711,6 +17059,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_prismarine"],
         },
@@ -16746,6 +17095,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_prismarine_slab"],
         },
@@ -16784,6 +17134,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_prismarine_slab_from_dark_prismarine_stonecutting"],
         },
@@ -16821,6 +17172,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_prismarine_stairs"],
         },
@@ -16861,6 +17213,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_prismarine_stairs_from_dark_prismarine_stonecutting"],
         },
@@ -16898,6 +17251,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate"],
         },
@@ -16933,6 +17287,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_slab"],
         },
@@ -16971,6 +17326,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_slab_from_cobbled_deepslate_stonecutting"],
         },
@@ -17011,6 +17367,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_slab_from_deepslate_bricks_stonecutting"],
         },
@@ -17051,6 +17408,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_brick_slab_from_deepslate_stonecutting"],
             },
@@ -17093,6 +17451,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_slab_from_polished_deepslate_stonecutting"],
         },
@@ -17130,6 +17489,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_stairs"],
         },
@@ -17170,6 +17530,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_stairs_from_cobbled_deepslate_stonecutting"],
         },
@@ -17210,6 +17571,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_stairs_from_deepslate_bricks_stonecutting"],
         },
@@ -17250,6 +17612,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_brick_stairs_from_deepslate_stonecutting"],
             },
@@ -17290,6 +17653,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_bricks"],
         },
@@ -17328,6 +17692,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_bricks_from_cobbled_deepslate_stonecutting"],
             },
@@ -17369,6 +17734,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_bricks_from_deepslate_stonecutting"],
         },
@@ -17409,6 +17775,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_bricks_from_polished_deepslate_stonecutting"],
             },
@@ -17448,6 +17815,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_slab"],
         },
@@ -17486,6 +17854,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_slab_from_cobbled_deepslate_stonecutting"],
         },
@@ -17526,6 +17895,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_slab_from_deepslate_bricks_stonecutting"],
         },
@@ -17566,6 +17936,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tile_slab_from_deepslate_stonecutting"],
             },
@@ -17608,6 +17979,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tile_slab_from_deepslate_tiles_stonecutting"],
             },
@@ -17650,6 +18022,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_slab_from_polished_deepslate_stonecutting"],
         },
@@ -17687,6 +18060,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_stairs"],
         },
@@ -17725,6 +18099,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_stairs_from_cobbled_deepslate_stonecutting"],
         },
@@ -17765,6 +18140,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_stairs_from_deepslate_bricks_stonecutting"],
         },
@@ -17805,6 +18181,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tile_stairs_from_deepslate_stonecutting"],
             },
@@ -17847,6 +18224,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_stairs_from_deepslate_tiles_stonecutting"],
         },
@@ -17887,6 +18265,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_stairs_from_polished_deepslate_stonecutting"],
         },
@@ -17924,6 +18303,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tiles"],
         },
@@ -17962,6 +18342,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tiles_from_cobbled_deepslate_stonecutting"],
             },
@@ -18004,6 +18385,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tiles_from_deepslate_bricks_stonecutting"],
             },
@@ -18045,6 +18427,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tiles_from_deepslate_stonecutting"],
         },
@@ -18085,6 +18468,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tiles_from_polished_deepslate_stonecutting"],
             },
@@ -18124,6 +18508,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_block"],
         },
@@ -18159,6 +18544,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diorite"],
         },
@@ -18194,6 +18580,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diorite_slab"],
         },
@@ -18231,6 +18618,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diorite_slab_from_diorite_stonecutting"],
         },
@@ -18268,6 +18656,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diorite_stairs"],
         },
@@ -18305,6 +18694,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diorite_stairs_from_diorite_stonecutting"],
         },
@@ -18342,6 +18732,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dried_ghast"],
         },
@@ -18377,6 +18768,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dried_kelp_block"],
         },
@@ -18412,6 +18804,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dripstone_block"],
         },
@@ -18447,6 +18840,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_black_wool"],
         },
@@ -18482,6 +18876,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_black_wool_slab"],
         },
@@ -18517,6 +18912,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_black_wool_stairs"],
         },
@@ -18552,6 +18948,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_blue_wool"],
         },
@@ -18587,6 +18984,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_blue_wool_slab"],
         },
@@ -18622,6 +19020,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_blue_wool_stairs"],
         },
@@ -18657,6 +19056,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_brown_wool"],
         },
@@ -18692,6 +19092,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_brown_wool_slab"],
         },
@@ -18727,6 +19128,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_brown_wool_stairs"],
         },
@@ -18762,6 +19164,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_cyan_wool"],
         },
@@ -18797,6 +19200,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_cyan_wool_slab"],
         },
@@ -18832,6 +19236,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_cyan_wool_stairs"],
         },
@@ -18867,6 +19272,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_gray_wool"],
         },
@@ -18902,6 +19308,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_gray_wool_slab"],
         },
@@ -18937,6 +19344,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_gray_wool_stairs"],
         },
@@ -18972,6 +19380,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_green_wool"],
         },
@@ -19007,6 +19416,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_green_wool_slab"],
         },
@@ -19042,6 +19452,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_green_wool_stairs"],
         },
@@ -19077,6 +19488,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_blue_wool"],
         },
@@ -19112,6 +19524,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_blue_wool_slab"],
         },
@@ -19149,6 +19562,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_blue_wool_stairs"],
         },
@@ -19186,6 +19600,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_gray_wool"],
         },
@@ -19221,6 +19636,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_gray_wool_slab"],
         },
@@ -19258,6 +19674,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_gray_wool_stairs"],
         },
@@ -19295,6 +19712,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_lime_wool"],
         },
@@ -19330,6 +19748,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_lime_wool_slab"],
         },
@@ -19365,6 +19784,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_lime_wool_stairs"],
         },
@@ -19400,6 +19820,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_magenta_wool"],
         },
@@ -19435,6 +19856,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_magenta_wool_slab"],
         },
@@ -19470,6 +19892,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_magenta_wool_stairs"],
         },
@@ -19507,6 +19930,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_orange_wool"],
         },
@@ -19542,6 +19966,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_orange_wool_slab"],
         },
@@ -19577,6 +20002,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_orange_wool_stairs"],
         },
@@ -19614,6 +20040,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_pink_wool"],
         },
@@ -19649,6 +20076,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_pink_wool_slab"],
         },
@@ -19684,6 +20112,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_pink_wool_stairs"],
         },
@@ -19719,6 +20148,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_purple_wool"],
         },
@@ -19754,6 +20184,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_purple_wool_slab"],
         },
@@ -19789,6 +20220,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_purple_wool_stairs"],
         },
@@ -19826,6 +20258,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_red_wool"],
         },
@@ -19861,6 +20294,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_red_wool_slab"],
         },
@@ -19896,6 +20330,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_red_wool_stairs"],
         },
@@ -19931,6 +20366,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_white_wool"],
         },
@@ -19966,6 +20402,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_white_wool_slab"],
         },
@@ -20001,6 +20438,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_white_wool_stairs"],
         },
@@ -20036,6 +20474,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_yellow_wool"],
         },
@@ -20071,6 +20510,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_yellow_wool_slab"],
         },
@@ -20106,6 +20546,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_yellow_wool_stairs"],
         },
@@ -20143,6 +20584,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:emerald_block"],
         },
@@ -20178,6 +20620,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_brick_slab"],
         },
@@ -20216,6 +20659,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_brick_slab_from_end_stone_bricks_stonecutting"],
         },
@@ -20256,6 +20700,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:end_stone_brick_slab_from_end_stone_stonecutting"],
             },
@@ -20295,6 +20740,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_brick_stairs"],
         },
@@ -20335,6 +20781,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_brick_stairs_from_end_stone_bricks_stonecutting"],
         },
@@ -20375,6 +20822,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:end_stone_brick_stairs_from_end_stone_stonecutting"],
             },
@@ -20414,6 +20862,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_bricks"],
         },
@@ -20451,6 +20900,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_bricks_from_end_stone_stonecutting"],
         },
@@ -20488,6 +20938,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_chiseled_copper"],
         },
@@ -20528,6 +20979,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_chiseled_copper_from_exposed_copper_stonecutting"],
         },
@@ -20566,6 +21018,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_copper_grate"],
         },
@@ -20604,6 +21057,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:exposed_copper_grate_from_exposed_copper_stonecutting"],
             },
@@ -20643,6 +21097,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_cut_copper"],
         },
@@ -20681,6 +21136,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:exposed_cut_copper_from_exposed_copper_stonecutting"],
             },
@@ -20720,6 +21176,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_cut_copper_slab"],
         },
@@ -20760,6 +21217,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_cut_copper_slab_from_exposed_copper_stonecutting"],
         },
@@ -20798,6 +21256,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_cut_copper_stairs"],
         },
@@ -20838,6 +21297,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_cut_copper_stairs_from_exposed_copper_stonecutting"],
         },
@@ -20876,6 +21336,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:glass"],
         },
@@ -20911,6 +21372,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:glowstone"],
         },
@@ -20946,6 +21408,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_block"],
         },
@@ -20981,6 +21444,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:granite"],
         },
@@ -21016,6 +21480,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:granite_slab"],
         },
@@ -21053,6 +21518,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:granite_slab_from_granite_stonecutting"],
         },
@@ -21090,6 +21556,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:granite_stairs"],
         },
@@ -21127,6 +21594,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:granite_stairs_from_granite_stonecutting"],
         },
@@ -21164,6 +21632,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_concrete_powder"],
         },
@@ -21215,6 +21684,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_concrete_slab"],
         },
@@ -21253,6 +21723,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:gray_concrete_slab_from_gray_concrete_stonecutting"],
             },
@@ -21292,6 +21763,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_concrete_stairs"],
         },
@@ -21330,6 +21802,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:gray_concrete_stairs_from_gray_concrete_stonecutting"],
             },
@@ -21369,6 +21842,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_stained_glass"],
         },
@@ -21404,6 +21878,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_terracotta"],
         },
@@ -21439,6 +21914,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_wool_slab"],
         },
@@ -21474,6 +21950,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_wool_stairs"],
         },
@@ -21509,6 +21986,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_concrete_powder"],
         },
@@ -21560,6 +22038,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_concrete_slab"],
         },
@@ -21598,6 +22077,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:green_concrete_slab_from_green_concrete_stonecutting"],
             },
@@ -21637,6 +22117,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_concrete_stairs"],
         },
@@ -21675,6 +22156,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_concrete_stairs_from_green_concrete_stonecutting"],
         },
@@ -21712,6 +22194,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_stained_glass"],
         },
@@ -21747,6 +22230,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_terracotta"],
         },
@@ -21782,6 +22266,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_wool_slab"],
         },
@@ -21817,6 +22302,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_wool_stairs"],
         },
@@ -21852,6 +22338,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:hay_block"],
         },
@@ -21887,6 +22374,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_block"],
         },
@@ -21922,6 +22410,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jack_o_lantern"],
         },
@@ -21957,6 +22446,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_planks"],
         },
@@ -21992,6 +22482,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_slab"],
         },
@@ -22027,6 +22518,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_stairs"],
         },
@@ -22062,6 +22554,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_wood"],
         },
@@ -22097,6 +22590,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lapis_block"],
         },
@@ -22132,6 +22626,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_concrete_powder"],
         },
@@ -22185,6 +22680,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_concrete_slab"],
         },
@@ -22223,6 +22719,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_concrete_stairs"],
         },
@@ -22261,6 +22758,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_stained_glass"],
         },
@@ -22298,6 +22796,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_terracotta"],
         },
@@ -22333,6 +22832,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_wool_slab"],
         },
@@ -22368,6 +22868,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_wool_stairs"],
         },
@@ -22405,6 +22906,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_concrete_powder"],
         },
@@ -22458,6 +22960,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_concrete_slab"],
         },
@@ -22496,6 +22999,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_concrete_stairs"],
         },
@@ -22534,6 +23038,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_stained_glass"],
         },
@@ -22571,6 +23076,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_terracotta"],
         },
@@ -22606,6 +23112,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_wool_slab"],
         },
@@ -22641,6 +23148,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_wool_stairs"],
         },
@@ -22678,6 +23186,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_concrete_powder"],
         },
@@ -22729,6 +23238,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_concrete_slab"],
         },
@@ -22767,6 +23277,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:lime_concrete_slab_from_lime_concrete_stonecutting"],
             },
@@ -22806,6 +23317,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_concrete_stairs"],
         },
@@ -22844,6 +23356,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:lime_concrete_stairs_from_lime_concrete_stonecutting"],
             },
@@ -22883,6 +23396,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_stained_glass"],
         },
@@ -22918,6 +23432,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_terracotta"],
         },
@@ -22953,6 +23468,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_wool_slab"],
         },
@@ -22988,6 +23504,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_wool_stairs"],
         },
@@ -23023,6 +23540,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_concrete_powder"],
         },
@@ -23076,6 +23594,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_concrete_slab"],
         },
@@ -23114,6 +23633,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_concrete_slab_from_magenta_concrete_stonecutting"],
         },
@@ -23151,6 +23671,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_concrete_stairs"],
         },
@@ -23191,6 +23712,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_concrete_stairs_from_magenta_concrete_stonecutting"],
         },
@@ -23228,6 +23750,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_stained_glass"],
         },
@@ -23263,6 +23786,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_terracotta"],
         },
@@ -23298,6 +23822,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_wool_slab"],
         },
@@ -23333,6 +23858,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_wool_stairs"],
         },
@@ -23368,6 +23894,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magma_block"],
         },
@@ -23403,6 +23930,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_planks"],
         },
@@ -23438,6 +23966,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_slab"],
         },
@@ -23473,6 +24002,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_stairs"],
         },
@@ -23508,6 +24038,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_wood"],
         },
@@ -23543,6 +24074,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:melon"],
         },
@@ -23578,6 +24110,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_cobblestone_from_moss_block"],
         },
@@ -23615,6 +24148,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_cobblestone_from_vine"],
         },
@@ -23652,6 +24186,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_cobblestone_slab"],
         },
@@ -23692,6 +24227,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_cobblestone_slab_from_mossy_cobblestone_stonecutting"],
         },
@@ -23729,6 +24265,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_cobblestone_stairs"],
         },
@@ -23767,6 +24304,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_stone_brick_slab"],
         },
@@ -23805,6 +24343,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_stone_brick_stairs"],
         },
@@ -23845,6 +24384,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_stone_bricks_from_moss_block"],
         },
@@ -23882,6 +24422,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_stone_bricks_from_vine"],
         },
@@ -23919,6 +24460,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mud_brick_slab"],
         },
@@ -23956,6 +24498,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mud_brick_slab_from_mud_bricks_stonecutting"],
         },
@@ -23993,6 +24536,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mud_brick_stairs"],
         },
@@ -24031,6 +24575,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:mud_brick_stairs_from_mud_bricks_stonecutting"],
             },
@@ -24070,6 +24615,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mud_bricks"],
         },
@@ -24105,6 +24651,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:muddy_mangrove_roots"],
         },
@@ -24140,6 +24687,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:nether_brick_slab"],
         },
@@ -24178,6 +24726,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:nether_brick_slab_from_nether_bricks_stonecutting"],
             },
@@ -24217,6 +24766,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:nether_brick_stairs"],
         },
@@ -24255,6 +24805,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:nether_brick_stairs_from_nether_bricks_stonecutting"],
             },
@@ -24294,6 +24845,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:nether_bricks"],
         },
@@ -24329,6 +24881,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:nether_wart_block"],
         },
@@ -24364,6 +24917,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_block"],
         },
@@ -24399,6 +24953,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_planks"],
         },
@@ -24434,6 +24989,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_slab"],
         },
@@ -24469,6 +25025,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_stairs"],
         },
@@ -24504,6 +25061,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_wood"],
         },
@@ -24539,6 +25097,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_concrete_powder"],
         },
@@ -24592,6 +25151,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_concrete_slab"],
         },
@@ -24630,6 +25190,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_concrete_slab_from_orange_concrete_stonecutting"],
         },
@@ -24667,6 +25228,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_concrete_stairs"],
         },
@@ -24707,6 +25269,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_concrete_stairs_from_orange_concrete_stonecutting"],
         },
@@ -24744,6 +25307,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_stained_glass"],
         },
@@ -24779,6 +25343,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_terracotta"],
         },
@@ -24814,6 +25379,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_wool_slab"],
         },
@@ -24849,6 +25415,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_wool_stairs"],
         },
@@ -24884,6 +25451,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_chiseled_copper"],
         },
@@ -24924,6 +25492,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_chiseled_copper_from_oxidized_copper_stonecutting"],
         },
@@ -24962,6 +25531,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_copper_grate"],
         },
@@ -25000,6 +25570,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_copper_grate_from_oxidized_copper_stonecutting"],
         },
@@ -25037,6 +25608,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_cut_copper"],
         },
@@ -25075,6 +25647,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:oxidized_cut_copper_from_oxidized_copper_stonecutting"],
             },
@@ -25114,6 +25687,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_cut_copper_slab"],
         },
@@ -25154,6 +25728,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_cut_copper_slab_from_oxidized_copper_stonecutting"],
         },
@@ -25192,6 +25767,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_cut_copper_stairs"],
         },
@@ -25231,6 +25807,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:packed_ice"],
         },
@@ -25266,6 +25843,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:packed_mud"],
         },
@@ -25301,6 +25879,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_planks"],
         },
@@ -25336,6 +25915,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_slab"],
         },
@@ -25371,6 +25951,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_stairs"],
         },
@@ -25406,6 +25987,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_wood"],
         },
@@ -25441,6 +26023,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_concrete_powder"],
         },
@@ -25492,6 +26075,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_concrete_slab"],
         },
@@ -25530,6 +26114,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:pink_concrete_slab_from_pink_concrete_stonecutting"],
             },
@@ -25569,6 +26154,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_concrete_stairs"],
         },
@@ -25607,6 +26193,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:pink_concrete_stairs_from_pink_concrete_stonecutting"],
             },
@@ -25646,6 +26233,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_stained_glass"],
         },
@@ -25681,6 +26269,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_terracotta"],
         },
@@ -25716,6 +26305,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_wool_slab"],
         },
@@ -25751,6 +26341,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_wool_stairs"],
         },
@@ -25786,6 +26377,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_andesite"],
         },
@@ -25823,6 +26415,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_andesite_from_andesite_stonecutting"],
         },
@@ -25860,6 +26453,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_andesite_slab"],
         },
@@ -25900,6 +26494,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_andesite_slab_from_andesite_stonecutting"],
             },
@@ -25942,6 +26537,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_andesite_slab_from_polished_andesite_stonecutting"],
         },
@@ -25979,6 +26575,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_andesite_stairs"],
         },
@@ -26019,6 +26616,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_andesite_stairs_from_andesite_stonecutting"],
             },
@@ -26059,6 +26657,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_basalt"],
         },
@@ -26096,6 +26695,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_basalt_from_basalt_stonecutting"],
         },
@@ -26133,6 +26733,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone"],
         },
@@ -26168,6 +26769,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_brick_slab"],
         },
@@ -26208,6 +26810,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_brick_stairs"],
         },
@@ -26248,6 +26851,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_bricks"],
         },
@@ -26288,6 +26892,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_bricks_from_blackstone_stonecutting"],
         },
@@ -26329,6 +26934,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_blackstone_from_blackstone_stonecutting"],
             },
@@ -26368,6 +26974,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_slab"],
         },
@@ -26408,6 +27015,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_blackstone_slab_from_blackstone_stonecutting"],
             },
@@ -26448,6 +27056,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_stairs"],
         },
@@ -26488,6 +27097,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_stairs_from_blackstone_stonecutting"],
         },
@@ -26526,6 +27136,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_cinnabar"],
         },
@@ -26563,6 +27174,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_cinnabar_from_cinnabar_stonecutting"],
         },
@@ -26600,6 +27212,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_cinnabar_slab"],
         },
@@ -26640,6 +27253,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_cinnabar_slab_from_cinnabar_stonecutting"],
             },
@@ -26682,6 +27296,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_cinnabar_slab_from_polished_cinnabar_stonecutting"],
         },
@@ -26719,6 +27334,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_cinnabar_stairs"],
         },
@@ -26759,6 +27375,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_cinnabar_stairs_from_cinnabar_stonecutting"],
             },
@@ -26799,6 +27416,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_deepslate"],
         },
@@ -26837,6 +27455,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_deepslate_from_cobbled_deepslate_stonecutting"],
         },
@@ -26877,6 +27496,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_deepslate_from_deepslate_stonecutting"],
             },
@@ -26916,6 +27536,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_deepslate_slab"],
         },
@@ -26957,6 +27578,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_deepslate_slab_from_deepslate_stonecutting"],
             },
@@ -26997,6 +27619,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_deepslate_stairs"],
         },
@@ -27038,6 +27661,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_deepslate_stairs_from_deepslate_stonecutting"],
             },
@@ -27078,6 +27702,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_diorite"],
         },
@@ -27115,6 +27740,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_diorite_from_diorite_stonecutting"],
         },
@@ -27152,6 +27778,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_diorite_slab"],
         },
@@ -27190,6 +27817,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_diorite_slab_from_diorite_stonecutting"],
             },
@@ -27232,6 +27860,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_diorite_slab_from_polished_diorite_stonecutting"],
         },
@@ -27269,6 +27898,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_diorite_stairs"],
         },
@@ -27309,6 +27939,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_diorite_stairs_from_diorite_stonecutting"],
             },
@@ -27351,6 +27982,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_diorite_stairs_from_polished_diorite_stonecutting"],
         },
@@ -27388,6 +28020,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_granite"],
         },
@@ -27425,6 +28058,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_granite_from_granite_stonecutting"],
         },
@@ -27462,6 +28096,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_granite_slab"],
         },
@@ -27500,6 +28135,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_granite_slab_from_granite_stonecutting"],
             },
@@ -27542,6 +28178,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_granite_slab_from_polished_granite_stonecutting"],
         },
@@ -27579,6 +28216,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_granite_stairs"],
         },
@@ -27619,6 +28257,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_granite_stairs_from_granite_stonecutting"],
             },
@@ -27661,6 +28300,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_granite_stairs_from_polished_granite_stonecutting"],
         },
@@ -27698,6 +28338,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur"],
         },
@@ -27735,6 +28376,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur_from_sulfur_stonecutting"],
         },
@@ -27772,6 +28414,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur_slab"],
         },
@@ -27810,6 +28453,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur_slab_from_polished_sulfur_stonecutting"],
         },
@@ -27850,6 +28494,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_sulfur_slab_from_sulfur_stonecutting"],
             },
@@ -27889,6 +28534,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur_stairs"],
         },
@@ -27929,6 +28575,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur_stairs_from_polished_sulfur_stonecutting"],
         },
@@ -27969,6 +28616,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_sulfur_stairs_from_sulfur_stonecutting"],
             },
@@ -28008,6 +28656,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff"],
         },
@@ -28045,6 +28694,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff_from_tuff_stonecutting"],
         },
@@ -28082,6 +28732,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff_slab"],
         },
@@ -28120,6 +28771,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_tuff_slab_from_polished_tuff_stonecutting"],
             },
@@ -28161,6 +28813,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff_slab_from_tuff_stonecutting"],
         },
@@ -28198,6 +28851,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff_stairs"],
         },
@@ -28236,6 +28890,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_tuff_stairs_from_polished_tuff_stonecutting"],
             },
@@ -28277,6 +28932,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff_stairs_from_tuff_stonecutting"],
         },
@@ -28314,6 +28970,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_planks"],
         },
@@ -28349,6 +29006,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_slab"],
         },
@@ -28384,6 +29042,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_stairs"],
         },
@@ -28419,6 +29078,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_wood"],
         },
@@ -28454,6 +29114,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:potent_sulfur"],
         },
@@ -28489,6 +29150,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine"],
         },
@@ -28524,6 +29186,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_brick_slab"],
         },
@@ -28562,6 +29225,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_brick_slab_from_prismarine_bricks_stonecutting"],
         },
@@ -28599,6 +29263,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_brick_stairs"],
         },
@@ -28637,6 +29302,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_bricks"],
         },
@@ -28672,6 +29338,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_slab"],
         },
@@ -28709,6 +29376,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_slab_from_prismarine_stonecutting"],
         },
@@ -28746,6 +29414,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_stairs"],
         },
@@ -28784,6 +29453,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:prismarine_stairs_from_prismarine_stonecutting"],
             },
@@ -28823,6 +29493,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_concrete_powder"],
         },
@@ -28876,6 +29547,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_concrete_slab"],
         },
@@ -28914,6 +29586,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_concrete_slab_from_purple_concrete_stonecutting"],
         },
@@ -28951,6 +29624,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_concrete_stairs"],
         },
@@ -28991,6 +29665,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_concrete_stairs_from_purple_concrete_stonecutting"],
         },
@@ -29028,6 +29703,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_stained_glass"],
         },
@@ -29063,6 +29739,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_terracotta"],
         },
@@ -29098,6 +29775,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_wool_slab"],
         },
@@ -29133,6 +29811,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_wool_stairs"],
         },
@@ -29168,6 +29847,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purpur_block"],
         },
@@ -29203,6 +29883,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purpur_pillar"],
         },
@@ -29240,6 +29921,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purpur_pillar_from_purpur_block_stonecutting"],
         },
@@ -29277,6 +29959,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purpur_slab"],
         },
@@ -29314,6 +29997,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purpur_slab_from_purpur_block_stonecutting"],
         },
@@ -29351,6 +30035,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purpur_stairs"],
         },
@@ -29388,6 +30073,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purpur_stairs_from_purpur_block_stonecutting"],
         },
@@ -29425,6 +30111,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_block"],
         },
@@ -29460,6 +30147,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_bricks"],
         },
@@ -29497,6 +30185,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_bricks_from_quartz_block_stonecutting"],
         },
@@ -29534,6 +30223,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_pillar"],
         },
@@ -29613,6 +30303,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_pillar_from_quartz_block_stonecutting"],
         },
@@ -29650,6 +30341,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_slab"],
         },
@@ -29729,6 +30421,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_slab_from_quartz_block_stonecutting"],
         },
@@ -29766,6 +30459,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_stairs"],
         },
@@ -29845,6 +30539,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_stairs_from_quartz_block_stonecutting"],
         },
@@ -29882,6 +30577,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raw_copper_block"],
         },
@@ -29917,6 +30613,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raw_gold_block"],
         },
@@ -29952,6 +30649,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raw_iron_block"],
         },
@@ -29987,6 +30685,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_concrete_powder"],
         },
@@ -30038,6 +30737,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_concrete_slab"],
         },
@@ -30076,6 +30776,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:red_concrete_slab_from_red_concrete_stonecutting"],
             },
@@ -30115,6 +30816,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_concrete_stairs"],
         },
@@ -30153,6 +30855,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:red_concrete_stairs_from_red_concrete_stonecutting"],
             },
@@ -30192,6 +30895,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_nether_brick_slab"],
         },
@@ -30230,6 +30934,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_nether_brick_slab_from_red_nether_bricks_stonecutting"],
         },
@@ -30267,6 +30972,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_nether_brick_stairs"],
         },
@@ -30305,6 +31011,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_nether_bricks"],
         },
@@ -30340,6 +31047,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_sandstone"],
         },
@@ -30375,6 +31083,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_sandstone_slab"],
         },
@@ -30437,6 +31146,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:red_sandstone_slab_from_red_sandstone_stonecutting"],
             },
@@ -30476,6 +31186,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_sandstone_stairs"],
         },
@@ -30556,6 +31267,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:red_sandstone_stairs_from_red_sandstone_stonecutting"],
             },
@@ -30595,6 +31307,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_stained_glass"],
         },
@@ -30630,6 +31343,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_terracotta"],
         },
@@ -30665,6 +31379,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_wool_slab"],
         },
@@ -30700,6 +31415,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_wool_stairs"],
         },
@@ -30735,6 +31451,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_block"],
         },
@@ -30770,6 +31487,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_brick_slab"],
         },
@@ -30808,6 +31526,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:resin_brick_slab_from_resin_bricks_stonecutting"],
             },
@@ -30847,6 +31566,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_brick_stairs"],
         },
@@ -30885,6 +31605,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:resin_brick_stairs_from_resin_bricks_stonecutting"],
             },
@@ -30924,6 +31645,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_bricks"],
         },
@@ -30959,6 +31681,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sandstone"],
         },
@@ -30994,6 +31717,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sandstone_slab"],
         },
@@ -31047,6 +31771,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sandstone_slab_from_sandstone_stonecutting"],
         },
@@ -31084,6 +31809,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sandstone_stairs"],
         },
@@ -31163,6 +31889,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sandstone_stairs_from_sandstone_stonecutting"],
         },
@@ -31200,6 +31927,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sea_lantern"],
         },
@@ -31235,6 +31963,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_basalt"],
         },
@@ -31270,6 +31999,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_quartz"],
         },
@@ -31305,6 +32035,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_quartz_slab"],
         },
@@ -31343,6 +32074,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:smooth_quartz_slab_from_smooth_quartz_stonecutting"],
             },
@@ -31382,6 +32114,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_quartz_stairs"],
         },
@@ -31420,6 +32153,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:smooth_quartz_stairs_from_smooth_quartz_stonecutting"],
             },
@@ -31459,6 +32193,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_red_sandstone"],
         },
@@ -31494,6 +32229,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_red_sandstone_slab"],
         },
@@ -31532,6 +32268,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_red_sandstone_stairs"],
         },
@@ -31570,6 +32307,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_sandstone"],
         },
@@ -31605,6 +32343,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_sandstone_slab"],
         },
@@ -31643,6 +32382,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_sandstone_slab_from_smooth_sandstone_stonecutting"],
         },
@@ -31680,6 +32420,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_sandstone_stairs"],
         },
@@ -31720,6 +32461,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_sandstone_stairs_from_smooth_sandstone_stonecutting"],
         },
@@ -31757,6 +32499,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_stone"],
         },
@@ -31792,6 +32535,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smooth_stone_slab"],
         },
@@ -31830,6 +32574,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:smooth_stone_slab_from_smooth_stone_stonecutting"],
             },
@@ -31869,6 +32614,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:snow_block"],
         },
@@ -31904,6 +32650,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sponge"],
         },
@@ -31939,6 +32686,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_planks"],
         },
@@ -31974,6 +32722,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_slab"],
         },
@@ -32009,6 +32758,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_stairs"],
         },
@@ -32044,6 +32794,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_wood"],
         },
@@ -32079,6 +32830,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone"],
         },
@@ -32114,6 +32866,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_brick_slab"],
         },
@@ -32152,6 +32905,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:stone_brick_slab_from_stone_bricks_stonecutting"],
             },
@@ -32193,6 +32947,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_brick_slab_from_stone_stonecutting"],
         },
@@ -32230,6 +32985,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_brick_stairs"],
         },
@@ -32268,6 +33024,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:stone_brick_stairs_from_stone_bricks_stonecutting"],
             },
@@ -32309,6 +33066,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_brick_stairs_from_stone_stonecutting"],
         },
@@ -32346,6 +33104,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_bricks"],
         },
@@ -32383,6 +33142,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_bricks_from_stone_stonecutting"],
         },
@@ -32420,6 +33180,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_slab"],
         },
@@ -32457,6 +33218,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_slab_from_stone_stonecutting"],
         },
@@ -32494,6 +33256,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_stairs"],
         },
@@ -32531,6 +33294,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_stairs_from_stone_stonecutting"],
         },
@@ -32568,6 +33332,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_acacia_wood"],
         },
@@ -32603,6 +33368,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_birch_wood"],
         },
@@ -32638,6 +33404,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_cherry_wood"],
         },
@@ -32673,6 +33440,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_crimson_hyphae"],
         },
@@ -32710,6 +33478,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_dark_oak_wood"],
         },
@@ -32747,6 +33516,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_jungle_wood"],
         },
@@ -32782,6 +33552,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_mangrove_wood"],
         },
@@ -32819,6 +33590,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_oak_wood"],
         },
@@ -32854,6 +33626,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_pale_oak_wood"],
         },
@@ -32891,6 +33664,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_poplar_wood"],
         },
@@ -32926,6 +33700,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_spruce_wood"],
         },
@@ -32961,6 +33736,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stripped_warped_hyphae"],
         },
@@ -32998,6 +33774,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_brick_slab"],
         },
@@ -33036,6 +33813,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:sulfur_brick_slab_from_polished_sulfur_stonecutting"],
             },
@@ -33078,6 +33856,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:sulfur_brick_slab_from_sulfur_bricks_stonecutting"],
             },
@@ -33119,6 +33898,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_brick_slab_from_sulfur_stonecutting"],
         },
@@ -33156,6 +33936,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_brick_stairs"],
         },
@@ -33194,6 +33975,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:sulfur_brick_stairs_from_polished_sulfur_stonecutting"],
             },
@@ -33236,6 +34018,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:sulfur_brick_stairs_from_sulfur_bricks_stonecutting"],
             },
@@ -33277,6 +34060,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_brick_stairs_from_sulfur_stonecutting"],
         },
@@ -33314,6 +34098,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_bricks"],
         },
@@ -33352,6 +34137,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:sulfur_bricks_from_polished_sulfur_stonecutting"],
             },
@@ -33393,6 +34179,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_bricks_from_sulfur_stonecutting"],
         },
@@ -33430,6 +34217,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_from_sulfur_spikes"],
         },
@@ -33467,6 +34255,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_slab"],
         },
@@ -33504,6 +34293,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_slab_from_sulfur_stonecutting"],
         },
@@ -33541,6 +34331,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_stairs"],
         },
@@ -33578,6 +34369,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_stairs_from_sulfur_stonecutting"],
         },
@@ -33615,6 +34407,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:terracotta"],
         },
@@ -33650,6 +34443,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tinted_glass"],
         },
@@ -33685,6 +34479,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_slab"],
         },
@@ -33723,6 +34518,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:tuff_brick_slab_from_polished_tuff_stonecutting"],
             },
@@ -33765,6 +34561,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:tuff_brick_slab_from_tuff_bricks_stonecutting"],
             },
@@ -33806,6 +34603,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_slab_from_tuff_stonecutting"],
         },
@@ -33843,6 +34641,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_stairs"],
         },
@@ -33881,6 +34680,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:tuff_brick_stairs_from_polished_tuff_stonecutting"],
             },
@@ -33923,6 +34723,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:tuff_brick_stairs_from_tuff_bricks_stonecutting"],
             },
@@ -33964,6 +34765,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_stairs_from_tuff_stonecutting"],
         },
@@ -34001,6 +34803,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_bricks"],
         },
@@ -34038,6 +34841,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_bricks_from_polished_tuff_stonecutting"],
         },
@@ -34077,6 +34881,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_bricks_from_tuff_stonecutting"],
         },
@@ -34114,6 +34919,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_slab"],
         },
@@ -34149,6 +34955,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_slab_from_tuff_stonecutting"],
         },
@@ -34186,6 +34993,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_stairs"],
         },
@@ -34223,6 +35031,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_stairs_from_tuff_stonecutting"],
         },
@@ -34260,6 +35069,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_hyphae"],
         },
@@ -34295,6 +35105,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_planks"],
         },
@@ -34330,6 +35141,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_slab"],
         },
@@ -34365,6 +35177,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_stairs"],
         },
@@ -34400,6 +35213,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_chiseled_copper"],
         },
@@ -34437,6 +35251,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_chiseled_copper_from_honeycomb"],
         },
@@ -34477,6 +35292,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_chiseled_copper_from_waxed_copper_block_stonecutting"],
         },
@@ -34517,6 +35333,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_chiseled_copper_from_waxed_cut_copper_stonecutting"],
         },
@@ -34554,6 +35371,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_bars_from_honeycomb"],
         },
@@ -34591,6 +35409,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_block_from_honeycomb"],
         },
@@ -34628,6 +35447,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_chain_from_honeycomb"],
         },
@@ -34665,6 +35485,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_chest_from_honeycomb"],
         },
@@ -34704,6 +35525,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_golem_statue_from_honeycomb"],
         },
@@ -34741,6 +35563,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_grate"],
         },
@@ -34776,6 +35599,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_grate_from_honeycomb"],
         },
@@ -34816,6 +35640,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_grate_from_waxed_copper_block_stonecutting"],
         },
@@ -34855,6 +35680,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_lantern_from_honeycomb"],
         },
@@ -34892,6 +35718,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper"],
         },
@@ -34927,6 +35754,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_from_honeycomb"],
         },
@@ -34967,6 +35795,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_cut_copper_from_waxed_copper_block_stonecutting"],
             },
@@ -35006,6 +35835,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_slab"],
         },
@@ -35043,6 +35873,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_slab_from_honeycomb"],
         },
@@ -35083,6 +35914,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_slab_from_waxed_copper_block_stonecutting"],
         },
@@ -35123,6 +35955,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_slab_from_waxed_cut_copper_stonecutting"],
         },
@@ -35160,6 +35993,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_stairs"],
         },
@@ -35199,6 +36033,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_stairs_from_honeycomb"],
         },
@@ -35240,6 +36075,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_cut_copper_stairs_from_waxed_cut_copper_stonecutting"],
         },
@@ -35277,6 +36113,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_chiseled_copper"],
         },
@@ -35316,6 +36153,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_chiseled_copper_from_honeycomb"],
         },
@@ -35357,6 +36195,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_bars_from_honeycomb"],
         },
@@ -35396,6 +36235,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_chain_from_honeycomb"],
         },
@@ -35435,6 +36275,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_chest_from_honeycomb"],
         },
@@ -35474,6 +36315,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_from_honeycomb"],
         },
@@ -35514,6 +36356,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_exposed_copper_golem_statue_from_honeycomb"],
             },
@@ -35553,6 +36396,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_grate"],
         },
@@ -35592,6 +36436,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_grate_from_honeycomb"],
         },
@@ -35632,6 +36477,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_lantern_from_honeycomb"],
         },
@@ -35669,6 +36515,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_cut_copper"],
         },
@@ -35708,6 +36555,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_cut_copper_from_honeycomb"],
         },
@@ -35746,6 +36594,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_cut_copper_slab"],
         },
@@ -35785,6 +36634,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_cut_copper_slab_from_honeycomb"],
         },
@@ -35824,6 +36674,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_cut_copper_stairs"],
         },
@@ -35864,6 +36715,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_exposed_cut_copper_stairs_from_honeycomb"],
             },
@@ -35907,6 +36759,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_lightning_rod_from_honeycomb"],
         },
@@ -35946,6 +36799,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_lightning_rod_from_honeycomb"],
         },
@@ -35983,6 +36837,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_chiseled_copper"],
         },
@@ -36023,6 +36878,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_oxidized_chiseled_copper_from_honeycomb"],
             },
@@ -36066,6 +36922,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_bars_from_honeycomb"],
         },
@@ -36105,6 +36962,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_chain_from_honeycomb"],
         },
@@ -36144,6 +37002,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_chest_from_honeycomb"],
         },
@@ -36183,6 +37042,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_from_honeycomb"],
         },
@@ -36223,6 +37083,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_oxidized_copper_golem_statue_from_honeycomb"],
             },
@@ -36262,6 +37123,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_grate"],
         },
@@ -36301,6 +37163,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_grate_from_honeycomb"],
         },
@@ -36341,6 +37204,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_lantern_from_honeycomb"],
         },
@@ -36378,6 +37242,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_cut_copper"],
         },
@@ -36417,6 +37282,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_cut_copper_from_honeycomb"],
         },
@@ -36455,6 +37321,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_cut_copper_slab"],
         },
@@ -36495,6 +37362,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_oxidized_cut_copper_slab_from_honeycomb"],
             },
@@ -36536,6 +37404,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_cut_copper_stairs"],
         },
@@ -36576,6 +37445,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_oxidized_cut_copper_stairs_from_honeycomb"],
             },
@@ -36619,6 +37489,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_lightning_rod_from_honeycomb"],
         },
@@ -36656,6 +37527,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_chiseled_copper"],
         },
@@ -36696,6 +37568,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_weathered_chiseled_copper_from_honeycomb"],
             },
@@ -36739,6 +37612,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_bars_from_honeycomb"],
         },
@@ -36778,6 +37652,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_chain_from_honeycomb"],
         },
@@ -36817,6 +37692,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_chest_from_honeycomb"],
         },
@@ -36856,6 +37732,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_from_honeycomb"],
         },
@@ -36896,6 +37773,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_weathered_copper_golem_statue_from_honeycomb"],
             },
@@ -36935,6 +37813,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_grate"],
         },
@@ -36974,6 +37853,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_grate_from_honeycomb"],
         },
@@ -37015,6 +37895,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_weathered_copper_lantern_from_honeycomb"],
             },
@@ -37054,6 +37935,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_cut_copper"],
         },
@@ -37093,6 +37975,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_cut_copper_from_honeycomb"],
         },
@@ -37131,6 +38014,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_cut_copper_slab"],
         },
@@ -37171,6 +38055,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_weathered_cut_copper_slab_from_honeycomb"],
             },
@@ -37212,6 +38097,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_cut_copper_stairs"],
         },
@@ -37252,6 +38138,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:waxed_weathered_cut_copper_stairs_from_honeycomb"],
             },
@@ -37295,6 +38182,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_lightning_rod_from_honeycomb"],
         },
@@ -37332,6 +38220,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_chiseled_copper"],
         },
@@ -37371,6 +38260,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_copper_grate"],
         },
@@ -37411,6 +38301,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_copper_grate_from_weathered_copper_stonecutting"],
         },
@@ -37448,6 +38339,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_cut_copper"],
         },
@@ -37486,6 +38378,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_cut_copper_from_weathered_copper_stonecutting"],
         },
@@ -37523,6 +38416,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_cut_copper_slab"],
         },
@@ -37562,6 +38456,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_cut_copper_stairs"],
         },
@@ -37601,6 +38496,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_concrete_powder"],
         },
@@ -37652,6 +38548,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_concrete_slab"],
         },
@@ -37690,6 +38587,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:white_concrete_slab_from_white_concrete_stonecutting"],
             },
@@ -37729,6 +38627,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_concrete_stairs"],
         },
@@ -37767,6 +38666,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_concrete_stairs_from_white_concrete_stonecutting"],
         },
@@ -37804,6 +38704,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_stained_glass"],
         },
@@ -37839,6 +38740,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_terracotta"],
         },
@@ -37874,6 +38776,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_wool_from_string"],
         },
@@ -37911,6 +38814,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_wool_slab"],
         },
@@ -37946,6 +38850,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_wool_stairs"],
         },
@@ -37981,6 +38886,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_concrete_powder"],
         },
@@ -38034,6 +38940,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_concrete_slab"],
         },
@@ -38072,6 +38979,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_concrete_slab_from_yellow_concrete_stonecutting"],
         },
@@ -38109,6 +39017,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_concrete_stairs"],
         },
@@ -38149,6 +39058,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_concrete_stairs_from_yellow_concrete_stonecutting"],
         },
@@ -38186,6 +39096,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_stained_glass"],
         },
@@ -38221,6 +39132,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_terracotta"],
         },
@@ -38256,6 +39168,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_wool_slab"],
         },
@@ -38291,6 +39204,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_wool_stairs"],
         },
@@ -38326,6 +39240,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:arrow"],
         },
@@ -38377,6 +39292,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_harness"],
         },
@@ -38412,6 +39328,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_harness"],
         },
@@ -38447,6 +39364,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bow"],
         },
@@ -38482,6 +39400,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_harness"],
         },
@@ -38517,6 +39436,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_boots"],
         },
@@ -38552,6 +39472,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_chestplate"],
         },
@@ -38587,6 +39508,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_helmet"],
         },
@@ -38622,6 +39544,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_leggings"],
         },
@@ -38657,6 +39580,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_spear"],
         },
@@ -38692,6 +39616,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_sword"],
         },
@@ -38727,6 +39652,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crossbow"],
         },
@@ -38804,6 +39730,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_harness"],
         },
@@ -38839,6 +39766,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_boots"],
         },
@@ -38874,6 +39802,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_chestplate"],
         },
@@ -38909,6 +39838,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_helmet"],
         },
@@ -38944,6 +39874,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_leggings"],
         },
@@ -38979,6 +39910,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_spear"],
         },
@@ -39014,6 +39946,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_sword"],
         },
@@ -39049,6 +39982,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_black_harness"],
         },
@@ -39084,6 +40018,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_blue_harness"],
         },
@@ -39119,6 +40054,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_brown_harness"],
         },
@@ -39154,6 +40090,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_cyan_harness"],
         },
@@ -39189,6 +40126,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_gray_harness"],
         },
@@ -39224,6 +40162,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_green_harness"],
         },
@@ -39259,6 +40198,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_blue_harness"],
         },
@@ -39296,6 +40236,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_gray_harness"],
         },
@@ -39333,6 +40274,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_lime_harness"],
         },
@@ -39368,6 +40310,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_magenta_harness"],
         },
@@ -39403,6 +40346,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_orange_harness"],
         },
@@ -39438,6 +40382,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_pink_harness"],
         },
@@ -39473,6 +40418,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_purple_harness"],
         },
@@ -39508,6 +40454,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_red_harness"],
         },
@@ -39543,6 +40490,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_white_harness"],
         },
@@ -39578,6 +40526,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_yellow_harness"],
         },
@@ -39613,6 +40562,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_boots"],
         },
@@ -39648,6 +40598,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_chestplate"],
         },
@@ -39683,6 +40634,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_helmet"],
         },
@@ -39718,6 +40670,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_leggings"],
         },
@@ -39753,6 +40706,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_spear"],
         },
@@ -39788,6 +40742,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_sword"],
         },
@@ -39823,6 +40778,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_harness"],
         },
@@ -39858,6 +40814,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_harness"],
         },
@@ -39893,6 +40850,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_boots"],
         },
@@ -39928,6 +40886,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_chestplate"],
         },
@@ -39963,6 +40922,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_helmet"],
         },
@@ -39998,6 +40958,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_leggings"],
         },
@@ -40033,6 +40994,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_spear"],
         },
@@ -40068,6 +41030,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_sword"],
         },
@@ -40103,6 +41066,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_boots"],
         },
@@ -40138,6 +41102,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_chestplate"],
         },
@@ -40173,6 +41138,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_helmet"],
         },
@@ -40208,6 +41174,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_leggings"],
         },
@@ -40243,6 +41210,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_harness"],
         },
@@ -40278,6 +41246,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_harness"],
         },
@@ -40313,6 +41282,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_harness"],
         },
@@ -40348,6 +41318,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mace"],
         },
@@ -40399,6 +41370,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_harness"],
         },
@@ -40434,6 +41406,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_boots_smithing"],
         },
@@ -40471,6 +41444,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_chestplate_smithing"],
         },
@@ -40508,6 +41482,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_helmet_smithing"],
         },
@@ -40545,6 +41520,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_horse_armor_smithing"],
         },
@@ -40582,6 +41558,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_leggings_smithing"],
         },
@@ -40619,6 +41596,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_nautilus_armor_smithing"],
         },
@@ -40656,6 +41634,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_spear_smithing"],
         },
@@ -40693,6 +41672,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_sword_smithing"],
         },
@@ -40730,6 +41710,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_harness"],
         },
@@ -40765,6 +41746,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_harness"],
         },
@@ -40800,6 +41782,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_harness"],
         },
@@ -40835,6 +41818,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_harness"],
         },
@@ -40870,6 +41854,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:saddle"],
         },
@@ -40905,6 +41890,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:shield"],
         },
@@ -40940,6 +41926,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spectral_arrow"],
         },
@@ -40975,6 +41962,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_spear"],
         },
@@ -41010,6 +41998,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_sword"],
         },
@@ -41045,6 +42034,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:turtle_helmet"],
         },
@@ -41080,6 +42070,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_harness"],
         },
@@ -41115,6 +42106,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wolf_armor"],
         },
@@ -41150,6 +42142,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wooden_spear"],
         },
@@ -41185,6 +42178,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wooden_sword"],
         },
@@ -41220,6 +42214,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_harness"],
         },
@@ -41255,6 +42250,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_fence"],
         },
@@ -41290,6 +42286,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_hanging_sign"],
         },
@@ -41325,6 +42322,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_shelf"],
         },
@@ -41360,6 +42358,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_sign"],
         },
@@ -41395,6 +42394,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:andesite_wall"],
         },
@@ -41432,6 +42432,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:andesite_wall_from_andesite_stonecutting"],
         },
@@ -41469,6 +42470,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:anvil"],
         },
@@ -41504,6 +42506,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:armor_stand"],
         },
@@ -41539,6 +42542,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_fence"],
         },
@@ -41574,6 +42578,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_hanging_sign"],
         },
@@ -41609,6 +42614,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_mosaic"],
         },
@@ -41644,6 +42650,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_shelf"],
         },
@@ -41679,6 +42686,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_sign"],
         },
@@ -41714,6 +42722,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:barrel"],
         },
@@ -41765,6 +42774,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:beehive"],
         },
@@ -41800,6 +42810,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_fence"],
         },
@@ -41835,6 +42846,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_hanging_sign"],
         },
@@ -41870,6 +42882,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_shelf"],
         },
@@ -41905,6 +42918,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_sign"],
         },
@@ -41940,6 +42954,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_banner"],
         },
@@ -41975,6 +42990,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_bed"],
         },
@@ -42010,6 +43026,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_candle"],
         },
@@ -42045,6 +43062,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_carpet"],
         },
@@ -42080,6 +43098,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_cushion"],
         },
@@ -42115,6 +43134,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_glazed_terracotta"],
         },
@@ -42152,6 +43172,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_shulker_box"],
         },
@@ -42187,6 +43208,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_stained_glass_pane"],
         },
@@ -42226,6 +43248,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_stained_glass_pane_from_glass_pane"],
         },
@@ -42279,6 +43302,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blackstone_wall"],
         },
@@ -42316,6 +43340,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blackstone_wall_from_blackstone_stonecutting"],
         },
@@ -42353,6 +43378,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blast_furnace"],
         },
@@ -42388,6 +43414,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_banner"],
         },
@@ -42423,6 +43450,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_bed"],
         },
@@ -42458,6 +43486,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_candle"],
         },
@@ -42493,6 +43522,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_carpet"],
         },
@@ -42528,6 +43558,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_cushion"],
         },
@@ -42563,6 +43594,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_glazed_terracotta"],
         },
@@ -42600,6 +43632,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_shulker_box"],
         },
@@ -42635,6 +43668,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_stained_glass_pane"],
         },
@@ -42674,6 +43708,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_stained_glass_pane_from_glass_pane"],
         },
@@ -42727,6 +43762,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brick_wall"],
         },
@@ -42762,6 +43798,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brick_wall_from_bricks_stonecutting"],
         },
@@ -42799,6 +43836,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_banner"],
         },
@@ -42834,6 +43872,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_bed"],
         },
@@ -42869,6 +43908,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_candle"],
         },
@@ -42904,6 +43944,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_carpet"],
         },
@@ -42939,6 +43980,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_cushion"],
         },
@@ -42974,6 +44016,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_glazed_terracotta"],
         },
@@ -43011,6 +44054,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_shulker_box"],
         },
@@ -43046,6 +44090,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_stained_glass_pane"],
         },
@@ -43085,6 +44130,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_stained_glass_pane_from_glass_pane"],
         },
@@ -43138,6 +44184,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:campfire"],
         },
@@ -43189,6 +44236,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:candle"],
         },
@@ -43240,6 +44288,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cartography_table"],
         },
@@ -43275,6 +44324,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_fence"],
         },
@@ -43310,6 +44360,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_hanging_sign"],
         },
@@ -43345,6 +44396,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_shelf"],
         },
@@ -43380,6 +44432,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_sign"],
         },
@@ -43415,6 +44468,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:chest"],
         },
@@ -43442,6 +44496,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_brick_wall"],
         },
@@ -43480,6 +44535,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cinnabar_brick_wall_from_cinnabar_bricks_stonecutting"],
             },
@@ -43521,6 +44577,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_brick_wall_from_cinnabar_stonecutting"],
         },
@@ -43561,6 +44618,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cinnabar_brick_wall_from_polished_cinnabar_stonecutting"],
             },
@@ -43600,6 +44658,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_wall"],
         },
@@ -43637,6 +44696,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cinnabar_wall_from_cinnabar_stonecutting"],
         },
@@ -43674,6 +44734,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobbled_deepslate_wall"],
         },
@@ -43714,6 +44775,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobbled_deepslate_wall_from_cobbled_deepslate_stonecutting"],
         },
@@ -43754,6 +44816,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:cobbled_deepslate_wall_from_deepslate_stonecutting"],
             },
@@ -43793,6 +44856,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_wall"],
         },
@@ -43830,6 +44894,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_wall_from_cobblestone_stonecutting"],
         },
@@ -43869,6 +44934,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cobblestone_wall_from_stone_stonecutting"],
         },
@@ -43906,6 +44972,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:composter"],
         },
@@ -43941,6 +45008,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_bars"],
         },
@@ -43976,6 +45044,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_chain"],
         },
@@ -44027,6 +45096,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_chest"],
         },
@@ -44062,6 +45132,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_lantern"],
         },
@@ -44097,6 +45168,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_torch"],
         },
@@ -44132,6 +45204,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crafting_table"],
         },
@@ -44156,6 +45229,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_fence"],
         },
@@ -44191,6 +45265,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_hanging_sign"],
         },
@@ -44226,6 +45301,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_shelf"],
         },
@@ -44261,6 +45337,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_sign"],
         },
@@ -44296,6 +45373,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_banner"],
         },
@@ -44331,6 +45409,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_bed"],
         },
@@ -44366,6 +45445,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_candle"],
         },
@@ -44401,6 +45481,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_carpet"],
         },
@@ -44436,6 +45517,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_cushion"],
         },
@@ -44471,6 +45553,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_glazed_terracotta"],
         },
@@ -44508,6 +45591,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_shulker_box"],
         },
@@ -44543,6 +45627,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_stained_glass_pane"],
         },
@@ -44582,6 +45667,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_stained_glass_pane_from_glass_pane"],
         },
@@ -44635,6 +45721,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_fence"],
         },
@@ -44670,6 +45757,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_hanging_sign"],
         },
@@ -44705,6 +45793,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_shelf"],
         },
@@ -44740,6 +45829,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_sign"],
         },
@@ -44775,6 +45865,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:decorated_pot_simple"],
         },
@@ -44810,6 +45901,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_wall"],
         },
@@ -44848,6 +45940,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_brick_wall_from_cobbled_deepslate_stonecutting"],
             },
@@ -44890,6 +45983,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_brick_wall_from_deepslate_bricks_stonecutting"],
             },
@@ -44931,6 +46025,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_brick_wall_from_deepslate_stonecutting"],
         },
@@ -44971,6 +46066,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_brick_wall_from_polished_deepslate_stonecutting"],
             },
@@ -45010,6 +46106,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_wall"],
         },
@@ -45048,6 +46145,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tile_wall_from_cobbled_deepslate_stonecutting"],
             },
@@ -45090,6 +46188,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tile_wall_from_deepslate_bricks_stonecutting"],
             },
@@ -45131,6 +46230,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:deepslate_tile_wall_from_deepslate_stonecutting"],
         },
@@ -45171,6 +46271,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tile_wall_from_deepslate_tiles_stonecutting"],
             },
@@ -45213,6 +46314,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:deepslate_tile_wall_from_polished_deepslate_stonecutting"],
             },
@@ -45252,6 +46354,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diorite_wall"],
         },
@@ -45289,6 +46392,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diorite_wall_from_diorite_stonecutting"],
         },
@@ -45326,6 +46430,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_black_bed"],
         },
@@ -45361,6 +46466,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_black_carpet"],
         },
@@ -45396,6 +46502,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_black_cushion"],
         },
@@ -45431,6 +46538,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_blue_bed"],
         },
@@ -45466,6 +46574,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_blue_carpet"],
         },
@@ -45501,6 +46610,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_blue_cushion"],
         },
@@ -45536,6 +46646,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_brown_bed"],
         },
@@ -45571,6 +46682,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_brown_carpet"],
         },
@@ -45606,6 +46718,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_brown_cushion"],
         },
@@ -45641,6 +46754,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_cyan_bed"],
         },
@@ -45676,6 +46790,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_cyan_carpet"],
         },
@@ -45711,6 +46826,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_cyan_cushion"],
         },
@@ -45746,6 +46862,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_gray_bed"],
         },
@@ -45781,6 +46898,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_gray_carpet"],
         },
@@ -45816,6 +46934,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_gray_cushion"],
         },
@@ -45851,6 +46970,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_green_bed"],
         },
@@ -45886,6 +47006,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_green_carpet"],
         },
@@ -45921,6 +47042,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_green_cushion"],
         },
@@ -45956,6 +47078,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_blue_bed"],
         },
@@ -45991,6 +47114,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_blue_carpet"],
         },
@@ -46026,6 +47150,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_blue_cushion"],
         },
@@ -46063,6 +47188,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_gray_bed"],
         },
@@ -46098,6 +47224,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_gray_carpet"],
         },
@@ -46133,6 +47260,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_light_gray_cushion"],
         },
@@ -46170,6 +47298,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_lime_bed"],
         },
@@ -46205,6 +47334,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_lime_carpet"],
         },
@@ -46240,6 +47370,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_lime_cushion"],
         },
@@ -46275,6 +47406,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_magenta_bed"],
         },
@@ -46310,6 +47442,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_magenta_carpet"],
         },
@@ -46345,6 +47478,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_magenta_cushion"],
         },
@@ -46380,6 +47514,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_orange_bed"],
         },
@@ -46415,6 +47550,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_orange_carpet"],
         },
@@ -46450,6 +47586,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_orange_cushion"],
         },
@@ -46485,6 +47622,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_pink_bed"],
         },
@@ -46520,6 +47658,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_pink_carpet"],
         },
@@ -46555,6 +47694,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_pink_cushion"],
         },
@@ -46590,6 +47730,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_purple_bed"],
         },
@@ -46625,6 +47766,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_purple_carpet"],
         },
@@ -46660,6 +47802,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_purple_cushion"],
         },
@@ -46695,6 +47838,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_red_bed"],
         },
@@ -46730,6 +47874,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_red_carpet"],
         },
@@ -46765,6 +47910,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_red_cushion"],
         },
@@ -46800,6 +47946,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_white_bed"],
         },
@@ -46835,6 +47982,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_white_carpet"],
         },
@@ -46870,6 +48018,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_white_cushion"],
         },
@@ -46905,6 +48054,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_yellow_bed"],
         },
@@ -46940,6 +48090,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_yellow_carpet"],
         },
@@ -46975,6 +48126,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dye_yellow_cushion"],
         },
@@ -47010,6 +48162,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:enchanting_table"],
         },
@@ -47045,6 +48198,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_crystal"],
         },
@@ -47080,6 +48234,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_rod"],
         },
@@ -47115,6 +48270,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_brick_wall"],
         },
@@ -47153,6 +48309,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:end_stone_brick_wall_from_end_stone_bricks_stonecutting"],
             },
@@ -47194,6 +48351,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:end_stone_brick_wall_from_end_stone_stonecutting"],
         },
@@ -47231,6 +48389,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:ender_chest"],
         },
@@ -47266,6 +48425,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:fletching_table"],
         },
@@ -47301,6 +48461,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:flower_pot"],
         },
@@ -47336,6 +48497,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:furnace"],
         },
@@ -47371,6 +48533,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:glass_pane"],
         },
@@ -47406,6 +48569,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:glow_item_frame"],
         },
@@ -47457,6 +48621,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_dandelion"],
         },
@@ -47508,6 +48673,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:granite_wall"],
         },
@@ -47545,6 +48711,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:granite_wall_from_granite_stonecutting"],
         },
@@ -47582,6 +48749,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_banner"],
         },
@@ -47617,6 +48785,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_bed"],
         },
@@ -47652,6 +48821,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_candle"],
         },
@@ -47687,6 +48857,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_carpet"],
         },
@@ -47722,6 +48893,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_cushion"],
         },
@@ -47757,6 +48929,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_glazed_terracotta"],
         },
@@ -47794,6 +48967,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_shulker_box"],
         },
@@ -47829,6 +49003,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_stained_glass_pane"],
         },
@@ -47868,6 +49043,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_stained_glass_pane_from_glass_pane"],
         },
@@ -47921,6 +49097,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_banner"],
         },
@@ -47956,6 +49133,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_bed"],
         },
@@ -47991,6 +49169,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_candle"],
         },
@@ -48026,6 +49205,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_carpet"],
         },
@@ -48061,6 +49241,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_cushion"],
         },
@@ -48096,6 +49277,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_glazed_terracotta"],
         },
@@ -48133,6 +49315,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_shulker_box"],
         },
@@ -48168,6 +49351,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_stained_glass_pane"],
         },
@@ -48207,6 +49391,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_stained_glass_pane_from_glass_pane"],
         },
@@ -48260,6 +49445,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:grindstone"],
         },
@@ -48295,6 +49481,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:honeycomb_block"],
         },
@@ -48330,6 +49517,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_bars"],
         },
@@ -48365,6 +49553,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_chain"],
         },
@@ -48416,6 +49605,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:item_frame"],
         },
@@ -48451,6 +49641,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jukebox"],
         },
@@ -48486,6 +49677,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_fence"],
         },
@@ -48521,6 +49713,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_hanging_sign"],
         },
@@ -48556,6 +49749,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_shelf"],
         },
@@ -48591,6 +49785,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_sign"],
         },
@@ -48626,6 +49821,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:ladder"],
         },
@@ -48661,6 +49857,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lantern"],
         },
@@ -48712,6 +49909,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_banner"],
         },
@@ -48747,6 +49945,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_bed"],
         },
@@ -48782,6 +49981,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_candle"],
         },
@@ -48817,6 +50017,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_carpet"],
         },
@@ -48852,6 +50053,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_cushion"],
         },
@@ -48887,6 +50089,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_glazed_terracotta"],
         },
@@ -48924,6 +50127,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_shulker_box"],
         },
@@ -48961,6 +50165,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_stained_glass_pane"],
         },
@@ -49000,6 +50205,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_stained_glass_pane_from_glass_pane"],
         },
@@ -49053,6 +50259,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_banner"],
         },
@@ -49088,6 +50295,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_bed"],
         },
@@ -49123,6 +50331,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_candle"],
         },
@@ -49158,6 +50367,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_carpet"],
         },
@@ -49193,6 +50403,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_cushion"],
         },
@@ -49228,6 +50439,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_glazed_terracotta"],
         },
@@ -49265,6 +50477,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_shulker_box"],
         },
@@ -49302,6 +50515,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_stained_glass_pane"],
         },
@@ -49341,6 +50555,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_stained_glass_pane_from_glass_pane"],
         },
@@ -49394,6 +50609,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_banner"],
         },
@@ -49429,6 +50645,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_bed"],
         },
@@ -49464,6 +50681,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_candle"],
         },
@@ -49499,6 +50717,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_carpet"],
         },
@@ -49534,6 +50753,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_cushion"],
         },
@@ -49569,6 +50789,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_glazed_terracotta"],
         },
@@ -49606,6 +50827,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_shulker_box"],
         },
@@ -49641,6 +50863,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_stained_glass_pane"],
         },
@@ -49680,6 +50903,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_stained_glass_pane_from_glass_pane"],
         },
@@ -49733,6 +50957,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lodestone"],
         },
@@ -49784,6 +51009,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:loom"],
         },
@@ -49819,6 +51045,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_banner"],
         },
@@ -49854,6 +51081,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_bed"],
         },
@@ -49889,6 +51117,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_candle"],
         },
@@ -49924,6 +51153,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_carpet"],
         },
@@ -49959,6 +51189,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_cushion"],
         },
@@ -49994,6 +51225,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_glazed_terracotta"],
         },
@@ -50031,6 +51263,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_shulker_box"],
         },
@@ -50066,6 +51299,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_stained_glass_pane"],
         },
@@ -50105,6 +51339,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_stained_glass_pane_from_glass_pane"],
         },
@@ -50158,6 +51393,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_fence"],
         },
@@ -50193,6 +51429,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_hanging_sign"],
         },
@@ -50228,6 +51465,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_shelf"],
         },
@@ -50263,6 +51501,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_sign"],
         },
@@ -50298,6 +51537,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:moss_carpet"],
         },
@@ -50333,6 +51573,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_cobblestone_wall"],
         },
@@ -50373,6 +51614,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_cobblestone_wall_from_mossy_cobblestone_stonecutting"],
         },
@@ -50410,6 +51652,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_stone_brick_wall"],
         },
@@ -50450,6 +51693,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mossy_stone_brick_wall_from_mossy_stone_bricks_stonecutting"],
         },
@@ -50487,6 +51731,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mud_brick_wall"],
         },
@@ -50524,6 +51769,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mud_brick_wall_from_mud_bricks_stonecutting"],
         },
@@ -50561,6 +51807,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:nether_brick_fence"],
         },
@@ -50596,6 +51843,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:nether_brick_wall"],
         },
@@ -50634,6 +51882,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:nether_brick_wall_from_nether_bricks_stonecutting"],
             },
@@ -50673,6 +51922,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_fence"],
         },
@@ -50708,6 +51958,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_hanging_sign"],
         },
@@ -50743,6 +51994,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_shelf"],
         },
@@ -50778,6 +52030,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_sign"],
         },
@@ -50813,6 +52066,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_banner"],
         },
@@ -50848,6 +52102,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_bed"],
         },
@@ -50883,6 +52138,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_candle"],
         },
@@ -50918,6 +52174,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_carpet"],
         },
@@ -50953,6 +52210,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_cushion"],
         },
@@ -50988,6 +52246,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_glazed_terracotta"],
         },
@@ -51025,6 +52284,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_shulker_box"],
         },
@@ -51060,6 +52320,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_stained_glass_pane"],
         },
@@ -51099,6 +52360,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_stained_glass_pane_from_glass_pane"],
         },
@@ -51152,6 +52414,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:painting"],
         },
@@ -51187,6 +52450,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_moss_carpet"],
         },
@@ -51222,6 +52486,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_fence"],
         },
@@ -51257,6 +52522,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_hanging_sign"],
         },
@@ -51292,6 +52558,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_shelf"],
         },
@@ -51327,6 +52594,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_sign"],
         },
@@ -51362,6 +52630,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_banner"],
         },
@@ -51397,6 +52666,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_bed"],
         },
@@ -51432,6 +52702,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_candle"],
         },
@@ -51467,6 +52738,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_carpet"],
         },
@@ -51502,6 +52774,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_cushion"],
         },
@@ -51537,6 +52810,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_glazed_terracotta"],
         },
@@ -51574,6 +52848,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_shulker_box"],
         },
@@ -51609,6 +52884,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_stained_glass_pane"],
         },
@@ -51648,6 +52924,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_stained_glass_pane_from_glass_pane"],
         },
@@ -51701,6 +52978,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_brick_wall"],
         },
@@ -51741,6 +53019,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_brick_wall_from_blackstone_stonecutting"],
         },
@@ -51780,6 +53059,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_wall"],
         },
@@ -51820,6 +53100,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_blackstone_wall_from_blackstone_stonecutting"],
             },
@@ -51862,6 +53143,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_wall_from_polished_blackstone_stonecutting"],
         },
@@ -51899,6 +53181,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_cinnabar_wall"],
         },
@@ -51939,6 +53222,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_cinnabar_wall_from_cinnabar_stonecutting"],
             },
@@ -51981,6 +53265,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_cinnabar_wall_from_polished_cinnabar_stonecutting"],
         },
@@ -52018,6 +53303,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_deepslate_wall"],
         },
@@ -52058,6 +53344,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_deepslate_wall_from_cobbled_deepslate_stonecutting"],
         },
@@ -52098,6 +53385,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_deepslate_wall_from_deepslate_stonecutting"],
             },
@@ -52140,6 +53428,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_deepslate_wall_from_polished_deepslate_stonecutting"],
         },
@@ -52177,6 +53466,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur_wall"],
         },
@@ -52215,6 +53505,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_sulfur_wall_from_polished_sulfur_stonecutting"],
             },
@@ -52256,6 +53547,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_sulfur_wall_from_sulfur_stonecutting"],
         },
@@ -52293,6 +53585,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff_wall"],
         },
@@ -52331,6 +53624,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:polished_tuff_wall_from_polished_tuff_stonecutting"],
             },
@@ -52372,6 +53666,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_tuff_wall_from_tuff_stonecutting"],
         },
@@ -52409,6 +53704,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_fence"],
         },
@@ -52444,6 +53740,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_hanging_sign"],
         },
@@ -52479,6 +53776,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_shelf"],
         },
@@ -52514,6 +53812,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_sign"],
         },
@@ -52549,6 +53848,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_wall"],
         },
@@ -52586,6 +53886,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:prismarine_wall_from_prismarine_stonecutting"],
         },
@@ -52623,6 +53924,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_banner"],
         },
@@ -52658,6 +53960,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_bed"],
         },
@@ -52693,6 +53996,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_candle"],
         },
@@ -52728,6 +54032,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_carpet"],
         },
@@ -52763,6 +54068,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_cushion"],
         },
@@ -52798,6 +54104,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_glazed_terracotta"],
         },
@@ -52835,6 +54142,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_shulker_box"],
         },
@@ -52870,6 +54178,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_stained_glass_pane"],
         },
@@ -52909,6 +54218,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_stained_glass_pane_from_glass_pane"],
         },
@@ -52962,6 +54272,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_banner"],
         },
@@ -52997,6 +54308,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_bed"],
         },
@@ -53032,6 +54344,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_candle"],
         },
@@ -53067,6 +54380,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_carpet"],
         },
@@ -53102,6 +54416,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_cushion"],
         },
@@ -53137,6 +54452,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_glazed_terracotta"],
         },
@@ -53172,6 +54488,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_nether_brick_wall"],
         },
@@ -53210,6 +54527,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:red_nether_brick_wall_from_red_nether_bricks_stonecutting"],
             },
@@ -53249,6 +54567,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_sandstone_wall"],
         },
@@ -53287,6 +54606,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:red_sandstone_wall_from_red_sandstone_stonecutting"],
             },
@@ -53326,6 +54646,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_shulker_box"],
         },
@@ -53361,6 +54682,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_stained_glass_pane"],
         },
@@ -53400,6 +54722,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_stained_glass_pane_from_glass_pane"],
         },
@@ -53453,6 +54776,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_brick_wall"],
         },
@@ -53490,6 +54814,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_brick_wall_from_resin_bricks_stonecutting"],
         },
@@ -53527,6 +54852,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:respawn_anchor"],
         },
@@ -53562,6 +54888,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sandstone_wall"],
         },
@@ -53599,6 +54926,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sandstone_wall_from_sandstone_stonecutting"],
         },
@@ -53636,6 +54964,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:scaffolding"],
         },
@@ -53671,6 +55000,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:shulker_box"],
         },
@@ -53706,6 +55036,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smithing_table"],
         },
@@ -53741,6 +55072,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:smoker"],
         },
@@ -53776,6 +55108,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:snow"],
         },
@@ -53811,6 +55144,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:soul_campfire"],
         },
@@ -53846,6 +55180,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:soul_lantern"],
         },
@@ -53881,6 +55216,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:soul_torch"],
         },
@@ -53916,6 +55252,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_fence"],
         },
@@ -53951,6 +55288,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_hanging_sign"],
         },
@@ -53986,6 +55324,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_shelf"],
         },
@@ -54021,6 +55360,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_sign"],
         },
@@ -54056,6 +55396,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_brick_wall"],
         },
@@ -54093,6 +55434,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_brick_wall_from_stone_bricks_stonecutting"],
         },
@@ -54132,6 +55474,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_brick_wall_from_stone_stonecutting"],
         },
@@ -54169,6 +55512,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stonecutter"],
         },
@@ -54204,6 +55548,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:straw_bed"],
         },
@@ -54255,6 +55600,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_brick_wall"],
         },
@@ -54293,6 +55639,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:sulfur_brick_wall_from_polished_sulfur_stonecutting"],
             },
@@ -54335,6 +55682,7 @@ impl Advancement {
             send_telemetry: false,
             display: None,
             reward: &AdvancementReward {
+            loot: &[],
                 experience: 0i32,
                 recipes: &["minecraft:sulfur_brick_wall_from_sulfur_bricks_stonecutting"],
             },
@@ -54376,6 +55724,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_brick_wall_from_sulfur_stonecutting"],
         },
@@ -54413,6 +55762,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_wall"],
         },
@@ -54448,6 +55798,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sulfur_wall_from_sulfur_stonecutting"],
         },
@@ -54485,6 +55836,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:torch"],
         },
@@ -54520,6 +55872,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_wall"],
         },
@@ -54557,6 +55910,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_wall_from_polished_tuff_stonecutting"],
         },
@@ -54596,6 +55950,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_wall_from_tuff_bricks_stonecutting"],
         },
@@ -54635,6 +55990,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_brick_wall_from_tuff_stonecutting"],
         },
@@ -54672,6 +56028,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_wall"],
         },
@@ -54707,6 +56064,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tuff_wall_from_tuff_stonecutting"],
         },
@@ -54744,6 +56102,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_fence"],
         },
@@ -54779,6 +56138,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_hanging_sign"],
         },
@@ -54814,6 +56174,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_shelf"],
         },
@@ -54849,6 +56210,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_sign"],
         },
@@ -54884,6 +56246,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_banner"],
         },
@@ -54919,6 +56282,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_bed"],
         },
@@ -54954,6 +56318,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_candle"],
         },
@@ -54989,6 +56354,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_carpet"],
         },
@@ -55024,6 +56390,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_cushion"],
         },
@@ -55059,6 +56426,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_glazed_terracotta"],
         },
@@ -55096,6 +56464,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_shulker_box"],
         },
@@ -55131,6 +56500,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_stained_glass_pane"],
         },
@@ -55170,6 +56540,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_stained_glass_pane_from_glass_pane"],
         },
@@ -55223,6 +56594,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_banner"],
         },
@@ -55258,6 +56630,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_bed"],
         },
@@ -55293,6 +56666,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_candle"],
         },
@@ -55328,6 +56702,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_carpet"],
         },
@@ -55363,6 +56738,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_cushion"],
         },
@@ -55398,6 +56774,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_glazed_terracotta"],
         },
@@ -55435,6 +56812,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_shulker_box"],
         },
@@ -55470,6 +56848,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_stained_glass_pane"],
         },
@@ -55509,6 +56888,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_stained_glass_pane_from_glass_pane"],
         },
@@ -55562,6 +56942,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:baked_potato"],
         },
@@ -55597,6 +56978,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:baked_potato_from_campfire_cooking"],
         },
@@ -55634,6 +57016,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:baked_potato_from_smoking"],
         },
@@ -55671,6 +57054,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:beetroot_soup"],
         },
@@ -55706,6 +57090,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bread"],
         },
@@ -55741,6 +57126,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cake"],
         },
@@ -55776,6 +57162,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_beef"],
         },
@@ -55811,6 +57198,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_beef_from_campfire_cooking"],
         },
@@ -55848,6 +57236,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_beef_from_smoking"],
         },
@@ -55885,6 +57274,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_chicken"],
         },
@@ -55920,6 +57310,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_chicken_from_campfire_cooking"],
         },
@@ -55957,6 +57348,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_chicken_from_smoking"],
         },
@@ -55994,6 +57386,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_cod"],
         },
@@ -56029,6 +57422,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_cod_from_campfire_cooking"],
         },
@@ -56066,6 +57460,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_cod_from_smoking"],
         },
@@ -56103,6 +57498,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_mutton"],
         },
@@ -56138,6 +57534,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_mutton_from_campfire_cooking"],
         },
@@ -56175,6 +57572,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_mutton_from_smoking"],
         },
@@ -56212,6 +57610,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_porkchop"],
         },
@@ -56247,6 +57646,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_porkchop_from_campfire_cooking"],
         },
@@ -56284,6 +57684,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_porkchop_from_smoking"],
         },
@@ -56321,6 +57722,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_rabbit"],
         },
@@ -56356,6 +57758,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_rabbit_from_campfire_cooking"],
         },
@@ -56393,6 +57796,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_rabbit_from_smoking"],
         },
@@ -56430,6 +57834,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_salmon"],
         },
@@ -56465,6 +57870,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_salmon_from_campfire_cooking"],
         },
@@ -56502,6 +57908,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cooked_salmon_from_smoking"],
         },
@@ -56539,6 +57946,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cookie"],
         },
@@ -56574,6 +57982,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dried_kelp"],
         },
@@ -56609,6 +58018,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dried_kelp_from_campfire_cooking"],
         },
@@ -56646,6 +58056,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dried_kelp_from_smelting"],
         },
@@ -56683,6 +58094,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dried_kelp_from_smoking"],
         },
@@ -56720,6 +58132,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:golden_apple"],
         },
@@ -56755,6 +58168,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:honey_bottle"],
         },
@@ -56790,6 +58204,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mushroom_stew"],
         },
@@ -56867,6 +58282,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pumpkin_pie"],
         },
@@ -56918,6 +58334,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:rabbit_stew_from_brown_mushroom"],
         },
@@ -56955,6 +58372,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:rabbit_stew_from_red_mushroom"],
         },
@@ -56992,6 +58410,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:rabbit_stew_from_shelf_mushroom"],
         },
@@ -57029,6 +58448,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_allium"],
         },
@@ -57066,6 +58486,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_azure_bluet"],
         },
@@ -57103,6 +58524,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_blue_orchid"],
         },
@@ -57140,6 +58562,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_closed_eyeblossom"],
         },
@@ -57177,6 +58600,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_cornflower"],
         },
@@ -57214,6 +58638,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_dandelion"],
         },
@@ -57251,6 +58676,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_golden_dandelion"],
         },
@@ -57288,6 +58714,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_lily_of_the_valley"],
         },
@@ -57325,6 +58752,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_open_eyeblossom"],
         },
@@ -57362,6 +58790,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_orange_tulip"],
         },
@@ -57399,6 +58828,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_oxeye_daisy"],
         },
@@ -57436,6 +58866,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_pink_tulip"],
         },
@@ -57473,6 +58904,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_poppy"],
         },
@@ -57510,6 +58942,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_red_tulip"],
         },
@@ -57547,6 +58980,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_torchflower"],
         },
@@ -57584,6 +59018,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_white_tulip"],
         },
@@ -57621,6 +59056,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:suspicious_stew_from_wither_rose"],
         },
@@ -57658,6 +59094,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:beacon"],
         },
@@ -57693,6 +59130,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_dye"],
         },
@@ -57728,6 +59166,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:black_dye_from_wither_rose"],
         },
@@ -57765,6 +59204,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_dye"],
         },
@@ -57800,6 +59240,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:blue_dye_from_cornflower"],
         },
@@ -57837,6 +59278,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bolt_armor_trim_smithing_template"],
         },
@@ -57876,6 +59318,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bolt_armor_trim_smithing_template_smithing_trim"],
         },
@@ -57913,6 +59356,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bone_meal"],
         },
@@ -57948,6 +59392,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bone_meal_from_bone_block"],
         },
@@ -57985,6 +59430,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:book"],
         },
@@ -58020,6 +59466,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bordure_indented_banner_pattern"],
         },
@@ -58057,6 +59504,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bowl"],
         },
@@ -58108,6 +59556,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brick"],
         },
@@ -58143,6 +59592,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:brown_dye"],
         },
@@ -58178,6 +59628,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bucket"],
         },
@@ -58213,6 +59664,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:charcoal"],
         },
@@ -58248,6 +59700,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coal"],
         },
@@ -58283,6 +59736,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coal_from_blasting_coal_ore"],
         },
@@ -58320,6 +59774,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coal_from_blasting_deepslate_coal_ore"],
         },
@@ -58357,6 +59812,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coal_from_smelting_coal_ore"],
         },
@@ -58394,6 +59850,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coal_from_smelting_deepslate_coal_ore"],
         },
@@ -58431,6 +59888,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coast_armor_trim_smithing_template"],
         },
@@ -58470,6 +59928,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:coast_armor_trim_smithing_template_smithing_trim"],
         },
@@ -58507,6 +59966,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:conduit"],
         },
@@ -58558,6 +60018,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot"],
         },
@@ -58593,6 +60054,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_blasting_copper_ore"],
         },
@@ -58632,6 +60094,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_blasting_deepslate_copper_ore"],
         },
@@ -58669,6 +60132,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_blasting_raw_copper"],
         },
@@ -58706,6 +60170,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_nuggets"],
         },
@@ -58743,6 +60208,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_smelting_copper_ore"],
         },
@@ -58782,6 +60248,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_smelting_deepslate_copper_ore"],
         },
@@ -58819,6 +60286,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_smelting_raw_copper"],
         },
@@ -58856,6 +60324,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_ingot_from_waxed_copper_block"],
         },
@@ -58893,6 +60362,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_nugget"],
         },
@@ -58928,6 +60398,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_nugget_from_blasting"],
         },
@@ -59169,6 +60640,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_nugget_from_smelting"],
         },
@@ -59410,6 +60882,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:creaking_heart"],
         },
@@ -59445,6 +60918,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:creeper_banner_pattern"],
         },
@@ -59482,6 +60956,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_dye"],
         },
@@ -59533,6 +61008,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cyan_dye_from_pitcher_plant"],
         },
@@ -59570,6 +61046,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond"],
         },
@@ -59605,6 +61082,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_from_blasting_deepslate_diamond_ore"],
         },
@@ -59642,6 +61120,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_from_blasting_diamond_ore"],
         },
@@ -59679,6 +61158,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_from_smelting_deepslate_diamond_ore"],
         },
@@ -59716,6 +61196,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:diamond_from_smelting_diamond_ore"],
         },
@@ -59753,6 +61234,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dune_armor_trim_smithing_template"],
         },
@@ -59792,6 +61274,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dune_armor_trim_smithing_template_smithing_trim"],
         },
@@ -59829,6 +61312,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:emerald"],
         },
@@ -59864,6 +61348,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:emerald_from_blasting_deepslate_emerald_ore"],
         },
@@ -59901,6 +61386,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:emerald_from_blasting_emerald_ore"],
         },
@@ -59938,6 +61424,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:emerald_from_smelting_deepslate_emerald_ore"],
         },
@@ -59975,6 +61462,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:emerald_from_smelting_emerald_ore"],
         },
@@ -60012,6 +61500,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:ender_eye"],
         },
@@ -60047,6 +61536,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:eye_armor_trim_smithing_template"],
         },
@@ -60086,6 +61576,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:eye_armor_trim_smithing_template_smithing_trim"],
         },
@@ -60123,6 +61614,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:field_masoned_banner_pattern"],
         },
@@ -60160,6 +61652,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:fire_charge"],
         },
@@ -60195,6 +61688,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:firework_rocket_simple"],
         },
@@ -60232,6 +61726,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:flow_armor_trim_smithing_template"],
         },
@@ -60271,6 +61766,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:flow_armor_trim_smithing_template_smithing_trim"],
         },
@@ -60308,6 +61804,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:flower_banner_pattern"],
         },
@@ -60343,6 +61840,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_blasting_deepslate_gold_ore"],
         },
@@ -60380,6 +61878,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_blasting_gold_ore"],
         },
@@ -60417,6 +61916,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_blasting_nether_gold_ore"],
         },
@@ -60454,6 +61954,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_blasting_raw_gold"],
         },
@@ -60491,6 +61992,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_gold_block"],
         },
@@ -60528,6 +62030,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_nuggets"],
         },
@@ -60565,6 +62068,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_smelting_deepslate_gold_ore"],
         },
@@ -60602,6 +62106,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_smelting_gold_ore"],
         },
@@ -60639,6 +62144,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_smelting_nether_gold_ore"],
         },
@@ -60676,6 +62182,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_ingot_from_smelting_raw_gold"],
         },
@@ -60713,6 +62220,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_nugget"],
         },
@@ -60748,6 +62256,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_nugget_from_blasting"],
         },
@@ -60989,6 +62498,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gold_nugget_from_smelting"],
         },
@@ -61230,6 +62740,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_dye"],
         },
@@ -61281,6 +62792,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:gray_dye_from_closed_eyeblossom"],
         },
@@ -61318,6 +62830,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:green_dye"],
         },
@@ -61353,6 +62866,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:host_armor_trim_smithing_template"],
         },
@@ -61392,6 +62906,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:host_armor_trim_smithing_template_smithing_trim"],
         },
@@ -61429,6 +62944,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_blasting_deepslate_iron_ore"],
         },
@@ -61466,6 +62982,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_blasting_iron_ore"],
         },
@@ -61503,6 +63020,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_blasting_raw_iron"],
         },
@@ -61540,6 +63058,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_iron_block"],
         },
@@ -61577,6 +63096,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_nuggets"],
         },
@@ -61614,6 +63134,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_smelting_deepslate_iron_ore"],
         },
@@ -61651,6 +63172,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_smelting_iron_ore"],
         },
@@ -61688,6 +63210,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_ingot_from_smelting_raw_iron"],
         },
@@ -61725,6 +63248,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_nugget"],
         },
@@ -61760,6 +63284,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_nugget_from_blasting"],
         },
@@ -62073,6 +63598,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_nugget_from_smelting"],
         },
@@ -62386,6 +63912,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lapis_lazuli"],
         },
@@ -62423,6 +63950,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lapis_lazuli_from_blasting_deepslate_lapis_ore"],
         },
@@ -62460,6 +63988,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lapis_lazuli_from_blasting_lapis_ore"],
         },
@@ -62499,6 +64028,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lapis_lazuli_from_smelting_deepslate_lapis_ore"],
         },
@@ -62536,6 +64066,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lapis_lazuli_from_smelting_lapis_ore"],
         },
@@ -62573,6 +64104,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leaf_litter"],
         },
@@ -62608,6 +64140,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather"],
         },
@@ -62643,6 +64176,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_boots_dyed"],
         },
@@ -62678,6 +64212,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_chestplate_dyed"],
         },
@@ -62715,6 +64250,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_helmet_dyed"],
         },
@@ -62750,6 +64286,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_horse_armor"],
         },
@@ -62785,6 +64322,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_horse_armor_dyed"],
         },
@@ -62822,6 +64360,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:leather_leggings_dyed"],
         },
@@ -62857,6 +64396,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_dye_from_blue_orchid"],
         },
@@ -62894,6 +64434,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_blue_dye_from_blue_white_dye"],
         },
@@ -62947,6 +64488,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_dye_from_azure_bluet"],
         },
@@ -62984,6 +64526,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_dye_from_black_white_dye"],
         },
@@ -63037,6 +64580,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_dye_from_gray_white_dye"],
         },
@@ -63090,6 +64634,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_dye_from_oxeye_daisy"],
         },
@@ -63127,6 +64672,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_gray_dye_from_white_tulip"],
         },
@@ -63164,6 +64710,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_dye"],
         },
@@ -63215,6 +64762,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lime_dye_from_smelting"],
         },
@@ -63252,6 +64800,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_dye_from_allium"],
         },
@@ -63289,6 +64838,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_dye_from_blue_red_pink"],
         },
@@ -63368,6 +64918,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_dye_from_blue_red_white_dye"],
         },
@@ -63447,6 +64998,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_dye_from_lilac"],
         },
@@ -63484,6 +65036,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:magenta_dye_from_purple_and_pink"],
         },
@@ -63537,6 +65090,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:map"],
         },
@@ -63572,6 +65126,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:map_cloning"],
         },
@@ -63607,6 +65162,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:melon_seeds"],
         },
@@ -63642,6 +65198,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mojang_banner_pattern"],
         },
@@ -63677,6 +65234,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:music_disc_5"],
         },
@@ -63712,6 +65270,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:nether_brick"],
         },
@@ -63747,6 +65306,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_ingot"],
         },
@@ -63782,6 +65342,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_ingot_from_netherite_block"],
         },
@@ -63819,6 +65380,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_scrap"],
         },
@@ -63854,6 +65416,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_scrap_from_blasting"],
         },
@@ -63891,6 +65454,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:netherite_upgrade_smithing_template"],
         },
@@ -63928,6 +65492,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_dye_from_open_eyeblossom"],
         },
@@ -63965,6 +65530,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_dye_from_orange_tulip"],
         },
@@ -64002,6 +65568,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_dye_from_red_yellow"],
         },
@@ -64055,6 +65622,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:orange_dye_from_torchflower"],
         },
@@ -64092,6 +65660,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:paper"],
         },
@@ -64127,6 +65696,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_dye_from_cactus_flower"],
         },
@@ -64164,6 +65734,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_dye_from_peony"],
         },
@@ -64199,6 +65770,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_dye_from_pink_petals"],
         },
@@ -64236,6 +65808,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_dye_from_pink_tulip"],
         },
@@ -64273,6 +65846,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pink_dye_from_red_white_dye"],
         },
@@ -64326,6 +65900,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:popped_chorus_fruit"],
         },
@@ -64361,6 +65936,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pumpkin_seeds"],
         },
@@ -64396,6 +65972,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:purple_dye"],
         },
@@ -64447,6 +66024,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz"],
         },
@@ -64482,6 +66060,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:quartz_from_blasting"],
         },
@@ -64517,6 +66096,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raiser_armor_trim_smithing_template"],
         },
@@ -64556,6 +66136,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raiser_armor_trim_smithing_template_smithing_trim"],
         },
@@ -64593,6 +66174,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raw_copper"],
         },
@@ -64628,6 +66210,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raw_gold"],
         },
@@ -64663,6 +66246,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:raw_iron"],
         },
@@ -64698,6 +66282,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_dye_from_beetroot"],
         },
@@ -64733,6 +66318,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_dye_from_poppy"],
         },
@@ -64768,6 +66354,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_dye_from_rose_bush"],
         },
@@ -64805,6 +66392,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:red_dye_from_tulip"],
         },
@@ -64840,6 +66428,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_brick"],
         },
@@ -64875,6 +66464,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:resin_clump"],
         },
@@ -64910,6 +66500,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:rib_armor_trim_smithing_template"],
         },
@@ -64949,6 +66540,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:rib_armor_trim_smithing_template_smithing_trim"],
         },
@@ -64986,6 +66578,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sentry_armor_trim_smithing_template"],
         },
@@ -65025,6 +66618,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sentry_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65062,6 +66656,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:shaper_armor_trim_smithing_template"],
         },
@@ -65101,6 +66696,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:shaper_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65138,6 +66734,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:silence_armor_trim_smithing_template"],
         },
@@ -65177,6 +66774,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:silence_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65214,6 +66812,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:skull_banner_pattern"],
         },
@@ -65249,6 +66848,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:slime_ball"],
         },
@@ -65284,6 +66884,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:snout_armor_trim_smithing_template"],
         },
@@ -65323,6 +66924,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:snout_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65360,6 +66962,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spire_armor_trim_smithing_template"],
         },
@@ -65399,6 +67002,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spire_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65436,6 +67040,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stick"],
         },
@@ -65471,6 +67076,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stick_from_bamboo_item"],
         },
@@ -65508,6 +67114,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sugar_from_honey_bottle"],
         },
@@ -65545,6 +67152,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sugar_from_sugar_cane"],
         },
@@ -65580,6 +67188,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tide_armor_trim_smithing_template"],
         },
@@ -65619,6 +67228,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tide_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65656,6 +67266,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tipped_arrow"],
         },
@@ -65691,6 +67302,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:vex_armor_trim_smithing_template"],
         },
@@ -65730,6 +67342,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:vex_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65767,6 +67380,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:ward_armor_trim_smithing_template"],
         },
@@ -65806,6 +67420,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:ward_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65843,6 +67458,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wayfinder_armor_trim_smithing_template"],
         },
@@ -65888,6 +67504,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wayfinder_armor_trim_smithing_template_smithing_trim"],
         },
@@ -65925,6 +67542,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wheat"],
         },
@@ -65960,6 +67578,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_dye"],
         },
@@ -65995,6 +67614,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:white_dye_from_lily_of_the_valley"],
         },
@@ -66032,6 +67652,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wild_armor_trim_smithing_template"],
         },
@@ -66071,6 +67692,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wild_armor_trim_smithing_template_smithing_trim"],
         },
@@ -66108,6 +67730,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wind_charge"],
         },
@@ -66143,6 +67766,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:wolf_armor_dyed"],
         },
@@ -66178,6 +67802,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:writable_book"],
         },
@@ -66213,6 +67838,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_dye_from_dandelion"],
         },
@@ -66250,6 +67876,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_dye_from_golden_dandelion"],
         },
@@ -66287,6 +67914,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_dye_from_sunflower"],
         },
@@ -66324,6 +67952,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:yellow_dye_from_wildflowers"],
         },
@@ -66361,6 +67990,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_button"],
         },
@@ -66396,6 +68026,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_door"],
         },
@@ -66431,6 +68062,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_fence_gate"],
         },
@@ -66466,6 +68098,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_pressure_plate"],
         },
@@ -66501,6 +68134,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:acacia_trapdoor"],
         },
@@ -66536,6 +68170,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_button"],
         },
@@ -66571,6 +68206,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_door"],
         },
@@ -66606,6 +68242,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_fence_gate"],
         },
@@ -66641,6 +68278,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_pressure_plate"],
         },
@@ -66676,6 +68314,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:bamboo_trapdoor"],
         },
@@ -66711,6 +68350,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_button"],
         },
@@ -66746,6 +68386,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_door"],
         },
@@ -66781,6 +68422,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_fence_gate"],
         },
@@ -66816,6 +68458,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_pressure_plate"],
         },
@@ -66851,6 +68494,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:birch_trapdoor"],
         },
@@ -66886,6 +68530,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:calibrated_sculk_sensor"],
         },
@@ -66923,6 +68568,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_button"],
         },
@@ -66958,6 +68604,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_door"],
         },
@@ -66993,6 +68640,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_fence_gate"],
         },
@@ -67028,6 +68676,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_pressure_plate"],
         },
@@ -67063,6 +68712,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:cherry_trapdoor"],
         },
@@ -67098,6 +68748,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:comparator"],
         },
@@ -67133,6 +68784,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_bulb"],
         },
@@ -67168,6 +68820,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_door"],
         },
@@ -67203,6 +68856,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:copper_trapdoor"],
         },
@@ -67238,6 +68892,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crafter"],
         },
@@ -67273,6 +68928,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_button"],
         },
@@ -67308,6 +68964,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_door"],
         },
@@ -67343,6 +69000,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_fence_gate"],
         },
@@ -67378,6 +69036,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_pressure_plate"],
         },
@@ -67415,6 +69074,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:crimson_trapdoor"],
         },
@@ -67450,6 +69110,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_button"],
         },
@@ -67485,6 +69146,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_door"],
         },
@@ -67520,6 +69182,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_fence_gate"],
         },
@@ -67555,6 +69218,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_pressure_plate"],
         },
@@ -67592,6 +69256,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dark_oak_trapdoor"],
         },
@@ -67627,6 +69292,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:daylight_detector"],
         },
@@ -67662,6 +69328,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dispenser"],
         },
@@ -67697,6 +69364,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:dropper"],
         },
@@ -67732,6 +69400,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:exposed_copper_bulb"],
         },
@@ -67767,6 +69436,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:heavy_weighted_pressure_plate"],
         },
@@ -67804,6 +69474,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:honey_block"],
         },
@@ -67839,6 +69510,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:hopper"],
         },
@@ -67874,6 +69546,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_door"],
         },
@@ -67909,6 +69582,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:iron_trapdoor"],
         },
@@ -67944,6 +69618,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_button"],
         },
@@ -67979,6 +69654,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_door"],
         },
@@ -68014,6 +69690,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_fence_gate"],
         },
@@ -68049,6 +69726,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_pressure_plate"],
         },
@@ -68084,6 +69762,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:jungle_trapdoor"],
         },
@@ -68119,6 +69798,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lectern"],
         },
@@ -68154,6 +69834,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lever"],
         },
@@ -68189,6 +69870,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:light_weighted_pressure_plate"],
         },
@@ -68226,6 +69908,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:lightning_rod"],
         },
@@ -68261,6 +69944,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_button"],
         },
@@ -68296,6 +69980,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_door"],
         },
@@ -68331,6 +70016,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_fence_gate"],
         },
@@ -68366,6 +70052,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_pressure_plate"],
         },
@@ -68403,6 +70090,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:mangrove_trapdoor"],
         },
@@ -68438,6 +70126,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:note_block"],
         },
@@ -68473,6 +70162,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_button"],
         },
@@ -68508,6 +70198,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_door"],
         },
@@ -68543,6 +70234,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_fence_gate"],
         },
@@ -68578,6 +70270,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_pressure_plate"],
         },
@@ -68613,6 +70306,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oak_trapdoor"],
         },
@@ -68648,6 +70342,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:observer"],
         },
@@ -68683,6 +70378,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:oxidized_copper_bulb"],
         },
@@ -68718,6 +70414,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_button"],
         },
@@ -68753,6 +70450,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_door"],
         },
@@ -68788,6 +70486,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_fence_gate"],
         },
@@ -68823,6 +70522,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_pressure_plate"],
         },
@@ -68860,6 +70560,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:pale_oak_trapdoor"],
         },
@@ -68895,6 +70596,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:piston"],
         },
@@ -68930,6 +70632,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_button"],
         },
@@ -68967,6 +70670,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:polished_blackstone_pressure_plate"],
         },
@@ -69004,6 +70708,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_button"],
         },
@@ -69039,6 +70744,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_door"],
         },
@@ -69074,6 +70780,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_fence_gate"],
         },
@@ -69109,6 +70816,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_pressure_plate"],
         },
@@ -69144,6 +70852,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:poplar_trapdoor"],
         },
@@ -69179,6 +70888,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone"],
         },
@@ -69214,6 +70924,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone_block"],
         },
@@ -69251,6 +70962,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone_from_blasting_deepslate_redstone_ore"],
         },
@@ -69288,6 +71000,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone_from_blasting_redstone_ore"],
         },
@@ -69327,6 +71040,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone_from_smelting_deepslate_redstone_ore"],
         },
@@ -69364,6 +71078,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone_from_smelting_redstone_ore"],
         },
@@ -69401,6 +71116,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone_lamp"],
         },
@@ -69436,6 +71152,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:redstone_torch"],
         },
@@ -69471,6 +71188,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:repeater"],
         },
@@ -69506,6 +71224,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:slime_block"],
         },
@@ -69541,6 +71260,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_button"],
         },
@@ -69576,6 +71296,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_door"],
         },
@@ -69611,6 +71332,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_fence_gate"],
         },
@@ -69646,6 +71368,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_pressure_plate"],
         },
@@ -69681,6 +71404,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:spruce_trapdoor"],
         },
@@ -69716,6 +71440,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:sticky_piston"],
         },
@@ -69751,6 +71476,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_button"],
         },
@@ -69786,6 +71512,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:stone_pressure_plate"],
         },
@@ -69821,6 +71548,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:target"],
         },
@@ -69872,6 +71600,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tnt"],
         },
@@ -69907,6 +71636,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:trapped_chest"],
         },
@@ -69942,6 +71672,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:tripwire_hook"],
         },
@@ -69977,6 +71708,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_button"],
         },
@@ -70012,6 +71744,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_door"],
         },
@@ -70047,6 +71780,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_fence_gate"],
         },
@@ -70082,6 +71816,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_pressure_plate"],
         },
@@ -70117,6 +71852,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:warped_trapdoor"],
         },
@@ -70152,6 +71888,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_bulb"],
         },
@@ -70187,6 +71924,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_bulb_from_honeycomb"],
         },
@@ -70224,6 +71962,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_door_from_honeycomb"],
         },
@@ -70261,6 +72000,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_copper_trapdoor_from_honeycomb"],
         },
@@ -70298,6 +72038,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_bulb"],
         },
@@ -70335,6 +72076,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_bulb_from_honeycomb"],
         },
@@ -70372,6 +72114,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_door_from_honeycomb"],
         },
@@ -70411,6 +72154,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_exposed_copper_trapdoor_from_honeycomb"],
         },
@@ -70448,6 +72192,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_bulb"],
         },
@@ -70487,6 +72232,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_bulb_from_honeycomb"],
         },
@@ -70526,6 +72272,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_door_from_honeycomb"],
         },
@@ -70565,6 +72312,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_oxidized_copper_trapdoor_from_honeycomb"],
         },
@@ -70602,6 +72350,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_bulb"],
         },
@@ -70641,6 +72390,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_bulb_from_honeycomb"],
         },
@@ -70680,6 +72430,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_door_from_honeycomb"],
         },
@@ -70719,6 +72470,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:waxed_weathered_copper_trapdoor_from_honeycomb"],
         },
@@ -70756,6 +72508,7 @@ impl Advancement {
         send_telemetry: false,
         display: None,
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &["minecraft:weathered_copper_bulb"],
         },
@@ -70802,6 +72555,7 @@ impl Advancement {
             1.75f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -70841,6 +72595,7 @@ impl Advancement {
             1.75f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -70880,6 +72635,7 @@ impl Advancement {
             26.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 85i32,
             recipes: &[],
         },
@@ -70911,6 +72667,7 @@ impl Advancement {
             22.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 40i32,
             recipes: &[],
         },
@@ -70957,6 +72714,7 @@ impl Advancement {
             16f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 50i32,
             recipes: &[],
         },
@@ -70991,6 +72749,7 @@ impl Advancement {
             23.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71046,6 +72805,7 @@ impl Advancement {
             20.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71086,6 +72846,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71125,6 +72886,7 @@ impl Advancement {
             1f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71164,6 +72926,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71203,6 +72966,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71234,6 +72998,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71271,6 +73036,7 @@ impl Advancement {
             2.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 50i32,
             recipes: &[],
         },
@@ -71304,6 +73070,7 @@ impl Advancement {
             7f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71344,6 +73111,7 @@ impl Advancement {
             9f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -71372,6 +73140,7 @@ impl Advancement {
             12.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -72002,6 +73771,7 @@ impl Advancement {
             8f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -72753,6 +74523,7 @@ impl Advancement {
             11f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -72811,6 +74582,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -72873,6 +74645,7 @@ impl Advancement {
             9f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -72919,6 +74692,7 @@ impl Advancement {
             13.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -72961,6 +74735,7 @@ impl Advancement {
             11f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73005,6 +74780,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73036,6 +74812,7 @@ impl Advancement {
             6f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73073,6 +74850,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73103,6 +74881,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73133,6 +74912,7 @@ impl Advancement {
             9f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 500i32,
             recipes: &[],
         },
@@ -73243,6 +75023,7 @@ impl Advancement {
             5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -73311,6 +75092,7 @@ impl Advancement {
             1.75f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73350,6 +75132,7 @@ impl Advancement {
             3.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73389,6 +75172,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 100i32,
             recipes: &[],
         },
@@ -73574,6 +75358,7 @@ impl Advancement {
             0.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73613,6 +75398,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73652,6 +75438,7 @@ impl Advancement {
             0.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73691,6 +75478,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73790,6 +75578,7 @@ impl Advancement {
             0f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -73889,6 +75678,7 @@ impl Advancement {
             4f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 1000i32,
             recipes: &[],
         },
@@ -74227,6 +76017,7 @@ impl Advancement {
             3f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -74262,6 +76053,7 @@ impl Advancement {
             1f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -74290,6 +76082,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -74329,6 +76122,7 @@ impl Advancement {
             2f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -74363,6 +76157,7 @@ impl Advancement {
             1.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -74403,6 +76198,7 @@ impl Advancement {
             2.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
@@ -74434,6 +76230,7 @@ impl Advancement {
             1.5f32,
         )),
         reward: &AdvancementReward {
+            loot: &[],
             experience: 0i32,
             recipes: &[],
         },
