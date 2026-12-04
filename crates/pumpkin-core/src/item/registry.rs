@@ -21,6 +21,71 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
 
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
 
+/// Server-validated ray and physical hand, before native use. True consumes it.
+pub type PreUseRayHook =
+    fn(&Player, Hand, Vector3<f64>, f64, &pumpkin_world::clip::BlockHitResult) -> bool;
+static PRE_USE_RAY: std::sync::OnceLock<PreUseRayHook> = std::sync::OnceLock::new();
+
+pub fn install_pre_use_ray_hook(hook: PreUseRayHook) -> bool {
+    PRE_USE_RAY.set(hook).is_ok()
+}
+
+pub(crate) fn pre_use_ray(
+    player: &Player,
+    hand: Hand,
+    yaw: f32,
+    pitch: f32,
+    target: Option<(BlockPos, BlockDirection, Vector3<f32>)>,
+) -> Option<bool> {
+    let hook = PRE_USE_RAY.get()?;
+    if player.is_spectator() || !player.living_entity.is_alive() {
+        return None;
+    }
+    let reach = player.block_interaction_range();
+    if !reach.is_finite() || reach <= 0.0 {
+        return None;
+    }
+    let eye = player.eye_position();
+    let direction = if let Some((pos, _, cursor)) = target {
+        let point = Vector3::new(
+            f64::from(pos.0.x) + f64::from(cursor.x),
+            f64::from(pos.0.y) + f64::from(cursor.y),
+            f64::from(pos.0.z) + f64::from(cursor.z),
+        );
+        let delta = point - eye;
+        let distance = delta.length();
+        if !distance.is_finite() || distance <= 0.0 || distance > reach {
+            return None;
+        }
+        delta.normalize()
+    } else {
+        if !yaw.is_finite() || !pitch.is_finite() {
+            return None;
+        }
+        Vector3::rotation_vector(f64::from(pitch), f64::from(yaw))
+    };
+    let end = eye.add(&(direction * reach));
+    let world = player.world();
+    let (hit, border) = world.clip_including_border(&pumpkin_world::clip::ClipContext::new(
+        eye,
+        end,
+        pumpkin_world::clip::ClipBlock::Outline,
+        pumpkin_world::clip::ClipFluid::None,
+    ));
+    // Never treat a forged block packet or a block behind an obstacle as a valid click.
+    if border
+        || target.is_some_and(|(pos, face, _)| {
+            hit.is_miss || hit.block_pos != pos || hit.direction != face
+        })
+    {
+        return None;
+    }
+    if !hit.is_miss && world.is_in_spawn_protection(player, &hit.block_pos) {
+        return None;
+    }
+    Some(hook(player, hand, eye, reach, &hit))
+}
+
 /// Install the dispatcher for custom item uses and opt-in vanilla item uses on blocks.
 pub fn install_content_behaviour(behaviour: Arc<dyn ItemBehaviour>) -> bool {
     CONTENT_BEHAVIOUR.set(behaviour).is_ok()

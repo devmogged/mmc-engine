@@ -22,6 +22,11 @@ impl JavaClient {
         }
         self.update_sequence(use_item.sequence.0);
 
+        if self.pre_use_gesture.handled() {
+            player.resync_predicted_hand(hand);
+            return;
+        }
+
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
 
         let mut consume_event =
@@ -72,6 +77,12 @@ impl JavaClient {
             server;
             event;
             'after: {
+                if self.pre_use_gesture.offer(hand, || {
+                    crate::item::registry::pre_use_ray(player, hand, use_yaw, use_pitch, None)
+                }) {
+                    player.resync_predicted_hand(hand);
+                    return;
+                }
                 server
                     .item_registry
                     .on_use_with_rotation_and_prepare(
