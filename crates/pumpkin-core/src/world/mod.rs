@@ -8366,6 +8366,15 @@ impl World {
         reloaded.write_nbt(&mut after);
         let changed = before != after;
 
+        let content = reloaded
+            .as_any()
+            .downcast_ref::<crate::block::entities::content::ContentBlockEntity>();
+        // A no-op must not silently replace a content entity's incarnation
+        // and invalidate its owner's live cache without an edit notification.
+        if content.is_some() && !changed {
+            return Some(false);
+        }
+
         reloaded.set_world(Arc::downgrade(self));
         self.add_block_entity_inner(&reloaded, true);
         // Native data edits can introduce a deferred loot table; retain the
@@ -8378,6 +8387,17 @@ impl World {
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
             self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
+        }
+
+        if changed && let Some(content) = content {
+            crate::block::entities::content::notify(
+                self,
+                pos,
+                crate::block::entities::content::Change::ExternalNbtEdited(
+                    current_state_id,
+                    content.incarnation(),
+                ),
+            );
         }
 
         Some(changed)
