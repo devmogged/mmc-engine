@@ -234,6 +234,11 @@ impl ItemEntity {
             .clamp(0, i32::from(u8::MAX)) as u8
     }
 
+    /// Exact remaining pickup delay, including the vanilla never-pickup sentinel.
+    pub fn pickup_delay_ticks(&self) -> i32 {
+        self.pickup_delay.load(Ordering::Relaxed)
+    }
+
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
         let _mutation = self.entity.checkpoint_mutation();
         self.pickup_delay
