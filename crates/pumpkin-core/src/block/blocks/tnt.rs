@@ -34,6 +34,16 @@ impl TNTBlock {
 
     /// Like [`Self::prime`], crediting the explosion to `source`.
     pub fn prime_by(world: &Arc<World>, location: &BlockPos, source: Option<&Entity>) -> bool {
+        Self::prime_by_with_fuse(world, location, TNTEntity::DEFAULT_FUSE, source)
+    }
+
+    /// Atomically replace a TNT block with a primed entity using the supplied fuse.
+    pub fn prime_by_with_fuse(
+        world: &Arc<World>,
+        location: &BlockPos,
+        fuse: u32,
+        source: Option<&Entity>,
+    ) -> bool {
         if !world.level_info.load().game_rules.tnt_explodes {
             return false;
         }
@@ -49,7 +59,7 @@ impl TNTBlock {
             return false;
         };
 
-        if Self::spawn_primed(world, location, source) {
+        if Self::spawn_primed_with_fuse(world, location, fuse, source) {
             return true;
         }
 
@@ -66,17 +76,26 @@ impl TNTBlock {
 
     /// Primes a TNT block the caller already took out of the world.
     pub fn spawn_primed(world: &Arc<World>, location: &BlockPos, source: Option<&Entity>) -> bool {
-        let Some(tnt) = Self::prepare(world, location, source) else {
+        Self::spawn_primed_with_fuse(world, location, TNTEntity::DEFAULT_FUSE, source)
+    }
+
+    pub fn spawn_primed_with_fuse(
+        world: &Arc<World>,
+        location: &BlockPos,
+        fuse: u32,
+        source: Option<&Entity>,
+    ) -> bool {
+        let Some(tnt) = Self::prepare(world, location, fuse, source) else {
             return false;
         };
-        Self::ignite(world, location, tnt);
-        true
+        Self::ignite(world, location, tnt)
     }
 
     /// Gamerule and plugin events; `None` when priming is denied.
     fn prepare(
         world: &Arc<World>,
         location: &BlockPos,
+        fuse: u32,
         source: Option<&Entity>,
     ) -> Option<Arc<TNTEntity>> {
         if !world.level_info.load().game_rules.tnt_explodes {
@@ -93,7 +112,7 @@ impl TNTBlock {
             return None;
         }
 
-        let tnt = TNTEntity::primed(world, location, TNTEntity::DEFAULT_FUSE, source);
+        let tnt = TNTEntity::primed(world, location, fuse, source);
         let mut prime_event =
             crate::plugin::api::events::entity::explosion_prime::ExplosionPrimeEvent::new(
                 tnt.get_entity().entity_id,
@@ -110,15 +129,18 @@ impl TNTBlock {
         Some(tnt)
     }
 
-    fn ignite(world: &Arc<World>, location: &BlockPos, tnt: Arc<TNTEntity>) {
+    fn ignite(world: &Arc<World>, location: &BlockPos, tnt: Arc<TNTEntity>) -> bool {
         let pos = tnt.get_entity().pos.load();
-        world.spawn_entity(tnt);
+        if !world.spawn_entity(tnt) {
+            return false;
+        }
         world.play_sound(
             pumpkin_data::sound::Sound::EntityTntPrimed,
             SoundCategory::Blocks,
             &pos,
         );
         world.emit_game_event(GameEvent::PrimeFuse.name(), location.to_centered_f64());
+        true
     }
 }
 
