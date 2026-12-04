@@ -6706,6 +6706,7 @@ impl World {
         if let Some(hook) = ENTITY_ADDED.get() {
             hook(self, &entity);
         }
+        crate::entity::mob::spawn::run_spawn_hook(self, entity.as_ref());
         true
     }
 
@@ -10414,6 +10415,10 @@ impl WorldPortalExt for WorldPortal {
                 if let Some(mob) = entity.get_mob() {
                     mob.finalize_spawn_in_biome(biome);
                 }
+                crate::entity::mob::spawn::mark_spawn(
+                    entity.as_ref(),
+                    crate::entity::mob::spawn::EntitySpawnReason::Structure,
+                );
                 self.0.spawn_entity(entity);
             }
         }

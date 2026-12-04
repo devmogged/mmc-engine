@@ -94,6 +94,10 @@ impl CommandExecutor for SummonExecutor {
             );
         }
         for entity in entities {
+            crate::entity::mob::spawn::mark_spawn(
+                entity.as_ref(),
+                crate::entity::mob::spawn::EntitySpawnReason::Command,
+            );
             world.spawn_entity(entity);
         }
 

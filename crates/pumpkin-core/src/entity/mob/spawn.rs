@@ -1,9 +1,10 @@
 //! Vanilla `Mob.finalizeSpawn`: the step run on freshly created mobs before they enter the world.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::entity_variant::{AxolotlVariant, FoxVariant, HorseVariant, RabbitVariant};
 use rand::RngExt;
 
@@ -153,6 +154,44 @@ impl EntitySpawnReason {
     }
 }
 
+type SpawnHook = fn(&World, &dyn EntityBase, EntitySpawnReason, &mut dyn FnMut() -> u64);
+
+static SPAWN_HOOKS: [OnceLock<SpawnHook>; EntityType::ALL.len()] =
+    [const { OnceLock::new() }; EntityType::ALL.len()];
+
+/// Install an embedder hook for one native mob type before worlds open.
+pub fn install_mob_spawn_hook(kind: &EntityType, hook: SpawnHook) -> bool {
+    kind.mob
+        && SPAWN_HOOKS
+            .get(usize::from(kind.id))
+            .is_some_and(|slot| slot.set(hook).is_ok())
+}
+
+fn spawn_hook(entity: &dyn EntityBase) -> Option<&'static SpawnHook> {
+    SPAWN_HOOKS
+        .get(usize::from(entity.get_entity().entity_type.id))?
+        .get()
+}
+
+/// Record a fresh spawn reason without re-running vanilla initialization.
+pub fn mark_spawn(entity: &dyn EntityBase, reason: EntitySpawnReason) {
+    if spawn_hook(entity).is_some()
+        && let Some(mob) = entity.get_mob()
+    {
+        mob.get_mob_entity().pending_spawn_reason.store(Some(reason));
+    }
+}
+
+/// Dispatch once, after native equipment and the entity-added hooks have run.
+pub(crate) fn run_spawn_hook(world: &World, entity: &dyn EntityBase) {
+    if let Some(hook) = spawn_hook(entity)
+        && let Some(mob) = entity.get_mob()
+        && let Some(reason) = mob.get_mob_entity().pending_spawn_reason.swap(None)
+    {
+        hook(world, entity, reason, &mut || mob.get_random().random());
+    }
+}
+
 /// Finalizes `entity` if it is a mob, and returns the group data for the next mob of the group.
 pub fn finalize_spawn(
     entity: &Arc<dyn EntityBase>,
@@ -161,7 +200,11 @@ pub fn finalize_spawn(
     group_data: Option<SpawnGroupData>,
 ) -> Option<SpawnGroupData> {
     match entity.get_mob() {
-        Some(mob) => mob.finalize_spawn(world, reason, group_data),
+        Some(mob) => {
+            let result = mob.finalize_spawn(world, reason, group_data);
+            mark_spawn(entity.as_ref(), reason);
+            result
+        }
         None => group_data,
     }
 }

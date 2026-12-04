@@ -120,6 +120,10 @@ fn spawn_child(
     child.get_entity().set_pos(body.get_entity().pos.load());
     child.get_entity().yaw.store(0.0);
     child.get_entity().pitch.store(0.0);
+    crate::entity::mob::spawn::mark_spawn(
+        child.as_ref(),
+        crate::entity::mob::spawn::EntitySpawnReason::Breeding,
+    );
     if !world.spawn_entity(child.clone()) || !is_present_in(world, child.as_ref()) {
         return false;
     }

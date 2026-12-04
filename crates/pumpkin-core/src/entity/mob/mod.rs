@@ -222,6 +222,7 @@ pub struct MobEntity {
     pub ambient_sound_time: AtomicI32,
     pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
+    pending_spawn_reason: AtomicCell<Option<spawn::EntitySpawnReason>>,
     mob_flags: AtomicU8,
     carrier_overrides: AtomicU8,
 }
@@ -429,6 +430,7 @@ impl MobEntity {
             ambient_sound_time: AtomicI32::new(0),
             pending_riders: std::sync::Mutex::new(Vec::new()),
             pending_vehicle: std::sync::Mutex::new(None),
+            pending_spawn_reason: AtomicCell::new(None),
             mob_flags: AtomicU8::new(0),
             carrier_overrides: AtomicU8::new(0),
         }

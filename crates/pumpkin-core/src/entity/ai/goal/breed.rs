@@ -229,6 +229,10 @@ impl BreedGoal {
         mate.set_breeding_cooldown(6000);
 
         if let Some(baby) = baby {
+            crate::entity::mob::spawn::mark_spawn(
+                baby.as_ref(),
+                crate::entity::mob::spawn::EntitySpawnReason::Breeding,
+            );
             world_full.spawn_entity(baby);
         } else if let Some(animal) = animal {
             on_no_offspring(animal);
