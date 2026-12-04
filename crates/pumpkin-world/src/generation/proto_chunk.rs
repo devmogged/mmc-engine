@@ -271,6 +271,8 @@ pub struct ProtoChunk {
     pub flat_motion_blocking_no_leaves_height_map: [i16; CHUNK_AREA],
     pub(crate) structure_starts: FxHashMap<StructureKeys, StructureInstance>,
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
+    // Set only while the named structure writes into this fresh center chunk.
+    structure_replacements: Option<&'static super::structure::replacement::StateReplacements>,
 
     height: u16,
     bottom_y: i8,
@@ -406,6 +408,7 @@ impl ProtoChunk {
             flat_motion_blocking_no_leaves_height_map: default_heightmap,
             structure_starts: FxHashMap::default(),
             structure_references: Vec::new(),
+            structure_replacements: None,
             height,
             bottom_y,
             generation_height,
@@ -645,7 +648,21 @@ impl ProtoChunk {
     }
 
     pub(crate) fn set_generation_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
-        self.set_block_state(pos.x, pos.y, pos.z, state);
+        let state = self.structure_replacement(state);
+        self.set_resolved_generation_block_state(pos, state);
+    }
+
+    #[inline]
+    pub(crate) fn structure_replacement<'a>(&self, state: &'a BlockState) -> &'a BlockState {
+        super::structure::replacement::resolve(self.structure_replacements, state)
+    }
+
+    pub(crate) fn set_resolved_generation_block_state(
+        &mut self,
+        pos: &Vector3<i32>,
+        state: &BlockState,
+    ) {
+        self.set_resolved_block_state(pos.x, pos.y, pos.z, state);
         if let Some(pos) = crate::chunk::post_processing::post_process_pos(state, BlockPos(*pos)) {
             self.mark_pos_for_post_processing(pos);
         }
@@ -956,7 +973,13 @@ impl ProtoChunk {
         }
     }
 
+    #[inline]
     pub fn set_block_state(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
+        let block_state = self.structure_replacement(block_state);
+        self.set_resolved_block_state(x, y, z, block_state);
+    }
+
+    fn set_resolved_block_state(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
         let local_x = x & 15;
         let local_y = y - self.bottom_y() as i32;
         let local_z = z & 15;
@@ -1767,12 +1790,15 @@ impl ProtoChunk {
             let decorator_seed = get_decorator_seed(population_seed, index as u64, step as u64);
             let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(decorator_seed));
 
+            cache.get_center_chunk_mut().structure_replacements =
+                super::structure::replacement::for_structure(structure_key);
             for collector_arc in tasks {
                 let mut collector = collector_arc
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 collector.generate_in_chunk(cache, block_registry, &mut random, world_seed);
             }
+            cache.get_center_chunk_mut().structure_replacements = None;
         }
     }
 
