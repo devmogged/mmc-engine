@@ -1,6 +1,7 @@
 use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
 use crate::entity::player::advancement::predicate::{self, CriterionConditions};
+use pumpkin_util::identifier::Identifier;
 use pumpkin_util::math::position::BlockPos;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -13,7 +14,8 @@ static CUSTOM_TRIGGERS: LazyLock<RwLock<HashSet<String>>> =
 pub fn register_custom_trigger(id: &str) -> bool {
     if !id.split_once(':').is_some_and(|(namespace, path)| {
         !namespace.is_empty() && namespace != "minecraft" && !path.is_empty()
-    }) {
+    }) || Identifier::parse(id).is_err()
+    {
         return false;
     }
     CUSTOM_TRIGGERS.write().unwrap().insert(id.to_owned())
@@ -26,7 +28,9 @@ pub fn custom_trigger_registered(id: &str) -> bool {
 
 fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
     conditions.as_object().is_some_and(|conditions| {
-        conditions.iter().all(|(key, value)| payload.get(key) == Some(value))
+        conditions
+            .iter()
+            .all(|(key, value)| payload.get(key) == Some(value))
     })
 }
 
@@ -205,7 +209,10 @@ impl Player {
         if !payload.is_object() || !custom_trigger_registered(id) {
             return false;
         }
-        self.trigger_criterion_event(id, |conditions| {
+        let Ok(advancements) = self.advancements.lock() else {
+            return false;
+        };
+        Self::dispatch_criterion_event(advancements, id, |conditions| {
             matches!(conditions, CriterionConditions::Custom { conditions, .. }
                 if matches_custom_conditions(conditions, payload))
         });
@@ -218,11 +225,18 @@ impl Player {
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
-        let to_finish = {
-            let Ok(mut adv) = self.advancements.try_lock() else {
-                return;
-            };
+        let Ok(advancements) = self.advancements.try_lock() else {
+            return;
+        };
+        Self::dispatch_criterion_event(advancements, trigger_type, predicate_matcher);
+    }
 
+    fn dispatch_criterion_event(
+        mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
+        trigger_type: &str,
+        predicate_matcher: impl Fn(&CriterionConditions) -> bool,
+    ) {
+        let to_finish = {
             let Some(listeners) = adv.active_listeners.get(trigger_type) else {
                 return;
             };
@@ -255,6 +269,7 @@ impl Player {
             }
             awards
         };
+        drop(adv);
 
         for (player, advancement, award) in to_finish {
             PlayerAdvancement::finish_award(&player, advancement, award);
@@ -1066,5 +1081,38 @@ impl Player {
                 self.trigger_criterion_event("minecraft:tick", |_cond| true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_trigger_registration_rejects_invalid_and_duplicate_ids() {
+        assert!(!register_custom_trigger("minecraft:tick"));
+        assert!(!register_custom_trigger("no_namespace"));
+        assert!(!register_custom_trigger("test:Invalid"));
+        assert!(register_custom_trigger("test:custom_event"));
+        assert!(!register_custom_trigger("test:custom_event"));
+        assert!(custom_trigger_registered("test:custom_event"));
+    }
+
+    #[test]
+    fn custom_conditions_require_all_specified_values() {
+        assert!(matches_custom_conditions(&json!({}), &json!({})));
+        assert!(matches_custom_conditions(
+            &json!({"species": "dragon"}),
+            &json!({"species": "dragon", "level": 2}),
+        ));
+        assert!(!matches_custom_conditions(
+            &json!({"species": "dragon"}),
+            &json!({"species": "worm"}),
+        ));
+        assert!(!matches_custom_conditions(
+            &json!({"species": "dragon"}),
+            &json!({}),
+        ));
     }
 }
