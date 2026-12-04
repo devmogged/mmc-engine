@@ -548,10 +548,6 @@ impl World {
 
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "world construction initializes its fields in one place"
-    )]
     pub(crate) fn load_before_activation(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
