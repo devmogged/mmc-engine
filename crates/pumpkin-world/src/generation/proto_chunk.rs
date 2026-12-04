@@ -271,6 +271,10 @@ pub struct ProtoChunk {
     pub flat_motion_blocking_no_leaves_height_map: [i16; CHUNK_AREA],
     pub(crate) structure_starts: FxHashMap<StructureKeys, StructureInstance>,
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
+    // Set only while the named structure writes into this fresh center chunk.
+    structure_replacements: Option<&'static super::structure::replacement::StateReplacements>,
+    // Native storage entities created by a replacement, reconciled after decoration.
+    structure_entities: FxHashMap<Vector3<i32>, &'static str>,
 
     height: u16,
     bottom_y: i8,
@@ -406,6 +410,8 @@ impl ProtoChunk {
             flat_motion_blocking_no_leaves_height_map: default_heightmap,
             structure_starts: FxHashMap::default(),
             structure_references: Vec::new(),
+            structure_replacements: None,
+            structure_entities: FxHashMap::default(),
             height,
             bottom_y,
             generation_height,
@@ -645,7 +651,50 @@ impl ProtoChunk {
     }
 
     pub(crate) fn set_generation_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
-        self.set_block_state(pos.x, pos.y, pos.z, state);
+        let state = self.structure_replacement(pos, state);
+        self.set_resolved_generation_block_state(pos, state);
+    }
+
+    #[inline]
+    pub(crate) fn structure_replacement<'a>(
+        &mut self,
+        pos: &Vector3<i32>,
+        state: &'a BlockState,
+    ) -> &'a BlockState {
+        use super::structure::replacement;
+        let resolved = replacement::resolve(self.structure_replacements, state);
+        if resolved.id != state.id
+            && let Some(entity) = replacement::native_entity(resolved.id)
+        {
+            let pos = Vector3::new(
+                start_block_x(self.x) + (pos.x & 15),
+                pos.y,
+                start_block_z(self.z) + (pos.z & 15),
+            );
+            self.structure_entities.insert(pos, entity);
+        }
+        resolved
+    }
+
+    fn finish_structure_entities(&mut self) {
+        use super::structure::replacement;
+        let mut entities = std::mem::take(&mut self.structure_entities);
+        if entities.is_empty() {
+            return;
+        }
+        // A later structure or feature may have overwritten the replacement.
+        entities.retain(|pos, entity| {
+            replacement::native_entity(self.get_block_state(pos)) == Some(*entity)
+        });
+        replacement::initialize_entities(entities, &mut self.pending_block_entities);
+    }
+
+    pub(crate) fn set_resolved_generation_block_state(
+        &mut self,
+        pos: &Vector3<i32>,
+        state: &BlockState,
+    ) {
+        self.set_resolved_block_state(pos.x, pos.y, pos.z, state);
         if let Some(pos) = crate::chunk::post_processing::post_process_pos(state, BlockPos(*pos)) {
             self.mark_pos_for_post_processing(pos);
         }
@@ -956,7 +1005,13 @@ impl ProtoChunk {
         }
     }
 
+    #[inline]
     pub fn set_block_state(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
+        let block_state = self.structure_replacement(&Vector3::new(x, y, z), block_state);
+        self.set_resolved_block_state(x, y, z, block_state);
+    }
+
+    fn set_resolved_block_state(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
         let local_x = x & 15;
         let local_y = y - self.bottom_y() as i32;
         let local_z = z & 15;
@@ -1673,7 +1728,9 @@ impl ProtoChunk {
             super::native_features::run_step(cache, generator, step);
         }
 
-        cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
+        let center = cache.get_center_chunk_mut();
+        center.finish_structure_entities();
+        center.stage = StagedChunkEnum::Features;
     }
 
     fn generate_structure_step<T: GenerationCache>(
@@ -1767,12 +1824,15 @@ impl ProtoChunk {
             let decorator_seed = get_decorator_seed(population_seed, index as u64, step as u64);
             let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(decorator_seed));
 
+            cache.get_center_chunk_mut().structure_replacements =
+                super::structure::replacement::for_structure(structure_key);
             for collector_arc in tasks {
                 let mut collector = collector_arc
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 collector.generate_in_chunk(cache, block_registry, &mut random, world_seed);
             }
+            cache.get_center_chunk_mut().structure_replacements = None;
         }
     }
 

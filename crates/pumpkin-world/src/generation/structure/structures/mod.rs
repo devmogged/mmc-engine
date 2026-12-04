@@ -222,7 +222,9 @@ impl StructurePiece {
             BlockId::LADDER,
             BlockId::IRON_BARS,
         ];
-        chunk.set_generation_block_state(&pos, state);
+        let original = state;
+        let state = chunk.structure_replacement(&pos, original);
+        chunk.set_resolved_generation_block_state(&pos, state);
         let fluid = if state.is_waterlogged() {
             Some(&pumpkin_data::fluid::Fluid::WATER)
         } else {
@@ -231,7 +233,9 @@ impl StructurePiece {
         if let Some(fluid) = fluid.filter(|fluid| **fluid != pumpkin_data::fluid::Fluid::EMPTY) {
             chunk.schedule_fluid_tick(pos.x, pos.y, pos.z, fluid);
         }
-        if SHAPE_CHECK_BLOCKS.contains(&state.id.to_block_id()) {
+        if SHAPE_CHECK_BLOCKS.contains(&original.id.to_block_id())
+            || SHAPE_CHECK_BLOCKS.contains(&state.id.to_block_id())
+        {
             chunk.mark_pos_for_post_processing(BlockPos(pos));
         }
     }
