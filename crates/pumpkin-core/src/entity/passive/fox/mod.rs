@@ -827,7 +827,7 @@ impl Mob for FoxEntity {
         if target.is_none() && self.is_defending() {
             self.set_defending(false);
         }
-        self.mob_entity.set_target(target);
+        self.mob_entity.set_approved_target(target);
     }
 
     fn ticks_look_control(&self) -> bool {

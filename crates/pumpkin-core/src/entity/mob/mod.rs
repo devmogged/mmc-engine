@@ -249,6 +249,33 @@ pub fn install_target_change_hook(hook: TargetChangeHook) -> bool {
     TARGET_CHANGE_HOOK.set(hook).is_ok()
 }
 
+type TargetVetoHook = fn(&MobEntity, &dyn EntityBase, TargetReason) -> bool;
+static TARGET_VETO_HOOK: std::sync::OnceLock<TargetVetoHook> = std::sync::OnceLock::new();
+
+/// Install a synchronous pre-commit attack target filter. False retains the previous target.
+pub fn install_target_veto_hook(hook: TargetVetoHook) -> bool {
+    TARGET_VETO_HOOK.set(hook).is_ok()
+}
+
+pub(crate) fn has_target_veto_hook() -> bool {
+    TARGET_VETO_HOOK.get().is_some()
+}
+
+pub(crate) fn target_veto_allows(
+    mob: &MobEntity,
+    previous: Option<i32>,
+    target: Option<&dyn EntityBase>,
+    reason: TargetReason,
+) -> bool {
+    if let Some(hook) = TARGET_VETO_HOOK.get()
+        && let Some(target) = target
+        && previous != Some(target.get_entity().entity_id)
+    {
+        return hook(mob, target, reason);
+    }
+    true
+}
+
 pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     caller: &M,
     previous_id: Option<i32>,
@@ -275,6 +302,9 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
                 .and_then(|id| world.get_entity_by_id(id))
                 .filter(|entity| entity.get_living_entity().is_some());
         }
+    }
+    if !target_veto_allows(mob, previous_id, target.as_deref(), reason) {
+        return Err(());
     }
     Ok(target)
 }
@@ -1059,6 +1089,25 @@ impl MobEntity {
 
     /// Updates the target used by this mob's AI. Call outside the Brain lock.
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
+        if !self.direct_target_allowed(target.as_deref()) {
+            return;
+        }
+        self.set_approved_target(target);
+    }
+
+    fn direct_target_allowed(&self, target: Option<&dyn EntityBase>) -> bool {
+        if let Some(hook) = TARGET_VETO_HOOK.get()
+            && let Some(target) = target
+        {
+            let previous = self.stored_target();
+            return previous
+                .is_some_and(|old| old.get_entity().entity_id == target.get_entity().entity_id)
+                || hook(self, target, TargetReason::Unknown);
+        }
+        true
+    }
+
+    fn set_approved_target(&self, target: Option<Arc<dyn EntityBase>>) {
         if self.use_brain_attack_target {
             let (previous, next) = {
                 let mut slot = self
@@ -1709,7 +1758,8 @@ impl MobEntity {
         let living = &self.living_entity;
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
-        if self.carrier_behavior_disabled(carrier_behavior::TICK | carrier_behavior::TRAVEL)
+        if has_target_veto_hook()
+            || self.carrier_behavior_disabled(carrier_behavior::TICK | carrier_behavior::TRAVEL)
             || !mob.has_audited_tick()
             || !living
                 .active_effects
@@ -3007,7 +3057,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// Stores an approved target. Override for side effects of a target change.
     fn apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) {
-        self.get_mob_entity().set_target(target);
+        self.get_mob_entity().set_approved_target(target);
+    }
+
+    /// Direct target assignment with the native veto, without firing the plugin event.
+    fn try_apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) -> bool {
+        if !self
+            .get_mob_entity()
+            .direct_target_allowed(target.as_deref())
+        {
+            return false;
+        }
+        self.apply_mob_target(target);
+        true
     }
 
     fn mob_interact(&self, _player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {

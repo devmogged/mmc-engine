@@ -250,11 +250,17 @@ impl EndermanEntity {
         }
     }
 
+    pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
+        if self.mob_entity.direct_target_allowed(target.as_deref()) {
+            self.set_approved_target(target);
+        }
+    }
+
     #[expect(
         clippy::needless_pass_by_value,
         reason = "matches Mob::apply_mob_target signature"
     )]
-    pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
+    fn set_approved_target(&self, target: Option<Arc<dyn EntityBase>>) {
         let is_some = target.is_some();
         let (current_target_id, target_id) = self.mob_entity.replace_target(target.as_ref());
         // `set_mob_target` refreshes an unchanged target, which must not restart the timer.
@@ -544,7 +550,7 @@ impl Mob for EndermanEntity {
     }
 
     fn apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) {
-        self.set_target(target);
+        self.set_approved_target(target);
     }
 
     fn pre_damage_with_context(

@@ -227,7 +227,7 @@ impl Mob for ZombifiedPiglinEntity {
             self.ticks_until_next_alert
                 .store(rand::random_range(ALERT_INTERVAL), Ordering::Relaxed);
         }
-        self.get_mob_entity().set_target(target);
+        self.get_mob_entity().set_approved_target(target);
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
