@@ -513,3 +513,36 @@ pub fn strider_dismount_location(vehicle: &Entity, passenger: &dyn EntityBase) -
     }
     vehicle_top(vehicle)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn seat_floor_search_keeps_the_station_column() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(5, 63, 6, Block::STONE.default_state.id);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), chunk.clone());
+        let seat = Vector3::new(5.25, 67., 6.75);
+        let passenger =
+            crate::entity::r#type::from_type(&EntityType::COW, seat, &world, uuid::Uuid::new_v4());
+        let dismount = seat_floor_dismount(&world, passenger.as_ref(), seat, 65.);
+        assert_eq!(dismount, Some(Vector3::new(5.25, 64., 6.75)));
+        chunk.set_block_absolute_y(5, 64, 6, Block::WATER.default_state.id);
+        assert_eq!(
+            seat_floor_dismount(&world, passenger.as_ref(), seat, 65.),
+            None
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+}

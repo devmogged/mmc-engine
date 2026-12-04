@@ -41,6 +41,7 @@ impl Entity {
             return false;
         }
         seats.policies = policies;
+        seats.vehicle_yaw.clear();
         true
     }
 }

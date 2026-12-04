@@ -1515,8 +1515,8 @@ fn position_rider_with(
     else {
         return false;
     };
-    let Some(seat) = vehicle_entity
-        .custom_seat_for_passenger(passenger_entity.entity_id, index)
+    let custom_seat = vehicle_entity.custom_seat_for_passenger(passenger_entity.entity_id, index);
+    let Some(seat) = custom_seat
         .or_else(|| vehicle.passenger_attachment_point(passenger, index))
         .or_else(|| default_passenger_attachment_point(vehicle, index))
     else {
@@ -1528,7 +1528,9 @@ fn position_rider_with(
             let (own, own_scale) = attachments_of(passenger);
             attachment_point(own.vehicle, own_scale, passenger_entity.yaw.load())
         });
-    riding_policy::position_yaw(vehicle_entity, passenger);
+    if custom_seat.is_some() {
+        riding_policy::position_yaw(vehicle_entity, passenger);
+    }
     move_to(passenger_entity, vehicle_entity.pos.load() + seat - offset);
     vehicle.on_rider_positioned(passenger);
     true
