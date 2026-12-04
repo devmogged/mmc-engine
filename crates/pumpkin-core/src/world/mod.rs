@@ -23,6 +23,7 @@ use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
 mod block_checkpoint;
+mod block_support;
 pub mod brightness;
 pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
 pub mod chunker;
@@ -6723,6 +6724,9 @@ impl World {
         reason: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason,
         player: Option<Arc<Player>>,
     ) -> bool {
+        use crate::entity::mob::spawn::{EntitySpawnReason, mark_spawn};
+        use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+
         let base = entity.get_entity();
         let mut event = crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent::new(
             base.entity_id,
@@ -6738,8 +6742,6 @@ impl World {
         if event.cancelled {
             return false;
         }
-        use crate::entity::mob::spawn::{EntitySpawnReason, mark_spawn};
-        use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
         mark_spawn(
             entity.as_ref(),
             match reason {

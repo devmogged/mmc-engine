@@ -3085,10 +3085,10 @@ pub trait Mob: EntityBase + Send + Sync {
     fn try_apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) -> bool {
         if let Some(hook) = TARGET_VETO_HOOK.get()
             && let Some(candidate) = target.as_deref()
-            && !self
+            && self
                 .get_mob_entity()
                 .stored_target()
-                .is_some_and(|old| old.get_entity().entity_id == candidate.get_entity().entity_id)
+                .is_none_or(|old| old.get_entity().entity_id != candidate.get_entity().entity_id)
             && let Some(mob) = self.get_mob()
             && !hook(mob, candidate, TargetReason::Unknown)
         {

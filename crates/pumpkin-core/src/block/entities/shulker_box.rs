@@ -5,8 +5,8 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::{array::from_fn, sync::Arc};
 
 use crate::block::entities::BlockEntity;
@@ -22,7 +22,43 @@ pub struct ShulkerBoxBlockEntity {
 
     // Viewer
     pub viewers: ViewerCountTracker,
+    support_animation: Mutex<SupportAnimation>,
     pub metadata: super::ContainerMetadata,
+}
+
+#[derive(Default)]
+struct SupportAnimation {
+    progress: f32,
+    opening: bool,
+    closed: bool,
+}
+
+impl SupportAnimation {
+    fn new() -> Self {
+        Self {
+            closed: true,
+            ..Self::default()
+        }
+    }
+
+    const fn event(&mut self, count: u8) {
+        if count == 0 || count == 1 {
+            self.opening = count == 1;
+            self.closed = false;
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.closed {
+            return;
+        }
+        if self.opening {
+            self.progress = (self.progress + 0.1).min(1.0);
+        } else {
+            self.progress = (self.progress - 0.1).max(0.0);
+            self.closed = self.progress == 0.0;
+        }
+    }
 }
 
 impl BlockEntity for ShulkerBoxBlockEntity {
@@ -44,6 +80,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
+            support_animation: Mutex::new(SupportAnimation::new()),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -66,6 +103,10 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     fn tick(&self, world: &Arc<World>) {
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);
+        self.support_animation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick();
     }
 
     fn on_block_replaced(self: Arc<Self>, _world: &Arc<World>, _position: &BlockPos) {
@@ -199,6 +240,7 @@ impl ShulkerBoxBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
+            support_animation: Mutex::new(SupportAnimation::new()),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -206,6 +248,23 @@ impl ShulkerBoxBlockEntity {
     pub fn update_viewers(&self, world: &Arc<World>) {
         let viewer_count = self.viewers.current.load(Ordering::Relaxed);
         Self::play_sound(world, &self.position, i32::from(viewer_count));
+    }
+
+    /// Server-side support geometry changes at the opening event and only returns
+    /// to a full cube after the closing animation finishes.
+    pub fn support_animation_event(&self, count: u8) {
+        self.support_animation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .event(count);
+    }
+
+    #[must_use]
+    pub fn is_closed_for_support(&self) -> bool {
+        self.support_animation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closed
     }
 
     fn play_sound(world: &World, position: &BlockPos, viewer_count: i32) {
@@ -357,6 +416,26 @@ pub fn build_shulker_box_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn support_stays_open_through_closing_animation() {
+        let mut animation = SupportAnimation::new();
+        assert!(animation.closed);
+        animation.event(1);
+        assert!(!animation.closed);
+        for _ in 0..10 {
+            animation.tick();
+        }
+        animation.event(0);
+        for _ in 0..9 {
+            animation.tick();
+            assert!(!animation.closed);
+        }
+        // Java float arithmetic can leave a final rounding remainder.
+        animation.tick();
+        animation.tick();
+        assert!(animation.closed);
+    }
 
     #[test]
     fn shulker_box_actor_builder() {

@@ -63,9 +63,15 @@ impl BlockBehaviour for ShulkerBoxBlock {
     }
 
     fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
-        // On the server, we don't need the Animation steps for now, because the client is responsible for that.
-        // TODO: Do not open the shulker box when it is currently closing
-        args.r#type == Self::OPEN_ANIMATION_EVENT_TYPE
+        if args.r#type != Self::OPEN_ANIMATION_EVENT_TYPE {
+            return false;
+        }
+        if let Some(entity) = args.world.get_block_entity(args.position)
+            && let Some(shulker) = entity.as_any().downcast_ref::<ShulkerBoxBlockEntity>()
+        {
+            shulker.support_animation_event(args.data);
+        }
+        true
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {

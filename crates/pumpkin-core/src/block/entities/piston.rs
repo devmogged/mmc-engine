@@ -50,6 +50,44 @@ impl PistonBlockEntity {
         )
     }
 
+    /// `MovingPistonBlock`'s context-free collision (and support) shape.
+    pub fn support_shape(&self) -> Vec<BoundingBox> {
+        use pumpkin_data::block_properties::{
+            PistonHeadLikeProperties, StickyPistonLikeProperties,
+        };
+
+        let mut boxes = Vec::new();
+        let progress = self.current_progress.load();
+        let moved_block = self.pushed_block_state.id.to_block();
+        if !self.extending
+            && self.source
+            && (moved_block == &Block::PISTON || moved_block == &Block::STICKY_PISTON)
+        {
+            let mut base = StickyPistonLikeProperties::from_state_id(self.pushed_block_state.id);
+            base.extended = true;
+            boxes.extend(
+                base.to_state_id(moved_block)
+                    .to_state()
+                    .get_block_collision_shapes_at(&self.position),
+            );
+        }
+        let moved = if self.source {
+            let mut head = PistonHeadLikeProperties::default(&Block::PISTON_HEAD);
+            head.facing = self.facing.to_facing();
+            head.short = self.extending != (1.0 - progress < 0.25);
+            head.to_state_id(&Block::PISTON_HEAD).to_state()
+        } else {
+            self.pushed_block_state
+        };
+        let offset = Self::dir_vec(self.facing, f64::from(self.amount_extended(progress)));
+        boxes.extend(
+            moved
+                .get_block_collision_shapes_at(&self.position)
+                .map(|b| b.shift(offset)),
+        );
+        boxes
+    }
+
     /// Ports vanilla `PistonBlockEntity.pushEntities`: pushes entities whose
     /// bounding box intersects the moving block's swept volume during this tick.
     fn push_entities(&self, world: &Arc<World>, new_progress: f32) {
