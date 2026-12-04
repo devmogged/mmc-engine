@@ -8367,7 +8367,7 @@ impl World {
         let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        self.add_block_entity_inner(reloaded.clone(), true);
+        self.add_block_entity_inner(&reloaded, true);
         // Native data edits can introduce a deferred loot table; retain the
         // existing migration notification without rewriting the saved image.
         self.pending_block_entity_migrations
@@ -9176,10 +9176,10 @@ impl World {
     // after the conditional insertion.
     #[allow(clippy::needless_pass_by_value)]
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
-        self.add_block_entity_inner(block_entity, false);
+        self.add_block_entity_inner(&block_entity, false);
     }
 
-    fn add_block_entity_inner(&self, block_entity: Arc<dyn BlockEntity>, preserve_metadata: bool) {
+    fn add_block_entity_inner(&self, block_entity: &Arc<dyn BlockEntity>, preserve_metadata: bool) {
         let _mutation = self.block_mutation();
         if let Some(weak) = self.weak_self() {
             block_entity.set_world(weak);
@@ -9202,7 +9202,7 @@ impl World {
                 let mut entities = self.block_entities.entry(chunk_pos).or_default();
                 if !entities
                     .get(&block_pos)
-                    .is_some_and(|old| Arc::ptr_eq(old, &block_entity))
+                    .is_some_and(|old| Arc::ptr_eq(old, block_entity))
                 {
                     self.native_block_entity_identities.remove(&block_pos);
                     if !preserve_metadata {
@@ -9220,7 +9220,7 @@ impl World {
             let mut entities = self.block_entities.entry(chunk_pos).or_default();
             if !entities
                 .get(&block_pos)
-                .is_some_and(|old| Arc::ptr_eq(old, &block_entity))
+                .is_some_and(|old| Arc::ptr_eq(old, block_entity))
             {
                 self.native_block_entity_identities.remove(&block_pos);
                 if !preserve_metadata {
