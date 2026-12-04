@@ -15,10 +15,16 @@ pub fn build() -> TokenStream {
             .expect("read extracted block support data"),
     )
     .expect("parse extracted block support data");
-    assert!(data.records.iter().all(|&(shape, center, _)| {
-        usize::from(shape) < data.shapes.len() && center < 64
-    }));
-    assert!(data.states.iter().all(|&id| usize::from(id) < data.records.len()));
+    assert!(
+        data.records
+            .iter()
+            .all(|&(shape, center, _)| { usize::from(shape) < data.shapes.len() && center < 64 })
+    );
+    assert!(
+        data.states
+            .iter()
+            .all(|&id| usize::from(id) < data.records.len())
+    );
     let shapes = data.shapes.iter().map(|shape| {
         let boxes = shape.iter().map(|&[x0, y0, z0, x1, y1, z1]| {
             quote! { [#x0, #y0, #z0, #x1, #y1, #z1] }
