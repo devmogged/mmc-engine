@@ -138,6 +138,12 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// Reads the chunk at `index`, or returns `None` when it was never saved.
     fn read_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError>;
 
+    /// Snapshot consumers cannot treat a discarded corrupt region entry as
+    /// an authoritative missing chunk.
+    fn read_chunk_exact(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError> {
+        self.read_chunk(index)
+    }
+
     /// Returns the uncompressed NBT of a chunk from `read_chunk`.
     fn decode_chunk(raw: Self::Raw) -> Result<Bytes, ChunkReadingError>;
 

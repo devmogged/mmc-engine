@@ -391,6 +391,7 @@ where
         chunk_coords: &'a [Vector2<i32>],
         stream: mpsc::Sender<LoadedData<Arc<D>, ChunkReadingError>>,
         decode: ChunkDecoder<D>,
+        exact: bool,
     ) where
         D: PathFromLevelFolder,
     {
@@ -437,7 +438,15 @@ where
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     disk_chunks
                         .into_iter()
-                        .map(|pos| (pos, state.file.read_chunk(region_chunk_index(pos))))
+                        .map(|pos| {
+                            let index = region_chunk_index(pos);
+                            let raw = if exact {
+                                state.file.read_chunk_exact(index)
+                            } else {
+                                state.file.read_chunk(index)
+                            };
+                            (pos, raw)
+                        })
                         .collect::<Vec<_>>()
                 })
                 .await
@@ -499,7 +508,7 @@ where
         chunk_coords: &'a [Vector2<i32>],
         stream: mpsc::Sender<LoadedData<Self::Data, ChunkReadingError>>,
     ) {
-        self.fetch_chunks_with(folder, chunk_coords, stream, D::from_bytes)
+        self.fetch_chunks_with(folder, chunk_coords, stream, D::from_bytes, false)
             .await;
     }
 
@@ -704,9 +713,18 @@ impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
         D: PathFromLevelFolder,
     {
         match self {
-            Self::Linear(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,
-            Self::Anvil(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,
-            Self::Pump(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,
+            Self::Linear(io) => {
+                io.fetch_chunks_with(folder, coords, stream, decode, true)
+                    .await
+            }
+            Self::Anvil(io) => {
+                io.fetch_chunks_with(folder, coords, stream, decode, true)
+                    .await
+            }
+            Self::Pump(io) => {
+                io.fetch_chunks_with(folder, coords, stream, decode, true)
+                    .await
+            }
         }
     }
 }
