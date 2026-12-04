@@ -19,12 +19,10 @@ const STAND_UP_HEIGHT: f64 = 0.1;
 impl MobEntity {
     #[must_use]
     pub fn is_bed_sleeping(&self) -> bool {
-        (self.is_forced_sleeping() || self.living_entity.entity.pose.load() == EntityPose::Sleeping)
-            && self
-                .sleeping_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
+        self.sleeping_pos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     #[must_use]
@@ -94,11 +92,16 @@ impl MobEntity {
         };
         entity.set_pos(bed_pos.to_f64().add_raw(0.0, height + ADJUST_HEIGHT, 0.0));
         BedBlock::set_occupied(true, &world, block, &bed_pos, state.id);
-        entity.set_pose(EntityPose::Sleeping);
-        entity.set_synced_data(tracked_data::living_entity::SLEEPING_POS_ID, Some(bed_pos));
-        entity.set_velocity(Vector3::default());
         *sleeping = Some(bed_pos);
         self.forced_sleep.store(forced, Relaxed);
+        drop(sleeping);
+        entity.set_pose(EntityPose::Sleeping);
+        if forced && entity.pose.load() != EntityPose::Sleeping {
+            self.stop_bed_sleep();
+            return false;
+        }
+        entity.set_synced_data(tracked_data::living_entity::SLEEPING_POS_ID, Some(bed_pos));
+        entity.set_velocity(Vector3::default());
         if forced {
             self.navigator
                 .lock()

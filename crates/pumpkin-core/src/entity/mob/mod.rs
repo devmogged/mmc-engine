@@ -1718,7 +1718,7 @@ impl MobEntity {
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
         if self.carrier_behavior_disabled(carrier_behavior::TICK | carrier_behavior::TRAVEL)
-            || self.is_bed_sleeping()
+            || self.is_forced_sleeping()
             || !mob.has_audited_tick()
             || !living
                 .active_effects
