@@ -568,6 +568,14 @@ pub fn install_player_block_permission_hook(hook: PlayerBlockPermissionHook) -> 
     PLAYER_BLOCK_PERMISSION.set(hook).is_ok()
 }
 
+static GLOBAL_PLAYER_BLOCK_PERMISSION: std::sync::OnceLock<PlayerBlockPermissionHook> =
+    std::sync::OnceLock::new();
+
+/// Authorize player changes to both vanilla and registered native blocks.
+pub fn install_global_player_block_permission_hook(hook: PlayerBlockPermissionHook) -> bool {
+    GLOBAL_PLAYER_BLOCK_PERMISSION.set(hook).is_ok()
+}
+
 pub(crate) fn player_block_allowed(
     world: &World,
     player: &Player,
@@ -575,10 +583,13 @@ pub(crate) fn player_block_allowed(
     state: BlockStateId,
     placing: bool,
 ) -> bool {
-    state.is_vanilla()
-        || PLAYER_BLOCK_PERMISSION
-            .get()
-            .is_none_or(|hook| hook(world, player, position, state, placing))
+    GLOBAL_PLAYER_BLOCK_PERMISSION
+        .get()
+        .is_none_or(|hook| hook(world, player, position, state, placing))
+        && (state.is_vanilla()
+            || PLAYER_BLOCK_PERMISSION
+                .get()
+                .is_none_or(|hook| hook(world, player, position, state, placing)))
 }
 
 pub(crate) fn resync_denied_block_action(
