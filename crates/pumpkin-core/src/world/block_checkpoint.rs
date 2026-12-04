@@ -50,15 +50,28 @@ impl BlockCellChange {
 }
 
 impl World {
-    /// Read a block and its complete current entity record while the caller
-    /// pins the loaded chunk. Never wake an entity or wait for a competing
-    /// mutation fence while holding the loaded-map guard.
-    pub fn try_snapshot_block_in_chunk(
+    /// Read a bounded batch of cells while the caller pins the loaded chunk.
+    /// Return None if the mutation fence is unavailable; the caller may retry
+    /// after releasing the loaded-map guard. Never activate a block entity.
+    pub fn try_capture_block_snapshots<R>(
+        &self,
+        chunk: &pumpkin_world::chunk::ChunkData,
+        positions: impl Iterator<Item = BlockPos>,
+        mut capture: impl FnMut(BlockPos, Option<(BlockStateId, Option<NbtCompound>)>) -> R,
+    ) -> Option<Vec<R>> {
+        let _gate = self.block_checkpoint_gate.try_write().ok()?;
+        Some(
+            positions
+                .map(|pos| capture(pos, self.snapshot_block_in_chunk(chunk, &pos)))
+                .collect(),
+        )
+    }
+
+    fn snapshot_block_in_chunk(
         &self,
         chunk: &pumpkin_world::chunk::ChunkData,
         pos: &BlockPos,
     ) -> Option<(BlockStateId, Option<NbtCompound>)> {
-        let _gate = self.block_checkpoint_gate.try_write().ok()?;
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         if chunk_pos.x != chunk.x || chunk_pos.y != chunk.z {
             return None;
