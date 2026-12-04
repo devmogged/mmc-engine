@@ -175,10 +175,13 @@ fn spawn_hook(entity: &dyn EntityBase) -> Option<&'static SpawnHook> {
 
 /// Record a fresh spawn reason without re-running vanilla initialization.
 pub fn mark_spawn(entity: &dyn EntityBase, reason: EntitySpawnReason) {
-    if spawn_hook(entity).is_some()
+    if !matches!(reason, EntitySpawnReason::Load | EntitySpawnReason::DimensionTravel)
+        && spawn_hook(entity).is_some()
         && let Some(mob) = entity.get_mob()
     {
-        mob.get_mob_entity().pending_spawn_reason.store(Some(reason));
+        mob.get_mob_entity()
+            .pending_spawn_reason
+            .store(Some(reason));
     }
 }
 

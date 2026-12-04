@@ -6672,6 +6672,16 @@ impl World {
         if event.cancelled {
             return false;
         }
+        use crate::entity::mob::spawn::{EntitySpawnReason, mark_spawn};
+        use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+        mark_spawn(
+            entity.as_ref(),
+            match reason {
+                CreatureSpawnReason::SpawnerEgg => EntitySpawnReason::SpawnItemUse,
+                CreatureSpawnReason::DispenseEgg => EntitySpawnReason::Dispenser,
+                CreatureSpawnReason::Bucket => EntitySpawnReason::Bucket,
+            },
+        );
         self.spawn_entity(entity)
     }
 

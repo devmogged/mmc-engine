@@ -164,6 +164,10 @@ impl AllayEntity {
             .store(true, Ordering::Relaxed);
         child.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
         self.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
+        crate::entity::mob::spawn::mark_spawn(
+            child.as_ref(),
+            crate::entity::mob::spawn::EntitySpawnReason::Breeding,
+        );
         world.spawn_entity(child);
     }
 
