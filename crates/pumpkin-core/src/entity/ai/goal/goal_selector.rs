@@ -20,6 +20,7 @@ struct RegisteredGoal {
     type_id: TypeId,
     debug_key: Option<u64>,
     managed: bool,
+    before_native: bool,
     priority: u8,
     registered: AtomicBool,
     running: AtomicBool,
@@ -140,21 +141,33 @@ pub struct GoalSelector {
 
 impl GoalSelector {
     pub fn add_goal<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
-        self.add_registration(priority, goal, false);
+        self.add_registration(priority, goal, false, false);
     }
 
     /// Register a goal owned by an external mod rather than the native carrier.
     pub fn add_managed_goal<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
-        self.add_registration(priority, goal, true);
+        self.add_registration(priority, goal, true, false);
     }
 
-    fn add_registration<G: Goal + 'static>(&self, priority: u8, goal: Box<G>, managed: bool) {
+    /// Add a managed goal that can replace native goals at the same priority.
+    pub fn add_managed_goal_before_native<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
+        self.add_registration(priority, goal, true, true);
+    }
+
+    fn add_registration<G: Goal + 'static>(
+        &self,
+        priority: u8,
+        goal: Box<G>,
+        managed: bool,
+        before_native: bool,
+    ) {
         let debug_key = goal.debug_key();
         let goal = PrioritizedGoal::new(TypeId::of::<G>(), priority, goal);
-        Arc::make_mut(&mut Self::lock(self).goals).push(Arc::new(RegisteredGoal {
+        let entry = Arc::new(RegisteredGoal {
             type_id: goal.type_id,
             debug_key,
             managed,
+            before_native,
             priority,
             registered: AtomicBool::new(true),
             running: AtomicBool::new(false),
@@ -164,7 +177,17 @@ impl GoalSelector {
                 borrowed: None,
             }),
             available: Condvar::new(),
-        }));
+        });
+        let mut state = Self::lock(self);
+        let goals = Arc::make_mut(&mut state.goals);
+        let index = if before_native {
+            goals
+                .iter()
+                .position(|other| !other.managed && other.priority == priority)
+        } else {
+            None
+        };
+        goals.insert(index.unwrap_or(goals.len()), entry);
     }
 
     pub fn remove_goal<G: Goal + 'static>(&self, mob: &dyn Mob) {
@@ -363,7 +386,10 @@ impl GoalSelector {
                 state.goals_by_control[control.idx()].clone()
             };
             if let Some(owner) = owner {
-                if owner.priority <= entry.priority {
+                if owner.priority < entry.priority
+                    || (owner.priority == entry.priority
+                        && !(entry.before_native && !owner.managed))
+                {
                     return false;
                 }
                 let can_stop = Self::call(selector, &owner, mob, None, |goal| goal.can_stop());
@@ -795,6 +821,43 @@ mod tests {
         assert_eq!(candidate.starts.load(Ordering::Relaxed), 0);
         assert_eq!(candidate.ticks.load(Ordering::Relaxed), 0);
         assert!(GoalSelector::lock(&mob.0.goals_selector).goals.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn managed_override_replaces_only_an_equal_priority_native_goal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (world, mob) = probe(&folder);
+        let native = Arc::new(Counts::default());
+        let chosen = Arc::new(Counts::default());
+        let other = Arc::new(Counts::default());
+        let enabled = Arc::new(AtomicBool::new(false));
+        let managed = |counts: Arc<Counts>| {
+            Box::new(CountGoal {
+                counts,
+                enabled: Some(enabled.clone()),
+                controls: Controls::MOVE,
+                clear_on_stop: false,
+            })
+        };
+        mob.0.add_goal(4, count_goal(native.clone()));
+        mob.0
+            .goals_selector
+            .add_managed_goal_before_native(4, managed(chosen.clone()));
+        mob.0
+            .goals_selector
+            .add_managed_goal_before_native(4, managed(other.clone()));
+
+        mob.0.server_ai_step(&mob, &mob);
+        enabled.store(true, Ordering::Relaxed);
+        mob.0.server_ai_step(&mob, &mob);
+        world.level.shutdown().await;
+
+        assert_eq!(native.starts.load(Ordering::Relaxed), 1);
+        assert_eq!(native.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(chosen.starts.load(Ordering::Relaxed), 1);
+        assert_eq!(other.starts.load(Ordering::Relaxed), 0);
         Ok(())
     }
 

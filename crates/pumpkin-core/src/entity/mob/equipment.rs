@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::Enchantment;
@@ -710,6 +710,23 @@ fn equip_mob_from_def(
 ///
 /// Mobs not listed in the registry silently receive no equipment.
 pub fn equip_mob_on_spawn(mob: &dyn EntityBase, world: &Arc<crate::world::World>) {
+    equip_default(mob, world);
+    if let (Some(hook), Some(actor)) = (SPAWN_EQUIPMENT.get(), mob.get_mob()) {
+        hook(world, mob, &mut || actor.get_random().random());
+    }
+}
+
+type SpawnEquipmentHook = fn(&crate::world::World, &dyn EntityBase, &mut dyn FnMut() -> f32);
+
+static SPAWN_EQUIPMENT: OnceLock<SpawnEquipmentHook> = OnceLock::new();
+
+/// Install the embedder callback that runs after default equipment on newly spawned mobs.
+/// Loading a saved mob uses `mob_init_data_tracker` and skips this path.
+pub fn install_spawn_equipment_hook(hook: SpawnEquipmentHook) -> bool {
+    SPAWN_EQUIPMENT.set(hook).is_ok()
+}
+
+fn equip_default(mob: &dyn EntityBase, world: &Arc<crate::world::World>) {
     let entity_type = mob.get_entity().entity_type;
     let pos = mob.get_entity().pos.load();
     let difficulty = RegionalDifficulty::at(world, pos);
