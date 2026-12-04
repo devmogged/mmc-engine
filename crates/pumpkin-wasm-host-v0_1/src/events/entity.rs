@@ -141,16 +141,18 @@ impl ToFromWasmEvent for EntityDeathEvent {
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDeathEvent(data) => Self {
-                entity_id: data.entity_id,
-                dropped_exp: data.dropped_exp,
-                // WASM plugins do not carry the lethal source.
-                damage_type: None,
-                direct_entity_id: None,
-                causing_entity_id: None,
-            },
+            Event::EntityDeathEvent(data) => Self::new(data.entity_id, data.dropped_exp),
             _ => panic!("unexpected event type"),
         }
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        let Event::EntityDeathEvent(data) = event else {
+            panic!("unexpected event type");
+        };
+        // The WIT event has no lethal-source fields. Preserve the native values.
+        self.entity_id = data.entity_id;
+        self.dropped_exp = data.dropped_exp;
     }
 }
 
