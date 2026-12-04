@@ -63,12 +63,21 @@ pub mod carrier_behavior {
     pub const CURL: u8 = 4;
     pub const TICK: u8 = 8;
     pub const TRAVEL: u8 = 16;
+    pub const REPLACE_TRAVEL: u8 = 32;
 }
 
 pub type EmbeddedMobTick = fn(&dyn EntityBase);
 pub type EmbeddedMobTravel = fn(&dyn EntityBase, Vector3<f64>) -> Option<Vector3<f64>>;
+pub type EmbeddedMobTravelOverride = fn(&dyn EntityBase, Vector3<f64>) -> bool;
 static EMBEDDED_MOB_TICK: std::sync::OnceLock<EmbeddedMobTick> = std::sync::OnceLock::new();
 static EMBEDDED_MOB_TRAVEL: std::sync::OnceLock<EmbeddedMobTravel> = std::sync::OnceLock::new();
+
+static EMBEDDED_MOB_TRAVEL_OVERRIDE: std::sync::OnceLock<EmbeddedMobTravelOverride> =
+    std::sync::OnceLock::new();
+
+pub fn install_embedded_mob_travel_override(callback: EmbeddedMobTravelOverride) -> bool {
+    EMBEDDED_MOB_TRAVEL_OVERRIDE.set(callback).is_ok()
+}
 
 pub fn install_embedded_mob_tick(callback: EmbeddedMobTick) -> bool {
     EMBEDDED_MOB_TICK.set(callback).is_ok()
@@ -78,15 +87,27 @@ pub fn install_embedded_mob_travel(callback: EmbeddedMobTravel) -> bool {
     EMBEDDED_MOB_TRAVEL.set(callback).is_ok()
 }
 
+pub(crate) enum EmbeddedTravel {
+    Complete,
+    Input(Vector3<f64>),
+}
+
 pub(crate) fn embedded_mob_travel(
     caller: &dyn EntityBase,
     input: Vector3<f64>,
-) -> Option<Vector3<f64>> {
+) -> Option<EmbeddedTravel> {
     let mob = caller.get_mob()?.get_mob_entity();
+    if mob.carrier_behavior_disabled(carrier_behavior::REPLACE_TRAVEL)
+        && EMBEDDED_MOB_TRAVEL_OVERRIDE
+            .get()
+            .is_some_and(|callback| callback(caller, input))
+    {
+        return Some(EmbeddedTravel::Complete);
+    }
     if !mob.carrier_behavior_disabled(carrier_behavior::TRAVEL) {
         return None;
     }
-    EMBEDDED_MOB_TRAVEL.get()?(caller, input)
+    EMBEDDED_MOB_TRAVEL.get()?(caller, input).map(EmbeddedTravel::Input)
 }
 
 pub mod bat;
@@ -1779,7 +1800,11 @@ impl MobEntity {
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
         if has_target_veto_hook()
-            || self.carrier_behavior_disabled(carrier_behavior::TICK | carrier_behavior::TRAVEL)
+            || self.carrier_behavior_disabled(
+                carrier_behavior::TICK
+                    | carrier_behavior::TRAVEL
+                    | carrier_behavior::REPLACE_TRAVEL,
+            )
             || self.is_forced_sleeping()
             || !mob.has_audited_tick()
             || !living

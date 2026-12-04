@@ -179,6 +179,41 @@ fn dismount_pose_fits(world: &World, passenger: &dyn EntityBase, location: Vecto
     })
 }
 
+/// Search the top two floor cells on the seat's own column, retaining its X and Z.
+pub(super) fn seat_floor_dismount(
+    world: &World,
+    passenger: &dyn EntityBase,
+    seat: Vector3<f64>,
+    top: f64,
+) -> Option<Vector3<f64>> {
+    let upper = BlockPos::floored_v(Vector3::new(seat.x, top, seat.z));
+    let lower = upper.down();
+    if !world.is_loaded(&upper)
+        || !world.is_loaded(&lower)
+        || !world.is_loaded(&lower.down())
+        || world
+            .get_fluid(&lower)
+            .matches_type(&pumpkin_data::fluid::Fluid::WATER)
+    {
+        return None;
+    }
+    let candidates = [upper, lower].map(|pos| {
+        let floor = block_floor_height(world, &pos);
+        is_block_floor_valid(floor)
+            .then(|| Vector3::new(seat.x, f64::from(pos.0.y) + floor, seat.z))
+    });
+    for &pose in dismount_poses(passenger) {
+        for location in candidates.into_iter().flatten() {
+            if passenger_fits(world, passenger, pose_box(passenger, pose, location))
+                && take_pose(passenger, pose)
+            {
+                return Some(location);
+            }
+        }
+    }
+    None
+}
+
 /// Vanilla `Vec3.upFromBottomCenterOf`.
 fn up_from_bottom_center(pos: BlockPos, height: f64) -> Vector3<f64> {
     Vector3::new(
