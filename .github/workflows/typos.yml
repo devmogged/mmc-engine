@@ -4,7 +4,9 @@ permissions:
   contents: read
 
 on:
+  # Branch pushes are already checked by their pull request.
   push:
+    branches: [moddedmc]
   pull_request:
   workflow_dispatch:
 
