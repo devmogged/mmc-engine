@@ -144,6 +144,10 @@ impl ToFromWasmEvent for EntityDeathEvent {
             Event::EntityDeathEvent(data) => Self {
                 entity_id: data.entity_id,
                 dropped_exp: data.dropped_exp,
+                // WASM plugins do not carry the lethal source.
+                damage_type: None,
+                direct_entity_id: None,
+                causing_entity_id: None,
             },
             _ => panic!("unexpected event type"),
         }
