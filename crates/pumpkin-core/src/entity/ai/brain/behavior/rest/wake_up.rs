@@ -49,7 +49,11 @@ mod tests {
 
     use pumpkin_data::entity::{EntityPose, EntityType};
     use pumpkin_data::tag::Taggable;
-    use pumpkin_data::{Block, block_properties::WhiteBedLikeProperties, dimension::Dimension};
+    use pumpkin_data::{
+        Block,
+        block_properties::{BedPart, WhiteBedLikeProperties},
+        dimension::Dimension,
+    };
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
@@ -90,7 +94,21 @@ mod tests {
             .loaded_chunks
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         let bed = BlockPos(Vector3::new(8, 64, 8));
-        world.set_block_state(&bed, Block::WHITE_BED.default_state.id, BlockFlags::empty());
+        let mut props = WhiteBedLikeProperties::from_state_id(Block::WHITE_BED.default_state.id);
+        props.part = BedPart::Head;
+        props.occupied = false;
+        world.set_block_state(
+            &bed,
+            props.to_state_id(&Block::WHITE_BED),
+            BlockFlags::empty(),
+        );
+        let foot = bed.offset(props.facing.opposite().to_offset());
+        props.part = BedPart::Foot;
+        world.set_block_state(
+            &foot,
+            props.to_state_id(&Block::WHITE_BED),
+            BlockFlags::empty(),
+        );
         assert!(
             world
                 .get_block_and_state(&bed)

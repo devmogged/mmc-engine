@@ -88,8 +88,12 @@ impl Behavior for WorkAtPoi {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .query_day();
-        if villager.should_restock(tick.time, day) {
+        let restocked = villager.should_restock(tick.time, day);
+        if restocked {
             villager.restock(tick.time);
+        }
+        if let Some(observer) = crate::entity::passive::villager::work_observer() {
+            tick.defer(move |mob| observer(mob, restocked));
         }
     }
 
