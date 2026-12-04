@@ -4772,11 +4772,14 @@ impl LivingEntity {
             } else {
                 self.set_health(0.0);
             }
-            let death_event =
+            let mut death_event =
                 crate::plugin::api::events::entity::entity_death::EntityDeathEvent::new(
                     self.entity.entity_id,
                     0,
                 );
+            death_event.damage_type = Some(damage_type);
+            death_event.direct_entity_id = source.map(|entity| entity.get_entity().entity_id);
+            death_event.causing_entity_id = cause.map(|entity| entity.get_entity().entity_id);
             if let Some(server) = world.server.upgrade() {
                 server.plugin_manager.fire_blocking(&server, death_event);
             }
