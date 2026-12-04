@@ -50,7 +50,7 @@ impl PistonBlockEntity {
         )
     }
 
-    /// MovingPistonBlock's context-free collision (and support) shape.
+    /// `MovingPistonBlock`'s context-free collision (and support) shape.
     pub fn support_shape(&self) -> Vec<BoundingBox> {
         use pumpkin_data::block_properties::{
             PistonHeadLikeProperties, StickyPistonLikeProperties,

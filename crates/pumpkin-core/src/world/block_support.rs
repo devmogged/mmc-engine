@@ -80,12 +80,12 @@ impl World {
         {
             return Some(false);
         }
-        Some(match self.dynamic_support_shape(state, pos) {
-            Some(shape) => {
+        Some(self.dynamic_support_shape(state, pos).map_or_else(
+            || block_support::center_support(state, pos, face),
+            |shape| {
                 block_support::face_covers_center(&block_support::face_shape(&shape, face), face)
-            }
-            None => block_support::center_support(state, pos, face),
-        })
+            },
+        ))
     }
 }
 

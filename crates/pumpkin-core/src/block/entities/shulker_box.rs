@@ -41,7 +41,7 @@ impl SupportAnimation {
         }
     }
 
-    fn event(&mut self, count: u8) {
+    const fn event(&mut self, count: u8) {
         if count == 0 || count == 1 {
             self.opening = count == 1;
             self.closed = false;
