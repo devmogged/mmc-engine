@@ -181,10 +181,13 @@ impl ToFromWasmEvent for EntityDeathEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            dropped_exp: data.dropped_exp,
-        }
+        Self::new(data.entity_id, data.dropped_exp)
+    }
+
+    fn apply_wasm_event(&mut self, event: Self::Wit, _state: &mut PluginHostState) {
+        // The WIT event has no lethal-source fields. Preserve the native values.
+        self.entity_id = event.entity_id;
+        self.dropped_exp = event.dropped_exp;
     }
 }
 
