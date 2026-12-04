@@ -292,7 +292,8 @@ impl DataComponentCodec<Self> for EnchantmentsImpl {
         }
         let mut enc = Vec::with_capacity(len);
         for _ in 0..len {
-            let id = seq.get_var_int()?.0 as u8;
+            let id = u16::try_from(seq.get_var_int()?.0)
+                .map_err(|_| ReadingError::Message("Invalid item enchantment ID".into()))?;
             let level = seq.get_var_int()?.0;
             if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
                 return Err(ReadingError::Message(format!(
@@ -896,7 +897,8 @@ impl DataComponentCodec<Self> for StoredEnchantmentsImpl {
 
         let mut stored_enchantments = Vec::with_capacity(len);
         for _ in 0..len {
-            let id = seq.get_var_int()?.0 as u8;
+            let id = u16::try_from(seq.get_var_int()?.0)
+                .map_err(|_| ReadingError::Message("Invalid item enchantment ID".into()))?;
             let level = seq.get_var_int()?.0;
             if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
                 return Err(ReadingError::Message(format!(
@@ -3859,7 +3861,7 @@ mod tests {
         }
     }
 
-    fn enchantment_wire_bytes(id: u8, level: i32) -> Vec<u8> {
+    fn enchantment_wire_bytes(id: i32, level: i32) -> Vec<u8> {
         let mut encoded = Vec::new();
         encoded.write_var_int(&VarInt(1)).unwrap();
         encoded.write_var_int(&VarInt(i32::from(id))).unwrap();
@@ -3868,11 +3870,29 @@ mod tests {
     }
 
     #[test]
+    fn enchantment_ids_do_not_wrap_to_a_vanilla_entry() {
+        let id = i32::from(Enchantment::RIPTIDE.id);
+        for invalid in [id - 256, id + 256, id + 65536] {
+            let wire = enchantment_wire_bytes(invalid, 1);
+            assert!(
+                <EnchantmentsImpl as DataComponentCodec<EnchantmentsImpl>>::deserialize(
+                    &mut wire.as_slice()
+                )
+                .is_err()
+            );
+            assert!(<StoredEnchantmentsImpl as DataComponentCodec<StoredEnchantmentsImpl>>::deserialize(
+                &mut wire.as_slice()
+            ).is_err());
+        }
+    }
+
+    #[test]
     fn enchantment_levels_outside_the_vanilla_range_are_rejected() {
         for level in [1, 255] {
             assert!(
                 EnchantmentsImpl::deserialize(
-                    &mut enchantment_wire_bytes(Enchantment::RIPTIDE.id, level).as_slice()
+                    &mut enchantment_wire_bytes(i32::from(Enchantment::RIPTIDE.id), level)
+                        .as_slice()
                 )
                 .is_ok(),
                 "level {level} was rejected"
@@ -3881,7 +3901,8 @@ mod tests {
         for level in [-1, 0, 256, 2000] {
             assert!(
                 EnchantmentsImpl::deserialize(
-                    &mut enchantment_wire_bytes(Enchantment::RIPTIDE.id, level).as_slice()
+                    &mut enchantment_wire_bytes(i32::from(Enchantment::RIPTIDE.id), level)
+                        .as_slice()
                 )
                 .is_err(),
                 "level {level} was accepted"
@@ -3889,7 +3910,7 @@ mod tests {
         }
         assert!(
             StoredEnchantmentsImpl::deserialize(
-                &mut enchantment_wire_bytes(Enchantment::MENDING.id, 2000).as_slice()
+                &mut enchantment_wire_bytes(i32::from(Enchantment::MENDING.id), 2000).as_slice()
             )
             .is_err()
         );

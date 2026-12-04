@@ -270,8 +270,7 @@ fn read_enchantment_levels(data: &NbtTag) -> Option<Vec<(&'static Enchantment, i
     };
     let mut enchantments = Vec::with_capacity(levels.len());
     for (name, level) in levels {
-        let enchantment = Enchantment::from_name(name.as_ref())
-            .or_else(|| Enchantment::from_name(&format!("minecraft:{name}")))?;
+        let enchantment = Enchantment::from_name(name.as_ref())?;
         let level = level.extract_int()?;
         if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
             return None;

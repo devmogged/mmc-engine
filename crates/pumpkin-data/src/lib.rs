@@ -194,6 +194,7 @@ pub mod enchantment;
 
 #[cfg(feature = "enchantment")]
 pub use enchantment::*;
+pub mod enchantment_registry;
 
 #[cfg(feature = "entity")]
 pub mod entity {

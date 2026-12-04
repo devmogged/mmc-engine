@@ -95,8 +95,7 @@ pub static ENTITY_TYPE_ARGUMENT: ResourceArgument =
 
 pub static ENCHANTMENT_ARGUMENT: ResourceArgument =
     ResourceArgument(ENCHANTMENT_REGISTRY, &|id: Identifier| {
-        pumpkin_data::Enchantment::from_name(id.path())
-            .or_else(|| pumpkin_data::Enchantment::from_name(&id.to_string()))
+        pumpkin_data::Enchantment::from_name(&id.to_string())
             .map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
@@ -178,9 +177,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
                 .filter_and_suggest_iter(entity_types)
                 .build()
         } else if self.0 == ENCHANTMENT_REGISTRY {
-            let enchantments = pumpkin_data::Enchantment::ALL
-                .iter()
-                .map(|e| format!("minecraft:{}", e.name));
+            let enchantments =
+                pumpkin_data::Enchantment::all().map(|e| format!("minecraft:{}", e.name));
             suggestions_builder
                 .filter_and_suggest_iter(enchantments)
                 .build()

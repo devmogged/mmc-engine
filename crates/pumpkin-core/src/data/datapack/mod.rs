@@ -388,6 +388,14 @@ impl DatapackManager {
         }
         self.dynamic_registry_manager
             .apply_custom_registries(&all_dynamic_registries);
+        if self.generation() == 0
+            && let Some(entries) = all_dynamic_registries.get("minecraft:enchantment")
+            && !entries.is_empty()
+        {
+            pumpkin_data::enchantment_registry::install(
+                &self.get_dynamic_registry_entries("minecraft:enchantment"),
+            );
+        }
 
         *self
             .damage_types
@@ -596,6 +604,16 @@ impl DatapackManager {
             ids.dedup();
         }
         tags
+    }
+
+    pub(crate) fn network_enchantment_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {
+        self.worldgen_tags(
+            "enchantment",
+            pumpkin_data::tag::RegistryKey::Enchantment,
+            |name| {
+                u16::try_from(self.get_dynamic_registry_raw_id("minecraft:enchantment", name)?).ok()
+            },
+        )
     }
 
     pub(crate) fn worldgen_block_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {

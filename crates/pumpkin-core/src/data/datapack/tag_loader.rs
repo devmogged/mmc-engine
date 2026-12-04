@@ -123,12 +123,15 @@ pub fn load_tags_from_dir<S1: std::hash::BuildHasher + Default, S2: std::hash::B
 pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::BuildHasher>(
     tags: &HashMap<String, HashMap<String, DynamicTagEntry, S1>, S2>,
 ) {
-    let registries: [(&str, RegistryKey, IdLookup); 2] = [
+    let registries: [(&str, RegistryKey, IdLookup); 3] = [
         ("block", RegistryKey::Block, |name| {
             Block::from_registry_key(name).map(|b| b.id.as_u16())
         }),
         ("item", RegistryKey::Item, |name| {
             Item::from_registry_key(name).map(|i| i.id)
+        }),
+        ("enchantment", RegistryKey::Enchantment, |name| {
+            pumpkin_data::Enchantment::from_name(name).map(|enchantment| enchantment.id)
         }),
     ];
     let mut memberships: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();

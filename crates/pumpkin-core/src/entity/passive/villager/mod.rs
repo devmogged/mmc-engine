@@ -8,7 +8,8 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Effect;
-use pumpkin_data::tag::{Enchantment as EnchantmentTag, Taggable};
+use pumpkin_data::tag::{Enchantment as EnchantmentTag, RegistryKey, Tag, Taggable};
+use pumpkin_data::tag_overlay;
 use pumpkin_data::tracked_data;
 use pumpkin_inventory::SimpleInventory;
 use pumpkin_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
@@ -145,6 +146,15 @@ pub(crate) fn trigger_trade_advancement(player: &Player) {
     );
 }
 
+fn trade_enchantments(tag: &'static Tag) -> impl Iterator<Item = &'static Enchantment> {
+    tag.1
+        .iter()
+        .copied()
+        .chain(tag_overlay::members(RegistryKey::Enchantment, tag.2))
+        .filter_map(Enchantment::from_id)
+        .filter(move |enchantment| enchantment.has_tag(tag))
+}
+
 fn enchanted_book_offer_items(
     rng: &mut impl rand::Rng,
 ) -> Option<(ItemStack, ItemStack, Option<ItemStack>)> {
@@ -153,8 +163,8 @@ fn enchanted_book_offer_items(
     use rand::{RngExt, seq::IndexedRandom};
     use std::borrow::Cow;
 
-    let enchantment_id = *EnchantmentTag::MINECRAFT_TRADEABLE.1.choose(rng)? as u8;
-    let enchantment = Enchantment::from_id(enchantment_id)?;
+    let candidates = trade_enchantments(&EnchantmentTag::MINECRAFT_TRADEABLE).collect::<Vec<_>>();
+    let enchantment = *candidates.choose(rng)?;
     let level = rng.random_range(1..=enchantment.max_level);
     let mut emeralds = 2 + rng.random_range(0..5 + level * 10) + 3 * level;
     if enchantment.has_tag(&EnchantmentTag::MINECRAFT_DOUBLE_TRADE_PRICE) {
@@ -200,10 +210,7 @@ fn enchant_trade_item(
     let bonus = (rng.random::<f32>() + rng.random::<f32>() - 1.0) * 0.15;
     level = ((level as f32 + level as f32 * bonus).round() as i32).max(1);
 
-    let mut available = EnchantmentTag::MINECRAFT_ON_TRADED_EQUIPMENT
-        .1
-        .iter()
-        .filter_map(|id| Enchantment::from_id(*id as u8))
+    let mut available = trade_enchantments(&EnchantmentTag::MINECRAFT_ON_TRADED_EQUIPMENT)
         .filter(|enchantment| enchantment.can_enchant(item))
         .filter_map(|enchantment| {
             (1..=enchantment.max_level)

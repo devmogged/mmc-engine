@@ -38,14 +38,16 @@ pub(crate) fn from_wit_data_component(id: WitDataComponent) -> DataComponent {
     unsafe { std::mem::transmute(id as u8) }
 }
 
-pub(crate) fn to_wit_enchantment(id: &Enchantment) -> WitEnchantment {
-    // SAFETY: WIT enum is generated in the same order as the internal enum
-    unsafe { std::mem::transmute(id.id) }
+pub(crate) fn to_wit_enchantment(id: &Enchantment) -> Option<WitEnchantment> {
+    if usize::from(id.id) >= Enchantment::ALL.len() {
+        return None;
+    }
+    // SAFETY: The WIT enum contains the generated vanilla entries in numeric order.
+    Some(unsafe { std::mem::transmute::<u8, WitEnchantment>(id.id as u8) })
 }
 
 pub(crate) fn from_wit_enchantment(id: WitEnchantment) -> &'static Enchantment {
-    // Safety: WIT enum is generated in the same order as the internal enum
-    Enchantment::from_id(id as u8).expect("valid enchantment ID")
+    Enchantment::from_id(id as u16).expect("valid vanilla enchantment ID")
 }
 
 #[must_use]
@@ -148,10 +150,12 @@ impl HostItemStack for PluginHostState {
             && let Some(enc_impl) = data.as_any().downcast_ref::<EnchantmentsImpl>()
         {
             for (enc, level) in enc_impl.enchantment.iter() {
-                enchantments.push(WitEnchantmentValue {
-                    enchantment: to_wit_enchantment(enc),
-                    level: *level as u32,
-                });
+                if let Some(enchantment) = to_wit_enchantment(enc) {
+                    enchantments.push(WitEnchantmentValue {
+                        enchantment,
+                        level: *level as u32,
+                    });
+                }
             }
         }
         Ok(enchantments)
