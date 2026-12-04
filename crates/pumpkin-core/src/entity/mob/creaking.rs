@@ -200,7 +200,9 @@ impl CreakingEntity {
     }
 
     pub fn activate(&self, player: &Arc<Player>) {
-        self.mob_entity.set_target(Some(player.clone()));
+        if !self.try_apply_mob_target(Some(player.clone())) {
+            return;
+        }
         self.play_sound(Sound::EntityCreakingActivate);
         self.set_is_active(true);
     }

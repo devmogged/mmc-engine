@@ -19,6 +19,7 @@ pub struct TeleportTowardsPlayerGoal {
     track_target_goal: TrackTargetGoal,
     target_player: Option<Weak<dyn EntityBase>>,
     committed_target: Option<Weak<dyn EntityBase>>,
+    target_denied: bool,
     target_predicate: TargetPredicate,
     continue_predicate: TargetPredicate,
     warmup: i32,
@@ -38,6 +39,7 @@ impl TeleportTowardsPlayerGoal {
             track_target_goal,
             target_player: None,
             committed_target: None,
+            target_denied: false,
             target_predicate,
             continue_predicate: TargetPredicate::create_attackable().ignore_visibility(),
             warmup: 0,
@@ -93,6 +95,9 @@ impl Goal for TeleportTowardsPlayerGoal {
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        if self.target_denied {
+            return false;
+        }
         let Some(enderman) = self.enderman.upgrade() else {
             return false;
         };
@@ -127,6 +132,7 @@ impl Goal for TeleportTowardsPlayerGoal {
     }
 
     fn start(&mut self, _mob: &dyn Mob) {
+        self.target_denied = false;
         self.warmup = to_goal_ticks(5);
         self.unseen_ticks = 0;
         if let Some(enderman) = self.enderman.upgrade() {
@@ -146,8 +152,11 @@ impl Goal for TeleportTowardsPlayerGoal {
             self.warmup -= 1;
             if self.warmup <= 0 {
                 let target = self.target_player.take();
+                if !enderman.set_target(target.as_ref().and_then(Weak::upgrade)) {
+                    self.target_denied = true;
+                    return;
+                }
                 self.committed_target.clone_from(&target);
-                enderman.set_target(target.as_ref().and_then(Weak::upgrade));
                 self.track_target_goal.start(mob);
             }
             return;
@@ -184,7 +193,9 @@ impl Goal for TeleportTowardsPlayerGoal {
     fn stop(&mut self, _mob: &dyn Mob) {
         self.target_player = None;
         self.committed_target = None;
-        if let Some(enderman) = self.enderman.upgrade() {
+        if !self.target_denied
+            && let Some(enderman) = self.enderman.upgrade()
+        {
             enderman.set_target(None);
         }
     }

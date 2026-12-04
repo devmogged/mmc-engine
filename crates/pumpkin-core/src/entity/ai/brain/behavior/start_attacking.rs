@@ -75,7 +75,7 @@ fn create_with(
                 tick.defer_with_update(
                     move |mob| {
                         crate::entity::mob::target_veto_allows(
-                            mob.get_mob_entity(),
+                            mob,
                             None,
                             Some(target.as_ref()),
                             TargetReason::Unknown,

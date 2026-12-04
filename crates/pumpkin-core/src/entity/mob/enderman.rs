@@ -250,10 +250,8 @@ impl EndermanEntity {
         }
     }
 
-    pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
-        if self.mob_entity.direct_target_allowed(target.as_deref()) {
-            self.set_approved_target(target);
-        }
+    pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) -> bool {
+        self.try_apply_mob_target(target)
     }
 
     #[expect(

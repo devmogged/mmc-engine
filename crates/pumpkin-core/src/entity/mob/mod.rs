@@ -249,7 +249,7 @@ pub fn install_target_change_hook(hook: TargetChangeHook) -> bool {
     TARGET_CHANGE_HOOK.set(hook).is_ok()
 }
 
-type TargetVetoHook = fn(&MobEntity, &dyn EntityBase, TargetReason) -> bool;
+type TargetVetoHook = fn(&dyn Mob, &dyn EntityBase, TargetReason) -> bool;
 static TARGET_VETO_HOOK: std::sync::OnceLock<TargetVetoHook> = std::sync::OnceLock::new();
 
 /// Install a synchronous pre-commit attack target filter. False retains the previous target.
@@ -261,8 +261,8 @@ pub(crate) fn has_target_veto_hook() -> bool {
     TARGET_VETO_HOOK.get().is_some()
 }
 
-pub(crate) fn target_veto_allows(
-    mob: &MobEntity,
+pub(crate) fn target_veto_allows<M: Mob + ?Sized>(
+    mob: &M,
     previous: Option<i32>,
     target: Option<&dyn EntityBase>,
     reason: TargetReason,
@@ -270,6 +270,7 @@ pub(crate) fn target_veto_allows(
     if let Some(hook) = TARGET_VETO_HOOK.get()
         && let Some(target) = target
         && previous != Some(target.get_entity().entity_id)
+        && let Some(mob) = mob.get_mob()
     {
         return hook(mob, target, reason);
     }
@@ -303,7 +304,7 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
                 .filter(|entity| entity.get_living_entity().is_some());
         }
     }
-    if !target_veto_allows(mob, previous_id, target.as_deref(), reason) {
+    if !target_veto_allows(caller, previous_id, target.as_deref(), reason) {
         return Err(());
     }
     Ok(target)
@@ -1100,14 +1101,23 @@ impl MobEntity {
             && let Some(target) = target
         {
             let previous = self.stored_target();
-            return previous
+            if previous
                 .is_some_and(|old| old.get_entity().entity_id == target.get_entity().entity_id)
-                || hook(self, target, TargetReason::Unknown);
+            {
+                return true;
+            }
+            let native = &self.living_entity.entity;
+            let world = native.world.load();
+            if let Some(entity) = world.get_entity_by_id(native.entity_id)
+                && let Some(mob) = entity.get_mob()
+            {
+                return hook(mob, target, TargetReason::Unknown);
+            }
         }
         true
     }
 
-    fn set_approved_target(&self, target: Option<Arc<dyn EntityBase>>) {
+    pub(super) fn set_approved_target(&self, target: Option<Arc<dyn EntityBase>>) {
         if self.use_brain_attack_target {
             let (previous, next) = {
                 let mut slot = self
@@ -3062,9 +3072,14 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// Direct target assignment with the native veto, without firing the plugin event.
     fn try_apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) -> bool {
-        if !self
-            .get_mob_entity()
-            .direct_target_allowed(target.as_deref())
+        if let Some(hook) = TARGET_VETO_HOOK.get()
+            && let Some(candidate) = target.as_deref()
+            && !self
+                .get_mob_entity()
+                .stored_target()
+                .is_some_and(|old| old.get_entity().entity_id == candidate.get_entity().entity_id)
+            && let Some(mob) = self.get_mob()
+            && !hook(mob, candidate, TargetReason::Unknown)
         {
             return false;
         }
