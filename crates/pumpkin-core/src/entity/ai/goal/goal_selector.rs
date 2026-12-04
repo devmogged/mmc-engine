@@ -387,8 +387,7 @@ impl GoalSelector {
             };
             if let Some(owner) = owner {
                 if owner.priority < entry.priority
-                    || (owner.priority == entry.priority
-                        && !(entry.before_native && !owner.managed))
+                    || (owner.priority == entry.priority && (!entry.before_native || owner.managed))
                 {
                     return false;
                 }
