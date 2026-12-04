@@ -1,7 +1,8 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::{ItemRegistry, should_try_block_placement};
-use pumpkin_data::block_properties::BlockProperties;
+use pumpkin_data::{block_properties::BlockProperties, data_component_impl::EquippableImpl};
+use pumpkin_inventory::Inventory;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -228,6 +229,15 @@ impl JavaClient {
                 });
             } else if !creative {
                 item.decrement(1);
+            }
+            // A carrier item can predict an equip after its block was placed by the server.
+            if pumpkin_data::content::item(before.item.id)
+                .is_some_and(|entry| entry.block.is_some())
+                && let Some(equippable) = before.get_data_component::<EquippableImpl>()
+                && self.pre_use_gesture.finish_placement()
+                && let Some(slot) = inventory.equipment_slot_index(&equippable.slot)
+            {
+                player.sync_hand_slot(slot, inventory.get_stack(slot));
             }
         }
 
