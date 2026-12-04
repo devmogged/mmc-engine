@@ -400,22 +400,45 @@ impl ChunkData {
         let mut max_y_section = min_y_section;
         if let Some(sections_list) = root_tag.get_list("sections") {
             let mut seen = rustc_hash::FxHashSet::default();
+            let mut block_sections = rustc_hash::FxHashSet::default();
             for section_tag in sections_list {
                 if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
-                    if exact
-                        && (!section_compound.has("Y")
-                            || i8::try_from(section_y(section_compound)).is_err()
-                            || !seen.insert(section_y(section_compound)))
-                    {
+                    use pumpkin_nbt::tag::NbtTag;
+                    let exact_y = match section_compound.get("Y") {
+                        Some(NbtTag::Byte(value)) => Some(*value),
+                        Some(NbtTag::Short(value)) => i8::try_from(*value).ok(),
+                        Some(NbtTag::Int(value)) => i8::try_from(*value).ok(),
+                        Some(NbtTag::Long(value)) => i8::try_from(*value).ok(),
+                        _ => None,
+                    };
+                    if exact && !exact_y.is_some_and(|y| seen.insert(y)) {
                         return Err(inexact_chunk());
                     }
                     let y = section_y(section_compound) as i8;
+                    if exact {
+                        if section_compound.get_compound("block_states").is_some() {
+                            if y < min_y_section {
+                                return Err(inexact_chunk());
+                            }
+                            block_sections.insert(y);
+                        } else if section_compound.has("block_states")
+                            || section_compound.has("biomes")
+                        {
+                            return Err(inexact_chunk());
+                        } else {
+                            // Vanilla may store lighting beyond the build height.
+                            continue;
+                        }
+                    }
                     if y > max_y_section {
                         max_y_section = y;
                     }
                 } else if exact {
                     return Err(inexact_chunk());
                 }
+            }
+            if exact && (min_y_section..=max_y_section).any(|y| !block_sections.contains(&y)) {
+                return Err(inexact_chunk());
             }
         }
 
@@ -1114,6 +1137,9 @@ impl ChunkData {
         }
 
         let min_y = buf.get_i32();
+        if exact && (min_y % 16 != 0 || i8::try_from(min_y / 16).is_err()) {
+            return Err(inexact_chunk());
+        }
         let status_u8 = buf.get_u8();
         let flags = buf.get_u8();
         let inhabited_time = buf.get_u64();

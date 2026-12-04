@@ -383,7 +383,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
 impl<R, D> ChunkFileManager<R, D>
 where
     R: RegionFile,
-    D: SingleChunkDataSerializer + PathFromLevelFolder,
+    D: SingleChunkDataSerializer,
 {
     async fn fetch_chunks_with<'a>(
         &'a self,
@@ -391,7 +391,9 @@ where
         chunk_coords: &'a [Vector2<i32>],
         stream: mpsc::Sender<LoadedData<Arc<D>, ChunkReadingError>>,
         decode: ChunkDecoder<D>,
-    ) {
+    ) where
+        D: PathFromLevelFolder,
+    {
         let mut regions_chunks: FxHashMap<Vector2<i32>, Vec<Vector2<i32>>> = FxHashMap::default();
         for at in chunk_coords {
             regions_chunks.entry(region_of(*at)).or_default().push(*at);
@@ -691,14 +693,16 @@ pub enum LevelFileIO<D> {
     Pump(ChunkFileManager<PumpFile, D>),
 }
 
-impl<D: SingleChunkDataSerializer + PathFromLevelFolder> LevelFileIO<D> {
+impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
     pub(crate) async fn fetch_chunks_with(
         &self,
         folder: &LevelFolder,
         coords: &[Vector2<i32>],
         stream: mpsc::Sender<LoadedData<Arc<D>, ChunkReadingError>>,
         decode: ChunkDecoder<D>,
-    ) {
+    ) where
+        D: PathFromLevelFolder,
+    {
         match self {
             Self::Linear(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,
             Self::Anvil(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,

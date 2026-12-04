@@ -1606,6 +1606,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn snapshot_does_not_read_stale_disk_while_unload_save_is_pending() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(120, -120);
+        let saved = ChunkData::empty_sync(pos.x, pos.y);
+        saved.set_block_absolute_y(2, 64, 3, Block::STONE.default_state.id);
+        saved.mark_dirty(true);
+        level.write_chunks(vec![(pos, saved)]).await;
+        level.block_io_lock.0.lock().unwrap().insert(pos, 1);
+        let reader = level.clone();
+        let task = tokio::spawn(async move {
+            reader
+                .read_chunk_snapshot(pos, |chunk, live| {
+                    (chunk.section.get_block_absolute_y(2, 64, 3), live)
+                })
+                .await
+        });
+        // Wait for the reader to establish its watch while the save is pending.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !level.snapshot_epochs.0.lock().unwrap().contains_key(&pos) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!task.is_finished());
+        let live = ChunkData::empty_sync(pos.x, pos.y);
+        live.set_block_absolute_y(2, 64, 3, Block::DIRT.default_state.id);
+        level
+            .snapshot_epochs
+            .transition(pos, || level.loaded_chunks.insert(pos, live));
+        level.block_io_lock.0.lock().unwrap().remove(&pos);
+        level.block_io_lock.1.notify_waiters();
+        assert_eq!(
+            task.await.unwrap().unwrap(),
+            Some((Some(Block::DIRT.default_state.id), true))
+        );
+        assert!(level.snapshot_epochs.0.lock().unwrap().is_empty());
+        level
+            .snapshot_epochs
+            .transition(pos, || level.loaded_chunks.remove(&pos));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn manual_flush_persists_block_and_live_entity_chunks_before_shutdown() {
         let folder = TempDir::new().unwrap();
         let config = LevelConfig::default();
