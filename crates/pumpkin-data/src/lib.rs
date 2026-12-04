@@ -487,6 +487,8 @@ pub mod block_rotation;
 #[cfg(feature = "block")]
 pub mod block_state;
 #[cfg(feature = "block")]
+pub mod block_support;
+#[cfg(feature = "block")]
 mod blocks;
 #[cfg(all(feature = "block", feature = "item"))]
 pub mod content;

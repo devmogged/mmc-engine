@@ -216,6 +216,9 @@ impl BlockPhysics {
 
 pub struct StateEntry {
     pub state: &'static BlockState,
+    /// Exact physical template, independent of the registered wire carrier.
+    pub physical_state: BlockStateId,
+    pub face_support: Option<u8>,
     pub comparator_output: Option<u8>,
     pub water_fill: Option<bool>,
     pub connections: Option<ConnectionOverrides>,
@@ -590,6 +593,8 @@ impl Registry {
                     state.id.as_u32(),
                     StateEntry {
                         state,
+                        physical_state: definition.physical.id,
+                        face_support: definition.face_support,
                         comparator_output,
                         water_fill: definition.water_fill,
                         connections: definition.connections,
