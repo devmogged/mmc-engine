@@ -9,7 +9,7 @@ use super::{
     LevelChannel,
 };
 use crate::chunk::io::Dirtiable;
-use crate::level::{Level, LoadedChunkChange, SyncChunk};
+use crate::level::{Level, LoadedChunkChange, SnapshotEpochs, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
@@ -18,8 +18,8 @@ use slotmap::Key;
 use std::cmp::{Ordering, max};
 use std::collections::{BinaryHeap, HashMap};
 use std::mem::swap;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, trace, warn};
@@ -70,6 +70,7 @@ pub struct GenerationSchedule {
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    snapshot_epochs: Arc<SnapshotEpochs>,
     before_chunk_unload: Arc<std::sync::OnceLock<Box<crate::level::BeforeChunkUnload>>>,
     chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
@@ -101,7 +102,9 @@ pub struct GenerationSchedule {
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
         let has_ticks = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
-        let previous = self.public_chunk_map.insert(pos, chunk);
+        let previous = self
+            .snapshot_epochs
+            .transition(pos, || self.public_chunk_map.insert(pos, chunk));
         if has_ticks {
             self.chunks_with_scheduled_ticks.insert(pos);
         }
@@ -135,10 +138,7 @@ impl GenerationSchedule {
 
         let (send_write_io, recv_write_io) = tokio::sync::mpsc::channel(500);
 
-        let io_lock = Arc::new((
-            Mutex::new(HashMapType::default()),
-            tokio::sync::Notify::new(),
-        ));
+        let io_lock = level.block_io_lock.clone();
 
         for _ in 0..io_read_thread_count {
             level.chunk_system_tasks.spawn(io_read_work(
@@ -179,6 +179,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    snapshot_epochs: level_sched.snapshot_epochs.clone(),
                     before_chunk_unload: level_sched.before_chunk_unload.clone(),
                     chunks_with_scheduled_ticks: level_sched.chunks_with_scheduled_ticks.clone(),
                     unload_chunks: HashSetType::default(),
@@ -972,44 +973,42 @@ impl GenerationSchedule {
             self.graph.drop_edge_chain(holder.occupied_by);
             holder.occupied_by = EdgeKey::null();
 
-            if holder.public {
-                if let Some(Chunk::Level(chunk)) = &holder.chunk
-                    && let Some(snapshot) = self.before_chunk_unload.get()
-                {
-                    snapshot(chunk);
-                }
-                self.unpublish_chunk(pos);
-                holder.public = false;
+            if holder.public
+                && let Some(Chunk::Level(chunk)) = &holder.chunk
+                && let Some(snapshot) = self.before_chunk_unload.get()
+            {
+                snapshot(chunk);
             }
 
-            if let Some(tmp) = holder.chunk {
-                match tmp {
-                    Chunk::Level(chunk) => {
-                        // Save chunk to disk if dirty
-                        if chunk.is_dirty() {
-                            chunks.push((pos, Chunk::Level(chunk)));
-                        }
-                    }
-                    Chunk::Proto(proto) => {
-                        if !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None) {
-                            chunks.push((pos, Chunk::Proto(proto)));
-                        }
-                    }
+            // Publish queue admission before a snapshot reader can observe the
+            // chunk as dormant. The reader waits for this write, not generation.
+            self.snapshot_epochs.transition(pos, || {
+                if holder.public {
+                    self.unpublish_chunk(pos);
                 }
-            }
+                let Some(chunk) = holder.chunk else {
+                    return;
+                };
+                let dirty = match &chunk {
+                    Chunk::Level(chunk) => chunk.is_dirty(),
+                    Chunk::Proto(proto) => {
+                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
+                    }
+                };
+                if dirty {
+                    let mut data = self
+                        .io_lock
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *data.entry(pos).or_insert(0) += 1;
+                    chunks.push((pos, chunk));
+                }
+            });
         }
         if chunks.is_empty() {
             return;
         }
-        let mut data = self
-            .io_lock
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, _chunk) in &chunks {
-            *data.entry(*pos).or_insert(0) += 1;
-        }
-        drop(data);
         if let Err(e) = self.io_write.blocking_send(WriteRequest::Chunks(chunks)) {
             error!(
                 "Failed to send chunks to io write thread during save (may have shut down): {:?}",
@@ -1040,6 +1039,14 @@ impl GenerationSchedule {
                         Chunk::Level(sync_chunk) => Chunk::Level(sync_chunk.clone()),
                         Chunk::Proto(_) => holder.chunk.take().expect("proto chunk exists"),
                     };
+                    self.snapshot_epochs.transition(*pos, || {
+                        let mut data = self
+                            .io_lock
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        *data.entry(*pos).or_insert(0) += 1;
+                    });
                     chunks.push((*pos, chunk_to_save));
                 }
             }
@@ -1054,16 +1061,6 @@ impl GenerationSchedule {
             chunks.len(),
             self.chunk_map.len()
         );
-
-        let mut data = self
-            .io_lock
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, _) in &chunks {
-            *data.entry(*pos).or_insert(0) += 1;
-        }
-        drop(data);
 
         if let Err(e) = self.io_write.blocking_send(WriteRequest::Chunks(chunks)) {
             error!("Failed to send chunks to io write thread: {:?}", e);
@@ -1153,7 +1150,8 @@ impl GenerationSchedule {
                                 "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
                                 pos
                             );
-                            self.unpublish_chunk(pos);
+                            self.snapshot_epochs
+                                .transition(pos, || self.unpublish_chunk(pos));
                             holder.public = false;
                         }
                     }

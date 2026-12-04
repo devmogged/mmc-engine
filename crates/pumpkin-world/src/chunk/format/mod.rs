@@ -213,6 +213,50 @@ fn is_custom_id(id: &str) -> bool {
     id.contains(':') && !id.starts_with("minecraft:")
 }
 
+fn inexact_chunk() -> ChunkParsingError {
+    ChunkParsingError::ErrorDeserializingChunk(
+        "saved chunk cannot be decoded without losing block data".into(),
+    )
+}
+
+fn exact_palette_tags(tag: &pumpkin_nbt::tag::NbtTag) -> bool {
+    use crate::block::BlockStateCodec;
+    use pumpkin_nbt::tag::NbtTag;
+    match tag {
+        NbtTag::List(tags) => tags.iter().all(|tag| match tag {
+            NbtTag::Compound(saved) => {
+                BlockStateCodec::state_from_nbt(saved).is_some_and(|state| {
+                    let canonical = BlockStateCodec::state_to_nbt(state);
+                    saved.get_string("Name") == canonical.get_string("Name")
+                        && saved.get("Properties") == canonical.get("Properties")
+                })
+            }
+            // Legacy name-only and numeric palettes are handled by ordinary
+            // world loading, but not authoritative enough for a snapshot.
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn valid_saved_palette(count: usize, data: Option<&[i64]>) -> bool {
+    if count == 1 {
+        return data.is_none_or(<[i64]>::is_empty);
+    }
+    if !(2..=4096).contains(&count) {
+        return false;
+    }
+    let bits = ((count - 1).bit_width() as usize).max(4);
+    let per_word = 64 / bits;
+    let mask = (1u64 << bits) - 1;
+    data.is_some_and(|data| {
+        data.len() == 4096usize.div_ceil(per_word)
+            && (0..4096).all(|i| {
+                ((data[i / per_word] as u64 >> ((i % per_word) * bits)) & mask) < count as u64
+            })
+    })
+}
+
 fn resolve_saved_custom_block(state: Option<BlockStateId>, removed: &mut bool) -> BlockStateId {
     state.unwrap_or_else(|| {
         *removed = true;
@@ -277,13 +321,28 @@ where
 }
 
 impl ChunkData {
-    #[allow(clippy::too_many_lines)]
     pub fn internal_from_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
     ) -> Result<Self, ChunkParsingError> {
+        Self::decode(chunk_data, position, false)
+    }
+
+    pub(crate) fn from_bytes_exact(
+        bytes: &Bytes,
+        position: Vector2<i32>,
+    ) -> Result<Self, ChunkReadingError> {
+        Self::decode(bytes, position, true).map_err(ChunkReadingError::ParsingError)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn decode(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+        exact: bool,
+    ) -> Result<Self, ChunkParsingError> {
         if chunk_data.starts_with(&pump::PUMP_CHUNK_MAGIC) {
-            return Self::internal_from_pump_bytes(chunk_data, position);
+            return Self::decode_pump(chunk_data, position, exact);
         }
 
         let is_named = chunk_data.len() >= 3
@@ -301,6 +360,9 @@ impl ChunkData {
         .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?;
 
         let root_tag = nbt.root_tag;
+        if exact && root_tag.get_list("sections").is_none() {
+            return Err(inexact_chunk());
+        }
 
         let x_pos = root_tag.get_int("xPos").ok_or_else(|| {
             ChunkParsingError::ErrorDeserializingChunk("Missing xPos".to_string())
@@ -337,13 +399,46 @@ impl ChunkData {
 
         let mut max_y_section = min_y_section;
         if let Some(sections_list) = root_tag.get_list("sections") {
+            let mut seen = rustc_hash::FxHashSet::default();
+            let mut block_sections = rustc_hash::FxHashSet::default();
             for section_tag in sections_list {
                 if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
+                    use pumpkin_nbt::tag::NbtTag;
+                    let exact_y = match section_compound.get("Y") {
+                        Some(NbtTag::Byte(value)) => Some(*value),
+                        Some(NbtTag::Short(value)) => i8::try_from(*value).ok(),
+                        Some(NbtTag::Int(value)) => i8::try_from(*value).ok(),
+                        Some(NbtTag::Long(value)) => i8::try_from(*value).ok(),
+                        _ => None,
+                    };
+                    if exact && !exact_y.is_some_and(|y| seen.insert(y)) {
+                        return Err(inexact_chunk());
+                    }
                     let y = section_y(section_compound) as i8;
+                    if exact {
+                        if section_compound.get_compound("block_states").is_some() {
+                            if y < min_y_section {
+                                return Err(inexact_chunk());
+                            }
+                            block_sections.insert(y);
+                        } else if section_compound.has("block_states")
+                            || section_compound.has("biomes")
+                        {
+                            return Err(inexact_chunk());
+                        } else {
+                            // Vanilla may store lighting beyond the build height.
+                            continue;
+                        }
+                    }
                     if y > max_y_section {
                         max_y_section = y;
                     }
+                } else if exact {
+                    return Err(inexact_chunk());
                 }
+            }
+            if exact && (min_y_section..=max_y_section).any(|y| !block_sections.contains(&y)) {
+                return Err(inexact_chunk());
             }
         }
 
@@ -409,12 +504,27 @@ impl ChunkData {
                             .map(|arr| arr.to_vec().into_boxed_slice());
                         let palette = bs_compound
                             .get("palette")
-                            .and_then(|tag| extract_block_state_array(tag, &mut removed))
+                            .and_then(|tag| {
+                                if exact && !exact_palette_tags(tag) {
+                                    removed = true;
+                                }
+                                extract_block_state_array(tag, &mut removed)
+                            })
                             .unwrap_or_else(|| vec![BlockStateId::AIR].into_boxed_slice());
+                        if exact
+                            && (bs_compound.get("palette").is_none()
+                                || !valid_saved_palette(palette.len(), data.as_deref())
+                                || (bs_compound.get("data").is_some() && data.is_none()))
+                        {
+                            return Err(inexact_chunk());
+                        }
 
                         block_palettes[index] =
                             BlockPalette::from_disk_nbt(ChunkSectionBlockStates { data, palette });
                     } else {
+                        if exact && section_compound.get("block_states").is_some() {
+                            return Err(inexact_chunk());
+                        }
                         block_palettes[index] = BlockPalette::default();
                     }
 
@@ -508,12 +618,27 @@ impl ChunkData {
                     && let Some(y) = nbt.get_int("y")
                     && let Some(z) = nbt.get_int("z")
                 {
-                    block_entities.insert(BlockPos::new(x, y, z), nbt.clone());
+                    let pos = BlockPos::new(x, y, z);
+                    if exact
+                        && (pos.chunk_position() != position
+                            || nbt.get_string("id").is_none()
+                            || block_entities.contains_key(&pos))
+                    {
+                        return Err(inexact_chunk());
+                    }
+                    block_entities.insert(pos, nbt.clone());
+                } else if exact {
+                    return Err(inexact_chunk());
                 }
             }
+        } else if exact && root_tag.get("block_entities").is_some() {
+            return Err(inexact_chunk());
         }
 
         if removed {
+            if exact {
+                return Err(inexact_chunk());
+            }
             discard_removed_block_entities(&section, &mut block_entities);
         }
 
@@ -969,10 +1094,18 @@ impl ChunkData {
         out.into()
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn internal_from_pump_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
+    ) -> Result<Self, ChunkParsingError> {
+        Self::decode_pump(chunk_data, position, false)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn decode_pump(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+        exact: bool,
     ) -> Result<Self, ChunkParsingError> {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
@@ -1004,6 +1137,9 @@ impl ChunkData {
         }
 
         let min_y = buf.get_i32();
+        if exact && (min_y % 16 != 0 || i8::try_from(min_y / 16).is_err()) {
+            return Err(inexact_chunk());
+        }
         let status_u8 = buf.get_u8();
         let flags = buf.get_u8();
         let inhabited_time = buf.get_u64();
@@ -1064,7 +1200,11 @@ impl ChunkData {
         let mut sky_lights = Vec::with_capacity(section_count);
 
         for _ in 0..section_count {
-            block_palettes.push(BlockPalette::read_pump_binary(&mut buf, &mut removed)?);
+            block_palettes.push(BlockPalette::read_pump_binary_checked(
+                &mut buf,
+                &mut removed,
+                exact,
+            )?);
             biome_palettes.push(BiomePalette::read_pump_binary(&mut buf)?);
 
             if !buf.has_remaining() {
@@ -1212,11 +1352,25 @@ impl ChunkData {
                 && let Some(y) = nbt.get_int("y")
                 && let Some(z) = nbt.get_int("z")
             {
-                block_entities.insert(BlockPos::new(x, y, z), nbt);
+                let pos = BlockPos::new(x, y, z);
+                if exact
+                    && (pos.chunk_position() != position
+                        || nbt.get_string("id").is_none()
+                        || block_entities.contains_key(&pos)
+                        || cursor.position() != len as u64)
+                {
+                    return Err(inexact_chunk());
+                }
+                block_entities.insert(pos, nbt);
+            } else if exact {
+                return Err(inexact_chunk());
             }
         }
 
         if removed {
+            if exact {
+                return Err(inexact_chunk());
+            }
             discard_removed_block_entities(&section, &mut block_entities);
         }
         let read_nbt = |buf: &mut &[u8], what: &str| -> Result<NbtCompound, ChunkParsingError> {
@@ -1648,6 +1802,20 @@ mod tests {
             NbtTag::List(sections.into_iter().map(NbtTag::Compound).collect()),
         );
         pumpkin_nbt::Nbt::new(String::new(), root)
+    }
+
+    #[test]
+    fn exact_saved_palette_refuses_unknown_states_and_invalid_indices() {
+        let pos = Vector2::new(0, 0);
+        let valid = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        assert!(ChunkData::from_bytes_exact(&valid.write(), pos).is_ok());
+        let unknown = test_chunk(vec![test_section(-4, "missingmod:connector", true)]);
+        assert!(ChunkData::from_bytes_exact(&unknown.write(), pos).is_err());
+        let mut section = test_section(-4, "minecraft:stone", true);
+        let mut states = section.get_compound("block_states").unwrap().clone();
+        states.put("data", NbtTag::LongArray(vec![2; 256]));
+        section.put_compound("block_states", states);
+        assert!(ChunkData::from_bytes_exact(&test_chunk(vec![section]).write(), pos).is_err());
     }
 
     #[test]

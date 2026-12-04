@@ -427,6 +427,7 @@ pub struct AnvilRegion {
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, AnvilChunkData>,
     pending_external_deletes: Vec<PathBuf>,
+    inexact_header: bool,
     unsynced: bool,
 }
 
@@ -647,6 +648,7 @@ impl RegionFile for AnvilRegion {
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
             pending_external_deletes: Vec::new(),
+            inexact_header: false,
             unsynced: false,
         };
         this.used_sectors.set(0, 2, true);
@@ -660,6 +662,7 @@ impl RegionFile for AnvilRegion {
         let mut header = vec![0; HEADER_BYTES];
         let header_len = HEADER_BYTES.min(file_len as usize);
         if header_len < HEADER_BYTES && header_len > 0 {
+            this.inexact_header = true;
             warn!(
                 "Region file {} has a truncated header: {header_len} bytes",
                 path.display()
@@ -678,6 +681,7 @@ impl RegionFile for AnvilRegion {
             let count = sector_count(location);
             // The same checks vanilla's RegionFile runs when it opens a file.
             if offset < 2 || count == 0 || u64::from(offset) * SECTOR_BYTES as u64 > file_len {
+                this.inexact_header = true;
                 warn!(
                     "Region file {} has an invalid sector at index {index}: offset {offset}, count {count}",
                     path.display()
@@ -792,6 +796,13 @@ impl RegionFile for AnvilRegion {
         raw.decompress()
     }
 
+    fn read_chunk_exact(&self, index: usize) -> Result<Option<AnvilChunkData>, ChunkReadingError> {
+        if self.inexact_header && !self.staged.contains_key(&index) {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        self.read_chunk(index)
+    }
+
     fn encode_chunk(
         nbt: Bytes,
         config: &AnvilChunkConfig,
@@ -888,6 +899,7 @@ mod tests {
         let (_dir, region) = region_with_first_location((1 << 8) | 1, 1);
 
         assert!(region.read_chunk(0).unwrap().is_none());
+        assert!(region.read_chunk_exact(0).is_err());
     }
 
     #[test]

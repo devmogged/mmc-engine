@@ -1,4 +1,4 @@
-use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
+use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, IOLock, LevelChannel};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
 use crate::world_info::data_files::read_world_gen_settings;
@@ -24,7 +24,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_state::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rustc_hash::{FxBuildHasher, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use std::{
@@ -49,6 +49,56 @@ use tokio_util::task::TaskTracker;
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
 pub(crate) type BeforeChunkUnload = dyn Fn(&ChunkData) + Send + Sync;
+
+/// Track publication changes only for positions with an outstanding snapshot
+/// reader. The lock also orders publication and save-queue admission with the
+/// reader's initial and final live-map checks. No lock is held across I/O.
+#[derive(Default)]
+pub(crate) struct SnapshotEpochs(Mutex<FxHashMap<Vector2<i32>, (usize, u64)>>);
+
+impl SnapshotEpochs {
+    pub(crate) fn transition<R>(&self, pos: Vector2<i32>, change: impl FnOnce() -> R) -> R {
+        let mut epochs = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = change();
+        if let Some((_, revision)) = epochs.get_mut(&pos) {
+            *revision = revision.wrapping_add(1);
+        }
+        result
+    }
+
+    fn watch(&self, pos: Vector2<i32>) -> SnapshotWatch<'_> {
+        let mut epochs = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        epochs.entry(pos).or_default().0 += 1;
+        SnapshotWatch { epochs: self, pos }
+    }
+}
+
+struct SnapshotWatch<'a> {
+    epochs: &'a SnapshotEpochs,
+    pos: Vector2<i32>,
+}
+
+impl Drop for SnapshotWatch<'_> {
+    fn drop(&mut self) {
+        let mut epochs = self
+            .epochs
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((readers, _)) = epochs.get_mut(&self.pos) {
+            *readers -= 1;
+            if *readers == 0 {
+                epochs.remove(&self.pos);
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
@@ -82,6 +132,8 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) snapshot_epochs: Arc<SnapshotEpochs>,
+    pub(crate) block_io_lock: IOLock,
     pub(crate) before_chunk_unload: Arc<OnceLock<Box<BeforeChunkUnload>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     entity_uuids: crate::entity_uuid_ledger::EntityUuidLedger,
@@ -335,6 +387,8 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            snapshot_epochs: Arc::default(),
+            block_io_lock: Arc::new((Mutex::default(), tokio::sync::Notify::new())),
             before_chunk_unload: Arc::new(OnceLock::new()),
             loaded_entity_chunks: Arc::default(),
             entity_uuids,
@@ -807,7 +861,11 @@ impl Level {
             return res;
         }
         let chunk = self.fetch_chunk(pos).await;
-        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
+        if self
+            .snapshot_epochs
+            .transition(pos, || self.loaded_chunks.insert(pos, chunk.clone()))
+            .is_none()
+        {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
@@ -1163,6 +1221,84 @@ impl Level {
         }
     }
 
+    /// Read a live or saved full-chunk image without tickets, generation or
+    /// publication. The live inspection runs under the loaded-map read guard;
+    /// it must not reacquire that guard or modify the world. Queued unload saves
+    /// are ordered before the read, and a concurrent live chunk supersedes disk.
+    /// Repeated conflicting transitions return an error rather than stale data.
+    pub async fn read_chunk_snapshot<R>(
+        &self,
+        pos: Vector2<i32>,
+        inspect: impl Fn(&ChunkData, bool) -> R,
+    ) -> Result<Option<R>, ChunkReadingError> {
+        let _watch = self.snapshot_epochs.watch(pos);
+        let pending_save = || {
+            self.block_io_lock
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&pos)
+        };
+        for _ in 0..4 {
+            let notified = self.block_io_lock.1.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let (revision, pending) = {
+                let epochs = self
+                    .snapshot_epochs
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(live) = self.loaded_chunks.get(&pos) {
+                    drop(epochs);
+                    return Ok(Some(inspect(live.value(), true)));
+                }
+                (
+                    epochs.get(&pos).map(|(_, revision)| *revision),
+                    pending_save(),
+                )
+            };
+            if pending {
+                tokio::select! {
+                    () = &mut notified => {},
+                    () = self.cancel_token.cancelled() => break,
+                    () = tokio::time::sleep(Duration::from_secs(2)) => break,
+                }
+                continue;
+            }
+            let (tx, mut rx) = mpsc::channel(1);
+            self.chunk_saver
+                .fetch_chunks_with(&self.level_folder, &[pos], tx, ChunkData::from_bytes_exact)
+                .await;
+            let saved = match rx.recv().await {
+                Some(LoadedData::Loaded(chunk)) => Ok(Some(chunk)),
+                Some(LoadedData::Missing(_)) => Ok(None),
+                Some(LoadedData::Error((_, err))) => Err(err),
+                None => Err(ChunkReadingError::IoError(std::io::Error::other(
+                    "chunk read ended without a result",
+                ))),
+            };
+            {
+                let epochs = self
+                    .snapshot_epochs
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(live) = self.loaded_chunks.get(&pos) {
+                    drop(epochs);
+                    return Ok(Some(inspect(live.value(), true)));
+                }
+                if epochs.get(&pos).map(|(_, revision)| *revision) != revision || pending_save() {
+                    continue;
+                }
+            }
+            return saved.map(|chunk| chunk.map(|chunk| inspect(&chunk, false)));
+        }
+        Err(ChunkReadingError::IoError(std::io::Error::other(
+            "chunk changed during snapshot",
+        )))
+    }
+
     /// Flush the exact fenced chunk snapshot and acknowledge the region write.
     pub async fn write_chunk_durable(
         &self,
@@ -1424,6 +1560,100 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn saved_chunk_snapshot_reads_dormant_data_and_prefers_live_without_loading() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(100, -100);
+        let saved = ChunkData::empty_sync(pos.x, pos.y);
+        saved.set_block_absolute_y(2, 64, 3, Block::STONE.default_state.id);
+        saved.mark_dirty(true);
+        level.write_chunks(vec![(pos, saved)]).await;
+        let read = |chunk: &ChunkData, live| (chunk.section.get_block_absolute_y(2, 64, 3), live);
+        let count = level.loaded_chunk_count();
+        assert_eq!(
+            level.read_chunk_snapshot(pos, read).await.unwrap(),
+            Some((Some(Block::STONE.default_state.id), false))
+        );
+        assert!(!level.is_chunk_loaded(&pos));
+        assert_eq!(level.loaded_chunk_count(), count);
+        assert_eq!(
+            level
+                .read_chunk_snapshot(Vector2::new(101, -100), read)
+                .await
+                .unwrap(),
+            None
+        );
+        let live = ChunkData::empty_sync(pos.x, pos.y);
+        live.set_block_absolute_y(2, 64, 3, Block::DIRT.default_state.id);
+        level
+            .snapshot_epochs
+            .transition(pos, || level.loaded_chunks.insert(pos, live));
+        assert_eq!(
+            level.read_chunk_snapshot(pos, read).await.unwrap(),
+            Some((Some(Block::DIRT.default_state.id), true))
+        );
+        level
+            .snapshot_epochs
+            .transition(pos, || level.loaded_chunks.remove(&pos));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_does_not_read_stale_disk_while_unload_save_is_pending() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(120, -120);
+        let saved = ChunkData::empty_sync(pos.x, pos.y);
+        saved.set_block_absolute_y(2, 64, 3, Block::STONE.default_state.id);
+        saved.mark_dirty(true);
+        level.write_chunks(vec![(pos, saved)]).await;
+        level.block_io_lock.0.lock().unwrap().insert(pos, 1);
+        let reader = level.clone();
+        let task = tokio::spawn(async move {
+            reader
+                .read_chunk_snapshot(pos, |chunk, live| {
+                    (chunk.section.get_block_absolute_y(2, 64, 3), live)
+                })
+                .await
+        });
+        // Wait for the reader to establish its watch while the save is pending.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !level.snapshot_epochs.0.lock().unwrap().contains_key(&pos) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!task.is_finished());
+        let live = ChunkData::empty_sync(pos.x, pos.y);
+        live.set_block_absolute_y(2, 64, 3, Block::DIRT.default_state.id);
+        level
+            .snapshot_epochs
+            .transition(pos, || level.loaded_chunks.insert(pos, live));
+        level.block_io_lock.0.lock().unwrap().remove(&pos);
+        level.block_io_lock.1.notify_waiters();
+        assert_eq!(
+            task.await.unwrap().unwrap(),
+            Some((Some(Block::DIRT.default_state.id), true))
+        );
+        assert!(level.snapshot_epochs.0.lock().unwrap().is_empty());
+        level
+            .snapshot_epochs
+            .transition(pos, || level.loaded_chunks.remove(&pos));
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn manual_flush_persists_block_and_live_entity_chunks_before_shutdown() {

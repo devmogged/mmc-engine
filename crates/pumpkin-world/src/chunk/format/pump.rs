@@ -59,6 +59,7 @@ pub struct PumpFile {
     lengths: Box<[u32]>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, Bytes>,
+    inexact_header: bool,
     unsynced: bool,
 }
 
@@ -229,6 +230,7 @@ impl RegionFile for PumpFile {
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
+            inexact_header: false,
             unsynced: false,
         };
         this.used_sectors.set(0, HEADER_SECTORS, true);
@@ -263,6 +265,7 @@ impl RegionFile for PumpFile {
             let count = sector_count(len);
             let end_byte = u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len);
             if offset < HEADER_SECTORS || len == 0 || end_byte > file_len {
+                this.inexact_header = true;
                 warn!(
                     "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
                     path.display()
@@ -329,6 +332,13 @@ impl RegionFile for PumpFile {
         let mut buf = vec![0; len as usize];
         read_exact_at(file, &mut buf, start).map_err(ChunkReadingError::IoError)?;
         Ok(Some(buf.into()))
+    }
+
+    fn read_chunk_exact(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
+        if self.inexact_header && !self.staged.contains_key(&index) {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        self.read_chunk(index)
     }
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {
@@ -441,6 +451,25 @@ mod tests {
         let raw = read_file.read_chunk(0).unwrap().unwrap();
         assert_eq!(PumpFile::decode_chunk(raw).unwrap(), nbt);
         assert!(read_file.read_chunk(1).unwrap().is_none());
+    }
+
+    #[test]
+    fn snapshot_rejects_invalid_region_entry() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let mut region = PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        region.stage_chunk(
+            0,
+            PumpFile::encode_chunk(Bytes::from_static(&[1, 2, 3]), &()).unwrap(),
+        );
+        region.flush(false).unwrap();
+        drop(region);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[SECTOR_BYTES..SECTOR_BYTES + 4].copy_from_slice(&1u32.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let region = PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        assert!(region.read_chunk(0).unwrap().is_none());
+        assert!(region.read_chunk_exact(0).is_err());
     }
 
     #[test]
