@@ -69,6 +69,14 @@ pub enum ItemLossCause {
 pub type ItemLossVeto = fn(&Arc<World>, &ItemStack, ItemLossCause) -> bool;
 static ITEM_LOSS_VETO: OnceLock<ItemLossVeto> = OnceLock::new();
 
+/// Optional live item callback at the native void-removal threshold.
+pub type ItemVoidHook = fn(&Arc<World>, &ItemEntity) -> bool;
+static ITEM_VOID_HOOK: OnceLock<ItemVoidHook> = OnceLock::new();
+
+pub fn install_item_void_hook(hook: ItemVoidHook) -> bool {
+    ITEM_VOID_HOOK.set(hook).is_ok()
+}
+
 /// Read-only decision over the dropped stack, before explosion damage or impulse.
 pub type ItemExplosionImmunity = fn(&Arc<World>, &ItemStack) -> bool;
 static ITEM_EXPLOSION_IMMUNITY: OnceLock<ItemExplosionImmunity> = OnceLock::new();
@@ -811,7 +819,8 @@ impl EntityBase for ItemEntity {
             block_reads: 1.0,
             route: None,
             changes_blocks: false,
-            global: false,
+            global: ITEM_VOID_HOOK.get().is_some()
+                && entity.pos.load().y - vertical < f64::from(world.dimension.min_y) - 64.0,
             links,
         };
         reach.scan_contact_blocks(&world);
@@ -959,6 +968,9 @@ impl EntityBase for ItemEntity {
 
     fn tick_in_void(&self, _caller: &dyn EntityBase) {
         let world = self.entity.world.load_full();
+        if ITEM_VOID_HOOK.get().is_some_and(|hook| hook(&world, self)) {
+            return;
+        }
         if !self.loss_vetoed(&world, ItemLossCause::Void) {
             self.entity.remove();
         }
