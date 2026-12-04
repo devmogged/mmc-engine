@@ -354,7 +354,7 @@ pub struct World {
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
-    /// `GameTest` force leases, separate from persistent `/forceload` chunks.
+    /// Temporary ticking leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
@@ -655,6 +655,41 @@ impl World {
             }
         });
         world
+    }
+
+    /// Retain a full chunk until the returned ticket is dropped.
+    pub fn chunk_load_ticket(self: &Arc<Self>, pos: Vector2<i32>, ticking: bool) -> ChunkLoadTicket {
+        if ticking {
+            self.acquire_ticking_chunk(pos);
+        } else {
+            let mut loading = self.level.chunk_loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.add_ticket(pos, pumpkin_world::chunk_system::ChunkLoading::FULL_CHUNK_LEVEL);
+            loading.send_change();
+        }
+        ChunkLoadTicket { world: self.clone(), pos, ticking }
+    }
+
+    pub(crate) fn acquire_ticking_chunk(&self, pos: Vector2<i32>) {
+        let mut leases = self.game_test_forced_chunks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = leases.entry(pos).or_default();
+        if *count == 0 {
+            let mut loading = self.level.chunk_loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.add_force_ticket(pos);
+            loading.send_change();
+        }
+        *count += 1;
+    }
+
+    pub(crate) fn release_ticking_chunk(&self, pos: Vector2<i32>) {
+        let mut leases = self.game_test_forced_chunks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(count) = leases.get_mut(&pos) else { return; };
+        *count -= 1;
+        if *count == 0 {
+            leases.remove(&pos);
+            let mut loading = self.level.chunk_loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.remove_force_ticket(pos);
+            loading.send_change();
+        }
     }
 
     #[expect(
@@ -10514,6 +10549,25 @@ fn saved_chunk_pos(entity: &dyn EntityBase) -> Vector2<i32> {
             |vehicle| saved_chunk_pos(vehicle.as_ref()),
         )
     })
+}
+
+/// A non-persistent, reference-counted chunk lease.
+pub struct ChunkLoadTicket {
+    world: Arc<World>,
+    pos: Vector2<i32>,
+    ticking: bool,
+}
+
+impl Drop for ChunkLoadTicket {
+    fn drop(&mut self) {
+        if self.ticking {
+            self.world.release_ticking_chunk(self.pos);
+        } else {
+            let mut loading = self.world.level.chunk_loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.remove_ticket(self.pos, pumpkin_world::chunk_system::ChunkLoading::FULL_CHUNK_LEVEL);
+            loading.send_change();
+        }
+    }
 }
 
 struct DurableEntityTicket<'a> {
