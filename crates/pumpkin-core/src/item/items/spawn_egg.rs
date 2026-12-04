@@ -609,11 +609,27 @@ mod runtime_egg_tests {
         let mut stone = ItemStack::new(1, &Item::STONE);
         stone.set_data_component(data);
         assert!(runtime_egg_type(&stone).is_none());
-        egg.set_data_component(EntityDataImpl {
-            entity_type: Some(&EntityType::COMMAND_BLOCK_MINECART),
-            nbt: Some(NbtCompound::new()),
-        });
-        assert!(runtime_egg_type(&egg).is_none());
+        for entity_type in [
+            &EntityType::FALLING_BLOCK,
+            &EntityType::COMMAND_BLOCK_MINECART,
+            &EntityType::SPAWNER_MINECART,
+        ] {
+            egg.set_data_component(EntityDataImpl {
+                entity_type: Some(entity_type),
+                nbt: None,
+            });
+            assert_eq!(runtime_egg_type(&egg).map(|ty| ty.id), Some(entity_type.id));
+
+            egg.set_data_component(EntityDataImpl {
+                entity_type: Some(entity_type),
+                nbt: Some(NbtCompound::new()),
+            });
+            assert!(
+                runtime_egg_type(&egg).is_none(),
+                "op-only NBT was accepted for {}",
+                entity_type.resource_name
+            );
+        }
         assert_eq!(egg.item_count, 2);
     }
 }
