@@ -2,6 +2,33 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
 use crate::entity::player::advancement::predicate::{self, CriterionConditions};
 use pumpkin_util::math::position::BlockPos;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::sync::{LazyLock, RwLock};
+
+static CUSTOM_TRIGGERS: LazyLock<RwLock<HashSet<String>>> =
+    LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// Registers a non-vanilla criterion event identifier for an embedder.
+pub fn register_custom_trigger(id: &str) -> bool {
+    if !id.split_once(':').is_some_and(|(namespace, path)| {
+        !namespace.is_empty() && namespace != "minecraft" && !path.is_empty()
+    }) {
+        return false;
+    }
+    CUSTOM_TRIGGERS.write().unwrap().insert(id.to_owned())
+}
+
+#[must_use]
+pub fn custom_trigger_registered(id: &str) -> bool {
+    CUSTOM_TRIGGERS.read().unwrap().contains(id)
+}
+
+fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
+    conditions.as_object().is_some_and(|conditions| {
+        conditions.iter().all(|(key, value)| payload.get(key) == Some(value))
+    })
+}
 
 #[derive(Debug, Clone)]
 pub enum AdvancementTrigger {
@@ -172,6 +199,19 @@ pub enum AdvancementTrigger {
 }
 
 impl Player {
+    /// Fires a registered custom criterion. Each condition key must have an
+    /// equal JSON value in the event payload; an empty object matches any event.
+    pub fn trigger_custom_criterion(&self, id: &str, payload: &Value) -> bool {
+        if !payload.is_object() || !custom_trigger_registered(id) {
+            return false;
+        }
+        self.trigger_criterion_event(id, |conditions| {
+            matches!(conditions, CriterionConditions::Custom { conditions, .. }
+                if matches_custom_conditions(conditions, payload))
+        });
+        true
+    }
+
     /// Evaluates any active criteria listeners for the given trigger type against the provided predicate.
     pub fn trigger_criterion_event(
         &self,
