@@ -266,6 +266,37 @@ impl BlockBehaviour for DispenserBlock {
                     position: args.position,
                     facing: props.facing,
                 };
+                if let Some(behaviour) =
+                    crate::item::registry::ItemRegistry::dispenser_behaviour(item.item.id)
+                {
+                    if Self::dispense_allowed(&ctx, &item) {
+                        let consumed = dispenser.update_stack(slot_index, &mut |current| {
+                            if current.item_count != item.item_count
+                                || !current.are_items_and_components_equal(&item)
+                            {
+                                return false;
+                            }
+                            let count = behaviour(ctx.world, ctx.position, ctx.facing, current);
+                            if count == 0 || count > current.item_count {
+                                return false;
+                            }
+                            let _ = current.split(count);
+                            true
+                        });
+                        if consumed {
+                            dispenser.mark_dirty();
+                        }
+                        Self::play_dispense_effects(
+                            &ctx,
+                            if consumed {
+                                WorldEvent::SoundDispenserDispense
+                            } else {
+                                WorldEvent::SoundDispenserFail
+                            },
+                        );
+                    }
+                    return;
+                }
                 Self::dispense(&ctx, dispenser, &mut item);
                 dispenser.set_stack(slot_index, item);
             } else {
@@ -296,7 +327,7 @@ impl DispenserBlock {
     const FIREWORK_PROJECTILE_POWER: f64 = 0.5;
     const FIREWORK_PROJECTILE_UNCERTAINTY: f64 = 1.0;
 
-    fn dispense(ctx: &DispenseContext<'_>, dispenser: &DispenserBlockEntity, item: &mut ItemStack) {
+    fn dispense_allowed(ctx: &DispenseContext<'_>, item: &ItemStack) -> bool {
         let mut event = crate::plugin::api::events::block::block_dispense::BlockDispenseEvent::new(
             *ctx.position,
             item.item.registry_key.to_string(),
@@ -307,6 +338,13 @@ impl DispenserBlock {
         if event.cancelled {
             ctx.world
                 .sync_world_event(WorldEvent::SoundDispenserFail, *ctx.position, 0);
+            return false;
+        }
+        true
+    }
+
+    fn dispense(ctx: &DispenseContext<'_>, dispenser: &DispenserBlockEntity, item: &mut ItemStack) {
+        if !Self::dispense_allowed(ctx, item) {
             return;
         }
 

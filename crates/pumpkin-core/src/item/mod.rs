@@ -21,6 +21,15 @@ pub trait ItemMetadata {
     fn ids() -> Box<[u16]>;
 }
 
+/// A dispenser action returns the number of items consumed from its selected stack.
+/// It runs under that inventory's write lock; it must not access the same inventory.
+pub type DispenserBehaviour = fn(
+    &Arc<crate::world::World>,
+    &BlockPos,
+    pumpkin_data::block_properties::Facing,
+    &ItemStack,
+) -> u8;
+
 /// The stages of a content item's hand-use action.
 #[derive(Clone, Copy)]
 pub enum ContentItemUse {
@@ -31,6 +40,10 @@ pub enum ContentItemUse {
 }
 
 pub trait ItemBehaviour: Send + Sync {
+    fn dispenser_behaviour(&self, _item: u16) -> Option<DispenserBehaviour> {
+        None
+    }
+
     /// Handles a content item use and replaces the default completion when it returns true.
     fn content_use(
         &self,
