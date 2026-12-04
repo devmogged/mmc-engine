@@ -273,6 +273,8 @@ pub struct ProtoChunk {
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
     // Set only while the named structure writes into this fresh center chunk.
     structure_replacements: Option<&'static super::structure::replacement::StateReplacements>,
+    // Native storage entities created by a replacement, reconciled after decoration.
+    structure_entities: FxHashMap<Vector3<i32>, &'static str>,
 
     height: u16,
     bottom_y: i8,
@@ -409,6 +411,7 @@ impl ProtoChunk {
             structure_starts: FxHashMap::default(),
             structure_references: Vec::new(),
             structure_replacements: None,
+            structure_entities: FxHashMap::default(),
             height,
             bottom_y,
             generation_height,
@@ -648,13 +651,42 @@ impl ProtoChunk {
     }
 
     pub(crate) fn set_generation_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
-        let state = self.structure_replacement(state);
+        let state = self.structure_replacement(pos, state);
         self.set_resolved_generation_block_state(pos, state);
     }
 
     #[inline]
-    pub(crate) fn structure_replacement<'a>(&self, state: &'a BlockState) -> &'a BlockState {
-        super::structure::replacement::resolve(self.structure_replacements, state)
+    pub(crate) fn structure_replacement<'a>(
+        &mut self,
+        pos: &Vector3<i32>,
+        state: &'a BlockState,
+    ) -> &'a BlockState {
+        use super::structure::replacement;
+        let resolved = replacement::resolve(self.structure_replacements, state);
+        if resolved.id != state.id
+            && let Some(entity) = replacement::native_entity(resolved.id)
+        {
+            let pos = Vector3::new(
+                start_block_x(self.x) + (pos.x & 15),
+                pos.y,
+                start_block_z(self.z) + (pos.z & 15),
+            );
+            self.structure_entities.insert(pos, entity);
+        }
+        resolved
+    }
+
+    fn finish_structure_entities(&mut self) {
+        use super::structure::replacement;
+        let mut entities = std::mem::take(&mut self.structure_entities);
+        if entities.is_empty() {
+            return;
+        }
+        // A later structure or feature may have overwritten the replacement.
+        entities.retain(|pos, entity| {
+            replacement::native_entity(self.get_block_state(pos)) == Some(*entity)
+        });
+        replacement::initialize_entities(entities, &mut self.pending_block_entities);
     }
 
     pub(crate) fn set_resolved_generation_block_state(
@@ -975,7 +1007,7 @@ impl ProtoChunk {
 
     #[inline]
     pub fn set_block_state(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
-        let block_state = self.structure_replacement(block_state);
+        let block_state = self.structure_replacement(&Vector3::new(x, y, z), block_state);
         self.set_resolved_block_state(x, y, z, block_state);
     }
 
@@ -1696,7 +1728,9 @@ impl ProtoChunk {
             super::native_features::run_step(cache, generator, step);
         }
 
-        cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
+        let center = cache.get_center_chunk_mut();
+        center.finish_structure_entities();
+        center.stage = StagedChunkEnum::Features;
     }
 
     fn generate_structure_step<T: GenerationCache>(

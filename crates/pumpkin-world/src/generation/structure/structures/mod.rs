@@ -223,7 +223,7 @@ impl StructurePiece {
             BlockId::IRON_BARS,
         ];
         let original = state;
-        let state = chunk.structure_replacement(original);
+        let state = chunk.structure_replacement(&pos, original);
         chunk.set_resolved_generation_block_state(&pos, state);
         let fluid = if state.is_waterlogged() {
             Some(&pumpkin_data::fluid::Fluid::WATER)

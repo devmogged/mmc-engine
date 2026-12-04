@@ -2,7 +2,9 @@
 use std::sync::OnceLock;
 
 use pumpkin_data::{BlockState, BlockStateId, structures::StructureKeys};
-use rustc_hash::FxHashMap;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::vector3::Vector3;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub type StateReplacements = FxHashMap<BlockStateId, BlockStateId>;
 type Rules = FxHashMap<String, StateReplacements>;
@@ -24,16 +26,15 @@ pub fn install(entries: Vec<(String, BlockStateId, BlockStateId)>) -> Result<(),
 fn compile(entries: Vec<(String, BlockStateId, BlockStateId)>) -> Result<Rules, &'static str> {
     let mut rules = Rules::default();
     for (structure, source, target) in entries {
-        // Replacing a block entity would require transferring or constructing its
-        // NBT, which this state-only interface deliberately does not attempt.
-        if source.to_state().block_entity_type != u16::MAX
-            || target.to_state().block_entity_type != u16::MAX
-            || pumpkin_data::content::state(source.as_u32())
-                .is_some_and(|entry| entry.entity.is_some())
-            || pumpkin_data::content::state(target.as_u32())
-                .is_some_and(|entry| entry.entity.is_some())
+        // Native destinations can be initialized from their registered entity ID.
+        // Source entities and vanilla destination entities require NBT transfer
+        // or type-specific construction, which this interface does not support.
+        if source.to_state().has_block_entity()
+            || (target.to_state().has_block_entity() && native_entity(target).is_none())
         {
-            return Err("structure replacements cannot contain block entities");
+            return Err(
+                "structure replacements cannot transfer entities or create vanilla block entities",
+            );
         }
         if rules
             .entry(structure_name(&structure).to_owned())
@@ -45,6 +46,42 @@ fn compile(entries: Vec<(String, BlockStateId, BlockStateId)>) -> Result<Rules, 
         }
     }
     Ok(rules)
+}
+
+pub(crate) fn native_entity(state: BlockStateId) -> Option<&'static str> {
+    pumpkin_data::content::state(state.as_u32()).and_then(|entry| entry.entity)
+}
+
+/// Initialize surviving native states once, preserving an existing valid NBT
+/// record and removing stale or duplicate records at those positions.
+pub(crate) fn initialize_entities(
+    entities: FxHashMap<Vector3<i32>, &'static str>,
+    pending: &mut Vec<NbtCompound>,
+) {
+    let mut existing = FxHashSet::default();
+    pending.retain(|nbt| {
+        let (Some(x), Some(y), Some(z)) = (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+        else {
+            return true;
+        };
+        let pos = Vector3::new(x, y, z);
+        entities
+            .get(&pos)
+            .is_none_or(|entity| nbt.get_string("id") == Some(*entity) && existing.insert(pos))
+    });
+    let mut missing: Vec<_> = entities
+        .into_iter()
+        .filter(|(pos, _)| !existing.contains(pos))
+        .collect();
+    missing.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+    for (pos, entity) in missing {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", entity.to_owned());
+        nbt.put_int("x", pos.x);
+        nbt.put_int("y", pos.y);
+        nbt.put_int("z", pos.z);
+        pending.push(nbt);
+    }
 }
 
 pub(crate) fn for_structure(key: StructureKeys) -> Option<&'static StateReplacements> {
@@ -117,5 +154,39 @@ mod tests {
             )])
             .is_err()
         );
+    }
+
+    #[test]
+    fn native_entity_defaults_preserve_valid_data_and_remove_stale_duplicates() {
+        let a = Vector3::new(10, 60, 11);
+        let b = Vector3::new(11, 60, 11);
+        let c = Vector3::new(12, 60, 11);
+        let make_nbt = |pos: Vector3<i32>, id: &str| {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", id.to_owned());
+            nbt.put_int("x", pos.x);
+            nbt.put_int("y", pos.y);
+            nbt.put_int("z", pos.z);
+            nbt
+        };
+        let mut preserved = make_nbt(a, "test:bars");
+        preserved.put_int("value", 42);
+        let mut pending = vec![
+            make_nbt(a, "minecraft:chest"),
+            preserved,
+            make_nbt(a, "test:bars"),
+            make_nbt(b, "minecraft:chest"),
+            make_nbt(c, "minecraft:chest"),
+        ];
+        initialize_entities(
+            FxHashMap::from_iter([(a, "test:bars"), (b, "test:bars")]),
+            &mut pending,
+        );
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[0].get_int("value"), Some(42));
+        assert_eq!(pending[1].get_string("id"), Some("minecraft:chest"));
+        assert_eq!(pending[1].get_int("x"), Some(c.x));
+        assert_eq!(pending[2].get_string("id"), Some("test:bars"));
+        assert_eq!(pending[2].get_int("x"), Some(b.x));
     }
 }
