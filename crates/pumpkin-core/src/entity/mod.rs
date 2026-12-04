@@ -2718,6 +2718,15 @@ impl Entity {
         }
     }
 
+    pub(crate) fn reset_portal_cooldown(&self) {
+        self.portal_cooldown
+            .store(self.default_portal_cooldown(), Relaxed);
+        *self
+            .portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     #[must_use]
     pub fn root_vehicle_id(&self) -> i32 {
         let mut id = self.entity_id;
