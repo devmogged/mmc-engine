@@ -412,7 +412,7 @@ impl EnchantmentValueEffect {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EnchantmentEffects {
     pub projectile_spawned: &'static [ConditionalEffect<EnchantmentEntityEffect>],
     pub post_attack: &'static [TargetedConditionalEffect<EnchantmentEntityEffect>],
@@ -441,7 +441,7 @@ pub struct EnchantmentEffects {
     pub prevent_equipment_drop: bool,
 }
 pub struct Enchantment {
-    pub id: u8,
+    pub id: u16,
     pub name: &'static str,
     pub registry_key: &'static str,
     pub description: &'static str,
@@ -477,7 +477,7 @@ impl Taggable for Enchantment {
     }
     #[inline]
     fn registry_id(&self) -> u16 {
-        self.id as u16
+        self.id
     }
 }
 impl PartialEq for Enchantment {
@@ -552,10 +552,10 @@ impl Enchantment {
         &Self::WIND_BURST,
     ];
     pub fn all() -> Iter<'static, &'static Self> {
-        Self::ALL.iter()
+        crate::enchantment_registry::all().iter()
     }
     pub const AQUA_AFFINITY: Self = Self {
-        id: 0u8,
+        id: 0u16,
         name: "minecraft:aqua_affinity",
         description: "enchantment.minecraft.aqua_affinity",
         registry_key: "aqua_affinity",
@@ -603,7 +603,7 @@ impl Enchantment {
         },
     };
     pub const BANE_OF_ARTHROPODS: Self = Self {
-        id: 1u8,
+        id: 1u16,
         name: "minecraft:bane_of_arthropods",
         registry_key: "bane_of_arthropods",
         description: "enchantment.minecraft.bane_of_arthropods",
@@ -676,7 +676,7 @@ impl Enchantment {
         },
     };
     pub const BINDING_CURSE: Self = Self {
-        id: 2u8,
+        id: 2u16,
         name: "minecraft:binding_curse",
         description: "enchantment.minecraft.binding_curse",
         registry_key: "binding_curse",
@@ -724,7 +724,7 @@ impl Enchantment {
         },
     };
     pub const BLAST_PROTECTION: Self = Self {
-        id: 3u8,
+        id: 3u16,
         name: "minecraft:blast_protection",
         registry_key: "blast_protection",
         description: "enchantment.minecraft.blast_protection",
@@ -777,7 +777,7 @@ impl Enchantment {
         },
     };
     pub const BREACH: Self = Self {
-        id: 4u8,
+        id: 4u16,
         name: "minecraft:breach",
         registry_key: "breach",
         description: "enchantment.minecraft.breach",
@@ -830,7 +830,7 @@ impl Enchantment {
         },
     };
     pub const CHANNELING: Self = Self {
-        id: 5u8,
+        id: 5u16,
         name: "minecraft:channeling",
         description: "enchantment.minecraft.channeling",
         registry_key: "channeling",
@@ -914,7 +914,7 @@ impl Enchantment {
         },
     };
     pub const DENSITY: Self = Self {
-        id: 6u8,
+        id: 6u16,
         name: "minecraft:density",
         registry_key: "density",
         description: "enchantment.minecraft.density",
@@ -967,7 +967,7 @@ impl Enchantment {
         },
     };
     pub const DEPTH_STRIDER: Self = Self {
-        id: 7u8,
+        id: 7u16,
         name: "minecraft:depth_strider",
         registry_key: "depth_strider",
         description: "enchantment.minecraft.depth_strider",
@@ -1015,7 +1015,7 @@ impl Enchantment {
         },
     };
     pub const EFFICIENCY: Self = Self {
-        id: 8u8,
+        id: 8u16,
         name: "minecraft:efficiency",
         description: "enchantment.minecraft.efficiency",
         registry_key: "efficiency",
@@ -1063,7 +1063,7 @@ impl Enchantment {
         },
     };
     pub const FEATHER_FALLING: Self = Self {
-        id: 9u8,
+        id: 9u16,
         name: "minecraft:feather_falling",
         description: "enchantment.minecraft.feather_falling",
         registry_key: "feather_falling",
@@ -1116,7 +1116,7 @@ impl Enchantment {
         },
     };
     pub const FIRE_ASPECT: Self = Self {
-        id: 10u8,
+        id: 10u16,
         name: "minecraft:fire_aspect",
         description: "enchantment.minecraft.fire_aspect",
         registry_key: "fire_aspect",
@@ -1174,7 +1174,7 @@ impl Enchantment {
         },
     };
     pub const FIRE_PROTECTION: Self = Self {
-        id: 11u8,
+        id: 11u16,
         name: "minecraft:fire_protection",
         registry_key: "fire_protection",
         description: "enchantment.minecraft.fire_protection",
@@ -1227,7 +1227,7 @@ impl Enchantment {
         },
     };
     pub const FLAME: Self = Self {
-        id: 12u8,
+        id: 12u16,
         name: "minecraft:flame",
         description: "enchantment.minecraft.flame",
         registry_key: "flame",
@@ -1279,7 +1279,7 @@ impl Enchantment {
         },
     };
     pub const FORTUNE: Self = Self {
-        id: 13u8,
+        id: 13u16,
         name: "minecraft:fortune",
         registry_key: "fortune",
         description: "enchantment.minecraft.fortune",
@@ -1327,7 +1327,7 @@ impl Enchantment {
         },
     };
     pub const FROST_WALKER: Self = Self {
-        id: 14u8,
+        id: 14u16,
         name: "minecraft:frost_walker",
         registry_key: "frost_walker",
         description: "enchantment.minecraft.frost_walker",
@@ -1407,7 +1407,7 @@ impl Enchantment {
         },
     };
     pub const IMPALING: Self = Self {
-        id: 15u8,
+        id: 15u16,
         name: "minecraft:impaling",
         registry_key: "impaling",
         description: "enchantment.minecraft.impaling",
@@ -1460,7 +1460,7 @@ impl Enchantment {
         },
     };
     pub const INFINITY: Self = Self {
-        id: 16u8,
+        id: 16u16,
         name: "minecraft:infinity",
         registry_key: "infinity",
         description: "enchantment.minecraft.infinity",
@@ -1510,7 +1510,7 @@ impl Enchantment {
         },
     };
     pub const KNOCKBACK: Self = Self {
-        id: 17u8,
+        id: 17u16,
         name: "minecraft:knockback",
         description: "enchantment.minecraft.knockback",
         registry_key: "knockback",
@@ -1563,7 +1563,7 @@ impl Enchantment {
         },
     };
     pub const LOOTING: Self = Self {
-        id: 18u8,
+        id: 18u16,
         name: "minecraft:looting",
         description: "enchantment.minecraft.looting",
         registry_key: "looting",
@@ -1622,7 +1622,7 @@ impl Enchantment {
         },
     };
     pub const LOYALTY: Self = Self {
-        id: 19u8,
+        id: 19u16,
         name: "minecraft:loyalty",
         description: "enchantment.minecraft.loyalty",
         registry_key: "loyalty",
@@ -1675,7 +1675,7 @@ impl Enchantment {
         },
     };
     pub const LUCK_OF_THE_SEA: Self = Self {
-        id: 20u8,
+        id: 20u16,
         name: "minecraft:luck_of_the_sea",
         description: "enchantment.minecraft.luck_of_the_sea",
         registry_key: "luck_of_the_sea",
@@ -1728,7 +1728,7 @@ impl Enchantment {
         },
     };
     pub const LUNGE: Self = Self {
-        id: 21u8,
+        id: 21u16,
         name: "minecraft:lunge",
         description: "enchantment.minecraft.lunge",
         registry_key: "lunge",
@@ -1776,7 +1776,7 @@ impl Enchantment {
         },
     };
     pub const LURE: Self = Self {
-        id: 22u8,
+        id: 22u16,
         name: "minecraft:lure",
         description: "enchantment.minecraft.lure",
         registry_key: "lure",
@@ -1829,7 +1829,7 @@ impl Enchantment {
         },
     };
     pub const MENDING: Self = Self {
-        id: 23u8,
+        id: 23u16,
         name: "minecraft:mending",
         description: "enchantment.minecraft.mending",
         registry_key: "mending",
@@ -1879,7 +1879,7 @@ impl Enchantment {
         },
     };
     pub const MULTISHOT: Self = Self {
-        id: 24u8,
+        id: 24u16,
         name: "minecraft:multishot",
         registry_key: "multishot",
         description: "enchantment.minecraft.multishot",
@@ -1937,7 +1937,7 @@ impl Enchantment {
         },
     };
     pub const PIERCING: Self = Self {
-        id: 25u8,
+        id: 25u16,
         name: "minecraft:piercing",
         registry_key: "piercing",
         description: "enchantment.minecraft.piercing",
@@ -1990,7 +1990,7 @@ impl Enchantment {
         },
     };
     pub const POWER: Self = Self {
-        id: 26u8,
+        id: 26u16,
         name: "minecraft:power",
         description: "enchantment.minecraft.power",
         registry_key: "power",
@@ -2043,7 +2043,7 @@ impl Enchantment {
         },
     };
     pub const PROJECTILE_PROTECTION: Self = Self {
-        id: 27u8,
+        id: 27u16,
         name: "minecraft:projectile_protection",
         registry_key: "projectile_protection",
         description: "enchantment.minecraft.projectile_protection",
@@ -2096,7 +2096,7 @@ impl Enchantment {
         },
     };
     pub const PROTECTION: Self = Self {
-        id: 28u8,
+        id: 28u16,
         name: "minecraft:protection",
         registry_key: "protection",
         description: "enchantment.minecraft.protection",
@@ -2149,7 +2149,7 @@ impl Enchantment {
         },
     };
     pub const PUNCH: Self = Self {
-        id: 29u8,
+        id: 29u16,
         name: "minecraft:punch",
         description: "enchantment.minecraft.punch",
         registry_key: "punch",
@@ -2202,7 +2202,7 @@ impl Enchantment {
         },
     };
     pub const QUICK_CHARGE: Self = Self {
-        id: 30u8,
+        id: 30u16,
         name: "minecraft:quick_charge",
         description: "enchantment.minecraft.quick_charge",
         registry_key: "quick_charge",
@@ -2256,7 +2256,7 @@ impl Enchantment {
         },
     };
     pub const RESPIRATION: Self = Self {
-        id: 31u8,
+        id: 31u16,
         name: "minecraft:respiration",
         description: "enchantment.minecraft.respiration",
         registry_key: "respiration",
@@ -2304,7 +2304,7 @@ impl Enchantment {
         },
     };
     pub const RIPTIDE: Self = Self {
-        id: 32u8,
+        id: 32u16,
         name: "minecraft:riptide",
         registry_key: "riptide",
         description: "enchantment.minecraft.riptide",
@@ -2357,7 +2357,7 @@ impl Enchantment {
         },
     };
     pub const SHARPNESS: Self = Self {
-        id: 33u8,
+        id: 33u16,
         name: "minecraft:sharpness",
         registry_key: "sharpness",
         description: "enchantment.minecraft.sharpness",
@@ -2410,7 +2410,7 @@ impl Enchantment {
         },
     };
     pub const SILK_TOUCH: Self = Self {
-        id: 34u8,
+        id: 34u16,
         name: "minecraft:silk_touch",
         registry_key: "silk_touch",
         description: "enchantment.minecraft.silk_touch",
@@ -2460,7 +2460,7 @@ impl Enchantment {
         },
     };
     pub const SMITE: Self = Self {
-        id: 35u8,
+        id: 35u16,
         name: "minecraft:smite",
         registry_key: "smite",
         description: "enchantment.minecraft.smite",
@@ -2513,7 +2513,7 @@ impl Enchantment {
         },
     };
     pub const SOUL_SPEED: Self = Self {
-        id: 36u8,
+        id: 36u16,
         name: "minecraft:soul_speed",
         description: "enchantment.minecraft.soul_speed",
         registry_key: "soul_speed",
@@ -2573,7 +2573,7 @@ impl Enchantment {
         },
     };
     pub const SWEEPING_EDGE: Self = Self {
-        id: 37u8,
+        id: 37u16,
         name: "minecraft:sweeping_edge",
         description: "enchantment.minecraft.sweeping_edge",
         registry_key: "sweeping_edge",
@@ -2621,7 +2621,7 @@ impl Enchantment {
         },
     };
     pub const SWIFT_SNEAK: Self = Self {
-        id: 38u8,
+        id: 38u16,
         name: "minecraft:swift_sneak",
         description: "enchantment.minecraft.swift_sneak",
         registry_key: "swift_sneak",
@@ -2669,7 +2669,7 @@ impl Enchantment {
         },
     };
     pub const THORNS: Self = Self {
-        id: 39u8,
+        id: 39u16,
         name: "minecraft:thorns",
         description: "enchantment.minecraft.thorns",
         registry_key: "thorns",
@@ -2734,7 +2734,7 @@ impl Enchantment {
         },
     };
     pub const UNBREAKING: Self = Self {
-        id: 40u8,
+        id: 40u16,
         name: "minecraft:unbreaking",
         description: "enchantment.minecraft.unbreaking",
         registry_key: "unbreaking",
@@ -2807,7 +2807,7 @@ impl Enchantment {
         },
     };
     pub const VANISHING_CURSE: Self = Self {
-        id: 41u8,
+        id: 41u16,
         name: "minecraft:vanishing_curse",
         description: "enchantment.minecraft.vanishing_curse",
         registry_key: "vanishing_curse",
@@ -2855,7 +2855,7 @@ impl Enchantment {
         },
     };
     pub const WIND_BURST: Self = Self {
-        id: 42u8,
+        id: 42u16,
         name: "minecraft:wind_burst",
         description: "enchantment.minecraft.wind_burst",
         registry_key: "wind_burst",
@@ -2931,6 +2931,9 @@ impl Enchantment {
         },
     };
     pub fn from_name(name: &str) -> Option<&'static Self> {
+        crate::enchantment_registry::from_name(name)
+    }
+    pub(crate) fn vanilla_from_name(name: &str) -> Option<&'static Self> {
         match name {
             "minecraft:aqua_affinity" | "aqua_affinity" => Some(&Self::AQUA_AFFINITY),
             "minecraft:bane_of_arthropods" | "bane_of_arthropods" => {
@@ -2982,51 +2985,54 @@ impl Enchantment {
             _ => None,
         }
     }
-    pub fn from_id(id: u8) -> Option<&'static Self> {
+    pub fn from_id(id: u16) -> Option<&'static Self> {
+        crate::enchantment_registry::from_id(id)
+    }
+    pub(crate) fn vanilla_from_id(id: u16) -> Option<&'static Self> {
         match id {
-            0u8 => Some(&Self::AQUA_AFFINITY),
-            1u8 => Some(&Self::BANE_OF_ARTHROPODS),
-            2u8 => Some(&Self::BINDING_CURSE),
-            3u8 => Some(&Self::BLAST_PROTECTION),
-            4u8 => Some(&Self::BREACH),
-            5u8 => Some(&Self::CHANNELING),
-            6u8 => Some(&Self::DENSITY),
-            7u8 => Some(&Self::DEPTH_STRIDER),
-            8u8 => Some(&Self::EFFICIENCY),
-            9u8 => Some(&Self::FEATHER_FALLING),
-            10u8 => Some(&Self::FIRE_ASPECT),
-            11u8 => Some(&Self::FIRE_PROTECTION),
-            12u8 => Some(&Self::FLAME),
-            13u8 => Some(&Self::FORTUNE),
-            14u8 => Some(&Self::FROST_WALKER),
-            15u8 => Some(&Self::IMPALING),
-            16u8 => Some(&Self::INFINITY),
-            17u8 => Some(&Self::KNOCKBACK),
-            18u8 => Some(&Self::LOOTING),
-            19u8 => Some(&Self::LOYALTY),
-            20u8 => Some(&Self::LUCK_OF_THE_SEA),
-            21u8 => Some(&Self::LUNGE),
-            22u8 => Some(&Self::LURE),
-            23u8 => Some(&Self::MENDING),
-            24u8 => Some(&Self::MULTISHOT),
-            25u8 => Some(&Self::PIERCING),
-            26u8 => Some(&Self::POWER),
-            27u8 => Some(&Self::PROJECTILE_PROTECTION),
-            28u8 => Some(&Self::PROTECTION),
-            29u8 => Some(&Self::PUNCH),
-            30u8 => Some(&Self::QUICK_CHARGE),
-            31u8 => Some(&Self::RESPIRATION),
-            32u8 => Some(&Self::RIPTIDE),
-            33u8 => Some(&Self::SHARPNESS),
-            34u8 => Some(&Self::SILK_TOUCH),
-            35u8 => Some(&Self::SMITE),
-            36u8 => Some(&Self::SOUL_SPEED),
-            37u8 => Some(&Self::SWEEPING_EDGE),
-            38u8 => Some(&Self::SWIFT_SNEAK),
-            39u8 => Some(&Self::THORNS),
-            40u8 => Some(&Self::UNBREAKING),
-            41u8 => Some(&Self::VANISHING_CURSE),
-            42u8 => Some(&Self::WIND_BURST),
+            0u16 => Some(&Self::AQUA_AFFINITY),
+            1u16 => Some(&Self::BANE_OF_ARTHROPODS),
+            2u16 => Some(&Self::BINDING_CURSE),
+            3u16 => Some(&Self::BLAST_PROTECTION),
+            4u16 => Some(&Self::BREACH),
+            5u16 => Some(&Self::CHANNELING),
+            6u16 => Some(&Self::DENSITY),
+            7u16 => Some(&Self::DEPTH_STRIDER),
+            8u16 => Some(&Self::EFFICIENCY),
+            9u16 => Some(&Self::FEATHER_FALLING),
+            10u16 => Some(&Self::FIRE_ASPECT),
+            11u16 => Some(&Self::FIRE_PROTECTION),
+            12u16 => Some(&Self::FLAME),
+            13u16 => Some(&Self::FORTUNE),
+            14u16 => Some(&Self::FROST_WALKER),
+            15u16 => Some(&Self::IMPALING),
+            16u16 => Some(&Self::INFINITY),
+            17u16 => Some(&Self::KNOCKBACK),
+            18u16 => Some(&Self::LOOTING),
+            19u16 => Some(&Self::LOYALTY),
+            20u16 => Some(&Self::LUCK_OF_THE_SEA),
+            21u16 => Some(&Self::LUNGE),
+            22u16 => Some(&Self::LURE),
+            23u16 => Some(&Self::MENDING),
+            24u16 => Some(&Self::MULTISHOT),
+            25u16 => Some(&Self::PIERCING),
+            26u16 => Some(&Self::POWER),
+            27u16 => Some(&Self::PROJECTILE_PROTECTION),
+            28u16 => Some(&Self::PROTECTION),
+            29u16 => Some(&Self::PUNCH),
+            30u16 => Some(&Self::QUICK_CHARGE),
+            31u16 => Some(&Self::RESPIRATION),
+            32u16 => Some(&Self::RIPTIDE),
+            33u16 => Some(&Self::SHARPNESS),
+            34u16 => Some(&Self::SILK_TOUCH),
+            35u16 => Some(&Self::SMITE),
+            36u16 => Some(&Self::SOUL_SPEED),
+            37u16 => Some(&Self::SWEEPING_EDGE),
+            38u16 => Some(&Self::SWIFT_SNEAK),
+            39u16 => Some(&Self::THORNS),
+            40u16 => Some(&Self::UNBREAKING),
+            41u16 => Some(&Self::VANISHING_CURSE),
+            42u16 => Some(&Self::WIND_BURST),
             _ => None,
         }
     }
@@ -3035,7 +3041,7 @@ impl Enchantment {
             self.name,
             &item.identifier(),
             false,
-            crate::tag_overlay::item_tag_contains(self.supported_items.2, item.id),
+            crate::enchantment_registry::item_in(self.supported_items, item.id),
         )
     }
     pub fn is_primary_item(&self, item: &'static Item) -> bool {
@@ -3044,7 +3050,7 @@ impl Enchantment {
             self.name,
             &item.identifier(),
             true,
-            crate::tag_overlay::item_tag_contains(primary.2, item.id),
+            crate::enchantment_registry::item_in(primary, item.id),
         )
     }
     pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
@@ -3052,12 +3058,12 @@ impl Enchantment {
             return false;
         }
         if let Some(tag) = self.exclusive_set
-            && tag.1.contains(&(other.id as u16))
+            && other.has_tag(tag)
         {
             return false;
         }
         if let Some(tag) = other.exclusive_set
-            && tag.1.contains(&(self.id as u16))
+            && self.has_tag(tag)
         {
             return false;
         }
@@ -3073,13 +3079,13 @@ impl Enchantment {
     }
     #[allow(deprecated)]
     pub fn get_fullname(&self, level: i32) -> TextComponent {
-        let mut ret = TextComponent::translate(self.description, []).color_named(
-            if self.has_tag(&EnchantmentTag::MINECRAFT_CURSE) {
+        let mut ret = crate::enchantment_registry::description(self.id)
+            .unwrap_or_else(|| TextComponent::translate(self.description, []))
+            .color_named(if self.has_tag(&EnchantmentTag::MINECRAFT_CURSE) {
                 NamedColor::Red
             } else {
                 NamedColor::Gray
-            },
-        );
+            });
         if level != 1 || self.max_level != 1 {
             ret = ret.add_text(" ").add_child(TextComponent::translate(
                 "enchantment.level.".to_string() + &level.to_string(),

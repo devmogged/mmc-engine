@@ -91,9 +91,11 @@ impl ToFromWasmEvent for EnchantItemEvent {
         let enchantments_to_add = self
             .enchantments_to_add
             .iter()
-            .map(|(enc, level)| WitEnchantmentValue {
-                enchantment: to_wit_enchantment(enc),
-                level: *level as u32,
+            .filter_map(|(enc, level)| {
+                Some(WitEnchantmentValue {
+                    enchantment: to_wit_enchantment(enc)?,
+                    level: *level as u32,
+                })
             })
             .collect();
 
@@ -105,6 +107,18 @@ impl ToFromWasmEvent for EnchantItemEvent {
             enchantments_to_add,
             cancelled: self.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, event: Self::Wit, state: &mut PluginHostState) {
+        let mut updated = Self::from_wasm_event(event, state);
+        // The WIT enum cannot represent datapack entries. Preserve them when a listener edits the event.
+        updated.enchantments_to_add.extend(
+            self.enchantments_to_add
+                .iter()
+                .copied()
+                .filter(|(enchantment, _)| to_wit_enchantment(enchantment).is_none()),
+        );
+        *self = updated;
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {

@@ -13,7 +13,7 @@ use serde::Deserialize;
 pub struct Enchantment {
     /// Numeric registry ID for this enchantment.
     #[serde(default)]
-    pub id: u8,
+    pub id: u16,
     /// Anvil repair cost multiplier added when applying this enchantment.
     pub anvil_cost: u32,
     /// Tag path (prefixed with `#`) of items that support this enchantment.
@@ -1056,7 +1056,7 @@ pub fn build() -> TokenStream {
         let content = fs::read_to_string(entry.path()).expect("Failed to read enchantment file");
         let mut enc: Enchantment =
             serde_json::from_str(&content).expect("Failed to parse enchantment JSON");
-        enc.id = i as u8;
+        enc.id = u16::try_from(i).expect("Enchantment ID exceeds u16");
         enchantments.insert(key, enc);
     }
 
@@ -1613,7 +1613,7 @@ pub fn build() -> TokenStream {
             }
         }
 
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Default)]
         pub struct EnchantmentEffects {
             pub projectile_spawned: &'static [ConditionalEffect<EnchantmentEntityEffect>],
             pub post_attack: &'static [TargetedConditionalEffect<EnchantmentEntityEffect>],
@@ -1643,7 +1643,7 @@ pub fn build() -> TokenStream {
         }
 
         pub struct Enchantment {
-            pub id: u8,
+            pub id: u16,
             pub name: &'static str,
             pub registry_key: &'static str,
             pub description: &'static str, // TODO use TextComponent
@@ -1681,7 +1681,7 @@ pub fn build() -> TokenStream {
             }
             #[inline]
             fn registry_id(&self) -> u16 {
-                self.id as u16
+                self.id
             }
         }
         impl PartialEq for Enchantment {
@@ -1714,18 +1714,26 @@ pub fn build() -> TokenStream {
             pub const ALL: &'static [&'static Self] = &[#all_variants];
 
             pub fn all() -> Iter<'static, &'static Self> {
-                Self::ALL.iter()
+                crate::enchantment_registry::all().iter()
             }
 
             #variants
 
             pub fn from_name(name: &str) -> Option<&'static Self> {
+                crate::enchantment_registry::from_name(name)
+            }
+
+            pub(crate) fn vanilla_from_name(name: &str) -> Option<&'static Self> {
                 match name {
                     #name_to_type
                     _ => None
                 }
             }
-            pub fn from_id(id: u8) -> Option<&'static Self> {
+            pub fn from_id(id: u16) -> Option<&'static Self> {
+                crate::enchantment_registry::from_id(id)
+            }
+
+            pub(crate) fn vanilla_from_id(id: u16) -> Option<&'static Self> {
                 match id {
                     #id_to_type
                     _ => None
@@ -1737,7 +1745,7 @@ pub fn build() -> TokenStream {
                     self.name,
                     &item.identifier(),
                     false,
-                    crate::tag_overlay::item_tag_contains(self.supported_items.2, item.id),
+                    crate::enchantment_registry::item_in(self.supported_items, item.id),
                 )
             }
             pub fn is_primary_item(&self, item: &'static Item) -> bool {
@@ -1746,17 +1754,17 @@ pub fn build() -> TokenStream {
                     self.name,
                     &item.identifier(),
                     true,
-                    crate::tag_overlay::item_tag_contains(primary.2, item.id),
+                    crate::enchantment_registry::item_in(primary, item.id),
                 )
             }
             pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
                 if self == other {
                     return false;
                 }
-                if let Some(tag) = self.exclusive_set && tag.1.contains(&(other.id as u16)) {
+                if let Some(tag) = self.exclusive_set && other.has_tag(tag) {
                     return false;
                 }
-                if let Some(tag) = other.exclusive_set && tag.1.contains(&(self.id as u16)) {
+                if let Some(tag) = other.exclusive_set && self.has_tag(tag) {
                     return false;
                 }
                 true
@@ -1771,7 +1779,9 @@ pub fn build() -> TokenStream {
             }
             #[allow(deprecated)]
             pub fn get_fullname(&self, level: i32) -> TextComponent {
-                let mut ret = TextComponent::translate(self.description, []).color_named(
+                let mut ret = crate::enchantment_registry::description(self.id)
+                    .unwrap_or_else(|| TextComponent::translate(self.description, []))
+                    .color_named(
                     if self.has_tag(&EnchantmentTag::MINECRAFT_CURSE) {
                         NamedColor::Red
                     } else {

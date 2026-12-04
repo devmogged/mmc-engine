@@ -21,10 +21,12 @@ impl PendingConnection {
         }
         let block_tags = server.datapack_manager.network_block_tags();
         let item_tags = server.datapack_manager.network_item_tags();
+        let enchantment_tags = server.datapack_manager.network_enchantment_tags();
         self.send_packet_now(
             &CUpdateTags::new(&tags)
                 .with_block_tags(&block_tags)
-                .with_item_tags(&item_tags),
+                .with_item_tags(&item_tags)
+                .with_enchantment_tags(&enchantment_tags),
         )
         .await;
         self.send_packet_now(&CFinishConfig).await;

@@ -173,8 +173,12 @@ impl DynamicRegistryManager {
             .freeze_worldgen_registries
             .load(Ordering::Acquire)
             .then(|| {
-                [BIOME_REGISTRY, DIMENSION_TYPE_REGISTRY]
-                    .map(|key| (key, reg_guard.get(key).cloned()))
+                [
+                    BIOME_REGISTRY,
+                    DIMENSION_TYPE_REGISTRY,
+                    "minecraft:enchantment",
+                ]
+                .map(|key| (key, reg_guard.get(key).cloned()))
             });
         (*reg_guard).clone_from(&self.base_registries);
         (*order_guard).clone_from(&self.base_synced_order);
