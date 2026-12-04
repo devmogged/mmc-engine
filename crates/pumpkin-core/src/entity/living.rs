@@ -2162,6 +2162,13 @@ impl LivingEntity {
     }
 
     fn tick_movement(&self, caller: &dyn EntityBase) {
+        if caller
+            .get_mob()
+            .is_some_and(|mob| mob.get_mob_entity().is_forced_sleeping())
+        {
+            self.entity.set_velocity(Vector3::default());
+            return;
+        }
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
         }

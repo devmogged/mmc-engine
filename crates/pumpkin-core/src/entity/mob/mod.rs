@@ -122,6 +122,7 @@ pub mod ravager;
 pub mod shulker;
 pub mod silverfish;
 pub mod skeleton;
+mod sleep;
 pub mod slime;
 pub mod spawn;
 pub mod spider;
@@ -224,6 +225,8 @@ pub struct MobEntity {
     pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
     mob_flags: AtomicU8,
     carrier_overrides: AtomicU8,
+    sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
+    forced_sleep: AtomicBool,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
 const DEFAULT_ATTACK_REACH: f64 = 0.828_285_648_512_600_4;
@@ -431,6 +434,8 @@ impl MobEntity {
             pending_vehicle: std::sync::Mutex::new(None),
             mob_flags: AtomicU8::new(0),
             carrier_overrides: AtomicU8::new(0),
+            sleeping_pos: std::sync::Mutex::new(None),
+            forced_sleep: AtomicBool::new(false),
         }
     }
 
@@ -832,6 +837,9 @@ impl MobEntity {
 
     pub(crate) fn finish_removal(&self, mob: &dyn Mob) {
         if !self.removal_cleanup_done.swap(true, Ordering::AcqRel) {
+            if self.is_bed_sleeping() {
+                self.stop_bed_sleep();
+            }
             self.clear_brain_memories();
             mob.on_removed();
         }
@@ -1710,6 +1718,7 @@ impl MobEntity {
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
         if self.carrier_behavior_disabled(carrier_behavior::TICK | carrier_behavior::TRAVEL)
+            || self.is_bed_sleeping()
             || !mob.has_audited_tick()
             || !living
                 .active_effects
@@ -3445,6 +3454,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     #[allow(clippy::too_many_lines)]
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let mob_entity = self.get_mob_entity();
+        mob_entity.tick_bed_sleep();
         mob_entity.process_navigation_updates();
         mob_entity.tick_leash(self);
         sun_burn::tick(self);
@@ -3528,6 +3538,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if let Some(hurt) = self.mob_hurt_server(amount, damage_type, position, source, cause) {
+            if hurt && self.get_mob_entity().is_forced_sleeping() {
+                self.get_mob_entity().stop_bed_sleep();
+            }
             return hurt;
         }
         // pre_damage hook: allows mobs to dodge/cancel damage (e.g. enderman projectile dodge)
@@ -3546,6 +3559,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         );
         self.post_damage_with_context(damage_type, source, cause);
         if damaged {
+            if self.get_mob_entity().is_forced_sleeping() {
+                self.get_mob_entity().stop_bed_sleep();
+            }
             return self.on_damage_with_context(damage_type, source, cause);
         }
         damaged

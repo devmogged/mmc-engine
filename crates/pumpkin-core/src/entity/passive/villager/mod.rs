@@ -55,6 +55,19 @@ pub use data::{
 pub use gossip::GossipContainer;
 pub use reputation::ReputationEventType;
 
+type WorkObserver = fn(&dyn EntityBase, bool);
+static WORK_OBSERVER: std::sync::OnceLock<WorkObserver> = std::sync::OnceLock::new();
+
+/// Observe completed job-site work. The boolean indicates that offers were restocked.
+/// Callbacks run outside the villager's brain lock.
+pub fn install_work_observer(observer: WorkObserver) -> bool {
+    WORK_OBSERVER.set(observer).is_ok()
+}
+
+pub(crate) fn work_observer() -> Option<WorkObserver> {
+    WORK_OBSERVER.get().copied()
+}
+
 use crate::data::datapack::trade_loader::{
     DynamicTradeModifier, DynamicVillagerTrade, DynamicVillagerTradeItem, DynamicVillagerTradeSet,
 };
@@ -430,7 +443,6 @@ pub struct VillagerEntity {
     pub last_traded_player: std::sync::Mutex<Option<Uuid>>,
     pub trading_player: std::sync::Mutex<Option<(Uuid, u8)>>,
     pub is_trading: AtomicBool,
-    pub(crate) sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
     pub self_weak: std::sync::Mutex<Option<Weak<Self>>>,
 }
 
@@ -505,7 +517,6 @@ impl VillagerEntity {
             last_traded_player: std::sync::Mutex::new(None),
             trading_player: std::sync::Mutex::new(None),
             is_trading: AtomicBool::new(false),
-            sleeping_pos: std::sync::Mutex::new(None),
             self_weak: std::sync::Mutex::new(None),
         };
         let mob_arc = Arc::new(villager);
