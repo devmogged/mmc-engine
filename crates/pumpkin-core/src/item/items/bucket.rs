@@ -436,7 +436,7 @@ fn can_waterlog(block: &Block, state: &BlockState) -> bool {
             && !state.is_waterlogged()
             && block
                 .set_waterlogged(state.id, true)
-                .is_some_and(|id| id.is_waterlogged());
+                .is_some_and(pumpkin_data::BlockStateId::is_waterlogged);
     }
     !state.is_waterlogged()
         && block.properties(state.id).is_some_and(|properties| {
@@ -450,6 +450,10 @@ fn can_waterlog(block: &Block, state: &BlockState) -> bool {
         })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one bucket placement transaction with its native side effects"
+)]
 fn try_place_liquid(
     world: &Arc<World>,
     item: &Item,

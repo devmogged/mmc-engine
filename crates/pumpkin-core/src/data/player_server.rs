@@ -154,7 +154,7 @@ impl ServerPlayerData {
         self.with_transfer_cursor(player, |save, _, _| operation(save))
     }
 
-    /// As with_transfer_save, additionally permit publishing the journaled
+    /// As `with_transfer_save`, additionally permit publishing the journaled
     /// cursor under its existing lock. Synchronize only after publication.
     pub fn with_transfer_cursor<T>(
         &self,
@@ -186,7 +186,7 @@ impl ServerPlayerData {
         let before_cursor = cursor.clone();
         let result = operation(&save, &mut cursor, &selection);
         let cursor_changed =
-            !(before_cursor.is_empty() && cursor.is_empty()) && !before_cursor.are_equal(&cursor);
+            !(before_cursor.are_equal(&cursor) || before_cursor.is_empty() && cursor.is_empty());
         drop(cursor);
         if result.is_some() && cursor_changed {
             screen.send_content_updates();

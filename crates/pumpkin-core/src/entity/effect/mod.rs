@@ -44,6 +44,7 @@ pub fn install_custom_effect_tick(hook: CustomEffectTick) -> bool {
     CUSTOM_EFFECT_TICK.set(hook).is_ok()
 }
 
+#[must_use]
 pub const fn is_custom_effect(effect: &StatusEffect) -> bool {
     effect.id >= CUSTOM_EFFECT_START
 }
@@ -57,6 +58,7 @@ pub fn custom_effect_capacity() -> usize {
     })
 }
 
+#[must_use]
 pub fn resolve_status_effect(name: &str) -> Option<&'static StatusEffect> {
     StatusEffect::from_name(name.strip_prefix("minecraft:").unwrap_or(name)).or_else(|| {
         CUSTOM_EFFECTS

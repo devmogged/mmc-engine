@@ -1423,7 +1423,7 @@ pub fn is_spawn_position_ok_at(
     }
 }
 
-/// Vanilla ON_GROUND placement, using only loaded block states. This is not
+/// Vanilla `ON_GROUND` placement, using only loaded block states. This is not
 /// an entity collision, light, difficulty or natural-spawn rule check.
 #[must_use]
 pub fn is_on_ground_spawn_position_ok_loaded(
@@ -1801,7 +1801,7 @@ mod tests {
             border.center_x = 0.0;
             border.center_z = 0.0;
             border.new_diameter = 3.0;
-        }
+        };
         // Java tests the integer position, not the block's far corner.
         assert!(query(&EntityType::ZOMBIE));
         world

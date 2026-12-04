@@ -980,19 +980,12 @@ mod content_tests {
     };
     use pumpkin_util::math::position::BlockPos;
 
-    #[test]
-    fn custom_ids_are_translated_at_the_java_wire_boundary()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("registry.dat");
-        // Reserve the last narrow ID so the packet test cannot pass by truncation.
-        std::fs::write(
-            &path,
-            r#"{"blocks":{},"states":{"test:removed{}":65535},"items":{}}"#,
-        )?;
+    fn registry_with_custom_content(
+        path: &std::path::Path,
+    ) -> Result<Registry, Box<dyn std::error::Error>> {
         let carrier = &Block::NOTE_BLOCK.states[0];
-        let registry = Registry::open(
-            &path,
+        Ok(Registry::open(
+            path,
             &[BlockDefinition {
                 name: "test:machine".into(),
                 display_name: "Machine".into(),
@@ -1030,7 +1023,21 @@ mod content_tests {
                 )],
                 crafting_remainder: None,
             }],
+        )?)
+    }
+
+    #[test]
+    fn custom_ids_are_translated_at_the_java_wire_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("registry.dat");
+        // Reserve the last narrow ID so the packet test cannot pass by truncation.
+        std::fs::write(
+            &path,
+            r#"{"blocks":{},"states":{"test:removed{}":65535},"items":{}}"#,
         )?;
+        let carrier = &Block::NOTE_BLOCK.states[0];
+        let registry = registry_with_custom_content(&path)?;
         let block = registry.block("test:machine").ok_or("missing definition")?;
         assert_eq!(block.default_state.id.as_u32(), 65536);
         registry.install()?;

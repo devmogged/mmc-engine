@@ -4665,10 +4665,10 @@ impl LivingEntity {
 
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
-        let (dmg_to_health, absorbed_damage) = match caller.get_mob() {
-            Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, incoming),
-            None => self.actually_hurt(caller, damage_type, source, cause, incoming),
-        };
+        let (dmg_to_health, absorbed_damage) = caller.get_mob().map_or_else(
+            || self.actually_hurt(caller, damage_type, source, cause, incoming),
+            |mob| mob.actually_hurt(caller, damage_type, source, cause, incoming),
+        );
         let play_sound = took_full_damage && self.health.load() > 0.0;
 
         if let Some(attacker) = cause.or(source)

@@ -1349,13 +1349,11 @@ mod block_break_tests {
         let pos = BlockPos::new(1, 64, 2);
         let mut event = BlockBreakEvent::new(world.clone(), None, &Block::STONE, pos, 0, true);
         let mut state = PluginHostState::new();
-        let Event::BlockBreakEvent(mut data) = event.to_wasm_event(&mut state) else {
-            panic!("expected a block break event");
-        };
+        let mut data = event.to_wasm_event(&mut state);
         data.should_drop = false;
         data.exp = 3;
         data.cancelled = true;
-        event.apply_wasm_event(Event::BlockBreakEvent(data), &mut state);
+        event.apply_wasm_event(data, &mut state);
 
         assert!(Arc::ptr_eq(&event.world, &world));
         assert!(event.player.is_none());

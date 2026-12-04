@@ -494,10 +494,12 @@ impl From<std::sync::Arc<DynamicLootTable>> for LootTableHandle {
 }
 
 impl LootTableHandle {
+    #[must_use]
     pub fn named(self, key: String) -> Self {
         Self::Named(key, Box::new(self))
     }
 
+    #[must_use]
     pub fn with_additions(self, additions: Vec<Self>) -> Self {
         if additions.is_empty() {
             self

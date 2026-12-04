@@ -410,7 +410,7 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    /// Vanilla ServerExplosion's fire flag, independent of block interaction.
+    /// Vanilla `ServerExplosion`'s fire flag, independent of block interaction.
     #[must_use]
     pub const fn with_fire(mut self, fire: bool) -> Self {
         self.fire = fire;
@@ -697,6 +697,10 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ordinary and multipart damage share an explosion pass"
+    )]
     fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
         // Explosion is too small
         if self.power < 1.0e-5 {
@@ -1134,7 +1138,7 @@ mod tests {
     async fn immune_dropped_stack_skips_damage_and_knockback()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{
-            Entity, EntityBase,
+            Entity,
             item::{ItemEntity, install_item_explosion_immunity},
         };
         use pumpkin_data::entity::EntityType;

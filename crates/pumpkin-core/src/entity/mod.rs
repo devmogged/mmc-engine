@@ -1669,10 +1669,10 @@ struct StableSeats {
 impl StableSeats {
     fn available(&self, requested: Option<usize>) -> Option<usize> {
         let free = |index: &usize| *index < self.count && !self.riders.values().any(|i| i == index);
-        match requested {
-            Some(index) => Some(index).filter(free),
-            None => (0..self.count).find(free),
-        }
+        requested.map_or_else(
+            || (0..self.count).find(free),
+            |index| Some(index).filter(free),
+        )
     }
 
     fn reserve(&mut self, rider: i32, requested: Option<usize>) -> bool {
@@ -5686,10 +5686,10 @@ impl Entity {
     /// Detach the observed connection, optionally dropping its lead. A stale
     /// connection (expired weak holder) is represented by None.
     pub fn detach_observed_leash(&self, holder: Option<i32>, drop_lead: bool) -> bool {
-        let removed = match holder {
-            Some(id) => self.unleash_held_by(Some(id)),
-            None => self.fire_unleash_events(None) && self.take_expired_leash(),
-        };
+        let removed = holder.map_or_else(
+            || self.fire_unleash_events(None) && self.take_expired_leash(),
+            |id| self.unleash_held_by(Some(id)),
+        );
         if removed && drop_lead {
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         }
@@ -6881,12 +6881,10 @@ impl Entity {
                     let dimensions = passenger_entity.get_dimensions(EntityPose::Standing);
                     let bounds =
                         BoundingBox::new_from_pos(target.x, target.y, target.z, &dimensions);
-                    if dismount_helper::can_dismount_to(&world, &bounds) {
+                    dismount_helper::can_dismount_to(&world, &bounds).then(|| {
                         passenger_entity.set_pose(EntityPose::Standing);
-                        Some(target)
-                    } else {
-                        None
-                    }
+                        target
+                    })
                 })
                 .or_else(|| {
                     (self.ground_side_dismount.load(Relaxed)

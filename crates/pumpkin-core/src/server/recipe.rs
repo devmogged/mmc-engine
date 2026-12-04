@@ -112,15 +112,21 @@ impl RecipeManager {
         dynamic.or_else(|| {
             let blocked = self.blocked_vanilla_recipes();
             RECIPES_COOKING.iter().find_map(|recipe| {
-                let recipe = match (recipe, kind) {
-                    (CookingRecipeType::Blasting(r), CookingRecipeKind::Blasting)
-                    | (CookingRecipeType::Smelting(r), CookingRecipeKind::Smelting)
-                    | (CookingRecipeType::Smoking(r), CookingRecipeKind::Smoking)
-                    | (CookingRecipeType::CampfireCooking(r), CookingRecipeKind::CampfireCooking) => r,
-                    _ => return None,
+                let ((CookingRecipeType::Blasting(recipe), CookingRecipeKind::Blasting)
+                | (CookingRecipeType::Smelting(recipe), CookingRecipeKind::Smelting)
+                | (CookingRecipeType::Smoking(recipe), CookingRecipeKind::Smoking)
+                | (
+                    CookingRecipeType::CampfireCooking(recipe),
+                    CookingRecipeKind::CampfireCooking,
+                )) = (recipe, kind)
+                else {
+                    return None;
                 };
-                if blocked.as_ref().is_some_and(|ids| ids.contains(recipe.recipe_id))
-                    || !recipe.ingredient.match_item(item) {
+                if blocked
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(recipe.recipe_id))
+                    || !recipe.ingredient.match_item(item)
+                {
                     return None;
                 }
                 Some(CookingRecipe {

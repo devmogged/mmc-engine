@@ -19,11 +19,13 @@ use super::{Controls, Goal, GoalReach};
 
 const PARTNER_RANGE: f64 = 8.0;
 
+pub type BreedingFactory = fn(&Arc<World>, &str, Vector3<f64>) -> Option<Arc<dyn EntityBase>>;
+
 /// An embedder may give several logical species the same native carrier.
 /// Its factory must create the logical species before the baby joins the world.
 pub struct EmbedderBreeding {
     pub kind: fn(&dyn EntityBase) -> Option<String>,
-    pub create: fn(&Arc<World>, &str, Vector3<f64>) -> Option<Arc<dyn EntityBase>>,
+    pub create: BreedingFactory,
     pub initialize: fn(&Arc<World>, &dyn EntityBase, &dyn EntityBase, &dyn EntityBase),
 }
 
@@ -111,6 +113,10 @@ impl BreedGoal {
 
     /// Calls `on_no_offspring` after approved breeding when the animal produces no baby.
     /// The caller provides its own handling for the animal's no-offspring state.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep offspring approval and parent cooldown transition together"
+    )]
     pub(crate) fn breed(
         mob: &dyn Mob,
         mate: &dyn EntityBase,
@@ -244,20 +250,6 @@ impl BreedGoal {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::compatible_kinds;
-
-    #[test]
-    fn logical_species_never_cross_with_carrier_or_another_species() {
-        assert!(compatible_kinds(None, None));
-        assert!(compatible_kinds(Some("example:a"), Some("example:a")));
-        assert!(!compatible_kinds(Some("example:a"), None));
-        assert!(!compatible_kinds(None, Some("example:a")));
-        assert!(!compatible_kinds(Some("example:a"), Some("example:b")));
-    }
-}
-
 impl Goal for BreedGoal {
     fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
         let mob_entity = mob.get_mob_entity();
@@ -364,5 +356,19 @@ impl Goal for BreedGoal {
 
     fn controls(&self) -> Controls {
         Controls::MOVE | Controls::LOOK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compatible_kinds;
+
+    #[test]
+    fn logical_species_never_cross_with_carrier_or_another_species() {
+        assert!(compatible_kinds(None, None));
+        assert!(compatible_kinds(Some("example:a"), Some("example:a")));
+        assert!(!compatible_kinds(Some("example:a"), None));
+        assert!(!compatible_kinds(None, Some("example:a")));
+        assert!(!compatible_kinds(Some("example:a"), Some("example:b")));
     }
 }
