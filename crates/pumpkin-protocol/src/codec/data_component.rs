@@ -222,7 +222,12 @@ fn serialize_consume_effect(
     seq.write_var_int(&VarInt(consume_effect.registry_id() as i32))?;
     match consume_effect {
         ConsumeEffect::ApplyEffects((effects, probability)) => {
-            serialize_status_effects(&effects.to_vec(), seq)?;
+            let vanilla = effects
+                .iter()
+                .filter(|effect| !effect.is_server_only())
+                .cloned()
+                .collect();
+            serialize_status_effects(&vanilla, seq)?;
             seq.write_f32(*probability)?;
         }
         ConsumeEffect::RemoveEffects(idset) => serialize_idset(idset, seq)?,
@@ -506,9 +511,13 @@ impl DataComponentCodec<Self> for ConsumableImpl {
             },
         )?;
         seq.write_bool(self.consume_particles)?;
-        seq.write_var_int(&VarInt(self.effects.len() as i32))?;
+        let visible = self
+            .effects
+            .iter()
+            .filter(|effect| effect.is_wire_visible());
+        seq.write_var_int(&VarInt(visible.clone().count() as i32))?;
 
-        for effect in self.effects.iter() {
+        for effect in visible {
             serialize_consume_effect(effect, seq)?;
         }
 
@@ -2145,8 +2154,12 @@ impl DataComponentCodec<Self> for TooltipStyleImpl {
 
 impl DataComponentCodec<Self> for DeathProtectionImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt(self.death_effects.len() as i32))?;
-        for effect in self.death_effects.iter() {
+        let visible = self
+            .death_effects
+            .iter()
+            .filter(|effect| effect.is_wire_visible());
+        seq.write_var_int(&VarInt(visible.clone().count() as i32))?;
+        for effect in visible {
             serialize_consume_effect(effect, seq)?;
         }
         Ok(())
@@ -3688,6 +3701,61 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "fixture assertions")]
+    fn server_only_consume_effects_are_saved_but_not_sent_or_hashed() {
+        let instance = |id| StatusEffectInstance {
+            effect_id: Cow::Borrowed(id),
+            amplifier: 0,
+            duration: 160,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        };
+        let custom = instance("test:infection");
+        let vanilla = instance("minecraft:poison");
+        let groups = vec![
+            ConsumeEffect::ApplyEffects((Cow::Owned(vec![custom.clone()]), 1.0)),
+            ConsumeEffect::ApplyEffects((Cow::Owned(vec![vanilla.clone(), custom]), 0.5)),
+            ConsumeEffect::ClearAllEffects,
+        ];
+        let projected = vec![
+            ConsumeEffect::ApplyEffects((Cow::Owned(vec![vanilla]), 0.5)),
+            ConsumeEffect::ClearAllEffects,
+        ];
+        let consumable = ConsumableImpl::new(
+            1.6,
+            ConsumeAnimation::Eat,
+            pumpkin_data::data_component_impl::IdOr::Id(
+                pumpkin_data::sound::Sound::EntityGenericEat,
+            ),
+            true,
+            Cow::Owned(groups.clone()),
+        );
+        let mut bytes = Vec::new();
+        consumable.serialize(&mut bytes).unwrap();
+        let decoded = ConsumableImpl::deserialize(&mut bytes.as_slice()).unwrap();
+        assert_eq!(decoded.effects.as_ref(), projected.as_slice());
+        assert_eq!(decoded.get_hash(), consumable.get_hash());
+        assert_eq!(
+            ConsumableImpl::read_data(&consumable.write_data()).unwrap(),
+            consumable
+        );
+
+        let protection = DeathProtectionImpl {
+            death_effects: Cow::Owned(groups),
+        };
+        let mut bytes = Vec::new();
+        protection.serialize(&mut bytes).unwrap();
+        let decoded = DeathProtectionImpl::deserialize(&mut bytes.as_slice()).unwrap();
+        assert_eq!(decoded.death_effects.as_ref(), projected.as_slice());
+        assert_eq!(decoded.get_hash(), protection.get_hash());
+        assert_eq!(
+            DeathProtectionImpl::read_data(&protection.write_data()).unwrap(),
+            protection
+        );
+    }
 
     #[test]
     #[expect(clippy::unwrap_used, reason = "fixture assertions")]
