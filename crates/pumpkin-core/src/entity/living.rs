@@ -3160,7 +3160,9 @@ impl LivingEntity {
             self.entity.pose.store(EntityPose::Dying);
 
             if should_drop_loot && self.entity.entity_type != &EntityType::PLAYER {
-                self.drop_equipment(looting_level);
+                self.drop_equipment(
+                    looting_level.saturating_add(crate::world::loot::looting_bonus(&params)),
+                );
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
