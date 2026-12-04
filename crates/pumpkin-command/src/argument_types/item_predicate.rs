@@ -61,11 +61,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ItemPredicateArgumentT
             } else {
                 format!("minecraft:{tag_str}")
             };
-            let items = match tag_overlay::item_tag_ids(&normalized) {
-                Some(ids) => ids,
-                None => {
-                    return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
-                }
+            let Some(items) = tag_overlay::item_tag_ids(&normalized) else {
+                return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
             };
 
             skip_components_and_nbt(reader);

@@ -27,7 +27,7 @@ impl World {
         self.loaded_rotated_volume(bounds, 0.0, ignore_collision)
     }
 
-    /// Like loaded_volume, with the box rotated around its vertical center axis.
+    /// Like `loaded_volume`, with the box rotated around its vertical center axis.
     pub fn loaded_rotated_volume(
         &self,
         bounds: BoundingBox,
@@ -161,8 +161,8 @@ impl Footprint {
             return None;
         }
         let (sin, cos) = yaw.rem_euclid(360.0).to_radians().sin_cos();
-        let cx = (bounds.min.x + bounds.max.x) * 0.5;
-        let cz = (bounds.min.z + bounds.max.z) * 0.5;
+        let cx = f64::midpoint(bounds.min.x, bounds.max.x);
+        let cz = f64::midpoint(bounds.min.z, bounds.max.z);
         let corners = [
             [bounds.min.x, bounds.min.z],
             [bounds.max.x, bounds.min.z],

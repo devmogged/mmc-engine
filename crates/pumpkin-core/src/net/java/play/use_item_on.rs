@@ -235,7 +235,7 @@ impl JavaClient {
                 .is_some_and(|entry| entry.block.is_some())
                 && let Some(equippable) = before.get_data_component::<EquippableImpl>()
                 && self.pre_use_gesture.finish_placement()
-                && let Some(slot) = inventory.equipment_slot_index(&equippable.slot)
+                && let Some(slot) = inventory.equipment_slot_index(equippable.slot)
             {
                 player.sync_hand_slot(slot, inventory.get_stack(slot));
             }

@@ -70,7 +70,7 @@ impl ExperienceOrbEntity {
         self.entity.is_alive()
             && world
                 .get_entity_by_id(self.entity.entity_id)
-                .is_some_and(|entity| std::ptr::eq(entity.get_entity(), &self.entity))
+                .is_some_and(|entity| std::ptr::eq(entity.get_entity(), &raw const self.entity))
     }
 
     /// Consume an exact amount of XP if the live value and count still match.

@@ -41,6 +41,7 @@ pub fn attach(stack: &mut ItemStack, mut saved: NbtCompound) -> bool {
     true
 }
 
+#[must_use]
 pub fn has_marker(stack: &ItemStack) -> bool {
     stack
         .get_data_component::<CustomDataImpl>()
@@ -48,6 +49,7 @@ pub fn has_marker(stack: &ItemStack) -> bool {
 }
 
 /// Validate the item against the actual destination state and relocate its metadata.
+#[must_use]
 pub fn placement_data(
     stack: &ItemStack,
     state: pumpkin_data::BlockStateId,

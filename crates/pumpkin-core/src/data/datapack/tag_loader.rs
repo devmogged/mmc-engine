@@ -593,7 +593,7 @@ mod tests {
             ),
             (
                 "high",
-                r##"{"values":["minecraft:diamond"],"remove":["minecraft:birch_log"]}"##,
+                r#"{"values":["minecraft:diamond"],"remove":["minecraft:birch_log"]}"#,
             ),
         ] {
             let dir = temp.path().join(pack);

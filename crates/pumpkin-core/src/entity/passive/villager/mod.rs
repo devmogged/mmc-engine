@@ -947,7 +947,7 @@ impl VillagerEntity {
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
             handler.update_result_slot();
-        }
+        };
         self.resend_offers_to_player(player);
         true
     }
@@ -2319,18 +2319,19 @@ mod tests {
         let restored = new_villager();
         restored.mob_read_nbt(&saved);
         assert!(!restored.advance_merchant_career_if_eligible());
-        let offers = restored.offers.lock().unwrap();
-        assert_eq!(offers.len(), villager.offers.lock().unwrap().len());
-        let mut custom = offers
-            .iter()
-            .filter(|offer| offer.output.0.item == &Item::PAPER);
-        let offer = custom.next().expect("saved registered offer");
-        assert!(custom.next().is_none());
-        assert_eq!(offer.base_cost_a.0.item_count, 3);
-        assert_eq!(offer.output.0.item_count, 2);
-        assert_eq!(offer.max_uses, 16);
-        assert_eq!(offer.xp, 10);
-        drop(offers);
+        {
+            let offers = restored.offers.lock().unwrap();
+            assert_eq!(offers.len(), villager.offers.lock().unwrap().len());
+            let mut custom = offers
+                .iter()
+                .filter(|offer| offer.output.0.item == &Item::PAPER);
+            let offer = custom.next().expect("saved registered offer");
+            assert!(custom.next().is_none());
+            assert_eq!(offer.base_cost_a.0.item_count, 3);
+            assert_eq!(offer.output.0.item_count, 2);
+            assert_eq!(offer.max_uses, 16);
+            assert_eq!(offer.xp, 10);
+        };
         world.level.shutdown().await;
         Ok(())
     }

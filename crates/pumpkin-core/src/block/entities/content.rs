@@ -102,7 +102,7 @@ impl ContentBlockEntity {
             .map(|(saved, ())| saved)
     }
 
-    /// As compare_data, with a nonblocking preparation of another participant.
+    /// As `compare_data`, with a nonblocking preparation of another participant.
     /// The returned guard must keep that participant locked until the caller
     /// publishes its already-validated changes. The callback must not call
     /// world operations, invoke plugins, or mutate the other participant.
@@ -152,6 +152,38 @@ impl ContentBlockEntity {
             expected_fields.child_tags.remove(key);
         }
         *self.data.lock().unwrap_or_else(PoisonError::into_inner) == expected_fields
+    }
+}
+
+impl BlockEntity for ContentBlockEntity {
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.child_tags.extend(
+            self.data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .child_tags
+                .clone(),
+        );
+    }
+
+    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
+        let id = nbt
+            .get_string("id")
+            .and_then(pumpkin_data::content::entity_name)
+            .unwrap_or("pumpkin:content");
+        Self::from_saved(id, nbt, position)
+    }
+
+    fn resource_location(&self) -> &'static str {
+        self.id
+    }
+
+    fn get_position(&self) -> BlockPos {
+        self.position
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -216,37 +248,5 @@ mod tests {
                 ))
                 .is_none()
         );
-    }
-}
-
-impl BlockEntity for ContentBlockEntity {
-    fn write_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.child_tags.extend(
-            self.data
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .child_tags
-                .clone(),
-        );
-    }
-
-    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
-        let id = nbt
-            .get_string("id")
-            .and_then(pumpkin_data::content::entity_name)
-            .unwrap_or("pumpkin:content");
-        Self::from_saved(id, nbt, position)
-    }
-
-    fn resource_location(&self) -> &'static str {
-        self.id
-    }
-
-    fn get_position(&self) -> BlockPos {
-        self.position
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }

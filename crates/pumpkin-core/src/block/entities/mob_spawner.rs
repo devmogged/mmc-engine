@@ -141,6 +141,10 @@ fn is_near_player(world: &World, position: BlockPos, required_player_range: i32)
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one native spawner tick, including cancellation and delay reset"
+)]
 pub(crate) fn tick_spawner<F: FnOnce()>(
     world: &Arc<World>,
     position: BlockPos,

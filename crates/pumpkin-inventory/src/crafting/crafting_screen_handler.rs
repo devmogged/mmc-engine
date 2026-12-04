@@ -1318,6 +1318,50 @@ fn excluded_match<'a>(
     result
 }
 
+struct CraftingInputShape {
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    count: usize,
+}
+
+fn crafting_input_shape(inventory: &dyn RecipeInputInventory) -> Option<CraftingInputShape> {
+    let inventory_width = inventory.get_width();
+    if inventory_width == 0
+        || inventory.size() == 0
+        || !inventory.size().is_multiple_of(inventory_width)
+    {
+        return None;
+    }
+    let mut count = 0;
+    let mut top_x = 9;
+    let mut top_y = 9;
+    let mut bottom_x = 0;
+    let mut bottom_y = 0;
+    for i in 0..inventory.size() {
+        let x = i % inventory_width;
+        let y = i / inventory_width;
+        if !inventory.get_stack(i).is_empty() {
+            top_x = top_x.min(x);
+            top_y = top_y.min(y);
+            bottom_x = bottom_x.max(x);
+            bottom_y = bottom_y.max(y);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(CraftingInputShape {
+        width: bottom_x + 1 - top_x,
+        height: bottom_y + 1 - top_y,
+        left: top_x,
+        top: top_y,
+        count,
+    })
+}
+
 /// Enumerates every matching recipe in the same order as ordinary crafting.
 /// Returns the number visited; returning `false` from the callback stops early.
 ///
@@ -1332,35 +1376,9 @@ pub fn for_each_matching_crafting_recipe(
     provider: Option<&dyn RecipeProvider>,
     mut on_match: impl FnMut(GenericRecipe<'_>, RecipeResult) -> bool,
 ) -> usize {
-    let mut count: usize = 0;
-    let inventory_width = inventory.get_width();
-    if inventory_width == 0
-        || inventory.size() == 0
-        || !inventory.size().is_multiple_of(inventory_width)
-    {
+    let Some(shape) = crafting_input_shape(inventory) else {
         return 0;
-    }
-    let mut top_x = 9;
-    let mut top_y = 9;
-    let mut bottom_x = 0;
-    let mut bottom_y = 0;
-    for i in 0..inventory.size() {
-        let x = i % inventory_width;
-        let y = i / inventory_width;
-        let slot = inventory.get_stack(i);
-        if !slot.is_empty() {
-            top_x = top_x.min(x);
-            top_y = top_y.min(y);
-            bottom_x = bottom_x.max(x);
-            bottom_y = bottom_y.max(y);
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return 0;
-    }
-    let input_width = bottom_x + 1 - top_x;
-    let input_height = bottom_y + 1 - top_y;
+    };
     let mut visited = 0;
 
     let blocked = provider.and_then(RecipeProvider::blocked_vanilla_recipes);
@@ -1370,11 +1388,11 @@ pub fn for_each_matching_crafting_recipe(
         }
         if let Some(result) = recipe_matches(
             GenericRecipe::Vanilla(recipe),
-            input_height,
-            input_width,
-            top_x,
-            top_y,
-            count,
+            shape.height,
+            shape.width,
+            shape.left,
+            shape.top,
+            shape.count,
             inventory,
         ) {
             visited += 1;
@@ -1404,11 +1422,11 @@ pub fn for_each_matching_crafting_recipe(
         let matches = |recipe: &OwnedCraftingRecipe| {
             recipe_matches(
                 GenericRecipe::Dynamic(recipe),
-                input_height,
-                input_width,
-                top_x,
-                top_y,
-                count,
+                shape.height,
+                shape.width,
+                shape.left,
+                shape.top,
+                shape.count,
                 inventory,
             )
             .is_some()
@@ -1417,11 +1435,11 @@ pub fn for_each_matching_crafting_recipe(
             if let DynamicRecipe::Crafting(crafting) = recipe
                 && let Some(mut result) = recipe_matches(
                     GenericRecipe::Dynamic(crafting),
-                    input_height,
-                    input_width,
-                    top_x,
-                    top_y,
-                    count,
+                    shape.height,
+                    shape.width,
+                    shape.left,
+                    shape.top,
+                    shape.count,
                     inventory,
                 )
                 && (crafting.exclusions().is_empty()

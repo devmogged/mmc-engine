@@ -67,46 +67,6 @@ fn compost_chance(stack: &ItemStack) -> Option<f32> {
         })
 }
 
-#[cfg(test)]
-mod registered_chance_tests {
-    use super::*;
-
-    #[test]
-    fn exact_chance_preserves_vanilla_fallback() {
-        static CUSTOM: Item = Item {
-            id: u16::MAX,
-            registry_key: "test:compostable",
-            crafting_remainder: None,
-            components: &[],
-        };
-        let stack = ItemStack::new(1, &CUSTOM);
-        assert_eq!(compost_chance(&stack), None);
-        register_compostability(CUSTOM.registry_key.to_owned(), 0.9);
-        assert_eq!(compost_chance(&stack), Some(0.9));
-        register_compostability(CUSTOM.registry_key.to_owned(), f32::NAN);
-        assert_eq!(compost_chance(&stack), Some(0.9));
-        let seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
-        assert_eq!(compost_chance(&seeds), Some(0.3));
-        assert_eq!(compost_chance(&ItemStack::EMPTY), None);
-    }
-
-    #[test]
-    fn vanilla_compost_overrides_preserve_other_items() {
-        use pumpkin_data::item_stack::{VanillaItemOverride, register_vanilla_item_override};
-
-        let potato = ItemStack::new(1, &Item::POISONOUS_POTATO);
-        let flesh = ItemStack::new(1, &Item::ROTTEN_FLESH);
-        let seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
-        assert_eq!(compost_chance(&potato), None);
-        assert_eq!(compost_chance(&flesh), None);
-        register_vanilla_item_override(&Item::POISONOUS_POTATO, VanillaItemOverride::Compost(0.85));
-        register_vanilla_item_override(&Item::ROTTEN_FLESH, VanillaItemOverride::Compost(0.3));
-        assert_eq!(compost_chance(&potato), Some(0.85));
-        assert_eq!(compost_chance(&flesh), Some(0.3));
-        assert_eq!(compost_chance(&seeds), Some(0.3));
-    }
-}
-
 impl BlockBehaviour for ComposterBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         if ComposterLikeProperties::from_state_id(args.state_id).level == 7 {
@@ -641,5 +601,45 @@ impl Inventory for ComposterOutputContainer {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod registered_chance_tests {
+    use super::*;
+
+    #[test]
+    fn exact_chance_preserves_vanilla_fallback() {
+        static CUSTOM: Item = Item {
+            id: u16::MAX,
+            registry_key: "test:compostable",
+            crafting_remainder: None,
+            components: &[],
+        };
+        let stack = ItemStack::new(1, &CUSTOM);
+        assert_eq!(compost_chance(&stack), None);
+        register_compostability(CUSTOM.registry_key.to_owned(), 0.9);
+        assert_eq!(compost_chance(&stack), Some(0.9));
+        register_compostability(CUSTOM.registry_key.to_owned(), f32::NAN);
+        assert_eq!(compost_chance(&stack), Some(0.9));
+        let seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
+        assert_eq!(compost_chance(&seeds), Some(0.3));
+        assert_eq!(compost_chance(ItemStack::EMPTY), None);
+    }
+
+    #[test]
+    fn vanilla_compost_overrides_preserve_other_items() {
+        use pumpkin_data::item_stack::{VanillaItemOverride, register_vanilla_item_override};
+
+        let potato = ItemStack::new(1, &Item::POISONOUS_POTATO);
+        let flesh = ItemStack::new(1, &Item::ROTTEN_FLESH);
+        let seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
+        assert_eq!(compost_chance(&potato), None);
+        assert_eq!(compost_chance(&flesh), None);
+        register_vanilla_item_override(&Item::POISONOUS_POTATO, VanillaItemOverride::Compost(0.85));
+        register_vanilla_item_override(&Item::ROTTEN_FLESH, VanillaItemOverride::Compost(0.3));
+        assert_eq!(compost_chance(&potato), Some(0.85));
+        assert_eq!(compost_chance(&flesh), Some(0.3));
+        assert_eq!(compost_chance(&seeds), Some(0.3));
     }
 }
