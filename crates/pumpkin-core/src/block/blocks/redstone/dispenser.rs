@@ -269,32 +269,31 @@ impl BlockBehaviour for DispenserBlock {
                 if let Some(behaviour) =
                     crate::item::registry::ItemRegistry::dispenser_behaviour(item.item.id)
                 {
-                    if Self::dispense_allowed(&ctx, &item) {
-                        let consumed = dispenser.update_stack(slot_index, &mut |current| {
-                            if current.item_count != item.item_count
-                                || !current.are_items_and_components_equal(&item)
-                            {
-                                return false;
-                            }
-                            let count = behaviour(ctx.world, ctx.position, ctx.facing, current);
-                            if count == 0 || count > current.item_count {
-                                return false;
-                            }
-                            let _ = current.split(count);
-                            true
-                        });
-                        if consumed {
-                            dispenser.mark_dirty();
-                        }
-                        Self::play_dispense_effects(
-                            &ctx,
-                            if consumed {
-                                WorldEvent::SoundDispenserDispense
-                            } else {
-                                WorldEvent::SoundDispenserFail
-                            },
-                        );
+                    if !Self::dispense_allowed(&ctx, &item) {
+                        return;
                     }
+                    let consumed = dispenser.update_stack(slot_index, &mut |current| {
+                        if current.item_count != item.item_count
+                            || !current.are_items_and_components_equal(&item)
+                        {
+                            return false;
+                        }
+                        let count = behaviour(ctx.world, ctx.position, ctx.facing, current);
+                        if count == 0 || count > current.item_count {
+                            return false;
+                        }
+                        let _ = current.split(count);
+                        dispenser.mark_dirty();
+                        true
+                    });
+                    Self::play_dispense_effects(
+                        &ctx,
+                        if consumed {
+                            WorldEvent::SoundDispenserDispense
+                        } else {
+                            WorldEvent::SoundDispenserFail
+                        },
+                    );
                     return;
                 }
                 Self::dispense(&ctx, dispenser, &mut item);

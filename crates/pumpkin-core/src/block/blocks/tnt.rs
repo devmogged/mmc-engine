@@ -88,8 +88,7 @@ impl TNTBlock {
         let Some(tnt) = Self::prepare(world, location, fuse, source) else {
             return false;
         };
-        Self::ignite(world, location, tnt);
-        true
+        Self::ignite(world, location, tnt)
     }
 
     /// Gamerule and plugin events; `None` when priming is denied.
@@ -130,15 +129,18 @@ impl TNTBlock {
         Some(tnt)
     }
 
-    fn ignite(world: &Arc<World>, location: &BlockPos, tnt: Arc<TNTEntity>) {
+    fn ignite(world: &Arc<World>, location: &BlockPos, tnt: Arc<TNTEntity>) -> bool {
         let pos = tnt.get_entity().pos.load();
-        world.spawn_entity(tnt);
+        if !world.spawn_entity(tnt) {
+            return false;
+        }
         world.play_sound(
             pumpkin_data::sound::Sound::EntityTntPrimed,
             SoundCategory::Blocks,
             &pos,
         );
         world.emit_game_event(GameEvent::PrimeFuse.name(), location.to_centered_f64());
+        true
     }
 }
 
