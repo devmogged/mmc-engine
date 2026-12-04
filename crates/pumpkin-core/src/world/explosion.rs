@@ -34,6 +34,15 @@ use crate::{
 
 use super::{BlockFlags, World};
 
+/// Remove positions from the blast after ray collection, before block effects and fire.
+pub type ExplosionBlockFilter = fn(&World, Option<&dyn EntityBase>, &mut Vec<BlockPos>);
+static EXPLOSION_BLOCK_FILTER: std::sync::OnceLock<ExplosionBlockFilter> =
+    std::sync::OnceLock::new();
+
+pub fn install_explosion_block_filter(hook: ExplosionBlockFilter) -> bool {
+    EXPLOSION_BLOCK_FILTER.set(hook).is_ok()
+}
+
 /// Defines the type of explosion interaction with the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExplosionInteraction {
@@ -975,9 +984,12 @@ impl<'a> Explosion<'a> {
         // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
-        let blocks = self.get_blocks_to_destroy(world, &chunks);
+        let mut blocks = self.get_blocks_to_destroy(world, &chunks);
         self.damage_entities(world, &chunks);
         drop(chunks);
+        if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
+            filter(world, self.source(), &mut blocks);
+        }
 
         let count = match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
