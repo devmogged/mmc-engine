@@ -9358,9 +9358,10 @@ impl World {
         positions.sort_unstable_by_key(|pos| (pos.0.y, pos.0.x, pos.0.z));
         let count = positions.len();
         let start = if count > MAX_MIGRATIONS_PER_CHUNK_TICK {
-            // World age is a persisted tick counter and supplies a stable,
-            // lock-free rotation without another per-chunk cursor map.
-            usize::try_from(self.get_world_age().max(0)).unwrap_or(0) % count
+            // Advance a whole batch each tick so consecutive windows do not
+            // spend their migration budget on the same saved entities.
+            let phase = usize::try_from(self.get_world_age().max(0)).unwrap_or(0) % count;
+            (phase * MAX_MIGRATIONS_PER_CHUNK_TICK) % count
         } else {
             0
         };

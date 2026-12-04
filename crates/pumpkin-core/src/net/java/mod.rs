@@ -1,7 +1,7 @@
 use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::{io::Write, sync::Arc};
 
@@ -147,6 +147,7 @@ pub struct JavaClient {
     pub pending_keep_alives: std::sync::Mutex<Vec<(i64, Instant)>>,
 
     pub packet_sequence: AtomicI32,
+    pre_use_gesture: PreUseGesture,
     /// Block entities whose data must be re-sent right after the next block-change ACK.
     /// Sending it earlier is dropped by the client while the position is still predicted.
     pub pending_block_entity_resync: std::sync::Mutex<Vec<pumpkin_util::math::position::BlockPos>>,
@@ -166,7 +167,76 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
 }
 
+// A companion can delimit a single physical click, which vanilla sometimes
+// represents as both UseItemOn and UseItem (and potentially both hands).
+// The packet dispatcher processes each connection in order.
+#[derive(Default)]
+struct PreUseGesture(AtomicU8);
+
+impl PreUseGesture {
+    const ACTIVE: u8 = 1;
+    const MAIN: u8 = 2;
+    const OFF: u8 = 4;
+    const HANDLED: u8 = 8;
+
+    fn set(&self, active: bool) {
+        self.0
+            .store(if active { Self::ACTIVE } else { 0 }, Ordering::Relaxed);
+    }
+
+    fn handled(&self) -> bool {
+        self.0.load(Ordering::Relaxed) & Self::HANDLED != 0
+    }
+
+    fn offer(&self, hand: pumpkin_util::Hand, invoke: impl FnOnce() -> Option<bool>) -> bool {
+        let state = self.0.load(Ordering::Relaxed);
+        if state & Self::HANDLED != 0 {
+            return true;
+        }
+        let bit = match hand {
+            pumpkin_util::Hand::Right => Self::MAIN,
+            pumpkin_util::Hand::Left => Self::OFF,
+        };
+        if state & bit != 0 {
+            return false;
+        }
+        let Some(handled) = invoke() else {
+            return false;
+        };
+        if state & Self::ACTIVE != 0 {
+            self.0.store(
+                state | bit | if handled { Self::HANDLED } else { 0 },
+                Ordering::Relaxed,
+            );
+        }
+        handled
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pre_use_gesture_offers_each_hand_once_and_suppresses_fallback_after_handling() {
+    use pumpkin_util::Hand;
+    let gesture = PreUseGesture::default();
+    assert!(gesture.offer(Hand::Right, || Some(true)));
+    assert!(!gesture.offer(Hand::Right, || Some(false)));
+    gesture.set(true);
+    assert!(!gesture.offer(Hand::Right, || None));
+    assert!(!gesture.offer(Hand::Right, || Some(false)));
+    assert!(!gesture.offer(Hand::Right, || panic!("duplicate main-hand offer")));
+    assert!(gesture.offer(Hand::Left, || Some(true)));
+    assert!(gesture.offer(Hand::Right, || panic!("handled gesture fell through")));
+    assert!(gesture.offer(Hand::Left, || panic!("handled gesture fell through")));
+    gesture.set(false);
+    assert!(!gesture.offer(Hand::Left, || Some(false)));
+}
+
 impl JavaClient {
+    /// Delimit a physical use gesture. A client tick end also clears it.
+    pub fn set_pre_use_gesture(&self, active: bool) {
+        self.pre_use_gesture.set(active);
+    }
+
     #[must_use]
     pub fn from_pending(
         pending: PendingConnection,
@@ -200,6 +270,7 @@ impl JavaClient {
             last_packet_time: AtomicCell::new(Instant::now()),
             pending_keep_alives: std::sync::Mutex::new(Vec::new()),
             packet_sequence: AtomicI32::new(-1),
+            pre_use_gesture: PreUseGesture::default(),
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
@@ -1037,6 +1108,7 @@ impl JavaClient {
                 );
             }
             id if id == SClientTickEnd::to_id(version) => {
+                self.set_pre_use_gesture(false);
                 self.handle_client_tick_end(player);
             }
             id if id == STestInstanceBlockAction::to_id(version) => {

@@ -35,6 +35,14 @@ impl JavaClient {
             return Err(BlockPlacingError::InvalidHand);
         };
 
+        if self.pre_use_gesture.handled() {
+            let world = player.world();
+            self.sync_block_state_to_client(&world, position);
+            self.sync_block_state_to_client(&world, position.offset(face.to_offset()));
+            player.resync_predicted_hand(hand);
+            return Ok(());
+        }
+
         if player.gamemode.load() == GameMode::Spectator {
             let entity = &player.get_entity();
             let world = entity.world.load_full();
@@ -117,6 +125,24 @@ impl JavaClient {
         };
 
         let sneaking = player.get_entity().is_sneaking();
+
+        if self.pre_use_gesture.offer(hand, || {
+            if use_item_on.is_against_world_border {
+                return None;
+            }
+            crate::item::registry::pre_use_ray(
+                player,
+                hand,
+                0.0,
+                0.0,
+                Some((position, face, cursor_pos)),
+            )
+        }) {
+            self.sync_block_state_to_client(&world, position);
+            self.sync_block_state_to_client(&world, position.offset(face.to_offset()));
+            player.resync_predicted_hand(hand);
+            return Ok(());
+        }
 
         // Content items may intercept before either block interaction or sneak-use.
         let pre_result =

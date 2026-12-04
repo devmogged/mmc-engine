@@ -1,3 +1,5 @@
+> **mmc-engine** is the server engine of [moddedMC-rust](https://github.com/devmogged/moddedMC-rust): a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) whose `moddedmc` branch adds the hooks moddedMC mods use. Open engine PRs here against `moddedmc`; read moddedMC-rust's [AGENTS.md](https://github.com/devmogged/moddedMC-rust/blob/main/AGENTS.md) and [CONTRIBUTING.md](https://github.com/devmogged/moddedMC-rust/blob/main/CONTRIBUTING.md) first. The rest of this README is upstream Pumpkin's.
+
 <div align="center">
 
 # Pumpkin
