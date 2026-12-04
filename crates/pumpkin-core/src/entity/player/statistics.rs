@@ -22,6 +22,9 @@ pub(super) fn visible_to_java(category: i32, stat: i32) -> bool {
 pub struct Statistics {
     /// (Category ID, Statistic ID) -> Value
     pub stats: FxHashMap<(i32, i32), i32>,
+    /// Embedder-defined statistics are keyed by resource ID, not load order.
+    /// The vanilla Java custom-stat wire registry cannot represent these IDs.
+    custom: FxHashMap<String, i32>,
 }
 
 impl Statistics {
@@ -43,15 +46,37 @@ impl Statistics {
         *self.stats.get(&(category as i32, stat)).unwrap_or(&0)
     }
 
+    pub fn get_named_custom(&self, id: &str) -> i32 {
+        self.custom.get(id).copied().unwrap_or(0)
+    }
+
+    pub fn increment_named_custom(&mut self, id: &str, amount: i32) -> i32 {
+        let value = self.custom.entry(id.to_owned()).or_default();
+        *value = value.saturating_add(amount).max(0);
+        *value
+    }
+
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         let mut stats_compound = NbtCompound::new();
         for ((category, stat), value) in &self.stats {
             stats_compound.put_int(&format!("{category}:{stat}"), *value);
         }
         nbt.put_compound("Statistics", stats_compound);
+        let mut custom = NbtCompound::new();
+        for (id, value) in &self.custom {
+            custom.put_int(id, *value);
+        }
+        nbt.put_compound("CustomStatistics", custom);
     }
 
     pub fn read_nbt(&mut self, nbt: &NbtCompound) {
+        if let Some(custom) = nbt.get_compound("CustomStatistics") {
+            for (id, tag) in &custom.child_tags {
+                if let NbtTag::Int(value) = tag {
+                    self.custom.insert(id.to_string(), (*value).max(0));
+                }
+            }
+        }
         if let Some(stats_compound) = nbt.get_compound("Statistics") {
             for (key, tag) in &stats_compound.child_tags {
                 let parts: Vec<&str> = key.split(':').collect();
@@ -87,5 +112,20 @@ mod tests {
         assert!(!visible_to_java(StatisticCategory::Used as i32, custom));
         assert!(visible_to_java(StatisticCategory::Used as i32, vanilla));
         assert!(visible_to_java(StatisticCategory::Custom as i32, 0));
+    }
+
+    #[test]
+    fn named_statistics_survive_reload_without_numeric_registry_ids() {
+        let mut stats = Statistics::default();
+        assert_eq!(stats.increment_named_custom("first:looted", 9), 9);
+        assert_eq!(stats.increment_named_custom("second:looted", 1), 1);
+        let mut nbt = NbtCompound::new();
+        stats.write_nbt(&mut nbt);
+        let mut restored = Statistics::default();
+        restored.read_nbt(&nbt);
+        assert_eq!(restored.increment_named_custom("first:looted", 1), 10);
+        assert_eq!(restored.get_named_custom("second:looted"), 1);
+        assert_eq!(restored.get_named_custom("third:looted"), 0);
+        assert!(restored.stats.is_empty());
     }
 }
