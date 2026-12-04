@@ -3932,7 +3932,7 @@ mod tests {
     fn enchantment_wire_bytes(id: i32, level: i32) -> Vec<u8> {
         let mut encoded = Vec::new();
         encoded.write_var_int(&VarInt(1)).unwrap();
-        encoded.write_var_int(&VarInt(i32::from(id))).unwrap();
+        encoded.write_var_int(&VarInt(id)).unwrap();
         encoded.write_var_int(&VarInt(level)).unwrap();
         encoded
     }
