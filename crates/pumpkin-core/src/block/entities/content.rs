@@ -18,6 +18,9 @@ pub enum Change {
     /// Replaced by a `BlockFlags::MOVED` write, such as a contraption picking the block up.
     Moved(BlockStateId, BlockStateId),
     Loaded(BlockStateId),
+    /// An external NBT load replaced the live content record. The new incarnation
+    /// lets observers discard notifications superseded by another replacement.
+    ExternalNbtEdited(BlockStateId, u64),
     Unloaded,
 }
 
