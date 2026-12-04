@@ -184,7 +184,16 @@ impl JavaClient {
             if result.consumes_action() {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
                 if !matches!(result, BlockActionResult::ConsumeWithHandCommit) {
-                    sync_used_hand_item(player, hand, slot_index, &before, item);
+                    if block.id.as_u16() >= pumpkin_data::BlockId::COUNT
+                        && !before.is_empty()
+                        && item.are_equal(&before)
+                    {
+                        // The native block's carrier may predict item use (for example,
+                        // placing a block) even though the native callback kept the stack.
+                        player.resync_predicted_hand(hand);
+                    } else {
+                        sync_used_hand_item(player, hand, slot_index, &before, item);
+                    }
                 }
 
                 if matches!(result, BlockActionResult::SuccessServer) {
