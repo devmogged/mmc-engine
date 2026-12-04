@@ -1042,36 +1042,37 @@ impl BlockRegistry {
             }
         }
 
-        let target = if let Some(existing) = expected {
-            let replacing = if clicked_block == placed_block {
-                self.can_update_at(
-                    &world,
-                    clicked_block,
-                    existing,
-                    &location,
-                    face,
-                    use_item_on,
-                    player,
-                )
-                .then_some(BlockIsReplacing::Itself(existing))
-            } else if can_replace_with_other_block(clicked_block, existing.to_state()) {
-                Some(if clicked_block == &Block::WATER {
-                    BlockIsReplacing::Water(
-                        pumpkin_data::block_properties::WaterLikeProperties::from_state_id(
-                            existing,
-                        )
-                        .level,
+        let target = expected.map_or_else(
+            || self.placement_target(&world, player, placed_block, use_item_on, location, face),
+            |existing| {
+                let replacing = if clicked_block == placed_block {
+                    self.can_update_at(
+                        &world,
+                        clicked_block,
+                        existing,
+                        &location,
+                        face,
+                        use_item_on,
+                        player,
                     )
+                    .then_some(BlockIsReplacing::Itself(existing))
+                } else if can_replace_with_other_block(clicked_block, existing.to_state()) {
+                    Some(if clicked_block == &Block::WATER {
+                        BlockIsReplacing::Water(
+                            pumpkin_data::block_properties::WaterLikeProperties::from_state_id(
+                                existing,
+                            )
+                            .level,
+                        )
+                    } else {
+                        BlockIsReplacing::Other
+                    })
                 } else {
-                    BlockIsReplacing::Other
-                })
-            } else {
-                None
-            };
-            replacing.map(|replacing| (location, face.opposite(), replacing))
-        } else {
-            self.placement_target(&world, player, placed_block, use_item_on, location, face)
-        };
+                    None
+                };
+                replacing.map(|replacing| (location, face.opposite(), replacing))
+            },
+        );
         let Some((final_block_pos, final_face, replacing)) = target else {
             return Ok(None);
         };
