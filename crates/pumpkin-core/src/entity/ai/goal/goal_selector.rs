@@ -840,7 +840,13 @@ mod tests {
                 clear_on_stop: false,
             })
         };
-        mob.0.add_goal(4, count_goal(native.clone()));
+        mob.0.add_goal(
+            4,
+            CountGoal {
+                controls: Controls::MOVE,
+                ..count_goal(native.clone())
+            },
+        );
         mob.0
             .goals_selector
             .add_managed_goal_before_native(4, managed(chosen.clone()));
