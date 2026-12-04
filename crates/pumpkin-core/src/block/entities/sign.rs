@@ -280,12 +280,57 @@ impl SignText {
             return;
         }
         let filtered = filtered_message.unwrap_or_else(|| message.clone());
-        self.messages
+        let mut raw = self
+            .messages
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = message;
-        self.filtered_messages
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut filtered_messages = self
+            .filtered_messages
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = filtered;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        raw[index] = message;
+        filtered_messages[index] = filtered;
+    }
+
+    /// The raw and filtered representations form one preimage.
+    pub fn line_snapshot(&self, index: usize) -> Option<[Box<str>; 2]> {
+        let raw = self
+            .messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let filtered = self
+            .filtered_messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some([raw.get(index)?.clone(), filtered.get(index)?.clone()])
+    }
+
+    /// Replace only the addressed row, and never interpret supplied text as
+    /// a component or inherit a previous row's executable click event.
+    pub fn compare_literal_line(
+        &self,
+        index: usize,
+        expected: [&str; 2],
+        replacement: &str,
+    ) -> bool {
+        if index >= Self::LINES {
+            return false;
+        }
+        let mut raw = self
+            .messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut filtered = self
+            .filtered_messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if raw[index].as_ref() != expected[0] || filtered[index].as_ref() != expected[1] {
+            return false;
+        }
+        let message = component_to_json(&TextComponent::text(replacement.to_owned()));
+        raw[index] = message.clone();
+        filtered[index] = message;
+        true
     }
 
     #[must_use]
@@ -333,13 +378,11 @@ impl SignText {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let new_messages = std::array::from_fn(|i| literal_message(&messages[i], &raw[i]));
-        raw.clone_from(&new_messages);
-        drop(raw);
-
         let mut filtered = self
             .filtered_messages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        raw.clone_from(&new_messages);
         *filtered = new_messages;
     }
 }
@@ -826,6 +869,57 @@ mod tests {
             |_| message.to_string(),
             |component| component.0.to_bedrock_string(),
         )
+    }
+
+    #[test]
+    fn guarded_literal_row_preserves_live_sign_and_rejects_filtered_preimage() {
+        let pos = BlockPos::new(1, 64, 2);
+        let entities: [Arc<dyn BlockEntity>; 2] = [
+            Arc::new(SignBlockEntity::empty(pos)),
+            Arc::new(crate::block::entities::hanging_sign::HangingSignBlockEntity::empty(pos)),
+        ];
+        for entity in entities {
+            let sign = SignEntityRef::from_block_entity(entity.as_ref()).unwrap();
+            let editor = uuid::Uuid::from_u128(42);
+            *sign.currently_editing_player().lock().unwrap() = Some(editor);
+            sign.set_waxed(true);
+            let front = sign.front_text();
+            front.set_color(DyeColor::Red);
+            front.set_has_glowing_text(true);
+            front.set_message(1, Box::from("raw"), Some(Box::from("filtered")));
+            front.set_message(2, Box::from("unrelated"), None);
+            sign.back_text().set_message(1, Box::from("back"), None);
+            let old = front.line_snapshot(1).unwrap();
+            front.set_message(1, Box::from("raw"), Some(Box::from("changed filter")));
+            assert!(!front.compare_literal_line(1, [&old[0], &old[1]], "rejected"));
+            let current = front.line_snapshot(1).unwrap();
+            let literal = r#"{"text":"not a component","click_event":{"action":"run_command","command":"/say hi"}}"#;
+            assert!(front.compare_literal_line(1, [&current[0], &current[1]], literal));
+            assert!(!front.compare_literal_line(1, [&current[0], &current[1]], "stale"));
+            assert_eq!(plain_text(&front.get_message(1, false)), literal);
+            assert_eq!(front.get_message(1, false), front.get_message(1, true));
+            assert_eq!(front.get_message(2, false).as_ref(), "unrelated");
+            assert_eq!(sign.back_text().get_message(1, false).as_ref(), "back");
+            assert!(!front.has_any_click_commands(false));
+            assert_eq!(front.get_color(), DyeColor::Red);
+            assert!(front.has_glowing_text());
+            assert!(sign.is_waxed());
+            assert_eq!(
+                *sign.currently_editing_player().lock().unwrap(),
+                Some(editor)
+            );
+            let mut nbt = NbtCompound::new();
+            entity.write_internal(&mut nbt);
+            let loaded = crate::block::entities::block_entity_from_nbt(&nbt).unwrap();
+            let loaded = SignEntityRef::from_block_entity(loaded.as_ref()).unwrap();
+            assert_eq!(
+                plain_text(&loaded.front_text().get_message(1, false)),
+                literal
+            );
+            assert_eq!(loaded.front_text().get_color(), DyeColor::Red);
+            assert!(loaded.front_text().has_glowing_text());
+            assert!(loaded.is_waxed());
+        }
     }
 
     #[test]

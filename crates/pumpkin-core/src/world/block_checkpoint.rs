@@ -345,7 +345,7 @@ impl BlockCellCheckpoint<'_> {
             } else {
                 pending.remove(&self.position);
             }
-            self.world.custom_block_entity_data.remove(&self.position);
+            self.world.clear_block_entity_metadata(&self.position);
             self.transition = Some((expected.state, state));
             self.chunk
                 .light_populated

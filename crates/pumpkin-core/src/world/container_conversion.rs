@@ -271,6 +271,7 @@ fn replace(
             // a lazy materialization or snapshot from observing the intermediate.
             entities.insert(pos, entity.clone());
             pending.insert(pos, data.clone());
+            world.clear_block_entity_metadata(&pos);
             chunk.mark_dirty(true);
             true
         })

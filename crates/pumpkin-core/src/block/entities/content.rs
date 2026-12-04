@@ -85,7 +85,10 @@ impl ContentBlockEntity {
     }
 
     pub fn set_data(&self, mut data: NbtCompound) {
-        for key in ["id", "x", "y", "z"] {
+        // The world owns the persisted plugin metadata, not the content mod.
+        // In particular, a reload must not copy it into the opaque content
+        // fields and resurrect a subsequently deleted metadata key.
+        for key in ["id", "x", "y", "z", "PumpkinCustomData", "BukkitValues"] {
             data.child_tags.remove(key);
         }
         *self.data.lock().unwrap_or_else(PoisonError::into_inner) = data;
@@ -119,6 +122,12 @@ impl ContentBlockEntity {
                 && nbt.get_int("z") == Some(self.position.0.z)
         };
         if !metadata_matches(expected) || !metadata_matches(replacement) {
+            return None;
+        }
+        if [expected, replacement]
+            .iter()
+            .any(|nbt| nbt.get("PumpkinCustomData").is_some() || nbt.get("BukkitValues").is_some())
+        {
             return None;
         }
         let mut expected_fields = expected.clone();
@@ -216,6 +225,28 @@ mod tests {
         assert!(entity.data_matches(&second));
         assert!(!entity.data_matches(&first));
         assert!(!entity.data_matches(&wrong_position));
+    }
+
+    #[test]
+    fn saved_plugin_metadata_is_not_content_data() {
+        let pos = BlockPos(Vector3::new(1, 2, 3));
+        let mut saved = NbtCompound::new();
+        ContentBlockEntity::new("test:container", pos).write_internal(&mut saved);
+        saved.put_int("Count", 7);
+        let mut metadata = NbtCompound::new();
+        metadata.put_int("value", 42);
+        saved.put_compound("PumpkinCustomData", metadata.clone());
+        saved.put_compound("BukkitValues", metadata);
+        let entity = ContentBlockEntity::from_saved("test:container", &saved, pos);
+        let mut before = NbtCompound::new();
+        entity.write_internal(&mut before);
+        assert_eq!(before.get_int("Count"), Some(7));
+        assert!(before.get("PumpkinCustomData").is_none());
+        assert!(before.get("BukkitValues").is_none());
+        assert!(entity.compare_data(&before, &saved).is_none());
+        let mut after = before.clone();
+        after.put_int("Count", 8);
+        assert_eq!(entity.compare_data(&before, &after), Some(after));
     }
 
     #[test]

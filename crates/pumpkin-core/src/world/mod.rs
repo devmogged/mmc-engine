@@ -37,6 +37,7 @@ pub mod generation_cache;
 pub mod loaded_volume;
 pub mod loot;
 pub mod map;
+mod native_block_entity;
 mod neighbor_updater;
 
 /// Live and dormant chunk positions for a saved entity UUID.
@@ -363,6 +364,7 @@ pub struct World {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
+    native_block_entity_identities: DashMap<BlockPos, native_block_entity::LiveIdentity>,
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
@@ -642,6 +644,7 @@ impl World {
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
+            native_block_entity_identities: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
         });
@@ -1129,11 +1132,7 @@ impl World {
             return false;
         }
         let mut saved = block_entity_nbt(entity.as_ref());
-        if let Some(custom) = self.custom_block_entity_data.get(&pos)
-            && !custom.is_empty()
-        {
-            saved.put_compound("PumpkinCustomData", custom.clone());
-        }
+        self.copy_block_entity_metadata(&pos, &mut saved);
         pending.insert(pos, saved);
         chunk.mark_dirty(true);
         true
@@ -6832,7 +6831,12 @@ impl World {
 
         for chunk_pos in &chunks_set {
             self.save_block_entities(*chunk_pos);
-            if let Some((_, entities)) = self.block_entities.remove(chunk_pos) {
+            if let Some((_, entities)) = self.block_entities.remove_if(chunk_pos, |_, entities| {
+                for position in entities.keys() {
+                    self.clear_block_entity_metadata(position);
+                }
+                true
+            }) {
                 for (position, entity) in entities {
                     if entity
                         .as_any()
@@ -8363,10 +8367,11 @@ impl World {
         let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        self.add_block_entity(reloaded.clone());
-        let mut full_nbt = NbtCompound::new();
-        reloaded.write_internal(&mut full_nbt);
-        self.add_block_entity_nbt(pos, &full_nbt);
+        self.add_block_entity_inner(&reloaded, true);
+        // Native data edits can introduce a deferred loot table; retain the
+        // existing migration notification without rewriting the saved image.
+        self.pending_block_entity_migrations
+            .push(pos.chunk_position());
 
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         let current_state_id = self.get_block_state_id(&pos);
@@ -8779,11 +8784,7 @@ impl World {
                             }
                             let (mut saved, prepared) =
                                 content.compare_data_with(expected, replacement, &prepare)?;
-                            if let Some(custom) = self.custom_block_entity_data.get(pos)
-                                && !custom.is_empty()
-                            {
-                                saved.put_compound("PumpkinCustomData", custom.clone());
-                            }
+                            self.copy_block_entity_metadata(pos, &mut saved);
                             pending.insert(*pos, saved);
                             chunk.mark_dirty(true);
                             Some(prepared)
@@ -8883,12 +8884,14 @@ impl World {
                 if let Some(next) = &next {
                     entities.insert(*pos, next.clone());
                 }
+                self.clear_block_entity_metadata(pos);
                 if let Some(saved) = replacement {
-                    pending.insert(*pos, saved.clone());
+                    let mut saved = saved.clone();
+                    self.copy_block_entity_metadata(pos, &mut saved);
+                    pending.insert(*pos, saved);
                 } else {
                     pending.remove(pos);
                 }
-                self.custom_block_entity_data.remove(pos);
                 chunk.mark_dirty(true);
                 true
             })
@@ -8973,8 +8976,10 @@ impl World {
                     return false;
                 }
                 entities.insert(*pos, next.clone());
-                pending.insert(*pos, saved.clone());
-                self.custom_block_entity_data.remove(pos);
+                self.clear_block_entity_metadata(pos);
+                let mut saved = saved.clone();
+                self.copy_block_entity_metadata(pos, &mut saved);
+                pending.insert(*pos, saved);
                 chunk.mark_dirty(true);
                 true
             })
@@ -9084,7 +9089,10 @@ impl World {
                 {
                     self.custom_block_entity_data
                         .insert(*block_pos, custom_data.clone());
+                } else {
+                    self.custom_block_entity_data.remove(block_pos);
                 }
+                self.native_block_entity_identities.remove(block_pos);
                 self.block_entities
                     .entry(chunk_pos)
                     .or_default()
@@ -9168,6 +9176,10 @@ impl World {
     // after the conditional insertion.
     #[allow(clippy::needless_pass_by_value)]
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        self.add_block_entity_inner(&block_entity, false);
+    }
+
+    fn add_block_entity_inner(&self, block_entity: &Arc<dyn BlockEntity>, preserve_metadata: bool) {
         let _mutation = self.block_mutation();
         if let Some(weak) = self.weak_self() {
             block_entity.set_world(weak);
@@ -9187,19 +9199,35 @@ impl World {
                     .pending_block_entities
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.block_entities
-                    .entry(chunk_pos)
-                    .or_default()
-                    .insert(block_pos, block_entity.clone());
-                pending.insert(block_pos, full_nbt.clone());
+                let mut entities = self.block_entities.entry(chunk_pos).or_default();
+                if !entities
+                    .get(&block_pos)
+                    .is_some_and(|old| Arc::ptr_eq(old, block_entity))
+                {
+                    self.native_block_entity_identities.remove(&block_pos);
+                    if !preserve_metadata {
+                        self.custom_block_entity_data.remove(&block_pos);
+                    }
+                }
+                entities.insert(block_pos, block_entity.clone());
+                let mut saved = full_nbt.clone();
+                self.copy_block_entity_metadata(&block_pos, &mut saved);
+                pending.insert(block_pos, saved);
                 chunk.mark_dirty(true);
             })
             .is_none()
         {
-            self.block_entities
-                .entry(chunk_pos)
-                .or_default()
-                .insert(block_pos, block_entity.clone());
+            let mut entities = self.block_entities.entry(chunk_pos).or_default();
+            if !entities
+                .get(&block_pos)
+                .is_some_and(|old| Arc::ptr_eq(old, block_entity))
+            {
+                self.native_block_entity_identities.remove(&block_pos);
+                if !preserve_metadata {
+                    self.custom_block_entity_data.remove(&block_pos);
+                }
+            }
+            entities.insert(block_pos, block_entity.clone());
         }
 
         if let Some(nbt) = &block_entity_nbt {
@@ -9227,11 +9255,13 @@ impl World {
         if self
             .level
             .read_chunk_sync(&block_pos.chunk_position(), |chunk| {
-                chunk
+                let mut pending = chunk
                     .pending_block_entities
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(block_pos, nbt.clone());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut saved = nbt.clone();
+                self.copy_block_entity_metadata(&block_pos, &mut saved);
+                pending.insert(block_pos, saved);
                 chunk.mark_dirty(true);
             })
             .is_some()
@@ -9270,7 +9300,7 @@ impl World {
                 let removed_pending = pending.remove(block_pos).is_some();
                 let removed = remove_live() || removed_pending;
                 if removed {
-                    self.custom_block_entity_data.remove(block_pos);
+                    self.clear_block_entity_metadata(block_pos);
                     chunk.mark_dirty(true);
                 }
                 removed
@@ -9278,7 +9308,7 @@ impl World {
             .unwrap_or_else(|| {
                 let removed = remove_live();
                 if removed {
-                    self.custom_block_entity_data.remove(block_pos);
+                    self.clear_block_entity_metadata(block_pos);
                 }
                 removed
             });
@@ -10071,55 +10101,7 @@ impl World {
         key: &str,
         value: pumpkin_nbt::tag::NbtTag,
     ) {
-        let _mutation = self.block_mutation();
-        let mut entry = self.custom_block_entity_data.entry(*pos).or_default();
-        let mut namespace_data = entry
-            .child_tags
-            .remove(namespace)
-            .and_then(|tag| match tag {
-                pumpkin_nbt::tag::NbtTag::Compound(compound) => Some(compound),
-                _ => None,
-            })
-            .unwrap_or_default();
-
-        namespace_data.child_tags.insert(key.into(), value);
-        entry.child_tags.insert(
-            namespace.into(),
-            pumpkin_nbt::tag::NbtTag::Compound(namespace_data),
-        );
-        let custom_data = entry.clone();
-        drop(entry);
-        self.write_through_custom_data(pos, custom_data);
-    }
-
-    /// Copies a block entity's custom data into the chunk's saved block entity NBT now.
-    /// The unload path can drop the chunk before `save_block_entities` runs, which would
-    /// lose every custom-data change made since the chunk loaded.
-    fn write_through_custom_data(&self, pos: &BlockPos, custom_data: NbtCompound) {
-        let chunk_pos = pos.chunk_position();
-        let updated = self.level.read_chunk_sync(&chunk_pos, |chunk| {
-            let mut pending = chunk
-                .pending_block_entities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(nbt) = pending.get_mut(pos) else {
-                return false;
-            };
-            nbt.put_compound("PumpkinCustomData", custom_data.clone());
-            chunk.mark_dirty(true);
-            true
-        });
-        if updated == Some(false)
-            && let Some(block_entity) = self
-                .block_entities
-                .get(&chunk_pos)
-                .and_then(|entities| entities.get(pos).cloned())
-        {
-            let mut nbt = NbtCompound::new();
-            block_entity.write_internal(&mut nbt);
-            nbt.put_compound("PumpkinCustomData", custom_data);
-            self.add_block_entity_nbt(*pos, &nbt);
-        }
+        self.write_block_entity_metadata(pos, namespace, key, Some(value));
     }
 
     pub fn get_block_entity_custom_data(
@@ -10137,22 +10119,7 @@ impl World {
     }
 
     pub fn remove_block_entity_custom_data(&self, pos: &BlockPos, namespace: &str, key: &str) {
-        let _mutation = self.block_mutation();
-        if let Some(mut entry) = self.custom_block_entity_data.get_mut(pos) {
-            let Some(pumpkin_nbt::tag::NbtTag::Compound(mut namespace_data)) =
-                entry.child_tags.remove(namespace)
-            else {
-                return;
-            };
-
-            namespace_data.child_tags.remove(key);
-            if !namespace_data.is_empty() {
-                entry.child_tags.insert(
-                    namespace.into(),
-                    pumpkin_nbt::tag::NbtTag::Compound(namespace_data),
-                );
-            }
-        }
+        self.write_block_entity_metadata(pos, namespace, key, None);
     }
 
     pub fn has_block_entity_custom_data(&self, pos: &BlockPos, namespace: &str, key: &str) -> bool {
