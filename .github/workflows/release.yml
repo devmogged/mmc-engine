@@ -21,6 +21,8 @@ env:
 
 jobs:
   build_release:
+    # Releases come from upstream; this fork ships the engine inside moddedMC-rust.
+    if: github.repository == 'Pumpkin-MC/Pumpkin'
     name: Build & Sign Release
     runs-on: ${{ matrix.os }}
     strategy:
@@ -130,6 +132,7 @@ jobs:
           path: dist/pumpkin-*
 
   build_android_release:
+    if: github.repository == 'Pumpkin-MC/Pumpkin'
     name: Build project in release for Android (AArch64)
     runs-on: ubuntu-latest
     steps:

@@ -184,6 +184,15 @@ impl PreUseGesture {
             .store(if active { Self::ACTIVE } else { 0 }, Ordering::Relaxed);
     }
 
+    fn finish_placement(&self) -> bool {
+        let state = self.0.load(Ordering::Relaxed);
+        if state & Self::ACTIVE == 0 {
+            return false;
+        }
+        self.0.store(state | Self::HANDLED, Ordering::Relaxed);
+        true
+    }
+
     fn handled(&self) -> bool {
         self.0.load(Ordering::Relaxed) & Self::HANDLED != 0
     }

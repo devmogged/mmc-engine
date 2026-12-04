@@ -254,6 +254,7 @@ pub struct Registry {
     fire: HashMap<BlockId, BlockFire>,
     mining_materials: HashMap<u16, u16>,
     crafting_remainders: HashMap<u16, &'static Item>,
+    equippable_block_items: bool,
     fluids: fluids::FluidRegistry,
 }
 
@@ -558,6 +559,10 @@ impl Registry {
                     crafting_remainder: None,
                     components: merge_components(def.item_carrier, defaults),
                 }));
+                registry.equippable_block_items |= item
+                    .components
+                    .iter()
+                    .any(|(kind, _)| *kind == DataComponent::Equippable);
                 registry.item_names.insert(name, item);
                 registry.items.insert(
                     item_id,
@@ -878,6 +883,14 @@ pub fn fire(id: BlockId) -> Option<BlockFire> {
         return None;
     }
     CONTENT.get()?.fire(id)
+}
+
+/// Whether a registered block item can predict an equipment swap on fallback use.
+#[must_use]
+pub fn has_equippable_block_items() -> bool {
+    CONTENT
+        .get()
+        .is_some_and(|registry| registry.equippable_block_items)
 }
 
 #[must_use]
