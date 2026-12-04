@@ -28,8 +28,10 @@ fn compile(entries: Vec<(String, BlockStateId, BlockStateId)>) -> Result<Rules, 
         // NBT, which this state-only interface deliberately does not attempt.
         if source.to_state().block_entity_type != u16::MAX
             || target.to_state().block_entity_type != u16::MAX
-            || pumpkin_data::content::state(source.as_u32()).is_some_and(|entry| entry.entity.is_some())
-            || pumpkin_data::content::state(target.as_u32()).is_some_and(|entry| entry.entity.is_some())
+            || pumpkin_data::content::state(source.as_u32())
+                .is_some_and(|entry| entry.entity.is_some())
+            || pumpkin_data::content::state(target.as_u32())
+                .is_some_and(|entry| entry.entity.is_some())
         {
             return Err("structure replacements cannot contain block entities");
         }
