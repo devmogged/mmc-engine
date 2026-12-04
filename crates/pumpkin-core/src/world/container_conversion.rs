@@ -1,12 +1,22 @@
 //! Deferred-container proposals run outside world and inventory locks.
-//! The initial transaction supports untouched, single vanilla chests.
+//! Transactions support untouched native single chests, barrels and shulker boxes.
 use super::{Arc, Block, BlockFlags, BlockPos, BlockStateId, NbtCompound, World};
-use crate::block::entities::{BlockEntity, chest::ChestBlockEntity, content::ContentBlockEntity};
-use pumpkin_data::block_properties::{ChestLikeProperties, ChestType};
+use crate::block::entities::{
+    BlockEntity, barrel::BarrelBlockEntity, chest::ChestBlockEntity, content::ContentBlockEntity,
+    shulker_box::ShulkerBoxBlockEntity, trapped_chest::TrappedChestBlockEntity,
+};
+use pumpkin_data::block_properties::{BlockProperties, ChestLikeProperties, ChestType};
+use pumpkin_data::{
+    item_stack::ItemStack,
+    tag::{self, Taggable},
+};
 use pumpkin_world::chunk::io::Dirtiable;
 use std::{
     cell::Cell,
-    sync::{OnceLock, atomic::Ordering},
+    sync::{
+        Mutex, OnceLock, RwLock,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 pub enum Proposal {
@@ -31,9 +41,24 @@ pub fn install(hook: Hook) -> bool {
 }
 
 fn supported(state: BlockStateId, nbt: &NbtCompound) -> bool {
-    state.to_block() == &Block::CHEST
-        && ChestLikeProperties::from_state_id(state).r#type == ChestType::Single
-        && nbt.get_string("id") == Some("minecraft:chest")
+    let block = state.to_block();
+    let expected_id = if ChestLikeProperties::handles_block_id(block.id) {
+        if ChestLikeProperties::from_state_id(state).r#type != ChestType::Single {
+            return false;
+        }
+        if block == &Block::TRAPPED_CHEST {
+            TrappedChestBlockEntity::ID
+        } else {
+            ChestBlockEntity::ID
+        }
+    } else if block == &Block::BARREL {
+        BarrelBlockEntity::ID
+    } else if block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
+        ShulkerBoxBlockEntity::ID
+    } else {
+        return false;
+    };
+    nbt.get_string("id") == Some(expected_id)
         && nbt
             .get_string("LootTable")
             .is_some_and(|key| !key.is_empty())
@@ -43,6 +68,33 @@ fn supported(state: BlockStateId, nbt: &NbtCompound) -> bool {
             || nbt
                 .get_list("Items")
                 .is_some_and(<[pumpkin_nbt::tag::NbtTag]>::is_empty))
+}
+
+struct NativeSource<'a> {
+    items: &'a RwLock<[ItemStack; 27]>,
+    loot: &'a Mutex<Option<String>>,
+    seed: i64,
+    access: &'a AtomicU8,
+}
+
+fn native_source(entity: &dyn BlockEntity) -> Option<NativeSource<'_>> {
+    macro_rules! source {
+        ($ty:ty) => {
+            if let Some(entity) = entity.as_any().downcast_ref::<$ty>() {
+                return Some(NativeSource {
+                    items: &entity.items,
+                    loot: &entity.loot_table,
+                    seed: entity.loot_table_seed,
+                    access: &entity.inventory_access,
+                });
+            }
+        };
+    }
+    source!(ChestBlockEntity);
+    source!(TrappedChestBlockEntity);
+    source!(BarrelBlockEntity);
+    source!(ShulkerBoxBlockEntity);
+    None
 }
 
 /// Propose only for the pending record; live conversion has a separate guard.
@@ -91,18 +143,18 @@ pub fn live(world: &World, entity: &Arc<dyn BlockEntity>, commit: bool) -> Outco
     let Some(hook) = HOOK.get() else {
         return Outcome::Pass;
     };
-    let Some(chest) = entity.as_any().downcast_ref::<ChestBlockEntity>() else {
+    let Some(container) = native_source(entity.as_ref()) else {
         return Outcome::Pass;
     };
-    match chest.inventory_access.load(Ordering::Acquire) {
+    match container.access.load(Ordering::Acquire) {
         2 => return Outcome::Converted,
         1 => return Outcome::Pass,
         _ => {}
     }
-    if !chest.has_loot_table() {
+    if !entity.has_loot_table() {
         return Outcome::Pass;
     }
-    let pos = chest.position;
+    let pos = entity.get_position();
     let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
         return Outcome::Deferred;
     };
@@ -232,7 +284,7 @@ fn replace(
                 {
                     return false;
                 }
-                let Some(chest) = previous.as_any().downcast_ref::<ChestBlockEntity>() else {
+                let Some(container) = native_source(previous.as_ref()) else {
                     return false;
                 };
                 // The pending copy can include metadata that vanilla does not
@@ -240,26 +292,26 @@ fn replace(
                 if pending.get(&pos) != Some(source) {
                     return false;
                 }
-                let mut loot = chest
-                    .loot_table
+                let mut loot = container
+                    .loot
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let items = chest
+                let items = container
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if loot.as_deref() != source.get_string("LootTable")
-                    || chest.loot_table_seed != source.get_long("LootTableSeed").unwrap_or(0)
+                    || container.seed != source.get_long("LootTableSeed").unwrap_or(0)
                     || items.iter().any(|stack| !stack.is_empty())
-                    || chest
-                        .inventory_access
+                    || container
+                        .access
                         .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
                         .is_err()
                 {
                     return false;
                 }
                 if !write() {
-                    chest.inventory_access.store(0, Ordering::Release);
+                    container.access.store(0, Ordering::Release);
                     return false;
                 }
                 // No stale Arc can obtain a vanilla inventory or unpack this key.
@@ -307,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_unopened_vanilla_single_chests() {
+    fn accepts_unopened_supported_native_container_families() {
         let single = Block::CHEST.default_state.id;
         let base = unopened();
         assert_eq!(
@@ -317,6 +369,22 @@ mod tests {
         assert!(supported(single, &base));
         assert!(!supported(Block::TRAPPED_CHEST.default_state.id, &base));
         assert!(!supported(Block::BARREL.default_state.id, &base));
+        assert!(supported(Block::COPPER_CHEST.default_state.id, &base));
+        assert!(supported(
+            Block::WAXED_OXIDIZED_COPPER_CHEST.default_state.id,
+            &base
+        ));
+        for (block, id) in [
+            (&Block::TRAPPED_CHEST, TrappedChestBlockEntity::ID),
+            (&Block::BARREL, BarrelBlockEntity::ID),
+            (&Block::SHULKER_BOX, ShulkerBoxBlockEntity::ID),
+        ] {
+            let mut nbt = base.clone();
+            nbt.put_string("id", id.to_owned());
+            assert!(supported(block.default_state.id, &nbt));
+            nbt.put_string("lock", "secret".to_owned());
+            assert!(!supported(block.default_state.id, &nbt));
+        }
         let other_half = Block::CHEST
             .states
             .iter()

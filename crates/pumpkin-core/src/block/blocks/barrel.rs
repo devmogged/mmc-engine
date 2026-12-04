@@ -79,6 +79,12 @@ impl BlockBehaviour for BarrelBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
+        if (args.player.gamemode.load() == pumpkin_util::GameMode::Spectator
+            && block_entity.has_loot_table())
+            || !super::chests::unpack_loot_table(args.world, &block_entity, Some(args.player))
+        {
+            return None;
+        }
         let inventory = block_entity.get_inventory()?;
         Some(Box::new(BarrelScreenFactory(inventory)))
     }

@@ -206,7 +206,7 @@ impl Drop for LootEventDispatch {
 
 /// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
 /// False means the original vanilla inventory must not be exposed.
-fn unpack_loot_table(
+pub(crate) fn unpack_loot_table(
     world: &World,
     entity: &Arc<dyn BlockEntity>,
     player: Option<&Player>,
