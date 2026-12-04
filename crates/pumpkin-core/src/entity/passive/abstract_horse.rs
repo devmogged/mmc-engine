@@ -618,6 +618,35 @@ pub trait AbstractHorse: Animal + AgeableMob {
         );
     }
 
+    /// Prepare a living adult horse for an owner without a player interaction.
+    /// Do not take an already owned horse from a different owner.
+    fn tame_and_saddle_for(&self, owner: Option<Uuid>) -> bool {
+        let saddle = ItemStack::new(1, &Item::SADDLE);
+        if !self.get_mob_entity().living_entity.is_alive()
+            || self.is_baby()
+            || self
+                .get_owner()
+                .is_some_and(|existing| Some(existing) != owner)
+            || !crate::entity::mob::equipment::is_equippable_in_slot(
+                self.get_entity().entity_type,
+                &saddle,
+                &EquipmentSlot::SADDLE,
+            )
+        {
+            return false;
+        }
+        self.set_owner(owner);
+        self.set_tamed(true);
+        if !self.is_saddled() {
+            if !self.is_equippable_in_slot(&saddle, &EquipmentSlot::SADDLE) {
+                return false;
+            }
+            self.get_mob_entity()
+                .set_item_slot(&EquipmentSlot::SADDLE, saddle);
+        }
+        true
+    }
+
     fn get_flag(&self, flag: i8) -> bool {
         self.horse_data().flags.load(Relaxed) & flag != 0
     }
