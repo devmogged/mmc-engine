@@ -18,12 +18,18 @@ pub fn register_custom_trigger(id: &str) -> bool {
     {
         return false;
     }
-    CUSTOM_TRIGGERS.write().unwrap().insert(id.to_owned())
+    CUSTOM_TRIGGERS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id.to_owned())
 }
 
 #[must_use]
 pub fn custom_trigger_registered(id: &str) -> bool {
-    CUSTOM_TRIGGERS.read().unwrap().contains(id)
+    CUSTOM_TRIGGERS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(id)
 }
 
 fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
