@@ -31,6 +31,7 @@ use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_b
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+type ChunkDecoder<D> = fn(&bytes::Bytes, Vector2<i32>) -> Result<D, ChunkReadingError>;
 
 pub(crate) trait PathFromLevelFolder {
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf;
@@ -131,6 +132,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
     async fn read_pending(
         &self,
         chunks: &mut Vec<Vector2<i32>>,
+        decode: ChunkDecoder<D>,
     ) -> Vec<LoadedData<Arc<D>, ChunkReadingError>> {
         let pending_chunks = {
             let pending = self
@@ -159,7 +161,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                         .map_err(|err| {
                             ChunkReadingError::IoError(std::io::Error::other(err.to_string()))
                         })
-                        .and_then(|nbt| D::from_bytes(&nbt, pos));
+                        .and_then(|nbt| decode(&nbt, pos));
                     match loaded {
                         Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
                         Err(err) => LoadedData::Error((pos, err)),
@@ -378,18 +380,17 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     }
 }
 
-impl<R, D> FileIO for ChunkFileManager<R, D>
+impl<R, D> ChunkFileManager<R, D>
 where
     R: RegionFile,
     D: SingleChunkDataSerializer + PathFromLevelFolder,
 {
-    type Data = Arc<D>;
-
-    async fn fetch_chunks<'a>(
+    async fn fetch_chunks_with<'a>(
         &'a self,
         folder: &'a LevelFolder,
         chunk_coords: &'a [Vector2<i32>],
-        stream: mpsc::Sender<LoadedData<Self::Data, ChunkReadingError>>,
+        stream: mpsc::Sender<LoadedData<Arc<D>, ChunkReadingError>>,
+        decode: ChunkDecoder<D>,
     ) {
         let mut regions_chunks: FxHashMap<Vector2<i32>, Vec<Vector2<i32>>> = FxHashMap::default();
         for at in chunk_coords {
@@ -403,7 +404,7 @@ where
                 let entry = self.entry(region, path.clone());
                 let save = entry.save_lock.lock().await;
                 let mut disk_chunks = chunks;
-                for loaded in entry.read_pending(&mut disk_chunks).await {
+                for loaded in entry.read_pending(&mut disk_chunks, decode).await {
                     if stream.send(loaded).await.is_err() {
                         return;
                     }
@@ -459,7 +460,7 @@ where
                                         Ordering::Relaxed,
                                         Ordering::Relaxed,
                                     );
-                                    match D::from_bytes(&nbt, pos) {
+                                    match decode(&nbt, pos) {
                                         Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
                                         Err(err) => LoadedData::Error((pos, err)),
                                     }
@@ -480,6 +481,24 @@ where
         });
 
         join_all(region_tasks).await;
+    }
+}
+
+impl<R, D> FileIO for ChunkFileManager<R, D>
+where
+    R: RegionFile,
+    D: SingleChunkDataSerializer + PathFromLevelFolder,
+{
+    type Data = Arc<D>;
+
+    async fn fetch_chunks<'a>(
+        &'a self,
+        folder: &'a LevelFolder,
+        chunk_coords: &'a [Vector2<i32>],
+        stream: mpsc::Sender<LoadedData<Self::Data, ChunkReadingError>>,
+    ) {
+        self.fetch_chunks_with(folder, chunk_coords, stream, D::from_bytes)
+            .await;
     }
 
     async fn save_chunks<'a>(
@@ -670,6 +689,22 @@ pub enum LevelFileIO<D> {
     Linear(ChunkFileManager<LinearV2File, D>),
     Anvil(ChunkFileManager<AnvilRegion, D>),
     Pump(ChunkFileManager<PumpFile, D>),
+}
+
+impl<D: SingleChunkDataSerializer + PathFromLevelFolder> LevelFileIO<D> {
+    pub(crate) async fn fetch_chunks_with(
+        &self,
+        folder: &LevelFolder,
+        coords: &[Vector2<i32>],
+        stream: mpsc::Sender<LoadedData<Arc<D>, ChunkReadingError>>,
+        decode: ChunkDecoder<D>,
+    ) {
+        match self {
+            Self::Linear(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,
+            Self::Anvil(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,
+            Self::Pump(io) => io.fetch_chunks_with(folder, coords, stream, decode).await,
+        }
+    }
 }
 
 impl<D> FileIO for LevelFileIO<D>

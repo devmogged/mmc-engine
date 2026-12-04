@@ -1117,9 +1117,18 @@ impl BlockPalette {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn read_pump_binary(
         buf: &mut &[u8],
         removed: &mut bool,
+    ) -> Result<Self, super::ChunkParsingError> {
+        Self::read_pump_binary_checked(buf, removed, false)
+    }
+
+    pub(crate) fn read_pump_binary_checked(
+        buf: &mut &[u8],
+        removed: &mut bool,
+        exact: bool,
     ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
@@ -1169,6 +1178,11 @@ impl BlockPalette {
                     buf.advance(2);
                 }
                 if palette_len == 1 {
+                    if exact && buf[..Self::VOLUME].iter().any(|&i| i != 0) {
+                        return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                            "invalid saved palette index".into(),
+                        ));
+                    }
                     buf.advance(Self::VOLUME);
                     *removed |= missing;
                     return Ok(Self::Homogeneous(palette[0]));
@@ -1181,6 +1195,11 @@ impl BlockPalette {
                 let mut counts = vec![0; palette_len];
                 for idx in flat.iter_mut() {
                     if *idx as usize >= palette_len {
+                        if exact {
+                            return Err(super::ChunkParsingError::ErrorDeserializingChunk(
+                                "invalid saved palette index".into(),
+                            ));
+                        }
                         *idx = 0;
                     }
                     counts[*idx as usize] += 1;

@@ -50,6 +50,43 @@ impl BlockCellChange {
 }
 
 impl World {
+    /// Read a block and its complete current entity record while the caller
+    /// pins the loaded chunk. Never wake an entity or wait for a competing
+    /// mutation fence while holding the loaded-map guard.
+    pub fn try_snapshot_block_in_chunk(
+        &self,
+        chunk: &pumpkin_world::chunk::ChunkData,
+        pos: &BlockPos,
+    ) -> Option<(BlockStateId, Option<NbtCompound>)> {
+        let _gate = self.block_checkpoint_gate.try_write().ok()?;
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        if chunk_pos.x != chunk.x || chunk_pos.y != chunk.z {
+            return None;
+        }
+        let pending = chunk.pending_block_entities.lock().ok()?;
+        let state = chunk.section.get_block_absolute_y(
+            relative.x as usize,
+            relative.y,
+            relative.z as usize,
+        )?;
+        let mut entity = self
+            .block_entities
+            .get(&chunk_pos)
+            .and_then(|entities| {
+                entities
+                    .get(pos)
+                    .map(|entity| block_entity_nbt(entity.as_ref()))
+            })
+            .or_else(|| pending.get(pos).cloned());
+        if let Some(entity) = &mut entity
+            && let Some(custom) = self.custom_block_entity_data.get(pos)
+            && !custom.is_empty()
+        {
+            entity.put_compound("PumpkinCustomData", custom.clone());
+        }
+        Some((state, entity))
+    }
+
     /// Pin every distinct loaded cell under a single mutation fence.
     /// The operation must settle its decision before releasing the fence.
     pub fn with_block_checkpoints<T>(
