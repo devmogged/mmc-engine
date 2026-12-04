@@ -533,11 +533,22 @@ impl World {
     }
 
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "world construction initializes its fields in one place"
-    )]
     pub fn load(
+        level: Arc<Level>,
+        level_info: Arc<ArcSwap<LevelData>>,
+        dimension: Dimension,
+        block_registry: Arc<BlockRegistry>,
+        server: Weak<Server>,
+    ) -> Arc<Self> {
+        let world =
+            Self::load_before_activation(level, level_info, dimension, block_registry, server);
+        world.activate_saved_force_tickets();
+        world
+    }
+
+    /// Construct the world without activating persisted force-load tickets.
+    /// Startup recovery must finish before any saved chunk can become live.
+    pub(crate) fn load_before_activation(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
         dimension: Dimension,
@@ -584,16 +595,6 @@ impl World {
             )
             .into_iter()
             .collect();
-        let mut chunk_loading = level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for &pos in &forced_chunks {
-            chunk_loading.add_force_ticket(pos);
-        }
-        chunk_loading.send_change();
-        drop(chunk_loading);
-
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             level,
@@ -721,6 +722,22 @@ impl World {
             loading.remove_force_ticket(pos);
             loading.send_change();
         }
+    }
+
+    pub(crate) fn activate_saved_force_tickets(&self) {
+        let forced_chunks = self
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut chunk_loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &pos in forced_chunks.iter() {
+            chunk_loading.add_force_ticket(pos);
+        }
+        chunk_loading.send_change();
     }
 
     #[expect(

@@ -528,7 +528,7 @@ impl Server {
                 dim.clone(),
                 Some(&worldgen),
             );
-            let world = World::load(
+            let world = World::load_before_activation(
                 level.clone(),
                 server.level_info.clone(),
                 dim,
@@ -538,6 +538,21 @@ impl Server {
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
             worlds_vec.push(world);
+        }
+
+        // Recovery needs the world registry, but must precede both persisted
+        // force tickets and plugin callbacks that can load or mutate chunks.
+        if let Some(recover) = WORLD_RECOVERY_HOOK.get() {
+            server.worlds.store(Arc::new(worlds_vec.clone()));
+            if !recover(&server) {
+                server.stop();
+                return Err(WorldInfoError::IoError(std::io::Error::other(
+                    "durable world transfer recovery failed; refusing to start",
+                )));
+            }
+        }
+        for world in &worlds_vec {
+            world.activate_saved_force_tickets();
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
@@ -553,16 +568,8 @@ impl Server {
             world_load_event = server.plugin_manager.fire(&server, world_load_event).await;
         }
 
-        server.worlds.store(Arc::new(worlds_vec));
-
-        if WORLD_RECOVERY_HOOK
-            .get()
-            .is_some_and(|recover| !recover(&server))
-        {
-            server.stop();
-            return Err(WorldInfoError::IoError(std::io::Error::other(
-                "durable world transfer recovery failed; refusing to start",
-            )));
+        if WORLD_RECOVERY_HOOK.get().is_none() {
+            server.worlds.store(Arc::new(worlds_vec));
         }
 
         info!("All worlds loaded successfully.");
