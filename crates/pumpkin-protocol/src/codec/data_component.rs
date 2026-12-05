@@ -3749,7 +3749,7 @@ mod tests {
         }
         let custom_id = names.len() as u8;
         names.push("test:lion".to_owned());
-        banner_pattern_registry::replace(names, Default::default());
+        banner_pattern_registry::replace(names, std::collections::BTreeMap::new());
 
         let layers = BannerPatternsImpl {
             layers: vec![
