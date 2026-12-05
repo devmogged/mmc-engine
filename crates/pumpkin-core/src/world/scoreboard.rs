@@ -23,6 +23,12 @@ use crate::{entity::player::Player, net::bedrock::BedrockClient};
 
 mod persistence;
 
+pub(crate) fn display_slot_by_name(name: &str) -> Option<ScoreboardDisplaySlot> {
+    persistence::SLOTS
+        .iter()
+        .find_map(|(slot, key)| (*key == name).then_some(*slot))
+}
+
 pub trait ScoreboardTarget: Send + Sync {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,

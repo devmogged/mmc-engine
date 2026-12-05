@@ -546,6 +546,19 @@ impl World {
         world
     }
 
+    fn scoreboard_for_world(
+        level: &Level,
+        server: &Weak<Server>,
+    ) -> Arc<std::sync::Mutex<Scoreboard>> {
+        server
+            .upgrade()
+            .filter(|server| level.level_folder.root_folder == server.basic_config.get_world_path())
+            .map_or_else(
+                || Arc::new(std::sync::Mutex::new(Scoreboard::default())),
+                |server| server.scoreboard.clone(),
+            )
+    }
+
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
     pub(crate) fn load_before_activation(
@@ -595,13 +608,7 @@ impl World {
             )
             .into_iter()
             .collect();
-        let scoreboard = server
-            .upgrade()
-            .filter(|server| level.level_folder.root_folder == server.basic_config.get_world_path())
-            .map_or_else(
-                || Arc::new(std::sync::Mutex::new(Scoreboard::default())),
-                |server| server.scoreboard.clone(),
-            );
+        let scoreboard = Self::scoreboard_for_world(&level, &server);
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             level,

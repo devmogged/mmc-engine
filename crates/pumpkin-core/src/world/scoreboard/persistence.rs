@@ -1,5 +1,8 @@
 //! Minecraft 26.3 ScoreboardSaveData.Packed and its nested codecs.
-use super::*;
+use super::{
+    CollisionRule, FxHashMap, NameTagVisibility, NamedColor, NumberFormat, RenderType, Scoreboard,
+    ScoreboardDisplaySlot, ScoreboardObjective, ScoreboardScore, Team, TextComponent, VarInt,
+};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::world_info::{WorldInfoError, data_files};
@@ -12,7 +15,7 @@ pub(super) struct RetainedFields {
     pub teams: FxHashMap<String, NbtCompound>,
 }
 
-const SLOTS: [(ScoreboardDisplaySlot, &str); 19] = [
+pub(super) const SLOTS: [(ScoreboardDisplaySlot, &str); 19] = [
     (ScoreboardDisplaySlot::List, "list"),
     (ScoreboardDisplaySlot::Sidebar, "sidebar"),
     (ScoreboardDisplaySlot::BelowName, "below_name"),
@@ -117,7 +120,7 @@ fn write_format(format: &NumberFormat) -> NbtTag {
         }
         NumberFormat::Styled(style) => {
             let mut text = TextComponent::empty();
-            text.0.style = Box::new(style.clone());
+            text.0.style.as_mut().clone_from(style);
             data = text.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
             data.child_tags.remove("text");
             data.put_string("type", "minecraft:styled".to_string());
@@ -218,6 +221,11 @@ impl Scoreboard {
                 }
             }
         }
+        board.decode_teams(data)?;
+        Ok(board)
+    }
+
+    fn decode_teams(&mut self, data: &NbtCompound) -> Result<(), WorldInfoError> {
         for row in rows(data, "Teams")? {
             let name = required(row, "Name")?;
             let visibility = match row.get_string("NameTagVisibility").unwrap_or("always") {
@@ -249,10 +257,10 @@ impl Scoreboard {
             let team = Team {
                 name: name.to_owned(),
                 display_name: read_text(row, "DisplayName", name),
-                options: i8::from(row.get_bool("AllowFriendlyFire").unwrap_or(true))
-                    * Team::ALLOW_FRIENDLY_FIRE
-                    | i8::from(row.get_bool("SeeFriendlyInvisibles").unwrap_or(true))
-                        * Team::SEE_FRIENDLY_INVISIBLES,
+                options: (i8::from(row.get_bool("AllowFriendlyFire").unwrap_or(true))
+                    * Team::ALLOW_FRIENDLY_FIRE)
+                    | (i8::from(row.get_bool("SeeFriendlyInvisibles").unwrap_or(true))
+                        * Team::SEE_FRIENDLY_INVISIBLES),
                 nametag_visibility: visibility,
                 collision_rule: collision,
                 color: NamedColor::try_from(row.get_string("TeamColor").unwrap_or("white"))
@@ -261,15 +269,15 @@ impl Scoreboard {
                 player_suffix: read_text(row, "MemberNameSuffix", ""),
                 players,
             };
-            if board.teams.insert(name.to_owned(), team).is_some() {
+            if self.teams.insert(name.to_owned(), team).is_some() {
                 return Err(invalid("duplicate team"));
             }
-            board.retained_fields.teams.insert(
+            self.retained_fields.teams.insert(
                 name.to_owned(),
                 copy_extra(row, &["DeathMessageVisibility", "TeamColor"]),
             );
         }
-        Ok(board)
+        Ok(())
     }
 
     fn encode(&self) -> NbtCompound {
@@ -340,53 +348,53 @@ impl Scoreboard {
             }
         }
         data.put_compound("DisplaySlots", slots);
+        data.put_list("Teams", self.encode_teams());
+        data
+    }
+
+    fn encode_teams(&self) -> Vec<NbtTag> {
         let mut teams: Vec<_> = self.teams.values().collect();
         teams.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        data.put_list(
-            "Teams",
-            teams
-                .into_iter()
-                .map(|team| {
-                    let mut row = self
-                        .retained_fields
-                        .teams
-                        .get(&team.name)
-                        .cloned()
-                        .unwrap_or_default();
-                    row.put_string("Name", team.name.clone());
-                    row.put("DisplayName", text_tag(&team.display_name));
-                    // "reset" is vanilla's uncolored team; Pumpkin represents it as white.
-                    if team.color != NamedColor::White
-                        || row.get_string("TeamColor") != Some("reset")
-                    {
-                        row.put_string("TeamColor", team.color.name().to_owned());
-                    }
-                    row.put_bool("AllowFriendlyFire", team.is_allow_friendly_fire());
-                    row.put_bool("SeeFriendlyInvisibles", team.can_see_friendly_invisibles());
-                    row.put_string(
-                        "NameTagVisibility",
-                        team.nametag_visibility.to_str().to_owned(),
-                    );
-                    row.put_string("CollisionRule", team.collision_rule.to_str().to_owned());
-                    row.put("MemberNamePrefix", text_tag(&team.player_prefix));
-                    row.put("MemberNameSuffix", text_tag(&team.player_suffix));
-                    row.put_list(
-                        "Players",
-                        team.players
-                            .iter()
-                            .map(|name| NbtTag::String(name.as_str().into()))
-                            .collect(),
-                    );
-                    NbtTag::Compound(row)
-                })
-                .collect(),
-        );
-        data
+        teams
+            .into_iter()
+            .map(|team| {
+                let mut row = self
+                    .retained_fields
+                    .teams
+                    .get(&team.name)
+                    .cloned()
+                    .unwrap_or_default();
+                row.put_string("Name", team.name.clone());
+                row.put("DisplayName", text_tag(&team.display_name));
+                // "reset" is vanilla's uncolored team; Pumpkin represents it as white.
+                if team.color != NamedColor::White || row.get_string("TeamColor") != Some("reset") {
+                    row.put_string("TeamColor", team.color.name().to_owned());
+                }
+                row.put_bool("AllowFriendlyFire", team.is_allow_friendly_fire());
+                row.put_bool("SeeFriendlyInvisibles", team.can_see_friendly_invisibles());
+                row.put_string(
+                    "NameTagVisibility",
+                    team.nametag_visibility.to_str().to_owned(),
+                );
+                row.put_string("CollisionRule", team.collision_rule.to_str().to_owned());
+                row.put("MemberNamePrefix", text_tag(&team.player_prefix));
+                row.put("MemberNameSuffix", text_tag(&team.player_suffix));
+                row.put_list(
+                    "Players",
+                    team.players
+                        .iter()
+                        .map(|name| NbtTag::String(name.as_str().into()))
+                        .collect(),
+                );
+                NbtTag::Compound(row)
+            })
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::NoTarget;
     use super::*;
 
     #[test]

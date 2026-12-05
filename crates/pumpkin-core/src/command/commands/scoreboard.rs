@@ -13,7 +13,7 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::world::scoreboard::{
-    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget,
+    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, display_slot_by_name,
 };
 use pumpkin_data::translation;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -28,6 +28,7 @@ const PERMISSION: &str = "minecraft:command.scoreboard";
 const ARG_OBJECTIVE: &str = "objective";
 const ARG_CRITERION: &str = "criteria";
 const ARG_DISPLAY_NAME: &str = "displayName";
+const ARG_DISPLAY_SLOT: &str = "slot";
 const ARG_TARGETS: &str = "targets";
 const ARG_SCORE: &str = "score";
 const ARG_OPERATION: &str = "operation";
@@ -200,6 +201,51 @@ impl PlayersEnableExecutor {
 }
 
 struct ObjectivesRemoveExecutor;
+
+struct ObjectivesSetDisplayExecutor {
+    has_objective: bool,
+}
+
+impl CommandExecutor for ObjectivesSetDisplayExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let slot_name = StringArgumentType::get(context, ARG_DISPLAY_SLOT)?;
+        let slot = display_slot_by_name(slot_name).ok_or_else(|| {
+            CommandErrorType::<1>::new(
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
+            )
+            .create_without_context(TextComponent::text(slot_name.to_owned()))
+        })?;
+        let world = context.world().clone();
+        let mut scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot_text = TextComponent::text(slot_name.to_owned());
+        let feedback = if self.has_objective {
+            let objective = ObjectiveArgumentType::get(context, ARG_OBJECTIVE)?;
+            let name = ObjectiveArgumentType::objective_or_error(&scoreboard, objective)?
+                .display_name
+                .clone();
+            scoreboard.set_display_objective(&world, slot, Some(objective));
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSSET,
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSSET,
+                [slot_text, name],
+            )
+        } else {
+            scoreboard.clear_display_objective(&world, slot);
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSCLEARED,
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSCLEARED,
+                [slot_text],
+            )
+        };
+        drop(scoreboard);
+        context.source.send_feedback(feedback, true);
+        Ok(1)
+    }
+}
 
 impl CommandExecutor for ObjectivesRemoveExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
@@ -652,6 +698,27 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                         literal("remove").then(
                             argument(ARG_OBJECTIVE, ObjectiveArgumentType)
                                 .executes(ObjectivesRemoveExecutor),
+                        ),
+                    )
+                    .then(
+                        literal("setdisplay").then(
+                            argument(
+                                ARG_DISPLAY_SLOT,
+                                ClientParsed::new(
+                                    WordArgumentType,
+                                    JavaClientArgumentType::ScoreboardSlot,
+                                ),
+                            )
+                            .executes(ObjectivesSetDisplayExecutor {
+                                has_objective: false,
+                            })
+                            .then(
+                                argument(ARG_OBJECTIVE, ObjectiveArgumentType).executes(
+                                    ObjectivesSetDisplayExecutor {
+                                        has_objective: true,
+                                    },
+                                ),
+                            ),
                         ),
                     ),
             )
