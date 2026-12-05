@@ -6907,7 +6907,7 @@ impl World {
     #[expect(clippy::too_many_lines)]
     pub(crate) fn transfer_entity_tree(
         self: &Arc<Self>,
-        expected: DimensionTransferTree,
+        expected: &DimensionTransferTree,
         destination: &Arc<Self>,
         position: Vector3<f64>,
         (yaw, pitch): (f32, f32),
@@ -11210,38 +11210,9 @@ mod tests {
     async fn dimension_transfer_preserves_player_riders_and_rejects_stale_trees()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
-        use crate::plugin::{
-            BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
-        };
-        use crate::server::Server;
-        use pumpkin_data::packet::clientbound::play::{
-            ADD_ENTITY, PLAYER_POSITION, RESPAWN, SET_PASSENGERS,
-        };
         use pumpkin_data::{dimension::Dimension, entity::EntityType};
         use pumpkin_util::math::vector3::Vector3;
-        use std::sync::{Arc, Mutex, atomic::Ordering::Relaxed};
-
-        struct PacketOrder {
-            player: Uuid,
-            seen: Arc<Mutex<Vec<i32>>>,
-        }
-
-        impl EventRwHandler<PacketSentEvent> for PacketOrder {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut PacketSentEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    if event.player.gameprofile.id == self.player {
-                        self.seen
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push(event.packet_id);
-                    }
-                })
-            }
-        }
+        use std::sync::{Arc, atomic::Ordering::Relaxed};
 
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -11287,25 +11258,17 @@ mod tests {
 
         assert!(
             source
-                .transfer_entity_tree(old_tree, &destination, end, (90.0, 0.0))
+                .transfer_entity_tree(&old_tree, &destination, end, (90.0, 0.0))
                 .is_none()
         );
         assert_eq!(boat.get_entity().pos.load(), start);
         assert!(Arc::ptr_eq(&rider.world(), &source));
-        let packets = Arc::new(Mutex::new(Vec::new()));
-        server.plugin_manager.register_blocking(
-            Arc::new(PacketOrder {
-                player: rider.gameprofile.id,
-                seen: packets.clone(),
-            }),
-            EventPriority::Normal,
-            None,
-        );
+        let assert_packet_order = record_dimension_transfer_packets(&server, rider.gameprofile.id);
         let plan = source
             .dimension_transfer_tree(root_id)
             .ok_or("missing mount tree")?;
         let arrival = source
-            .transfer_entity_tree(plan, &destination, end, (90.0, 0.0))
+            .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
             .ok_or("transfer rejected")?;
         assert_eq!(arrival.players.len(), 2);
 
@@ -11343,7 +11306,56 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .mark_sent_out_of_band(Vector2::new(0, 0));
         destination.pair_new_player_with_tracked_entities(&rider);
-        {
+        assert_packet_order()?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn record_dimension_transfer_packets(
+        server: &std::sync::Arc<crate::server::Server>,
+        player: Uuid,
+    ) -> impl FnOnce() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::{
+            BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
+        };
+        use crate::server::Server;
+        use pumpkin_data::packet::clientbound::play::{
+            ADD_ENTITY, PLAYER_POSITION, RESPAWN, SET_PASSENGERS,
+        };
+        use std::sync::{Arc, Mutex};
+
+        struct PacketOrder {
+            player: Uuid,
+            seen: Arc<Mutex<Vec<i32>>>,
+        }
+
+        impl EventRwHandler<PacketSentEvent> for PacketOrder {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.player.gameprofile.id == self.player {
+                        self.seen
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(event.packet_id);
+                    }
+                })
+            }
+        }
+
+        let packets = Arc::new(Mutex::new(Vec::new()));
+        server.plugin_manager.register_blocking(
+            Arc::new(PacketOrder {
+                player,
+                seen: packets.clone(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+        move || {
             let packets = packets
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -11356,9 +11368,8 @@ mod tests {
             assert!(packet_at(RESPAWN.0)? < packet_at(PLAYER_POSITION.0)?);
             assert!(packet_at(PLAYER_POSITION.0)? < packet_at(ADD_ENTITY.0)?);
             assert!(packet_at(ADD_ENTITY.0)? < packet_at(SET_PASSENGERS.0)?);
+            Ok(())
         }
-        server.shutdown().await;
-        Ok(())
     }
 
     fn record(uuid: Option<Uuid>, id: &str) -> NbtCompound {

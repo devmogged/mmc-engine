@@ -623,13 +623,9 @@ impl Server {
         position: Vector3<f64>,
         rotation: (f32, f32),
     ) -> bool {
-        use crate::plugin::player::{
-            player_change_world::PlayerChangeWorldEvent,
-            player_changed_world::PlayerChangedWorldEvent, player_teleport::PlayerTeleportEvent,
-        };
+        use crate::plugin::player::player_changed_world::PlayerChangedWorldEvent;
         use pumpkin_util::math::vector2::Vector2;
 
-        let (yaw, pitch) = rotation;
         let pos = Vector2::new(
             (position.x.floor() as i32) >> 4,
             (position.z.floor() as i32) >> 4,
@@ -658,41 +654,11 @@ impl Server {
             return false;
         };
         let same_world = Arc::ptr_eq(&source, &destination);
-        for player in &tree.players {
-            if !same_world {
-                let change = self
-                    .plugin_manager
-                    .fire(
-                        self,
-                        PlayerChangeWorldEvent::new(
-                            player.clone(),
-                            source.clone(),
-                            destination.clone(),
-                            position,
-                            yaw,
-                            pitch,
-                        ),
-                    )
-                    .await;
-                if change.cancelled
-                    || !Arc::ptr_eq(&change.new_world, &destination)
-                    || change.position != position
-                    || change.yaw != yaw
-                    || change.pitch != pitch
-                {
-                    return false;
-                }
-            }
-            let teleport = self
-                .plugin_manager
-                .fire(
-                    self,
-                    PlayerTeleportEvent::new(player.clone(), player.position(), position),
-                )
-                .await;
-            if teleport.cancelled {
-                return false;
-            }
+        if !self
+            .approve_dimension_transfer(&source, &destination, &tree.players, position, rotation)
+            .await
+        {
+            return false;
         }
 
         let (send, mut receive) = tokio::sync::oneshot::channel();
@@ -703,7 +669,7 @@ impl Server {
         let to = destination.clone();
         self.dimension_transfers.push(Box::new(move || {
             let result = if !commit_claim.swap(true, Ordering::AcqRel) && !stop.is_cancelled() {
-                from.transfer_entity_tree(tree, &to, position, rotation)
+                from.transfer_entity_tree(&tree, &to, position, rotation)
             } else {
                 None
             };
@@ -740,6 +706,57 @@ impl Server {
                         },
                     )
                     .await;
+            }
+        }
+        true
+    }
+
+    async fn approve_dimension_transfer(
+        self: &Arc<Self>,
+        source: &Arc<World>,
+        destination: &Arc<World>,
+        players: &[Arc<Player>],
+        position: Vector3<f64>,
+        (yaw, pitch): (f32, f32),
+    ) -> bool {
+        use crate::plugin::player::{
+            player_change_world::PlayerChangeWorldEvent, player_teleport::PlayerTeleportEvent,
+        };
+
+        for player in players {
+            if !Arc::ptr_eq(source, destination) {
+                let change = self
+                    .plugin_manager
+                    .fire(
+                        self,
+                        PlayerChangeWorldEvent::new(
+                            player.clone(),
+                            source.clone(),
+                            destination.clone(),
+                            position,
+                            yaw,
+                            pitch,
+                        ),
+                    )
+                    .await;
+                if change.cancelled
+                    || !Arc::ptr_eq(&change.new_world, destination)
+                    || change.position != position
+                    || change.yaw != yaw
+                    || change.pitch != pitch
+                {
+                    return false;
+                }
+            }
+            let teleport = self
+                .plugin_manager
+                .fire(
+                    self,
+                    PlayerTeleportEvent::new(player.clone(), player.position(), position),
+                )
+                .await;
+            if teleport.cancelled {
+                return false;
             }
         }
         true
