@@ -175,6 +175,15 @@ impl ItemFrameEntity {
         Some((contents.owner.as_ref()?.clone(), contents.item.clone()))
     }
 
+    /// Verify that the checkpointed entity still owns this exact reference.
+    /// Callers hold the world checkpoint and entity mutation gates.
+    pub fn private_source_matches_record(&self, record: &NbtCompound) -> bool {
+        self.private_source().is_some_and(|(owner, item)| {
+            record.get_string(PRIVATE_OWNER) == Some(owner.as_str())
+                && item.to_nbt().as_ref() == record.get_compound("Item")
+        })
+    }
+
     /// Re-project the immutable reference after a provider changes its claims.
     /// Never store this owner-specific value in the shared metadata tracker.
     pub fn refresh_private_views(&self) {
