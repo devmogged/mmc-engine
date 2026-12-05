@@ -37,7 +37,7 @@ use crate::item::ItemMetadata;
 use crate::item::items::boat::BoatItem;
 use crate::item::items::bone_meal::BoneMealItem;
 use crate::item::items::bucket::{
-    FilledBucketItem, dispense_filled_bucket_at, try_pickup_fluid_at,
+    FilledBucketItem, dispense_filled_bucket_at, is_custom_fish_bucket, try_pickup_fluid_at,
 };
 use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
@@ -376,6 +376,7 @@ impl DispenserBlock {
             // Empty buckets pick up the fluid in front of the dispenser
             Self::dispense_empty_bucket(ctx, dispenser, item);
         } else if FilledBucketItem::ids().contains(&item.item.id)
+            || is_custom_fish_bucket(item.item)
             || pumpkin_data::content::fluid_in_bucket(item.item).is_some()
         {
             // Filled buckets place their fluid and any stored mob in front of the dispenser

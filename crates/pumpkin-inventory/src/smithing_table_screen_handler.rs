@@ -411,7 +411,7 @@ impl ScreenHandler for SmithingTableScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
+        if !slot.has_stack() || !slot.can_take_items(player) {
             return ItemStack::EMPTY.clone();
         }
 
@@ -458,7 +458,9 @@ impl ScreenHandler for SmithingTableScreenHandler {
             return ItemStack::EMPTY.clone();
         }
 
-        slot.on_take_item(player, &stack);
+        let mut taken = clicked.clone();
+        taken.set_count(clicked.item_count - stack.item_count);
+        slot.on_take_item(player, &taken);
         self.update_output();
 
         clicked
@@ -493,6 +495,17 @@ impl SmithingOutputSlot {
 }
 
 impl Slot for SmithingOutputSlot {
+    fn is_recipe_result(&self) -> bool {
+        true
+    }
+
+    fn can_take_items(&self, player: &dyn InventoryPlayer) -> bool {
+        let inputs: Vec<_> = (0..self.input_inventory.size())
+            .map(|i| self.input_inventory.get_stack(i))
+            .collect();
+        player.can_take_recipe_result(&inputs, &self.get_stack())
+    }
+
     fn get_inventory(&self) -> Arc<dyn Inventory> {
         self.inventory.clone()
     }

@@ -48,6 +48,20 @@ enum RemainderOverride {
 
 static VANILLA_OVERRIDES: OnceLock<RwLock<HashMap<u16, VanillaItemOverrides>>> = OnceLock::new();
 
+static BLOCKING_USE_DURATIONS: OnceLock<RwLock<HashMap<String, i32>>> = OnceLock::new();
+
+/// Register a custom item's maximum blocking duration before the world starts.
+pub fn register_blocking_use_duration(item: String, ticks: i32) {
+    if ticks < 0 || !item.contains(':') || item.starts_with("minecraft:") {
+        return;
+    }
+    BLOCKING_USE_DURATIONS
+        .get_or_init(RwLock::default)
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(item, ticks);
+}
+
 /// Install one pre-world override. The last registration for each property wins.
 pub fn register_vanilla_item_override(item: &'static Item, value: VanillaItemOverride) {
     if item.id >= Item::VANILLA_COUNT || item.id == Item::AIR.id {
@@ -665,10 +679,21 @@ impl ItemStack {
         if let Some(value) = self.get_data_component::<ConsumableImpl>() {
             return value.consume_ticks();
         }
-        if self.get_data_component::<BlocksAttacksImpl>().is_some()
-            || self
-                .get_data_component::<crate::data_component_impl::KineticWeaponImpl>()
-                .is_some()
+        if self.get_data_component::<BlocksAttacksImpl>().is_some() {
+            return BLOCKING_USE_DURATIONS
+                .get()
+                .and_then(|durations| {
+                    durations
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(self.item.registry_key)
+                        .copied()
+                })
+                .unwrap_or(72000);
+        }
+        if self
+            .get_data_component::<crate::data_component_impl::KineticWeaponImpl>()
+            .is_some()
         {
             return 72000;
         }
@@ -1196,6 +1221,24 @@ mod tests {
     use pumpkin_nbt::Nbt;
     use pumpkin_nbt::deserializer::NbtReadHelperJava;
     use std::io::Cursor;
+
+    #[test]
+    fn custom_blocking_duration_does_not_change_vanilla_or_nonblocking_items() {
+        static CUSTOM_SHIELD: Item = Item {
+            registry_key: "test:short_block",
+            ..Item::SHIELD
+        };
+        static CUSTOM_SWORD: Item = Item {
+            registry_key: "test:short_block",
+            ..Item::IRON_SWORD
+        };
+        assert_eq!(ItemStack::new(1, &CUSTOM_SHIELD).get_max_use_time(), 72000);
+        register_blocking_use_duration("test:short_block".into(), 125);
+        assert_eq!(ItemStack::new(1, &CUSTOM_SHIELD).get_max_use_time(), 125);
+        assert_eq!(ItemStack::new(1, &CUSTOM_SWORD).get_max_use_time(), 0);
+        register_blocking_use_duration("minecraft:shield".into(), 10);
+        assert_eq!(ItemStack::new(1, &Item::SHIELD).get_max_use_time(), 72000);
+    }
 
     /// Helper: creates a fresh Iron Sword (max_damage 250, damage 0).
     fn iron_sword() -> ItemStack {

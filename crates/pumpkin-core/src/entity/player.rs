@@ -90,6 +90,26 @@ pub fn install_brewed_potion_hook(hook: BrewedPotionHook) -> bool {
     BREWED_POTION_HOOK.set(hook).is_ok()
 }
 
+type RecipeTakenHook = fn(&Player, &ItemStack, Option<i32>);
+static RECIPE_TAKEN_HOOK: OnceLock<RecipeTakenHook> = OnceLock::new();
+type TakenRecipe = (ItemStack, Option<i32>);
+thread_local! {
+    static TAKEN_RECIPES: std::cell::RefCell<Option<Vec<TakenRecipe>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Observe successful Java recipe result takes after the screen lock is released.
+pub fn install_recipe_taken_hook(hook: RecipeTakenHook) -> bool {
+    RECIPE_TAKEN_HOOK.set(hook).is_ok()
+}
+
+type RecipePermissionHook = fn(&Player, &[ItemStack], &ItemStack) -> bool;
+static RECIPE_PERMISSION_HOOK: OnceLock<RecipePermissionHook> = OnceLock::new();
+
+/// Install a read-only admission hook for crafting and smithing result slots.
+pub fn install_recipe_permission_hook(hook: RecipePermissionHook) -> bool {
+    RECIPE_PERMISSION_HOOK.set(hook).is_ok()
+}
+
 type PlayerPreAttackHook = fn(&Player, &dyn EntityBase);
 static PRE_ATTACK_HOOK: OnceLock<PlayerPreAttackHook> = OnceLock::new();
 
@@ -6840,9 +6860,15 @@ impl Player {
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
+        let _ = self.spawn_dropped_item(item_stack);
+    }
+
+    fn spawn_dropped_item(&self, item_stack: ItemStack) -> Option<i32> {
         self.record_drop_stats(&item_stack);
         let item_entity = Arc::new(self.prepare_drop_entity(Uuid::new_v4(), item_stack));
-        self.world().spawn_entity(item_entity);
+        let id = item_entity.get_entity().entity_id;
+        let world = self.world();
+        (world.spawn_entity(item_entity) && world.get_entity_by_id(id).is_some()).then_some(id)
     }
 
     fn record_drop_stats(&self, item_stack: &ItemStack) {
@@ -8342,12 +8368,16 @@ impl Player {
                 .load(Ordering::Relaxed) as i32);
 
         screen_handler.disable_sync();
+        if RECIPE_TAKEN_HOOK.get().is_some() {
+            let _ = TAKEN_RECIPES.with(|taken| taken.replace(Some(Vec::new())));
+        }
         screen_handler.on_slot_click(
             i32::from(slot),
             i32::from(packet.button),
             packet.mode.clone(),
             self.as_ref(),
         );
+        let taken = TAKEN_RECIPES.with(std::cell::RefCell::take);
 
         for (key, value) in packet.array_of_changed_slots {
             screen_handler.set_received_hash(key as usize, value);
@@ -8363,6 +8393,11 @@ impl Player {
         }
         let action = screen_handler.take_slot_action();
         drop(screen_handler);
+        if let (Some(hook), Some(taken)) = (RECIPE_TAKEN_HOOK.get(), taken) {
+            for (stack, dropped) in &taken {
+                hook(self, stack, *dropped);
+            }
+        }
         if let Some(action) = action {
             let current = self
                 .current_screen_handler
@@ -9943,6 +9978,32 @@ impl InventoryPlayer for Player {
         self.drop_item(item);
     }
 
+    fn drop_recipe_result(&self, item: ItemStack, _retain_ownership: bool) {
+        let index = TAKEN_RECIPES.with(|taken| {
+            taken
+                .borrow()
+                .as_ref()?
+                .iter()
+                .rposition(|(result, dropped)| {
+                    dropped.is_none()
+                        && result.item_count == item.item_count
+                        && result.are_items_and_components_equal(&item)
+                })
+        });
+        let dropped = self.spawn_dropped_item(item);
+        if let (Some(index), Some(id)) = (index, dropped) {
+            TAKEN_RECIPES.with(|taken| {
+                if let Some((_, destination)) = taken
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|taken| taken.get_mut(index))
+                {
+                    *destination = Some(id);
+                }
+            });
+        }
+    }
+
     fn record_durable_menu_drop(&self, item: &ItemStack) {
         self.record_drop_stats(item);
     }
@@ -10542,7 +10603,18 @@ impl InventoryPlayer for Player {
         );
     }
 
+    fn can_take_recipe_result(&self, inputs: &[ItemStack], result: &ItemStack) -> bool {
+        RECIPE_PERMISSION_HOOK
+            .get()
+            .is_none_or(|hook| hook(self, inputs, result))
+    }
+
     fn on_recipe_crafted(&self, item: &pumpkin_data::item_stack::ItemStack) {
+        TAKEN_RECIPES.with(|taken| {
+            if let Some(stacks) = taken.borrow_mut().as_mut() {
+                stacks.push((item.clone(), None));
+            }
+        });
         let key = item.item.identifier();
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeCrafted {

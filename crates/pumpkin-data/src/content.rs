@@ -60,6 +60,8 @@ pub struct ItemDefinition {
     /// see, drawn with the item's own model.
     pub carrier: &'static Item,
     pub components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
+    /// Components inherited from the vanilla carrier which are absent on the custom item.
+    pub removed_components: Vec<DataComponent>,
     /// Stock-client defaults that have no effect on the server's item behaviour.
     pub client_components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
     pub crafting_remainder: Option<String>,
@@ -236,6 +238,7 @@ pub struct ItemEntry {
     pub item: &'static Item,
     pub carrier: &'static Item,
     pub wire_defaults: &'static [(DataComponent, &'static dyn DataComponentImpl)],
+    pub wire_removals: &'static [DataComponent],
     pub block: Option<&'static Block>,
     pub display_name: &'static str,
 }
@@ -303,8 +306,12 @@ fn leak_components(components: &[(DataComponent, Box<dyn DataComponentImpl>)]) -
     )
 }
 
-fn merge_components(carrier: &Item, defaults: ItemComponents) -> ItemComponents {
-    if defaults.is_empty() {
+fn merge_components(
+    carrier: &Item,
+    defaults: ItemComponents,
+    removals: &[DataComponent],
+) -> ItemComponents {
+    if defaults.is_empty() && removals.is_empty() {
         return carrier.components;
     }
     Box::leak(
@@ -312,7 +319,10 @@ fn merge_components(carrier: &Item, defaults: ItemComponents) -> ItemComponents 
             .components
             .iter()
             .copied()
-            .filter(|(kind, _)| !defaults.iter().any(|(overridden, _)| overridden == kind))
+            .filter(|(kind, _)| {
+                !removals.contains(kind)
+                    && !defaults.iter().any(|(overridden, _)| overridden == kind)
+            })
             .chain(defaults.iter().copied())
             .collect::<Vec<_>>()
             .into_boxed_slice(),
@@ -558,7 +568,7 @@ impl Registry {
                     id: item_id,
                     registry_key: name,
                     crafting_remainder: None,
-                    components: merge_components(def.item_carrier, defaults),
+                    components: merge_components(def.item_carrier, defaults, &[]),
                 }));
                 registry.equippable_block_items |= item
                     .components
@@ -571,6 +581,7 @@ impl Registry {
                         item,
                         carrier: def.item_carrier,
                         wire_defaults: defaults,
+                        wire_removals: &[],
                         block: Some(block),
                         display_name: Box::leak(def.display_name.clone().into_boxed_str()),
                     },
@@ -622,7 +633,14 @@ impl Registry {
             }
             let item_id = live_items[def.name.as_str()];
             let defaults = leak_components(&def.components);
-            let components = merge_components(def.carrier, defaults);
+            if def.removed_components.iter().any(|kind| {
+                *kind == DataComponent::ItemModel
+                    || def.components.iter().any(|(added, _)| added == kind)
+                    || def.client_components.iter().any(|(added, _)| added == kind)
+            }) {
+                return Err(invalid("invalid custom item component removal"));
+            }
+            let components = merge_components(def.carrier, defaults, &def.removed_components);
             let wire_defaults = if def.client_components.is_empty() {
                 defaults
             } else {
@@ -658,6 +676,7 @@ impl Registry {
                     item,
                     carrier: def.carrier,
                     wire_defaults,
+                    wire_removals: Box::leak(def.removed_components.clone().into_boxed_slice()),
                     block: None,
                     display_name: Box::leak(def.display_name.clone().into_boxed_str()),
                 },
