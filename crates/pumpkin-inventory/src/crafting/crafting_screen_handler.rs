@@ -1678,6 +1678,13 @@ impl ResultSlot {
 }
 
 impl Slot for ResultSlot {
+    fn can_take_items(&self, player: &dyn InventoryPlayer) -> bool {
+        let inputs: Vec<_> = (0..self.inventory.size())
+            .map(|i| self.inventory.get_stack(i))
+            .collect();
+        player.can_take_recipe_result(&inputs, &self.current_result())
+    }
+
     fn get_inventory(&self) -> Arc<dyn Inventory> {
         self.inventory.clone()
     }
@@ -1893,7 +1900,7 @@ impl ScreenHandler for CraftingTableScreenHandler {
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        if slot.has_stack() {
+        if slot.has_stack() && slot.can_take_items(player) {
             let mut slot_stack = slot.get_stack();
             let stack_prev = slot_stack.clone();
             if slot_index == 0 {

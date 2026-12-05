@@ -101,6 +101,14 @@ pub fn install_recipe_taken_hook(hook: RecipeTakenHook) -> bool {
     RECIPE_TAKEN_HOOK.set(hook).is_ok()
 }
 
+type RecipePermissionHook = fn(&Player, &[ItemStack], &ItemStack) -> bool;
+static RECIPE_PERMISSION_HOOK: OnceLock<RecipePermissionHook> = OnceLock::new();
+
+/// Install a read-only admission hook for crafting and smithing result slots.
+pub fn install_recipe_permission_hook(hook: RecipePermissionHook) -> bool {
+    RECIPE_PERMISSION_HOOK.set(hook).is_ok()
+}
+
 type PlayerPreAttackHook = fn(&Player, &dyn EntityBase);
 static PRE_ATTACK_HOOK: OnceLock<PlayerPreAttackHook> = OnceLock::new();
 
@@ -10560,6 +10568,12 @@ impl InventoryPlayer for Player {
                 levels,
             },
         );
+    }
+
+    fn can_take_recipe_result(&self, inputs: &[ItemStack], result: &ItemStack) -> bool {
+        RECIPE_PERMISSION_HOOK
+            .get()
+            .is_none_or(|hook| hook(self, inputs, result))
     }
 
     fn on_recipe_crafted(&self, item: &pumpkin_data::item_stack::ItemStack) {

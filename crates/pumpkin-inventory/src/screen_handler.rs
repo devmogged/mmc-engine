@@ -277,6 +277,11 @@ pub trait InventoryPlayer: Send + Sync {
     /// Called when the player takes a crafted item from a crafting result slot.
     fn on_recipe_crafted(&self, _item: &ItemStack) {}
 
+    /// Read-only permission check before a recipe result is removed.
+    fn can_take_recipe_result(&self, _inputs: &[ItemStack], _result: &ItemStack) -> bool {
+        true
+    }
+
     /// Called when the player takes a brewed potion from a brewing stand potion slot.
     fn on_brewed_potion(&self, _stack: &ItemStack) {}
 
@@ -1101,13 +1106,11 @@ pub trait ScreenHandler: Send + Sync {
                             if drop_stack.is_empty() {
                                 break;
                             }
-                            slot.on_take_item(player, &drop_stack);
                             effects.drop_item(player, drop_stack, true);
                         }
                     } else {
                         let drop_stack = slot.safe_take(1, u8::MAX, player);
                         if !drop_stack.is_empty() {
-                            slot.on_take_item(player, &drop_stack);
                             effects.drop_item(player, drop_stack, true);
                         }
                     }
