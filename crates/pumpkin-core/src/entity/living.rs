@@ -2204,41 +2204,7 @@ impl LivingEntity {
             mob.get_mob_entity().server_ai_step(mob, caller);
         }
 
-        if self.jumping.load(SeqCst) && should_swim_in_fluids {
-            let in_lava = self.entity.touching_lava.load(SeqCst);
-
-            let in_water = self.entity.touching_water.load(SeqCst);
-
-            let fluid_height = if in_lava {
-                self.entity.lava_height.load()
-            } else {
-                self.entity.water_height.load()
-            };
-
-            let swim_height = self.get_swim_height();
-
-            let on_ground = self.entity.on_ground.load(SeqCst);
-
-            if (in_water || in_lava) && (!on_ground || fluid_height > swim_height) {
-                // Swim upward
-
-                let mut velo = self.entity.velocity.load();
-
-                velo.y += caller
-                    .get_mob()
-                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity);
-
-                self.entity.velocity.store(velo);
-            } else if (on_ground || in_water && fluid_height <= swim_height)
-                && self.jumping_cooldown.load(SeqCst) == 0
-            {
-                self.jump(caller);
-
-                self.jumping_cooldown.store(10, SeqCst);
-            }
-        } else {
-            self.jumping_cooldown.store(0, SeqCst);
-        }
+        self.tick_jumping(caller, should_swim_in_fluids);
 
         if self.has_effect(&StatusEffect::SLOW_FALLING)
             || self.has_effect(&StatusEffect::LEVITATION)
@@ -2293,6 +2259,36 @@ impl LivingEntity {
             if mob.ticks_body_rotation() {
                 mob.tick_body_rotation(mob);
             }
+        }
+    }
+
+    fn tick_jumping(&self, caller: &dyn EntityBase, should_swim_in_fluids: bool) {
+        if self.jumping.load(SeqCst) && should_swim_in_fluids {
+            let in_lava = self.entity.touching_lava.load(SeqCst);
+            let in_water = self.entity.touching_water.load(SeqCst);
+            let fluid_height = if in_lava {
+                self.entity.lava_height.load()
+            } else {
+                self.entity.water_height.load()
+            };
+            let swim_height = self.get_swim_height();
+            let on_ground = self.entity.on_ground.load(SeqCst);
+
+            if (in_water || in_lava) && (!on_ground || fluid_height > swim_height) {
+                // Swim upward.
+                let mut velo = self.entity.velocity.load();
+                velo.y += caller
+                    .get_mob()
+                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity);
+                self.entity.velocity.store(velo);
+            } else if (on_ground || in_water && fluid_height <= swim_height)
+                && self.jumping_cooldown.load(SeqCst) == 0
+            {
+                self.jump(caller);
+                self.jumping_cooldown.store(10, SeqCst);
+            }
+        } else {
+            self.jumping_cooldown.store(0, SeqCst);
         }
     }
 
