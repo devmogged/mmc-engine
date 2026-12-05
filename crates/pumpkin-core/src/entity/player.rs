@@ -8354,7 +8354,7 @@ impl Player {
 
         screen_handler.disable_sync();
         if RECIPE_TAKEN_HOOK.get().is_some() {
-            TAKEN_RECIPES.with(|taken| taken.replace(Some(Vec::new())));
+            let _ = TAKEN_RECIPES.with(|taken| taken.replace(Some(Vec::new())));
         }
         screen_handler.on_slot_click(
             i32::from(slot),
