@@ -160,9 +160,15 @@ impl World {
         cells: [(BlockPos, BlockStateId, BlockStateId); 2],
         hand: crate::block::registry::NativePlacementHand<'_>,
     ) -> bool {
+        use crate::block::registry::NativePlacementHand;
         use pumpkin_data::item_stack::ItemStack;
         use pumpkin_inventory::player::player_inventory::PlayerInventory;
 
+        let NativePlacementHand {
+            slot,
+            expected,
+            committed,
+        } = hand;
         let Some(gate) = self.try_entity_checkpoint() else {
             return false;
         };
@@ -186,16 +192,16 @@ impl World {
             let _selection = inventory.try_selection_gate()?;
             let mut equipment = inventory.entity_equipment.try_lock().ok()?;
             let mut main = inventory.main_inventory.try_write().ok()?;
-            let equipment_slot = if hand.slot == PlayerInventory::OFF_HAND_SLOT {
-                Some(inventory.equipment_slots.get(&hand.slot)?)
+            let equipment_slot = if slot == PlayerInventory::OFF_HAND_SLOT {
+                Some(inventory.equipment_slots.get(&slot)?)
             } else {
-                if hand.slot != usize::from(inventory.get_selected_slot()) {
+                if slot != usize::from(inventory.get_selected_slot()) {
                     return None;
                 }
                 None
             };
-            let current = if let Some(slot) = equipment_slot { equipment.get(slot) } else { main.get(hand.slot)?.clone() };
-            if !current.are_equal(hand.expected) || current.is_empty() {
+            let current = if let Some(equipped) = equipment_slot { equipment.get(equipped) } else { main.get(slot)?.clone() };
+            if !current.are_equal(expected) || current.is_empty() {
                 return None;
             }
 
@@ -216,10 +222,10 @@ impl World {
             if remaining.is_empty() {
                 remaining = ItemStack::EMPTY.clone();
             }
-            if let Some(slot) = equipment_slot {
-                equipment.put(slot, remaining.clone());
+            if let Some(equipped) = equipment_slot {
+                equipment.put(equipped, remaining.clone());
             } else {
-                main[hand.slot] = remaining.clone();
+                main[slot] = remaining.clone();
             }
             Some(remaining)
         });
@@ -227,11 +233,11 @@ impl World {
         let Some((Some(remaining), changes)) = result else {
             return false;
         };
-        *hand.committed = Some(remaining.clone());
+        *committed = Some(remaining.clone());
         for change in changes {
             change.publish(self);
         }
-        player.sync_hand_slot(hand.slot, remaining);
+        player.sync_hand_slot(slot, remaining);
         true
     }
 
