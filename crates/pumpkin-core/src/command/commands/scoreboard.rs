@@ -55,6 +55,19 @@ const FAILED_ENABLE_ERROR: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_ENABLE_FAILED,
 );
 
+const INVALID_DISPLAY_SLOT_ERROR: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
+    translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
+);
+const DISPLAY_ALREADY_SET_ERROR: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+);
+const DISPLAY_ALREADY_EMPTY_ERROR: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
+);
+
 struct ObjectivesAddExecutor {
     has_display_name: bool,
 }
@@ -210,11 +223,8 @@ impl CommandExecutor for ObjectivesSetDisplayExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let slot_name = StringArgumentType::get(context, ARG_DISPLAY_SLOT)?;
         let slot = display_slot_by_name(slot_name).ok_or_else(|| {
-            CommandErrorType::<1>::new(
-                translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
-                translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
-            )
-            .create_without_context(TextComponent::text(slot_name.to_owned()))
+            INVALID_DISPLAY_SLOT_ERROR
+                .create_without_context(TextComponent::text(slot_name.to_owned()))
         })?;
         let world = context.world().clone();
         let mut scoreboard = world
@@ -228,11 +238,7 @@ impl CommandExecutor for ObjectivesSetDisplayExecutor {
                 .display_name
                 .clone();
             if scoreboard.get_display_objective(slot) == Some(objective) {
-                return Err(CommandErrorType::<0>::new(
-                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
-                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
-                )
-                .create_without_context());
+                return Err(DISPLAY_ALREADY_SET_ERROR.create_without_context());
             }
             scoreboard.set_display_objective(&world, slot, Some(objective));
             TextComponent::translate_cross(
@@ -242,11 +248,7 @@ impl CommandExecutor for ObjectivesSetDisplayExecutor {
             )
         } else {
             if scoreboard.get_display_objective(slot).is_none() {
-                return Err(CommandErrorType::<0>::new(
-                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
-                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
-                )
-                .create_without_context());
+                return Err(DISPLAY_ALREADY_EMPTY_ERROR.create_without_context());
             }
             scoreboard.clear_display_objective(&world, slot);
             TextComponent::translate_cross(
