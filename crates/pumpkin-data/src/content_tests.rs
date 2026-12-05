@@ -4,6 +4,75 @@ use super::{
 };
 
 #[test]
+fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::{block_state::SoundType, sound::Sound};
+    let dir = tempfile::tempdir()?;
+    let mut registry = Registry::open(
+        &dir.path().join("registry.dat"),
+        &[definition("test:iron_ladder"), definition("test:control")],
+        &[],
+    )?;
+    let profile = SoundType {
+        name: "CUSTOM",
+        volume: 1.0,
+        pitch: 1.0,
+        break_sound: Sound::BlockMetalBreak,
+        step_sound: Sound::BlockLadderStep,
+        place_sound: Sound::BlockMetalPlace,
+        hit_sound: Sound::BlockMetalHit,
+        fall_sound: Sound::BlockLadderFall,
+    };
+    assert!(
+        registry
+            .set_sound_profile(
+                "test:iron_ladder",
+                SoundType {
+                    volume: f32::NAN,
+                    ..profile.clone()
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        registry
+            .set_sound_profile("minecraft:ladder", profile.clone())
+            .is_err()
+    );
+    registry.set_sound_profile("test:iron_ladder", profile.clone())?;
+    let ladder = registry.block("test:iron_ladder").ok_or("missing ladder")?;
+    for state in ladder.states {
+        let actual = registry
+            .state(state.id.as_u32())
+            .and_then(|entry| entry.sound_profile)
+            .ok_or("missing sound profile")?;
+        assert_eq!(actual.break_sound, profile.break_sound);
+        assert_eq!(actual.step_sound, profile.step_sound);
+        assert_eq!(actual.place_sound, profile.place_sound);
+        assert_eq!(actual.hit_sound, profile.hit_sound);
+        assert_eq!(actual.fall_sound, profile.fall_sound);
+        assert_eq!(actual.volume, profile.volume);
+        assert_eq!(actual.pitch, profile.pitch);
+    }
+    let control = registry.block("test:control").ok_or("missing control")?;
+    assert!(
+        registry
+            .state(control.default_state.id.as_u32())
+            .is_some_and(|entry| entry.sound_profile.is_none())
+    );
+    assert_eq!(
+        Block::LADDER.default_state.get_sound_type().break_sound,
+        Sound::BlockLadderBreak
+    );
+    assert!(
+        registry
+            .set_sound_profile("test:iron_ladder", profile)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn custom_physics_overrides_template_without_mutating_vanilla()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
