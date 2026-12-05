@@ -4,7 +4,7 @@
 //! Matches vanilla `net.minecraft.world.level.dimension.end.EnderDragonFight` behaviour
 //! and `DragonRespawnStage`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 use tracing::{debug, info};
 use uuid::Uuid;
 
@@ -177,6 +177,9 @@ impl DragonFight {
 
         // 2. One-time state scan on the first populated tick
         if fight.needs_state_scanning {
+            if !fight.are_arena_entities_loaded(world) {
+                return;
+            }
             fight.scan_state(world);
             fight.needs_state_scanning = false;
         }
@@ -221,8 +224,8 @@ impl DragonFight {
             self.previously_killed = false;
             if self.find_exit_portal(world).is_none() {
                 self.spawn_exit_portal(world, false);
+                self.spawn_crystals(world);
             }
-            self.spawn_crystals(world);
         }
 
         // Reconcile any live dragon entity.
@@ -430,6 +433,23 @@ impl DragonFight {
             }
         }
         true
+    }
+
+    fn are_arena_entities_loaded(&self, world: &World) -> bool {
+        if self.skip_arena_loaded_check {
+            return true;
+        }
+        // The chunk loader publishes saved dragons and crystals after loading the terrain.
+        let center = self.origin.chunk_position();
+        pumpkin_data::chunk_view_lut::get_chebyshev_square(ARENA_TICKET_LEVEL)
+            .iter()
+            .all(|&(dx, dz)| {
+                let pos = center.add_raw(i32::from(dx), i32::from(dz));
+                world
+                    .level
+                    .read_entity_chunk_sync(&pos, |chunk| chunk.live.load(Ordering::Acquire))
+                    .unwrap_or(false)
+            })
     }
 
     // ── Dragon lifecycle ──────────────────────────────────────────────────────
