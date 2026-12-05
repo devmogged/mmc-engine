@@ -12,7 +12,9 @@ use pumpkin_protocol::java::client::play::SuggestionProviders;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use std::any::Any;
+use std::collections::HashMap;
 use std::iter::Iterator;
+use std::sync::{LazyLock, RwLock};
 
 pub static ENTITY_TYPE_REGISTRY: &Identifier = &Identifier::vanilla_static("entity_type");
 pub static ENCHANTMENT_REGISTRY: &Identifier = &Identifier::vanilla_static("enchantment");
@@ -88,9 +90,37 @@ static ERROR_NOT_SUMMONABLE_ENTITY: CommandErrorType<1> = CommandErrorType::new(
     translation::java::ENTITY_NOT_SUMMONABLE,
 );
 
+/// A server-side entity factory that uses an existing client carrier type.
+pub struct NamedEntityType(pub String);
+
+static NAMED_ENTITY_TYPES: LazyLock<RwLock<HashMap<String, &'static NamedEntityType>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+pub fn register_named_entity_type(name: &str) -> bool {
+    let mut types = NAMED_ENTITY_TYPES
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if types.contains_key(name) {
+        return false;
+    }
+    types.insert(
+        name.to_owned(),
+        Box::leak(Box::new(NamedEntityType(name.to_owned()))),
+    );
+    true
+}
+
 pub static ENTITY_TYPE_ARGUMENT: ResourceArgument =
     ResourceArgument(ENTITY_TYPE_REGISTRY, &|id: Identifier| {
-        EntityType::from_name(id.path()).map(|value| value as &'static (dyn Any + Send + Sync))
+        if id.namespace() == "minecraft" {
+            EntityType::from_name(id.path()).map(|value| value as &'static (dyn Any + Send + Sync))
+        } else {
+            NAMED_ENTITY_TYPES
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&id.to_string())
+                .map(|value| *value as &'static (dyn Any + Send + Sync))
+        }
     });
 
 pub static ENCHANTMENT_ARGUMENT: ResourceArgument =
@@ -173,8 +203,14 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
                 .iter()
                 .filter(|entity_type| entity_type.summonable)
                 .map(|entity_type| format!("minecraft:{}", entity_type.resource_name));
+            let named = NAMED_ENTITY_TYPES
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
             suggestions_builder
-                .filter_and_suggest_iter(entity_types)
+                .filter_and_suggest_iter(entity_types.chain(named))
                 .build()
         } else if self.0 == ENCHANTMENT_REGISTRY {
             let enchantments =
@@ -256,6 +292,13 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
 }
 
 impl ResourceArgument {
+    pub fn get_named_entity_type<S: crate::source::CommandSource>(
+        context: &CommandContext<S>,
+        name: &str,
+    ) -> Option<&'static NamedEntityType> {
+        Self::get_resource(context, name, ENTITY_TYPE_REGISTRY).ok()
+    }
+
     pub fn get_resource<T: 'static, S: crate::source::CommandSource>(
         context: &CommandContext<S>,
         name: &str,
