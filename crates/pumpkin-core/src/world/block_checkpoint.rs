@@ -153,6 +153,94 @@ impl World {
         Some((result, changes))
     }
 
+    /// Publish both cells with the exact original placing hand in one live decision.
+    pub(crate) fn place_native_pair(
+        &self,
+        player: &crate::entity::player::Player,
+        cells: [(BlockPos, BlockStateId, BlockStateId); 2],
+        hand: crate::block::registry::NativePlacementHand<'_>,
+    ) -> bool {
+        use crate::block::registry::NativePlacementHand;
+        use pumpkin_data::item_stack::ItemStack;
+        use pumpkin_inventory::player::player_inventory::PlayerInventory;
+
+        let NativePlacementHand {
+            slot,
+            expected,
+            committed,
+        } = hand;
+        let Some(gate) = self.try_entity_checkpoint() else {
+            return false;
+        };
+        let positions = cells.map(|(pos, _, _)| pos);
+        let result = self.with_block_checkpoints(&gate, &positions, |checkpoints| {
+            if !std::ptr::eq(self, player.world().as_ref()) || !player.living_entity.is_alive() {
+                return None;
+            }
+            let [first, second] = checkpoints else { return None; };
+            let [a, b] = cells;
+            let first_before = first.snapshot().filter(|snapshot| snapshot.state == a.1 && snapshot.entity.is_none())?;
+            let second_before = second.snapshot().filter(|snapshot| snapshot.state == b.1 && snapshot.entity.is_none())?;
+            let entity_image = |(position, _, state): (BlockPos, BlockStateId, BlockStateId)| {
+                let mut nbt = NbtCompound::new();
+                ContentBlockEntity::new(custom_kind(state)?, position).write_internal(&mut nbt);
+                Some(nbt)
+            };
+            let first_entity = entity_image(a)?;
+            let second_entity = entity_image(b)?;
+            let inventory = player.inventory();
+            let _selection = inventory.try_selection_gate()?;
+            let mut equipment = inventory.entity_equipment.try_lock().ok()?;
+            let mut main = inventory.main_inventory.try_write().ok()?;
+            let equipment_slot = if slot == PlayerInventory::OFF_HAND_SLOT {
+                Some(inventory.equipment_slots.get(&slot)?)
+            } else {
+                if slot != usize::from(inventory.get_selected_slot()) {
+                    return None;
+                }
+                None
+            };
+            let current = if let Some(equipped) = equipment_slot { equipment.get(equipped) } else { main.get(slot)?.clone() };
+            if !current.are_equal(expected) || current.is_empty() {
+                return None;
+            }
+
+            if !first.replace(&first_before, a.2, Some(&first_entity)) {
+                return None;
+            }
+            if !second.replace(&second_before, b.2, Some(&second_entity)) {
+                let restored = first.snapshot().is_some_and(|placed| first.replace(&placed, a.1, None));
+                if !restored {
+                    tracing::error!(position = ?a.0, "Could not restore a rejected paired block placement");
+                }
+                return None;
+            }
+            let mut remaining = current;
+            if !player.is_creative() {
+                remaining.decrement(1);
+            }
+            if remaining.is_empty() {
+                remaining = ItemStack::EMPTY.clone();
+            }
+            if let Some(equipped) = equipment_slot {
+                equipment.put(equipped, remaining.clone());
+            } else {
+                main[slot] = remaining.clone();
+            }
+            Some(remaining)
+        });
+        drop(gate);
+        let Some((Some(remaining), changes)) = result else {
+            return false;
+        };
+        *committed = Some(remaining.clone());
+        for change in changes {
+            change.publish(self);
+        }
+        player.sync_hand_slot(slot, remaining);
+        true
+    }
+
     pub(super) fn block_mutation(&self) -> RwLockReadGuard<'_, ()> {
         self.block_checkpoint_gate
             .read()

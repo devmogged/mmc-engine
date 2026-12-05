@@ -6600,71 +6600,90 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player: Option<Arc<Player>> = None;
-
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            // Find the player before we filter them out
-            let pos = new_list
-                .iter()
-                .position(|p| p.gameprofile.id == player.gameprofile.id);
-            if let Some(pos) = pos {
-                removed_player = Some(new_list.remove(pos));
+        {
+            let _transfer = player.dimension_transfer.lock().await;
+            if !self.detach_player(player) {
+                return None;
             }
-            new_list
+        }
+        self.publish_player_departure(player, fire_event).await;
+        Some(player.clone())
+    }
+
+    pub(crate) fn detach_player(&self, player: &Arc<Player>) -> bool {
+        let mut removed = false;
+        self.players.rcu(|current| {
+            let mut next = (**current).clone();
+            removed = next
+                .iter()
+                .position(|entry| Arc::ptr_eq(entry, player))
+                .is_some_and(|index| {
+                    next.remove(index);
+                    true
+                });
+            next
         });
-        if let Some(ref player) = removed_player {
-            self.entity_tracker
-                .remove_entity(player.as_ref() as &dyn EntityBase, self);
-            let uuid = player.gameprofile.id;
-            let entity_id = player.entity_id();
+        removed
+    }
 
-            let bedrock_remove_player = CPlayerList {
-                action: CPlayerList::ACTION_REMOVE,
-                entries: vec![PlayerListEntry {
-                    uuid,
-                    entity_unique_id: VarLong(entity_id as i64),
-                    username: player.gameprofile.name.clone(),
-                    xuid: String::new(),
-                    platform_chat_id: String::new(),
-                    build_platform: BuildPlatform::Unknown,
-                    skin: Skin::steve(),
-                    is_teacher: false,
-                    is_host: false,
-                    is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                    player_color: [0, 0, 0, 0],
-                }],
-            };
+    pub(crate) fn attach_transferred_player(&self, player: &Arc<Player>) {
+        self.players.rcu(|current| {
+            let mut next = (**current).clone();
+            next.push(player.clone());
+            next
+        });
+    }
 
-            self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
+    pub(crate) async fn publish_player_departure(&self, player: &Arc<Player>, fire_event: bool) {
+        self.entity_tracker
+            .remove_entity(player.as_ref() as &dyn EntityBase, self);
+        let uuid = player.gameprofile.id;
+        let entity_id = player.entity_id();
 
-            self.broadcast_editioned(
-                &CRemoveEntities::new(&[entity_id.into()]),
-                &CRemoveActor::new(VarLong(entity_id as i64)),
-            );
+        let bedrock_remove_player = CPlayerList {
+            action: CPlayerList::ACTION_REMOVE,
+            entries: vec![PlayerListEntry {
+                uuid,
+                entity_unique_id: VarLong(entity_id as i64),
+                username: player.gameprofile.name.clone(),
+                xuid: String::new(),
+                platform_chat_id: String::new(),
+                build_platform: BuildPlatform::Unknown,
+                skin: Skin::steve(),
+                is_teacher: false,
+                is_host: false,
+                is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
+                player_color: [0, 0, 0, 0],
+            }],
+        };
 
-            if fire_event {
-                let msg_comp = TextComponent::translate_cross(
-                    translation::java::MULTIPLAYER_PLAYER_LEFT,
-                    translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
-                    [TextComponent::text(player.gameprofile.name.clone())],
-                )
-                .color_named(NamedColor::Yellow);
-                let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
+        self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
 
-                if let Some(server) = self.server.upgrade() {
-                    event = server.plugin_manager.fire(&server, event).await;
+        self.broadcast_editioned(
+            &CRemoveEntities::new(&[entity_id.into()]),
+            &CRemoveActor::new(VarLong(entity_id as i64)),
+        );
 
-                    if !event.cancelled {
-                        for player in self.players.load().iter() {
-                            player.send_system_message(&event.leave_message);
-                        }
-                        info!("{}", event.leave_message.to_pretty_console());
+        if fire_event {
+            let msg_comp = TextComponent::translate_cross(
+                translation::java::MULTIPLAYER_PLAYER_LEFT,
+                translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
+                [TextComponent::text(player.gameprofile.name.clone())],
+            )
+            .color_named(NamedColor::Yellow);
+            let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
+
+            if let Some(server) = self.server.upgrade() {
+                event = server.plugin_manager.fire(&server, event).await;
+
+                if !event.cancelled {
+                    for player in self.players.load().iter() {
+                        player.send_system_message(&event.leave_message);
                     }
+                    info!("{}", event.leave_message.to_pretty_console());
                 }
             }
         }
-        removed_player
     }
 
     #[expect(clippy::needless_pass_by_value)]
