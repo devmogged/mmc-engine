@@ -772,6 +772,22 @@ impl EntityBase for AbstractMinecart {
         if !self.vehicle.damage_event_allows(amount, source) {
             return false;
         }
+        if self
+            .container()
+            .is_some_and(|inventory| inventory.is_private())
+            && !self.private_source().is_some_and(|(owner, _, _)| {
+                crate::entity::private_container::damage(
+                    self,
+                    &owner,
+                    amount,
+                    damage_type,
+                    source,
+                    cause,
+                )
+            })
+        {
+            return false;
+        }
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
         // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
         // (MC-312790), and the arrow's speed powers the blast (MC-312963).
@@ -819,6 +835,17 @@ impl EntityBase for AbstractMinecart {
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::Chest(minecart) => {
+                if minecart.inventory().is_private() {
+                    if let Some((owner, _, _)) = self.private_source() {
+                        crate::entity::private_container::interact(
+                            self,
+                            &owner,
+                            player,
+                            !item_stack.is_empty(),
+                        );
+                    }
+                    return true;
+                }
                 minecart.interact(entity, player);
                 true
             }

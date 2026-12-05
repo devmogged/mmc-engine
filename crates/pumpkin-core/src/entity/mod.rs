@@ -101,6 +101,7 @@ pub mod mob;
 pub mod ominous_item_spawner;
 pub mod passive;
 pub mod player;
+pub mod private_container;
 pub mod projectile;
 pub mod projectile_deflection;
 pub mod shearable;

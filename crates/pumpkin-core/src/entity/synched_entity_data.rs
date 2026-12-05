@@ -193,6 +193,19 @@ impl SynchedEntityData {
         self.is_dirty.store(false, Ordering::Release);
     }
 
+    /// Before publishing an entity, omit a value whose client default is
+    /// sufficient. A viewer-specific projection must not be overwritten by
+    /// the shared initial or dirty metadata packet.
+    pub(crate) fn omit_before_tracking(&self, tracked: TrackedData) {
+        let mut items = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        items.remove(&tracked);
+        self.is_dirty
+            .store(items.values().any(|item| item.dirty), Ordering::Release);
+    }
+
     /// Serializes every value that differs from the default the client assumes, or
     /// `None` when they are all still at their default.
     pub fn get_non_default_values_for_version(
