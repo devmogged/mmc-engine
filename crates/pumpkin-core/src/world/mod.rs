@@ -7618,7 +7618,7 @@ impl World {
         {
             if let Some(profile) = broken_state_id.to_state().custom_sound_profile() {
                 let center = position.to_centered_f64();
-                let volume = (profile.volume + 1.0) / 2.0;
+                let volume = profile.volume.midpoint(1.0);
                 let pitch = profile.pitch * 0.8;
                 if let Some(player) = cause {
                     self.play_sound_raw_expect(
@@ -7762,7 +7762,7 @@ impl World {
                     profile.break_sound,
                     SoundCategory::Blocks,
                     &position.to_centered_f64(),
-                    (profile.volume + 1.0) / 2.0,
+                    profile.volume.midpoint(1.0),
                     profile.pitch * 0.8,
                 );
             }
