@@ -1678,6 +1678,17 @@ impl ResultSlot {
 }
 
 impl Slot for ResultSlot {
+    fn is_recipe_result(&self) -> bool {
+        true
+    }
+
+    fn can_take_items(&self, player: &dyn InventoryPlayer) -> bool {
+        let inputs: Vec<_> = (0..self.inventory.size())
+            .map(|i| self.inventory.get_stack(i))
+            .collect();
+        player.can_take_recipe_result(&inputs, &self.current_result())
+    }
+
     fn get_inventory(&self) -> Arc<dyn Inventory> {
         self.inventory.clone()
     }
@@ -1893,7 +1904,7 @@ impl ScreenHandler for CraftingTableScreenHandler {
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        if slot.has_stack() {
+        if slot.has_stack() && slot.can_take_items(player) {
             let mut slot_stack = slot.get_stack();
             let stack_prev = slot_stack.clone();
             if slot_index == 0 {
@@ -1964,6 +1975,8 @@ mod tests {
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,
         drops: Mutex<Vec<ItemStack>>,
+        recipe_drops: Mutex<Vec<ItemStack>>,
+        allow_recipes: bool,
     }
 
     impl TestPlayer {
@@ -1971,6 +1984,8 @@ mod tests {
             Self {
                 inventory,
                 drops: Mutex::new(Vec::new()),
+                recipe_drops: Mutex::new(Vec::new()),
+                allow_recipes: true,
             }
         }
     }
@@ -1985,6 +2000,14 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(item);
+        }
+
+        fn drop_recipe_result(&self, item: ItemStack, _retain_ownership: bool) {
+            self.recipe_drops.lock().unwrap().push(item);
+        }
+
+        fn can_take_recipe_result(&self, _inputs: &[ItemStack], _result: &ItemStack) -> bool {
+            self.allow_recipes
         }
 
         fn get_inventory(&self) -> Arc<PlayerInventory> {
@@ -2090,6 +2113,40 @@ mod tests {
             ItemStack::new(1, &Item::BREEZE_ROD),
         );
         match_crafting_recipe(&inventory, None).map(|result| result.item_id)
+    }
+
+    #[test]
+    fn throwing_a_recipe_result_consumes_one_recipe_and_drops_its_exact_output() {
+        let (mut handler, _, player) = test_handler();
+        set_slot(&handler, 1, ItemStack::new(2, &Item::OAK_LOG));
+        refresh_result(&handler);
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::OAK_PLANKS.id);
+        handler.on_slot_click(0, 0, SlotActionType::Throw, &player);
+        assert_eq!(grid_stack(&handler, 1).item_count, 1);
+        let drops = player.recipe_drops.lock().unwrap();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].item.id, Item::OAK_PLANKS.id);
+        assert_eq!(drops[0].item_count, 4);
+        assert!(player.drops.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn denied_recipe_cannot_be_taken_by_any_standard_result_click() {
+        let (mut handler, _, mut player) = test_handler();
+        player.allow_recipes = false;
+        set_slot(&handler, 1, ItemStack::new(2, &Item::OAK_LOG));
+        refresh_result(&handler);
+        for action in [
+            SlotActionType::Pickup,
+            SlotActionType::QuickMove,
+            SlotActionType::Swap,
+            SlotActionType::Throw,
+        ] {
+            handler.on_slot_click(0, 0, action, &player);
+            assert_eq!(grid_stack(&handler, 1).item_count, 2);
+        }
+        assert!(player.recipe_drops.lock().unwrap().is_empty());
+        assert!(player.drops.lock().unwrap().is_empty());
     }
 
     #[test]
