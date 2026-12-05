@@ -1058,7 +1058,7 @@ mod content_tests {
 
     fn assert_native_block_entity_round_trip(
         item: &'static Item,
-        version: &JavaMinecraftVersion,
+        version: JavaMinecraftVersion,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut charged = ItemStack::new(1, item);
         let mut payload = NbtCompound::new();
@@ -1080,9 +1080,9 @@ mod content_tests {
             Some(&payload)
         );
         let mut bytes = Vec::new();
-        ItemStackSerializer::from(charged).write_untrusted_with_version(&mut bytes, version)?;
+        ItemStackSerializer::from(charged).write_untrusted_with_version(&mut bytes, &version)?;
         let restored =
-            ItemStackSerializer::read_untrusted_with_version(&mut bytes.as_slice(), version)?
+            ItemStackSerializer::read_untrusted_with_version(&mut bytes.as_slice(), &version)?
                 .to_stack();
         assert_eq!(restored.item, item);
         assert_eq!(
@@ -1156,7 +1156,7 @@ mod content_tests {
         assert_eq!(restored.item, item);
         assert_eq!(restored.item_count, 3);
         assert!(restored.patch.is_empty());
-        assert_native_block_entity_round_trip(item, &version)?;
+        assert_native_block_entity_round_trip(item, version)?;
 
         let tool = Item::from_registry_key("test:tool").ok_or("missing tool")?;
         let tool = ItemStack::new(1, tool);
