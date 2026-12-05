@@ -46,6 +46,7 @@ impl Statistics {
         *self.stats.get(&(category as i32, stat)).unwrap_or(&0)
     }
 
+    #[must_use]
     pub fn get_named_custom(&self, id: &str) -> i32 {
         self.custom.get(id).copied().unwrap_or(0)
     }
