@@ -119,7 +119,8 @@ pub(crate) fn block_attack_start_handled(
         .is_some_and(|hook| hook(player, position, state, face))
 }
 
-type PlayerPreDamageHook = fn(&Player, &DamageType) -> bool;
+type PlayerPreDamageHook =
+    fn(&Player, &DamageType, f32, Option<&dyn EntityBase>, Option<&dyn EntityBase>) -> bool;
 static PRE_DAMAGE_HOOK: OnceLock<PlayerPreDamageHook> = OnceLock::new();
 
 /// Install a synchronous player damage veto. True rejects the hit before damage processing.
@@ -127,10 +128,16 @@ pub fn install_player_pre_damage_hook(hook: PlayerPreDamageHook) -> bool {
     PRE_DAMAGE_HOOK.set(hook).is_ok()
 }
 
-pub(super) fn player_damage_vetoed(player: &Player, damage_type: &DamageType) -> bool {
+pub(super) fn player_damage_vetoed(
+    player: &Player,
+    damage_type: &DamageType,
+    amount: f32,
+    direct: Option<&dyn EntityBase>,
+    causing: Option<&dyn EntityBase>,
+) -> bool {
     PRE_DAMAGE_HOOK
         .get()
-        .is_some_and(|hook| hook(player, damage_type))
+        .is_some_and(|hook| hook(player, damage_type, amount, direct, causing))
 }
 
 #[derive(Clone, Debug)]
@@ -5953,7 +5960,7 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
-        if player_damage_vetoed(self, &damage_type) {
+        if player_damage_vetoed(self, &damage_type, amount, source, cause) {
             return false;
         }
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
@@ -7314,6 +7321,143 @@ impl Player {
             let next = experience::compare_balance(level, points, expected, delta)?;
             commit().then_some(next)
         })
+    }
+
+    /// Award XP directly after repeatedly repairing randomly chosen equipped
+    /// Mending stacks. Each repair costs max(1, repaired / 2) points.
+    ///
+    /// A staged hand edit may participate with its exact live preimage.
+    /// `commit_hand` mirrors the published stack into that callback's copy,
+    /// and must not reenter inventory or experience operations. Contention,
+    /// stale hands and an unrepresentable residual balance refuse the whole award.
+    pub fn try_award_experience_mending(
+        &self,
+        points: i32,
+        staged: Option<(usize, &ItemStack, &ItemStack)>,
+        commit_hand: impl FnOnce(&ItemStack),
+    ) -> Option<()> {
+        if points < 0 || self.get_entity().is_removed() {
+            return None;
+        }
+        if points == 0 {
+            return Some(());
+        }
+        // Player snapshots read equipment before XP. Keep them outside the
+        // transaction so a save cannot capture just one of its participants.
+        let save_guard = self.menu_save_lock.try_lock().ok()?;
+        let xp_guard = self.experience_mutation.try_lock().ok()?;
+        let old_level = self.experience_level.load(Ordering::Relaxed);
+        let old_points = self.experience_points.load(Ordering::Relaxed);
+        let balance = experience::checked_balance(old_level, old_points)?;
+        // Never wait for inventory locks while holding the XP lock: menus
+        // may already hold inventory locks when charging experience.
+        let selection = self.inventory.try_selection_gate()?;
+        let mut equipment = self.inventory.entity_equipment.try_lock().ok()?;
+        let mut main = self.inventory.main_inventory.try_write().ok()?;
+        let selected = usize::from(self.inventory.get_selected_slot());
+        let mut equipped = vec![(selected, EquipmentSlot::MAIN_HAND, main[selected].clone())];
+        for (index, slot) in self.inventory.equipment_slots.iter() {
+            if *index == PlayerInventory::OFF_HAND_SLOT || slot.is_armor_slot() {
+                equipped.push((*index, slot.clone(), equipment.get(slot)));
+            }
+        }
+        let staged_update = if let Some((index, expected, replacement)) = staged {
+            if index != selected && index != PlayerInventory::OFF_HAND_SLOT {
+                return None;
+            }
+            let entry = equipped.iter_mut().find(|entry| entry.0 == index)?;
+            if !entry.2.are_equal(expected) {
+                return None;
+            }
+            entry.2 = replacement.clone();
+            Some(entry.clone())
+        } else {
+            None
+        };
+        let (remaining, mut updates) = Self::plan_mending_award(equipped, points);
+        // Calculate the entire result before publishing either participant.
+        let next_xp = experience::compare_balance(old_level, old_points, balance, remaining)?;
+        if let Some(entry) = staged_update
+            && !updates.iter().any(|update| update.0 == entry.0)
+        {
+            updates.push(entry);
+        }
+        let mut mirrored = None;
+        for (index, slot, stack) in &updates {
+            if *index == selected {
+                main[*index] = stack.clone();
+            } else {
+                equipment.put(slot, stack.clone());
+            }
+            if staged.is_some_and(|(index_expected, ..)| index_expected == *index) {
+                mirrored = Some(stack);
+            }
+        }
+        if remaining > 0 {
+            self.store_experience(next_xp.0, next_xp.1, next_xp.2);
+        }
+        if let Some(stack) = mirrored {
+            commit_hand(stack);
+        }
+        drop(main);
+        drop(equipment);
+        drop(selection);
+        drop(xp_guard);
+        drop(save_guard);
+
+        if !updates.is_empty() {
+            for (index, _, stack) in &updates {
+                self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                    (*index as i32).into(),
+                    &ItemStackSerializer::from(stack.clone()),
+                ));
+            }
+            self.sync_inventory_to_client();
+            let changes: Vec<_> = updates
+                .into_iter()
+                .map(|(_, slot, stack)| (slot, stack))
+                .collect();
+            self.living_entity.send_equipment_changes(&changes);
+        }
+        if remaining > 0 {
+            self.notify_experience(old_level, next_xp.0);
+        }
+        Some(())
+    }
+
+    fn plan_mending_award(
+        mut equipped: Vec<(usize, EquipmentSlot, ItemStack)>,
+        mut points: i32,
+    ) -> (i32, Vec<(usize, EquipmentSlot, ItemStack)>) {
+        equipped.retain(|(_, _, stack)| {
+            !stack.is_empty()
+                && stack.is_damageable()
+                && stack.get_damage() > 0
+                && stack.get_enchantment_level(&Enchantment::MENDING) > 0
+        });
+        let mut updates = Vec::with_capacity(equipped.len());
+        let mut changed_slots = Vec::with_capacity(equipped.len());
+        while points > 0 && !equipped.is_empty() {
+            let index = rand::random_range(0..equipped.len());
+            let entry = &mut equipped[index];
+            let repaired = entry.2.repair_item(points.saturating_mul(2));
+            if repaired <= 0 {
+                equipped.swap_remove(index);
+                continue;
+            }
+            changed_slots.push(entry.0);
+            points -= (repaired / 2).max(1);
+            if entry.2.get_damage() == 0 {
+                updates.push(equipped.swap_remove(index));
+            }
+        }
+        for entry in equipped {
+            // Keep partially repaired stacks when the award runs out of XP.
+            if changed_slots.contains(&entry.0) {
+                updates.push(entry);
+            }
+        }
+        (points, updates)
     }
 
     /// Sets the player's experience level directly.
@@ -10624,6 +10768,59 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn direct_mending_award_repeats_and_charges_floor_with_minimum_one() {
+        use pumpkin_data::{
+            Enchantment, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+        };
+
+        let stack = |damage, mending| {
+            let mut stack = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+            stack.set_damage(damage);
+            if mending {
+                stack.add_enchantment(&Enchantment::MENDING, 1);
+            }
+            stack
+        };
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![
+                (0, EquipmentSlot::MAIN_HAND, stack(3, true)),
+                (40, EquipmentSlot::OFF_HAND, stack(1, true)),
+                (39, EquipmentSlot::HEAD, stack(4, true)),
+                (38, EquipmentSlot::CHEST, stack(9, false)),
+            ],
+            11,
+        );
+        assert_eq!(remaining, 7);
+        assert_eq!(updates.len(), 3);
+        assert!(
+            updates
+                .iter()
+                .all(|entry| entry.0 != 38 && entry.2.get_damage() == 0)
+        );
+
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![(0, EquipmentSlot::MAIN_HAND, stack(3, true))],
+            1,
+        );
+        assert_eq!(remaining, 0);
+        assert_eq!(updates[0].2.get_damage(), 1);
+
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![(0, EquipmentSlot::MAIN_HAND, stack(4, true))],
+            1,
+        );
+        assert_eq!(remaining, 0);
+        assert_eq!(updates[0].2.get_damage(), 2);
+
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![(0, EquipmentSlot::MAIN_HAND, stack(3, true))],
+            0,
+        );
+        assert_eq!(remaining, 0);
+        assert!(updates.is_empty());
+    }
+
+    #[test]
     fn bedrock_container_types_and_slots_map_consistently() {
         assert_eq!(
             bedrock_container_type(Some(WindowType::Generic3x3), Some(&Block::DISPENSER)),
@@ -10710,8 +10907,15 @@ mod tests {
         use std::sync::atomic::Ordering::Relaxed;
 
         const KEY: &str = "fixture:global_damage_veto";
-        static OBSERVED: std::sync::Mutex<Vec<(DamageType, Option<DamageType>)>> =
-            std::sync::Mutex::new(Vec::new());
+        #[derive(Debug, PartialEq)]
+        struct Hit {
+            incoming: DamageType,
+            amount: f32,
+            previous: Option<DamageType>,
+            direct: Option<i32>,
+            causing: Option<i32>,
+        }
+        static OBSERVED: std::sync::Mutex<Vec<Hit>> = std::sync::Mutex::new(Vec::new());
         let effect_type = register_custom_effect(StatusEffect {
             minecraft_name: KEY,
             id: 0,
@@ -10726,15 +10930,20 @@ mod tests {
             fade_out_threshold_ticks: 0,
         })
         .ok_or("effect registration failed")?;
-        assert!(install_player_pre_damage_hook(|player, incoming| {
-            if player.gameprofile.name == "DamageVetoTest" {
-                OBSERVED
-                    .lock()
-                    .unwrap()
-                    .push((*incoming, player.living_entity.get_last_damage_type()));
+        assert!(install_player_pre_damage_hook(
+            |player, incoming, amount, direct, causing| {
+                if player.gameprofile.name == "DamageVetoTest" {
+                    OBSERVED.lock().unwrap().push(Hit {
+                        incoming: *incoming,
+                        amount,
+                        previous: player.living_entity.get_last_damage_type(),
+                        direct: direct.map(|entity| entity.get_entity().entity_id),
+                        causing: causing.map(|entity| entity.get_entity().entity_id),
+                    });
+                }
+                resolve_status_effect(KEY).is_some_and(|effect| player.has_effect(effect))
             }
-            resolve_status_effect(KEY).is_some_and(|effect| player.has_effect(effect))
-        }));
+        ));
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -10795,7 +11004,16 @@ mod tests {
         );
         let health = living.health.load();
         let cooldown = living.hurt_cooldown.load(Relaxed);
-        assert!(!player.damage(&player, 10.0, DamageType::GENERIC));
+        let direct = make_player();
+        let causing = make_player();
+        assert!(!player.damage_with_context(
+            &player,
+            10.0,
+            DamageType::ARROW,
+            None,
+            Some(&direct),
+            Some(&causing),
+        ));
         assert_eq!(living.health.load(), health);
         assert_eq!(living.hurt_cooldown.load(Relaxed), cooldown);
         assert_eq!(
@@ -10814,8 +11032,20 @@ mod tests {
         assert_eq!(
             OBSERVED.lock().unwrap().as_slice(),
             &[
-                (DamageType::LIGHTNING_BOLT, None),
-                (DamageType::GENERIC, Some(DamageType::LIGHTNING_BOLT)),
+                Hit {
+                    incoming: DamageType::LIGHTNING_BOLT,
+                    amount: 2.0,
+                    previous: None,
+                    direct: None,
+                    causing: None,
+                },
+                Hit {
+                    incoming: DamageType::ARROW,
+                    amount: 10.0,
+                    previous: Some(DamageType::LIGHTNING_BOLT),
+                    direct: Some(direct.living_entity.entity.entity_id),
+                    causing: Some(causing.living_entity.entity.entity_id),
+                },
             ]
         );
         living.entity_equipment.lock().unwrap().clear();
