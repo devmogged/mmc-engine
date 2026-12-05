@@ -1018,6 +1018,22 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Damage a specific published multipart region, when one was hit.
+    /// Entities without region-aware behavior retain their ordinary damage path.
+    #[allow(clippy::too_many_arguments)]
+    fn damage_with_region(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        _region: Option<usize>,
+    ) -> bool {
+        self.damage_with_context(caller, amount, damage_type, position, source, cause)
+    }
+
     /// Called when a player right-clicks this entity with an item.
     /// Called when a player right-clicks this entity with an item.
     /// Returns true if the interaction was handled.

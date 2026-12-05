@@ -82,6 +82,20 @@ pub trait InteractionBehavior: Send + Sync {
     ) -> bool {
         false
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn damage_region(
+        &self,
+        carrier: &InteractionEntity,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        _region: Option<usize>,
+    ) -> bool {
+        self.damage(carrier, amount, damage_type, position, source, cause)
+    }
 }
 
 impl InteractionEntity {
@@ -402,12 +416,25 @@ impl EntityBase for InteractionEntity {
 
     fn damage_with_context(
         &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.damage_with_region(caller, amount, damage_type, position, source, cause, None)
+    }
+
+    fn damage_with_region(
+        &self,
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
+        region: Option<usize>,
     ) -> bool {
         if self
             .behavior
@@ -417,7 +444,15 @@ impl EntityBase for InteractionEntity {
             return amount.is_finite()
                 && amount > 0.0
                 && self.run(false, |behavior| {
-                    behavior.damage(self, amount, damage_type, position, source, cause)
+                    behavior.damage_region(
+                        self,
+                        amount,
+                        damage_type,
+                        position,
+                        source,
+                        cause,
+                        region,
+                    )
                 });
         }
         let _mutation = self.entity.checkpoint_mutation();
