@@ -36,6 +36,11 @@ use pumpkin_data::item_stack::ItemStack;
 /// trait to enforce their specific restrictions.
 // Slot.java
 pub trait Slot: Send + Sync {
+    /// True for native crafting/smithing result slots.
+    fn is_recipe_result(&self) -> bool {
+        false
+    }
+
     /// Returns the inventory containing this slot.
     fn get_inventory(&self) -> Arc<dyn Inventory>;
 
