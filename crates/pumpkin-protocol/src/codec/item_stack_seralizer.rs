@@ -1208,25 +1208,7 @@ mod content_tests {
         );
         assert_eq!(tool.get_max_stack_size(), 1);
         assert_eq!(wire_tool.get_max_stack_size(), 3);
-        assert!(
-            Item::IRON_PICKAXE
-                .components
-                .iter()
-                .any(|(id, _)| *id == DataComponent::Repairable)
-        );
-        assert!(
-            !tool
-                .item
-                .components
-                .iter()
-                .any(|(id, _)| *id == DataComponent::Repairable)
-        );
-        assert!(
-            wire_tool
-                .patch
-                .iter()
-                .any(|(id, value)| *id == DataComponent::Repairable && value.is_none())
-        );
+        assert_removed_repair_component(&tool, &wire_tool);
         assert!(
             wire_tool
                 .patch
@@ -1254,6 +1236,28 @@ mod content_tests {
         assert!(wire.is_empty());
         assert_eq!(carrier.id.vanilla_view(), Block::NOTE_BLOCK.states[1].id);
         Ok(())
+    }
+
+    fn assert_removed_repair_component(tool: &ItemStack, wire_tool: &ItemStack) {
+        assert!(
+            Item::IRON_PICKAXE
+                .components
+                .iter()
+                .any(|(id, _)| *id == DataComponent::Repairable)
+        );
+        assert!(
+            !tool
+                .item
+                .components
+                .iter()
+                .any(|(id, _)| *id == DataComponent::Repairable)
+        );
+        assert!(
+            wire_tool
+                .patch
+                .iter()
+                .any(|(id, value)| *id == DataComponent::Repairable && value.is_none())
+        );
     }
 }
 
