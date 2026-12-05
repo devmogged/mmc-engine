@@ -5441,7 +5441,7 @@ impl LivingEntity {
         Some(Self::apply_use_remainder(
             item,
             item.clone(),
-            player.is_some_and(|player| player.is_creative()),
+            player.is_some_and(super::player::Player::is_creative),
             |_| {},
         ))
     }
@@ -5491,7 +5491,7 @@ impl LivingEntity {
         let updated = Self::apply_use_remainder(
             expected,
             held,
-            player.is_some_and(|player| player.is_creative()),
+            player.is_some_and(super::player::Player::is_creative),
             |mut extra| {
                 if let Some(player) = player {
                     if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
