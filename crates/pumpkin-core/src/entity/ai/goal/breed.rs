@@ -394,7 +394,7 @@ mod tests {
             assert!(mob.spawn_as_baby());
             assert_eq!(mob.get_entity().age.load(Relaxed), -24000);
             assert!(!mob.get_mob_entity().is_breeding_ready());
-            let mut saved = Default::default();
+            let mut saved = pumpkin_nbt::compound::NbtCompound::default();
             entity.write_custom_nbt(&mut saved);
             let restored = from_type(ty, Vector3::new(0., 64., 0.), &world, Uuid::new_v4());
             let restored_mob = restored
