@@ -173,7 +173,7 @@ fn perform_ram_impact(
             &DamageType::MOB_ATTACK,
             damage,
             Some(mob_pos),
-            Some(mob),
+            (Some(mob), Some(mob)),
         );
         if both_present() {
             let blocking_factor = if blocked_damage > 0.0 { 0.5 } else { 1.0 };

@@ -100,6 +100,18 @@ pub struct ItemOutputCandidatesArgs<'a> {
 }
 
 pub trait BlockBehaviour: Send + Sync {
+    /// Override the stack requested by pick-block. None uses normal block item
+    /// resolution; an empty stack explicitly suppresses the pick.
+    fn clone_item(
+        &self,
+        _world: &World,
+        _position: BlockPos,
+        _state: BlockStateId,
+        _include_data: bool,
+    ) -> Option<ItemStack> {
+        None
+    }
+
     /// Whether block use may run while sneaking with either hand occupied.
     fn allows_sneak_use(&self, _block: &Block) -> bool {
         false

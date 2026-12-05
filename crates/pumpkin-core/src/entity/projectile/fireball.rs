@@ -166,6 +166,7 @@ impl EntityBase for FireballEntity {
             ref entity,
             hit_pos,
             multiplier,
+            region,
             ..
         } = hit
         {
@@ -175,13 +176,14 @@ impl EntityBase for FireballEntity {
             } else {
                 DamageType::UNATTRIBUTED_FIREBALL
             };
-            entity.damage_with_context(
+            entity.damage_with_region(
                 entity.as_ref(),
                 6.0 * multiplier,
                 damage_type,
                 Some(hit_pos),
                 Some(self),
                 owner.as_deref(),
+                region,
             );
         }
 

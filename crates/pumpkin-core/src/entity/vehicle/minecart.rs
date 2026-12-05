@@ -679,6 +679,11 @@ impl EntityBase for AbstractMinecart {
         Some(container.clone() as Arc<dyn Inventory>)
     }
 
+    fn checkpoint_container_inventory(&self) -> Option<Arc<dyn Inventory>> {
+        let container = self.container()?;
+        (!container.has_loot_table()).then(|| container.clone() as Arc<dyn Inventory>)
+    }
+
     fn is_pushable(&self) -> bool {
         true
     }

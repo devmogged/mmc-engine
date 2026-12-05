@@ -285,6 +285,13 @@ impl Inventory for MinecartInventory {
         self.claim_vanilla() && pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }
 
+    fn try_update_inventory(
+        &self,
+        update: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
+    ) -> bool {
+        pumpkin_inventory::try_update_locked_inventory(&self.items, update)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

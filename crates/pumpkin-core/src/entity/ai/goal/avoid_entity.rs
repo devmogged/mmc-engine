@@ -23,6 +23,7 @@ pub type ThreatFilter = fn(&dyn EntityBase) -> bool;
 
 /// Vanilla's `predicateOnAvoidEntity`, checked on every candidate: fleeing mob, candidate.
 pub type ThreatSelector = fn(&dyn Mob, &dyn EntityBase) -> bool;
+pub type LogicalThreatFilter = fn(&dyn EntityBase, &str) -> bool;
 
 /// The default selector: no creative or spectator players.
 pub fn not_creative_or_spectator(_mob: &dyn Mob, candidate: &dyn EntityBase) -> bool {
@@ -52,6 +53,7 @@ pub struct AvoidEntityGoal {
     confirm: Option<ThreatFilter>,
     drop_target: bool,
     per_type: Option<ThreatDistances>,
+    logical_filter: Option<(String, LogicalThreatFilter)>,
 }
 
 impl AvoidEntityGoal {
@@ -79,6 +81,7 @@ impl AvoidEntityGoal {
             confirm: None,
             drop_target: false,
             per_type: None,
+            logical_filter: None,
         }
     }
 
@@ -115,6 +118,13 @@ impl AvoidEntityGoal {
     #[must_use]
     pub const fn matching(mut self, selector: ThreatSelector) -> Self {
         self.selector = selector;
+        self
+    }
+
+    /// Filter candidates by an embedder's logical species before selecting the nearest.
+    #[must_use]
+    pub fn matching_logical(mut self, kind: String, filter: LogicalThreatFilter) -> Self {
+        self.logical_filter = Some((kind, filter));
         self
     }
 
@@ -162,7 +172,11 @@ impl AvoidEntityGoal {
                     threat == candidate_entity.entity_type
                         && candidate_entity.pos.load().squared_distance_to_vec(&pos) <= dist * dist
                 })
-            }) && (self.selector)(mob, candidate)
+            }) && self
+                .logical_filter
+                .as_ref()
+                .is_none_or(|(kind, filter)| filter(candidate, kind))
+                && (self.selector)(mob, candidate)
                 && predicate.test(&world, Some(mob), candidate)
         })
     }
@@ -322,6 +336,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn logical_threat_filter_skips_closer_unmarked_carrier() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        stone_floor(&world);
+        let creeper = CreeperEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::CREEPER,
+        ));
+        world.spawn_entity(creeper.clone());
+        let near = OcelotEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(2.5, 64.0, 0.5),
+            &EntityType::OCELOT,
+        ));
+        let far = OcelotEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4.5, 64.0, 0.5),
+            &EntityType::OCELOT,
+        ));
+        far.get_entity().set_custom_data(
+            "avoid_test",
+            "logical",
+            pumpkin_nbt::tag::NbtTag::Byte(1),
+        );
+        world.spawn_entity(near);
+        world.spawn_entity(far.clone());
+        let goal = AvoidEntityGoal::new(TargetMatch::Mob, 6.0, 1.0, 1.2).matching_logical(
+            "logical".to_owned(),
+            |candidate, kind| {
+                candidate
+                    .get_entity()
+                    .get_custom_data("avoid_test", kind)
+                    .is_some()
+            },
+        );
+        let found = goal
+            .find_threat(&*creeper)
+            .map(|e| e.get_entity().entity_id);
+        let expected = far.get_entity().entity_id;
+        world.level.shutdown().await;
+        assert_eq!(found, Some(expected));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn creeper_starts_fleeing_a_spawned_ocelot_within_vanilla_retry_window() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
@@ -346,18 +406,26 @@ mod tests {
         ocelot.get_entity().on_ground.store(true, Ordering::Relaxed);
         world.spawn_entity(ocelot);
 
-        let mut started_at = None;
-        for tick in 1..=30 {
-            creeper
-                .get_entity()
-                .tick_count
-                .store(tick, Ordering::Relaxed);
-            creeper.mob_entity.server_ai_step(&*creeper, &*creeper);
-            if !creeper.is_navigator_idle() {
-                started_at = Some(tick);
-                break;
+        // The flat floor only accepts one of the sampled vertical offsets.
+        // Use a reproducible stream and distinguish fleeing from random wandering.
+        let started_at = default_random_pos::with_seeded_away_rng(42, || {
+            for tick in 1..=30 {
+                creeper
+                    .get_entity()
+                    .tick_count
+                    .store(tick, Ordering::Relaxed);
+                creeper.mob_entity.server_ai_step(&*creeper, &*creeper);
+                if creeper
+                    .mob_entity
+                    .goals_selector
+                    .is_running::<AvoidEntityGoal>()
+                    && !creeper.is_navigator_idle()
+                {
+                    return Some(tick);
+                }
             }
-        }
+            None
+        });
         world.level.shutdown().await;
 
         let started_at = started_at.ok_or("creeper never started fleeing the ocelot")?;

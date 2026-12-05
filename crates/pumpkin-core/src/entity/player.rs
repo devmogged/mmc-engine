@@ -1771,11 +1771,16 @@ impl Player {
         {
             hook(self, victim.as_ref());
         }
-        self.attack_with_multiplier(victim, 1.0);
+        self.attack_with_multiplier(victim, 1.0, None);
     }
 
     #[expect(clippy::too_many_lines)]
-    fn attack_with_multiplier(&self, victim: &Arc<dyn EntityBase>, multiplier: f32) {
+    fn attack_with_multiplier(
+        &self,
+        victim: &Arc<dyn EntityBase>,
+        multiplier: f32,
+        region: Option<usize>,
+    ) {
         let world = self.world();
         let Some(server) = world.server.upgrade() else {
             return;
@@ -1954,13 +1959,14 @@ impl Player {
                 .get_data_component::<pumpkin_data::data_component_impl::DamageTypeImpl>()
                 .map_or(DamageType::PLAYER_ATTACK, |dt| dt.damage_type)
         };
-        if !victim.damage_with_context(
+        if !victim.damage_with_region(
             victim.as_ref(),
             primary_damage * multiplier,
             damage_type,
             None,
             Some(self),
             Some(self),
+            region,
         ) {
             world.play_sound(
                 Sound::EntityPlayerAttackNodamage,
@@ -5669,9 +5675,10 @@ impl Player {
             || self.is_spectator()
             || !self.living_entity.is_alive()
             || !entity.is_alive()
-            || target
-                .get_living_entity()
-                .is_none_or(|living| !living.is_alive())
+            || target.get_living_entity().map_or_else(
+                || !target.can_be_hit_by_projectile(),
+                |living| !living.is_alive(),
+            )
         {
             return;
         }
@@ -5692,16 +5699,17 @@ impl Player {
         let wall_distance = (wall.location - eye).length_squared();
         let nearest = regions
             .iter()
-            .filter_map(|(bounds, multiplier)| {
+            .enumerate()
+            .filter_map(|(region, (bounds, multiplier))| {
                 let t = bounds
                     .expand_all(0.15)
                     .ray_intersection(eye - pos, direction)?;
                 let distance = (direction * t).length_squared();
-                (distance < wall_distance + 1.0e-6).then_some((t, *multiplier))
+                (distance < wall_distance + 1.0e-6).then_some((t, *multiplier, region))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         drop(regions);
-        if let Some((t, multiplier)) = nearest {
+        if let Some((t, multiplier, region)) = nearest {
             let point = eye + direction * t;
             if !world
                 .worldborder
@@ -5714,7 +5722,7 @@ impl Player {
             let tick = self.tick_counter.load(Ordering::Relaxed);
             if self.last_multipart_attack.swap(tick, Ordering::Relaxed) != tick {
                 self.update_last_action_time();
-                self.attack_with_multiplier(target, multiplier);
+                self.attack_with_multiplier(target, multiplier, Some(region));
             }
         }
     }
@@ -8479,6 +8487,16 @@ impl Player {
             && stack.item_count > 0
         {
             return Some(PlayerInventory::OFF_HAND_SLOT);
+        }
+
+        // Vanilla checks both hands before scanning inventory, including when
+        // the bow is in the offhand and another hotbar slot holds arrows.
+        let selected = usize::from(inventory.get_selected_slot());
+        let stack = inventory.get_slot(selected);
+        if crate::item::items::projectile_weapon::ProjectileWeaponItem::is_arrow(stack.item)
+            && stack.item_count > 0
+        {
+            return Some(selected);
         }
 
         // Check hotbar and main inventory

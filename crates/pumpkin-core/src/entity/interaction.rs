@@ -82,6 +82,20 @@ pub trait InteractionBehavior: Send + Sync {
     ) -> bool {
         false
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn damage_region(
+        &self,
+        carrier: &InteractionEntity,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        _region: Option<usize>,
+    ) -> bool {
+        self.damage(carrier, amount, damage_type, position, source, cause)
+    }
 }
 
 impl InteractionEntity {
@@ -402,12 +416,25 @@ impl EntityBase for InteractionEntity {
 
     fn damage_with_context(
         &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.damage_with_region(caller, amount, damage_type, position, source, cause, None)
+    }
+
+    fn damage_with_region(
+        &self,
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
+        region: Option<usize>,
     ) -> bool {
         if self
             .behavior
@@ -417,7 +444,15 @@ impl EntityBase for InteractionEntity {
             return amount.is_finite()
                 && amount > 0.0
                 && self.run(false, |behavior| {
-                    behavior.damage(self, amount, damage_type, position, source, cause)
+                    behavior.damage_region(
+                        self,
+                        amount,
+                        damage_type,
+                        position,
+                        source,
+                        cause,
+                        region,
+                    )
                 });
         }
         let _mutation = self.entity.checkpoint_mutation();
@@ -526,6 +561,88 @@ mod tests {
         fn accepts_damage(&self) -> bool {
             true
         }
+    }
+
+    #[derive(Default)]
+    struct RegionCombat {
+        hits: Mutex<Vec<(f32, Option<usize>)>>,
+    }
+
+    impl InteractionBehavior for RegionCombat {
+        fn loaded(&self, _: &InteractionEntity) {}
+        fn tick(&self, _: &InteractionEntity) {}
+        fn interact(&self, _: &InteractionEntity, _: &Player) -> bool {
+            false
+        }
+        fn removed(&self, _: &InteractionEntity, _: RemovalReason) {}
+        fn accepts_damage(&self) -> bool {
+            true
+        }
+        fn damage_region(
+            &self,
+            _: &InteractionEntity,
+            amount: f32,
+            _: DamageType,
+            _: Option<Vector3<f64>>,
+            _: Option<&dyn EntityBase>,
+            _: Option<&dyn EntityBase>,
+            region: Option<usize>,
+        ) -> bool {
+            self.hits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((amount, region));
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn native_damage_keeps_region_and_rejects_invalid_amounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let carrier = InteractionEntity::new(Entity::new(
+            world,
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::INTERACTION,
+        ));
+        let combat = Arc::new(RegionCombat::default());
+        carrier.attach(combat.clone());
+        let actor = carrier.as_ref();
+        assert!(actor.damage_with_region(
+            actor,
+            3.0,
+            DamageType::PLAYER_ATTACK,
+            None,
+            None,
+            None,
+            Some(0)
+        ));
+        assert!(actor.damage_with_region(actor, 7.0, DamageType::ARROW, None, None, None, Some(4)));
+        assert!(actor.damage_with_context(actor, 2.0, DamageType::MAGIC, None, None, None));
+        assert!(!actor.damage_with_region(
+            actor,
+            f32::NAN,
+            DamageType::ARROW,
+            None,
+            None,
+            None,
+            Some(2)
+        ));
+        assert!(!actor.damage_with_region(
+            actor,
+            0.0,
+            DamageType::ARROW,
+            None,
+            None,
+            None,
+            Some(2)
+        ));
+        assert_eq!(
+            *combat.hits.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![(3.0, Some(0)), (7.0, Some(4)), (2.0, None)]
+        );
+        Ok(())
     }
 
     #[tokio::test]

@@ -21,16 +21,36 @@ impl JavaClient {
         let world = player.world();
         let block = world.get_block(&pick_item.pos);
 
-        if block.item_id == 0 {
+        let custom_stack = world
+            .block_registry
+            .get_pumpkin_block(block.id)
+            .and_then(|behavior| {
+                behavior.clone_item(
+                    &world,
+                    pick_item.pos,
+                    world.get_block_state_id(&pick_item.pos),
+                    pick_item.include_data && player.gamemode.load() == GameMode::Creative,
+                )
+            });
+
+        if custom_stack.is_none() && block.item_id == 0 {
             // Invalid block id (blocks such as tall seagrass)
             return;
         }
 
-        let Some(item) = Item::from_id(block.item_id) else {
+        let overridden = custom_stack.is_some();
+        let mut stack = if let Some(stack) = custom_stack {
+            stack
+        } else if let Some(item) = Item::from_id(block.item_id) {
+            ItemStack::new(1, item)
+        } else {
             return;
         };
-        let mut stack = ItemStack::new(1, item);
-        if player.gamemode.load() == GameMode::Creative
+        if stack.is_empty() {
+            return;
+        }
+        if !overridden
+            && player.gamemode.load() == GameMode::Creative
             && pick_item.include_data
             && let Some(block_entity) = world.get_block_entity(&pick_item.pos)
         {

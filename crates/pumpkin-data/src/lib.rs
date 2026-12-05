@@ -454,6 +454,9 @@ pub mod trim_pattern;
 #[path = "generated/banner_pattern.rs"]
 pub mod banner_pattern;
 
+#[cfg(all(feature = "banner_pattern", feature = "tag"))]
+pub mod banner_pattern_registry;
+
 #[cfg(feature = "decorated_pot_pattern")]
 #[rustfmt::skip]
 #[path = "generated/decorated_pot_pattern.rs"]

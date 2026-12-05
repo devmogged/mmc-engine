@@ -3,10 +3,12 @@ use crate::codec::data_component::{DataComponentCodec, deserialize, serialize};
 use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    CustomDataImpl, CustomNameImpl, DataComponentImpl, ItemModelImpl, ItemNameImpl,
+    BlockEntityDataImpl, CustomDataImpl, CustomNameImpl, DataComponentImpl, ItemModelImpl,
+    ItemNameImpl,
 };
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -16,6 +18,12 @@ use std::io::Cursor;
 #[derive(Clone)]
 pub struct ItemStackSerializer<'a>(pub Cow<'a, ItemStack>);
 
+const NATIVE_BLOCK_ENTITY_PAYLOAD: &str = "moddedmc:native_block_entity_data";
+
+fn native_block_entity_type(item: &pumpkin_data::content::ItemEntry) -> Option<&'static str> {
+    pumpkin_data::content::state(item.block?.default_state.id.as_u32())?.entity
+}
+
 pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     if stack.item.id < Item::VANILLA_COUNT {
         return Cow::Borrowed(stack);
@@ -24,6 +32,17 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
         return Cow::Borrowed(ItemStack::EMPTY);
     };
     let mut view = stack.transmute_copy(entry.carrier, stack.item_count);
+    // Stock clients only know vanilla block entity type IDs. Keep the entire
+    // native payload in an opaque, reversible typed compound on the wire.
+    if let Some(data) = stack.get_data_component::<BlockEntityDataImpl>()
+        && let Some(entity) = native_block_entity_type(entry)
+        && data.nbt.get_string("id") == Some(entity)
+    {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", "minecraft:barrel".into());
+        nbt.put_compound(NATIVE_BLOCK_ENTITY_PAYLOAD, data.nbt.clone());
+        view.set_data_component(BlockEntityDataImpl { nbt });
+    }
     for &(id, default) in entry.wire_defaults {
         if !view.patch.iter().any(|(patched, _)| *patched == id) {
             view.patch.push((id, Some(default.clone_dyn())));
@@ -74,6 +93,17 @@ pub(super) fn restore_content_item(mut stack: ItemStack) -> ItemStack {
         && entry.carrier.id == stack.item.id
     {
         stack.item = item;
+        if let Some(entity) = native_block_entity_type(entry)
+            && let Some(data) = stack.get_data_component::<BlockEntityDataImpl>()
+            && data.nbt.get_string("id") == Some("minecraft:barrel")
+            && data.nbt.child_tags.len() == 2
+            && let Some(payload) = data.nbt.get_compound(NATIVE_BLOCK_ENTITY_PAYLOAD)
+            && payload.get_string("id") == Some(entity)
+        {
+            stack.set_data_component(BlockEntityDataImpl {
+                nbt: payload.clone(),
+            });
+        }
         stack.patch.retain(|(id, value)| {
             if *id == DataComponent::ItemModel {
                 return false;
@@ -989,7 +1019,7 @@ mod content_tests {
             &[BlockDefinition {
                 name: "test:machine".into(),
                 display_name: "Machine".into(),
-                entity: None,
+                entity: Some("test:machine".into()),
                 item_carrier: &Item::PAPER,
                 item_alias: None,
                 item_components: Vec::new(),
@@ -1026,6 +1056,76 @@ mod content_tests {
         )?)
     }
 
+    fn assert_native_block_entity_round_trip(
+        item: &'static Item,
+        version: JavaMinecraftVersion,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut charged = ItemStack::new(1, item);
+        let mut payload = NbtCompound::new();
+        payload.put_string("id", "test:machine".into());
+        payload.put_long("stored", 731);
+        charged.set_data_component(BlockEntityDataImpl {
+            nbt: payload.clone(),
+        });
+        let projected = vanilla_stack(&charged);
+        let projected_data = projected
+            .get_data_component::<BlockEntityDataImpl>()
+            .ok_or("missing projected data")?;
+        assert_eq!(
+            projected_data.nbt.get_string("id"),
+            Some("minecraft:barrel")
+        );
+        assert_eq!(
+            projected_data.nbt.get_compound(NATIVE_BLOCK_ENTITY_PAYLOAD),
+            Some(&payload)
+        );
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(charged).write_untrusted_with_version(&mut bytes, &version)?;
+        let restored =
+            ItemStackSerializer::read_untrusted_with_version(&mut bytes.as_slice(), &version)?
+                .to_stack();
+        assert_eq!(restored.item, item);
+        assert_eq!(
+            restored
+                .get_data_component::<BlockEntityDataImpl>()
+                .ok_or("missing restored data")?
+                .nbt,
+            payload
+        );
+
+        let mut vanilla = ItemStack::new(1, &Item::BARREL);
+        let mut vanilla_data = NbtCompound::new();
+        vanilla_data.put_string("id", "minecraft:barrel".into());
+        vanilla_data.put_compound(NATIVE_BLOCK_ENTITY_PAYLOAD, payload.clone());
+        vanilla.set_data_component(BlockEntityDataImpl {
+            nbt: vanilla_data.clone(),
+        });
+        assert_eq!(
+            restore_content_item(vanilla)
+                .get_data_component::<BlockEntityDataImpl>()
+                .ok_or("missing vanilla data")?
+                .nbt,
+            vanilla_data
+        );
+
+        let mut wrong_type = ItemStack::new(1, item);
+        let mut foreign = payload.clone();
+        foreign.put_string("id", "test:other".into());
+        vanilla_data.put_compound(NATIVE_BLOCK_ENTITY_PAYLOAD, foreign);
+        wrong_type.set_data_component(BlockEntityDataImpl {
+            nbt: vanilla_data.clone(),
+        });
+        let restored = restore_content_item(vanilla_stack(&wrong_type).into_owned());
+        assert_eq!(
+            restored
+                .get_data_component::<BlockEntityDataImpl>()
+                .ok_or("missing unrelated data")?
+                .nbt,
+            vanilla_data
+        );
+        Ok(())
+    }
+
     #[test]
     fn custom_ids_are_translated_at_the_java_wire_boundary()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1056,6 +1156,7 @@ mod content_tests {
         assert_eq!(restored.item, item);
         assert_eq!(restored.item_count, 3);
         assert!(restored.patch.is_empty());
+        assert_native_block_entity_round_trip(item, version)?;
 
         let tool = Item::from_registry_key("test:tool").ok_or("missing tool")?;
         let tool = ItemStack::new(1, tool);

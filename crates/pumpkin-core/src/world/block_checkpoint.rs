@@ -205,7 +205,8 @@ fn valid_entity(state: BlockStateId, pos: BlockPos, entity: Option<&NbtCompound>
     entity.map_or_else(
         || !state.to_state().has_block_entity() && custom_kind(state).is_none(),
         |tag| {
-            custom_kind(state).is_some_and(|kind| tag.get_string("id") == Some(kind))
+            (custom_kind(state).is_some_and(|kind| tag.get_string("id") == Some(kind))
+                || crate::block::entities::valid_journaled_vanilla_entity(state, pos, tag))
                 && tag.get_int("x") == Some(pos.0.x)
                 && tag.get_int("y") == Some(pos.0.y)
                 && tag.get_int("z") == Some(pos.0.z)
@@ -216,8 +217,9 @@ fn valid_entity(state: BlockStateId, pos: BlockPos, entity: Option<&NbtCompound>
 }
 
 impl BlockCellCheckpoint<'_> {
-    /// Read a live custom record and its matching chunk record. Refuse
-    /// vanilla containers, lazy/unloaded entities and external plugin data.
+    /// Read a live record and its matching chunk record. Only explicitly
+    /// replayable vanilla entities are admitted; lazy records and external
+    /// plugin data are still rejected.
     #[must_use]
     pub fn snapshot(&self) -> Option<BlockCellSnapshot> {
         let (_, relative) = self.position.chunk_and_chunk_relative_position();
@@ -240,12 +242,13 @@ impl BlockCellCheckpoint<'_> {
             .block_entities
             .get(&self.position.chunk_position())
             .and_then(|entities| entities.get(&self.position).cloned());
-        let (incarnation, entity) = if let Some(live) = live {
-            let custom = live.as_any().downcast_ref::<ContentBlockEntity>()?;
-            (custom.incarnation(), Some(block_entity_nbt(custom)))
-        } else {
-            (0, None)
-        };
+        let (incarnation, entity) = live.map_or((0, None), |live| {
+            let incarnation = live
+                .as_any()
+                .downcast_ref::<ContentBlockEntity>()
+                .map_or(0, ContentBlockEntity::incarnation);
+            (incarnation, Some(block_entity_nbt(live.as_ref())))
+        });
         if records.get(&self.position) != entity.as_ref()
             || !valid_entity(state, self.position, entity.as_ref())
         {
@@ -277,7 +280,11 @@ impl BlockCellCheckpoint<'_> {
         state: BlockStateId,
         entity: Option<&NbtCompound>,
     ) -> bool {
-        if self.snapshot().as_ref() != Some(expected) || !valid_entity(state, self.position, entity)
+        if self.snapshot().as_ref() != Some(expected)
+            || !valid_entity(state, self.position, entity)
+            // Vanilla records are admitted as newly placed destinations only;
+            // existing inventories have independent mutation/identity rules.
+            || (expected.incarnation == 0 && expected.entity.is_some())
         {
             return false;
         }
@@ -307,14 +314,18 @@ impl BlockCellCheckpoint<'_> {
             }
         } else {
             let next: Option<Arc<dyn BlockEntity>> = if let Some(saved) = entity {
-                let Some(kind) = custom_kind(state) else {
-                    return false;
-                };
-                Some(Arc::new(ContentBlockEntity::from_saved(
-                    kind,
-                    saved,
-                    self.position,
-                )))
+                if let Some(kind) = custom_kind(state) {
+                    Some(Arc::new(ContentBlockEntity::from_saved(
+                        kind,
+                        saved,
+                        self.position,
+                    )))
+                } else {
+                    let Some(next) = crate::block::entities::block_entity_from_nbt(saved) else {
+                        return false;
+                    };
+                    Some(next)
+                }
             } else {
                 None
             };

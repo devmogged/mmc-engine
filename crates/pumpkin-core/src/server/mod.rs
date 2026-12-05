@@ -113,6 +113,7 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
+    pub scoreboard: Arc<std::sync::Mutex<crate::world::scoreboard::Scoreboard>>,
     // World workers run in parallel; cross-world publication waits until they join.
     dimension_transfers: crossbeam::queue::SegQueue<Box<dyn FnOnce() + Send>>,
     /// All the dimensions that exist on the server.
@@ -390,6 +391,7 @@ impl Server {
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
 
+        let scoreboard = crate::world::scoreboard::Scoreboard::load_saved(&world_path)?;
         let server = Self {
             basic_config,
             advanced_config,
@@ -406,6 +408,7 @@ impl Server {
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
+            scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
             dimension_transfers: crossbeam::queue::SegQueue::new(),
             dimensions,
             command_dispatcher,
@@ -771,6 +774,10 @@ impl Server {
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
         let level_data = self.level_info.load();
+        self.scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .save(&self.basic_config.get_world_path())?;
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
@@ -1240,13 +1247,7 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.shutdown().await;
         }
-        let level_data = self.level_info.load();
-        // then lets save the world info
-
-        if let Err(err) = self
-            .world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
-        {
+        if let Err(err) = self.save_world_info() {
             error!("Failed to save level.dat: {err}");
         }
         info!("Completed worlds");
