@@ -25,7 +25,7 @@ use crate::chunk::{
 #[derive(Default)]
 struct Ledger {
     chunks: FxHashMap<Vector2<i32>, FxHashSet<Uuid>>,
-    dormant: FxHashMap<Uuid, FxHashSet<Vector2<i32>>>,
+    dormant: FxHashMap<Uuid, Vec<Vector2<i32>>>,
     unloading: FxHashMap<Uuid, usize>,
     complete: bool,
 }
@@ -35,7 +35,7 @@ impl Ledger {
         if let Some(ids) = self.chunks.remove(&pos) {
             for id in ids {
                 if let Some(locations) = self.dormant.get_mut(&id) {
-                    locations.remove(&pos);
+                    locations.retain(|chunk| *chunk != pos);
                     if locations.is_empty() {
                         self.dormant.remove(&id);
                     }
@@ -48,10 +48,9 @@ impl Ledger {
         let ids = self.chunks.entry(pos).or_default();
         let mut pending: Vec<_> = records.iter().collect();
         while let Some(record) = pending.pop() {
-            if let Some(id) = record.get_uuid("UUID")
-                && ids.insert(id)
-            {
-                self.dormant.entry(id).or_default().insert(pos);
+            if let Some(id) = record.get_uuid("UUID") {
+                ids.insert(id);
+                self.dormant.entry(id).or_default().push(pos);
             }
             if let Some(passengers) = record.get_list("Passengers") {
                 pending.extend(passengers.iter().filter_map(|tag| match tag {
@@ -177,7 +176,7 @@ impl EntityUuidLedger {
             return None;
         }
         let dormant = ledger.dormant.get(&id).map_or_else(Vec::new, |locations| {
-            let mut locations: Vec<_> = locations.iter().copied().collect();
+            let mut locations = locations.clone();
             locations.sort_unstable_by_key(|pos| (pos.x, pos.y));
             locations
         });
@@ -262,6 +261,25 @@ mod tests {
         ledger.replace_chunk(second, &[]);
         assert!(!ledger.contains_or_unknown(id, || false));
         assert_eq!(ledger.dormant_locations(id), Some(vec![]));
+    }
+
+    #[test]
+    fn duplicate_uuid_in_one_chunk_stays_ambiguous_until_replaced() {
+        let ledger = EntityUuidLedger(Mutex::new(Ledger {
+            complete: true,
+            ..Ledger::default()
+        }));
+        let id = Uuid::new_v4();
+        let pos = Vector2::new(-4, 8);
+        let mut root = record(id);
+        root.put(
+            "Passengers",
+            NbtTag::List(vec![NbtTag::Compound(record(id))]),
+        );
+        ledger.replace_chunk(pos, &[root]);
+        assert_eq!(ledger.dormant_locations(id), Some(vec![pos, pos]));
+        ledger.replace_chunk(pos, &[record(id)]);
+        assert_eq!(ledger.dormant_locations(id), Some(vec![pos]));
     }
 
     #[test]

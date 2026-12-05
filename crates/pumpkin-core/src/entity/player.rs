@@ -693,6 +693,8 @@ pub struct Player {
     pub camera_target_id: AtomicCell<Option<i32>>,
     /// The player's spawnpoint
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
+    /// Serializes removal and world membership changes for this connection.
+    pub(crate) world_transition: tokio::sync::Mutex<()>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
     pub last_death_location: std::sync::Mutex<Option<(ResourceLocation, BlockPos)>>,
     /// The player's sleep status
@@ -1129,6 +1131,7 @@ impl Player {
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
+            world_transition: tokio::sync::Mutex::new(()),
             last_death_location: std::sync::Mutex::new(None),
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
@@ -1602,6 +1605,7 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
+        let transition = self.world_transition.lock().await;
         if !self
             .current_screen_handler
             .lock()
@@ -1628,7 +1632,11 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-        world.remove_player(self, true).await;
+        let removed = world.detach_player(self);
+        drop(transition);
+        if let Some(removed) = removed {
+            world.announce_player_leave(&removed).await;
+        }
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
@@ -5322,8 +5330,128 @@ impl Player {
         ));
     }
 
+    fn trigger_entered_dimension(&self, new_world: &World) {
+        if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
+            self.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                    dimension: "the_nether".to_string(),
+                },
+            );
+        } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
+            self.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                    dimension: "the_end".to_string(),
+                },
+            );
+        }
+    }
+
+    fn dimension_respawn_packet(&self, new_world: &World) -> CRespawn {
+        let last_death_location = self
+            .last_death_location
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        CRespawn::new(
+            PlayerSpawnData::new(
+                new_world.dimension.clone(),
+                biome::hash_seed(new_world.level.seed.0), // seed
+                self.gamemode.load() as u8,
+                self.previous_gamemode
+                    .load()
+                    .unwrap_or(self.gamemode.load()) as i8,
+                false,
+                new_world.is_flat(),
+                last_death_location,
+                VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                new_world.sea_level.into(),
+            )
+            .with_dimension_type_id(VarInt(new_world.level.dimension_type_id)),
+            CRespawn::KEEP_ALL_DATA,
+        )
+    }
+
+    fn bedrock_dimension_packet(
+        new_world: &World,
+        position: Vector3<f64>,
+    ) -> pumpkin_protocol::bedrock::client::CChangeDimension {
+        let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
+            0
+        } else if new_world.dimension == Dimension::THE_NETHER {
+            1
+        } else if new_world.dimension == Dimension::THE_END {
+            2
+        } else {
+            0
+        };
+        let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
+        pumpkin_protocol::bedrock::client::CChangeDimension {
+            dimension_id: bedrock_dimension.into(),
+            position: pos_f32,
+            respawn: false,
+            loading_screen_id: None,
+        }
+    }
+
+    /// Forget source-world watches before changing the chunk sender's world.
+    pub(crate) fn depart_dimension_transfer(
+        &self,
+        source: &World,
+        destination: &Arc<World>,
+    ) -> Vec<Vector2<i32>> {
+        self.reset_mining();
+        let needs_close = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_id()
+            != 0;
+        if needs_close {
+            self.close_handled_screen();
+        }
+        let watched = self
+            .watched_section
+            .swap(Cylindrical::new(Vector2::new(0, 0), NonZero::<u8>::MIN));
+        let unwatched = source
+            .level
+            .mark_chunks_as_not_watched(watched.all_chunks_within());
+        self.change_world_chunks(&source.level, destination);
+        unwatched
+    }
+
+    /// Queue the client dimension reset before the destination tracker can spawn the tree.
+    pub(crate) fn queue_dimension_change(&self, destination: &World) {
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&self.dimension_respawn_packet(destination));
+            }
+            ClientPlatform::Bedrock(client) => {
+                let packet = Self::bedrock_dimension_packet(destination, self.position());
+                if let Ok(bytes) = client.serialize_packet(&packet) {
+                    client.try_enqueue_packet(bytes);
+                }
+                self.bedrock_spawned.store(false, Ordering::Relaxed);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+        self.send_difficulty_update();
+        self.send_permission_lvl_update();
+    }
+
+    pub(crate) fn sync_dimension_change(self: &Arc<Self>, destination: &World) {
+        self.send_abilities_update();
+        self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
+            self.get_inventory().get_selected_slot() as i8,
+        ));
+        self.on_screen_handler_opened(&self.player_screen_handler);
+        self.send_health();
+        destination.send_arrival_world_info(self);
+        self.trigger_entered_dimension(destination);
+    }
+
     /// Teleports the player to a different world or dimension with an optional position, yaw, and pitch.
-    #[expect(clippy::too_many_lines)]
     pub async fn teleport_world(
         self: &Arc<Self>,
         new_world: Arc<World>,
@@ -5357,6 +5485,10 @@ impl Player {
                 let yaw = event.yaw;
                 let pitch = event.pitch;
                 let new_world = event.new_world;
+                let transition = self.world_transition.lock().await;
+                if !Arc::ptr_eq(&self.world(), &current_world) {
+                    return;
+                }
 
                 self.reset_mining();
                 self.set_client_loaded(false);
@@ -5373,58 +5505,17 @@ impl Player {
                 self.change_world_chunks(&current_world.level, &new_world);
                 self.living_entity.entity.set_world(new_world.clone());
 
-                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_nether".to_string(),
-                    });
-                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_end".to_string(),
-                    });
-                }
+                self.trigger_entered_dimension(&new_world);
 
-                let last_death_location = self
-                    .last_death_location
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
                 match self.client.as_ref() {
                     ClientPlatform::Java(java) => {
-                        let packet = CRespawn::new(
-                            PlayerSpawnData::new(
-                                new_world.dimension.clone(),
-                                biome::hash_seed(new_world.level.seed.0), // seed
-                                self.gamemode.load() as u8,
-                                self.previous_gamemode.load().unwrap_or(self.gamemode.load()) as i8,
-                                false,
-                                new_world.is_flat(),
-                                last_death_location,
-                                VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                                new_world.sea_level.into(),
-                            ).with_dimension_type_id(VarInt(new_world.level.dimension_type_id)),
-                            CRespawn::KEEP_ALL_DATA,
-                        );
+                        let packet = self.dimension_respawn_packet(&new_world);
                         if let Ok(data) = java.serialize_packet(&packet) {
                             java.send_packet_now(data).await;
                         }
                     }
                     ClientPlatform::Bedrock(bedrock) => {
-                        let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
-                            0
-                        } else if new_world.dimension == Dimension::THE_NETHER {
-                            1
-                        } else if new_world.dimension == Dimension::THE_END {
-                            2
-                        } else {
-                            0
-                        };
-                        let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                        let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
-                            dimension_id: bedrock_dimension.into(),
-                            position: pos_f32,
-                            respawn: false,
-                            loading_screen_id: None
-                        };
+                        let change_dim_packet = Self::bedrock_dimension_packet(&new_world, position);
                         if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
                             bedrock.enqueue_packet(data).await;
                         }
@@ -5456,7 +5547,9 @@ impl Player {
                 new_world.send_world_info(&player);
                 new_world.send_center_chunk(&player).await;
 
+                drop(transition);
                 player.request_teleport(position, yaw, pitch);
+
 
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
@@ -7314,6 +7407,143 @@ impl Player {
             let next = experience::compare_balance(level, points, expected, delta)?;
             commit().then_some(next)
         })
+    }
+
+    /// Award XP directly after repeatedly repairing randomly chosen equipped
+    /// Mending stacks. Each repair costs max(1, repaired / 2) points.
+    ///
+    /// A staged hand edit may participate with its exact live preimage.
+    /// `commit_hand` mirrors the published stack into that callback's copy,
+    /// and must not reenter inventory or experience operations. Contention,
+    /// stale hands and an unrepresentable residual balance refuse the whole award.
+    pub fn try_award_experience_mending(
+        &self,
+        points: i32,
+        staged: Option<(usize, &ItemStack, &ItemStack)>,
+        commit_hand: impl FnOnce(&ItemStack),
+    ) -> Option<()> {
+        if points < 0 || self.get_entity().is_removed() {
+            return None;
+        }
+        if points == 0 {
+            return Some(());
+        }
+        // Player snapshots read equipment before XP. Keep them outside the
+        // transaction so a save cannot capture just one of its participants.
+        let save_guard = self.menu_save_lock.try_lock().ok()?;
+        let xp_guard = self.experience_mutation.try_lock().ok()?;
+        let old_level = self.experience_level.load(Ordering::Relaxed);
+        let old_points = self.experience_points.load(Ordering::Relaxed);
+        let balance = experience::checked_balance(old_level, old_points)?;
+        // Never wait for inventory locks while holding the XP lock: menus
+        // may already hold inventory locks when charging experience.
+        let selection = self.inventory.try_selection_gate()?;
+        let mut equipment = self.inventory.entity_equipment.try_lock().ok()?;
+        let mut main = self.inventory.main_inventory.try_write().ok()?;
+        let selected = usize::from(self.inventory.get_selected_slot());
+        let mut equipped = vec![(selected, EquipmentSlot::MAIN_HAND, main[selected].clone())];
+        for (index, slot) in self.inventory.equipment_slots.iter() {
+            if *index == PlayerInventory::OFF_HAND_SLOT || slot.is_armor_slot() {
+                equipped.push((*index, slot.clone(), equipment.get(slot)));
+            }
+        }
+        let staged_update = if let Some((index, expected, replacement)) = staged {
+            if index != selected && index != PlayerInventory::OFF_HAND_SLOT {
+                return None;
+            }
+            let entry = equipped.iter_mut().find(|entry| entry.0 == index)?;
+            if !entry.2.are_equal(expected) {
+                return None;
+            }
+            entry.2 = replacement.clone();
+            Some(entry.clone())
+        } else {
+            None
+        };
+        let (remaining, mut updates) = Self::plan_mending_award(equipped, points);
+        // Calculate the entire result before publishing either participant.
+        let next_xp = experience::compare_balance(old_level, old_points, balance, remaining)?;
+        if let Some(entry) = staged_update
+            && !updates.iter().any(|update| update.0 == entry.0)
+        {
+            updates.push(entry);
+        }
+        let mut mirrored = None;
+        for (index, slot, stack) in &updates {
+            if *index == selected {
+                main[*index] = stack.clone();
+            } else {
+                equipment.put(slot, stack.clone());
+            }
+            if staged.is_some_and(|(index_expected, ..)| index_expected == *index) {
+                mirrored = Some(stack);
+            }
+        }
+        if remaining > 0 {
+            self.store_experience(next_xp.0, next_xp.1, next_xp.2);
+        }
+        if let Some(stack) = mirrored {
+            commit_hand(stack);
+        }
+        drop(main);
+        drop(equipment);
+        drop(selection);
+        drop(xp_guard);
+        drop(save_guard);
+
+        if !updates.is_empty() {
+            for (index, _, stack) in &updates {
+                self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                    (*index as i32).into(),
+                    &ItemStackSerializer::from(stack.clone()),
+                ));
+            }
+            self.sync_inventory_to_client();
+            let changes: Vec<_> = updates
+                .into_iter()
+                .map(|(_, slot, stack)| (slot, stack))
+                .collect();
+            self.living_entity.send_equipment_changes(&changes);
+        }
+        if remaining > 0 {
+            self.notify_experience(old_level, next_xp.0);
+        }
+        Some(())
+    }
+
+    fn plan_mending_award(
+        mut equipped: Vec<(usize, EquipmentSlot, ItemStack)>,
+        mut points: i32,
+    ) -> (i32, Vec<(usize, EquipmentSlot, ItemStack)>) {
+        equipped.retain(|(_, _, stack)| {
+            !stack.is_empty()
+                && stack.is_damageable()
+                && stack.get_damage() > 0
+                && stack.get_enchantment_level(&Enchantment::MENDING) > 0
+        });
+        let mut updates = Vec::with_capacity(equipped.len());
+        let mut changed_slots = Vec::with_capacity(equipped.len());
+        while points > 0 && !equipped.is_empty() {
+            let index = rand::random_range(0..equipped.len());
+            let entry = &mut equipped[index];
+            let repaired = entry.2.repair_item(points.saturating_mul(2));
+            if repaired <= 0 {
+                equipped.swap_remove(index);
+                continue;
+            }
+            changed_slots.push(entry.0);
+            points -= (repaired / 2).max(1);
+            if entry.2.get_damage() == 0 {
+                updates.push(equipped.swap_remove(index));
+            }
+        }
+        for entry in equipped {
+            // Keep partially repaired stacks when the award runs out of XP.
+            if changed_slots.contains(&entry.0) {
+                updates.push(entry);
+            }
+        }
+        (points, updates)
     }
 
     /// Sets the player's experience level directly.
@@ -10622,6 +10852,59 @@ mod tests {
     use pumpkin_protocol::bedrock::network_item::ContainerName;
     use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
     use uuid::Uuid;
+
+    #[test]
+    fn direct_mending_award_repeats_and_charges_floor_with_minimum_one() {
+        use pumpkin_data::{
+            Enchantment, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+        };
+
+        let stack = |damage, mending| {
+            let mut stack = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+            stack.set_damage(damage);
+            if mending {
+                stack.add_enchantment(&Enchantment::MENDING, 1);
+            }
+            stack
+        };
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![
+                (0, EquipmentSlot::MAIN_HAND, stack(3, true)),
+                (40, EquipmentSlot::OFF_HAND, stack(1, true)),
+                (39, EquipmentSlot::HEAD, stack(4, true)),
+                (38, EquipmentSlot::CHEST, stack(9, false)),
+            ],
+            11,
+        );
+        assert_eq!(remaining, 7);
+        assert_eq!(updates.len(), 3);
+        assert!(
+            updates
+                .iter()
+                .all(|entry| entry.0 != 38 && entry.2.get_damage() == 0)
+        );
+
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![(0, EquipmentSlot::MAIN_HAND, stack(3, true))],
+            1,
+        );
+        assert_eq!(remaining, 0);
+        assert_eq!(updates[0].2.get_damage(), 1);
+
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![(0, EquipmentSlot::MAIN_HAND, stack(4, true))],
+            1,
+        );
+        assert_eq!(remaining, 0);
+        assert_eq!(updates[0].2.get_damage(), 2);
+
+        let (remaining, updates) = super::Player::plan_mending_award(
+            vec![(0, EquipmentSlot::MAIN_HAND, stack(3, true))],
+            0,
+        );
+        assert_eq!(remaining, 0);
+        assert!(updates.is_empty());
+    }
 
     #[test]
     fn bedrock_container_types_and_slots_map_consistently() {

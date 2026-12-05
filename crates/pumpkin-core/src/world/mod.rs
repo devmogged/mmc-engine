@@ -42,6 +42,16 @@ mod neighbor_updater;
 
 /// Live and dormant chunk positions for a saved entity UUID.
 pub type EntityUuidLocations = (Vec<Vector2<i32>>, Vec<Vector2<i32>>);
+
+pub(crate) struct DimensionTransferTree {
+    nodes: Vec<(Arc<dyn EntityBase>, Option<i32>)>,
+    pub(crate) players: Vec<Arc<Player>>,
+}
+
+pub(crate) struct DimensionTransferArrival {
+    pub(crate) players: Vec<Arc<Player>>,
+    pub(crate) unwatched: Vec<Vector2<i32>>,
+}
 pub mod phantom_spawner;
 pub mod poi_scan;
 pub mod portal;
@@ -5034,6 +5044,11 @@ impl World {
     }
 
     pub fn send_world_info(&self, player: &Arc<Player>) {
+        self.send_arrival_world_info(player);
+        player.set_health(20.0);
+    }
+
+    pub(crate) fn send_arrival_world_info(&self, player: &Arc<Player>) {
         if let ClientPlatform::Java(client) = player.client.as_ref() {
             self.worldborder
                 .lock()
@@ -5057,8 +5072,6 @@ impl World {
 
         chunker::update_position(player);
         // Update commands
-
-        player.set_health(20.0);
     }
 
     pub fn explode(
@@ -5345,6 +5358,10 @@ impl World {
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
                         );
 
+                        let _transition = player.world_transition.lock().await;
+                        if !Arc::ptr_eq(&player.world(), self) {
+                            return;
+                        }
                         // Detach from the old world before publishing into the new one, so no
                         // observer sees the player in a world whose chunk manager doesn't match.
                         self.remove_player(player, false).await;
@@ -6574,17 +6591,23 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player: Option<Arc<Player>> = None;
+        let removed = self.detach_player(player)?;
+        if fire_event {
+            self.announce_player_leave(&removed).await;
+        }
+        Some(removed)
+    }
+
+    pub(crate) fn detach_player(&self, player: &Arc<Player>) -> Option<Arc<Player>> {
+        let mut removed_player = None;
 
         self.players.rcu(|current_list| {
             let mut new_list = (**current_list).clone();
             // Find the player before we filter them out
-            let pos = new_list
+            removed_player = new_list
                 .iter()
-                .position(|p| p.gameprofile.id == player.gameprofile.id);
-            if let Some(pos) = pos {
-                removed_player = Some(new_list.remove(pos));
-            }
+                .position(|p| Arc::ptr_eq(p, player))
+                .map(|pos| new_list.remove(pos));
             new_list
         });
         if let Some(ref player) = removed_player {
@@ -6616,29 +6639,29 @@ impl World {
                 &CRemoveEntities::new(&[entity_id.into()]),
                 &CRemoveActor::new(VarLong(entity_id as i64)),
             );
-
-            if fire_event {
-                let msg_comp = TextComponent::translate_cross(
-                    translation::java::MULTIPLAYER_PLAYER_LEFT,
-                    translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
-                    [TextComponent::text(player.gameprofile.name.clone())],
-                )
-                .color_named(NamedColor::Yellow);
-                let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
-
-                if let Some(server) = self.server.upgrade() {
-                    event = server.plugin_manager.fire(&server, event).await;
-
-                    if !event.cancelled {
-                        for player in self.players.load().iter() {
-                            player.send_system_message(&event.leave_message);
-                        }
-                        info!("{}", event.leave_message.to_pretty_console());
-                    }
-                }
-            }
         }
         removed_player
+    }
+
+    pub(crate) async fn announce_player_leave(&self, player: &Arc<Player>) {
+        let msg_comp = TextComponent::translate_cross(
+            translation::java::MULTIPLAYER_PLAYER_LEFT,
+            translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
+            [TextComponent::text(player.gameprofile.name.clone())],
+        )
+        .color_named(NamedColor::Yellow);
+        let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
+
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire(&server, event).await;
+
+            if !event.cancelled {
+                for player in self.players.load().iter() {
+                    player.send_system_message(&event.leave_message);
+                }
+                info!("{}", event.leave_message.to_pretty_console());
+            }
+        }
     }
 
     #[expect(clippy::needless_pass_by_value)]
@@ -6843,52 +6866,100 @@ impl World {
         self.discard_entity(entity);
     }
 
-    /// Publish a live non-player mount tree in another world at the server tick boundary.
-    /// This preserves entity identity and seat assignments, without firing removal or spawn hooks.
+    pub(crate) fn dimension_transfer_tree(
+        self: &Arc<Self>,
+        root_id: i32,
+    ) -> Option<DimensionTransferTree> {
+        let root = self.get_entity_by_id(root_id)?;
+        if root.get_entity().get_vehicle().is_some() {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        let mut players = Vec::new();
+        let mut identities = FxHashSet::default();
+        for entity in self_and_passengers(&root) {
+            let base = entity.get_entity();
+            if !identities.insert(base.entity_uuid)
+                || base.is_removed()
+                || !Arc::ptr_eq(&base.world.load_full(), self)
+                || !self
+                    .get_entity_by_id(base.entity_id)
+                    .is_some_and(|present| Arc::ptr_eq(&present, &entity))
+            {
+                return None;
+            }
+            if let Some(player) = entity.get_player() {
+                let player = self.get_player_by_uuid(player.gameprofile.id)?;
+                if player.client.closed() || !base.is_alive() {
+                    return None;
+                }
+                players.push(player);
+            }
+            let vehicle = base
+                .get_vehicle()
+                .map(|vehicle| vehicle.get_entity().entity_id);
+            nodes.push((entity, vehicle));
+        }
+        Some(DimensionTransferTree { nodes, players })
+    }
+
+    /// Publish an intact mount tree at the server tick boundary, keeping its IDs and seats.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn transfer_entity_tree(
         self: &Arc<Self>,
-        entity_id: i32,
+        expected: &DimensionTransferTree,
         destination: &Arc<Self>,
         position: Vector3<f64>,
-        yaw: f32,
-        pitch: f32,
-    ) -> bool {
-        let Some(_source_gate) = self.try_entity_checkpoint() else {
-            return false;
-        };
+        (yaw, pitch): (f32, f32),
+    ) -> Option<DimensionTransferArrival> {
+        let _source_gate = self.try_entity_checkpoint()?;
         let same_world = Arc::ptr_eq(self, destination);
         let _destination_gate = if same_world {
             None
         } else {
-            let Some(gate) = destination.try_entity_checkpoint() else {
-                return false;
-            };
-            Some(gate)
+            Some(destination.try_entity_checkpoint()?)
         };
+        let _player_gates = expected
+            .players
+            .iter()
+            .map(|player| player.world_transition.try_lock().ok())
+            .collect::<Option<Vec<_>>>()?;
         if self.level.cancel_token.is_cancelled() || destination.level.cancel_token.is_cancelled() {
-            return false;
+            return None;
         }
-        let Some(root) = self.get_entity_by_id(entity_id) else {
-            return false;
-        };
-        if root.get_entity().get_vehicle().is_some() {
-            return false;
+        let root = &expected.nodes.first()?.0;
+        let current = self.dimension_transfer_tree(root.get_entity().entity_id)?;
+        if expected.nodes.len() != current.nodes.len()
+            || expected.nodes.iter().zip(&current.nodes).any(
+                |((entity, vehicle), (now, now_vehicle))| {
+                    !Arc::ptr_eq(entity, now) || vehicle != now_vehicle
+                },
+            )
+            || (!same_world
+                && current.nodes.iter().any(|(entity, _)| {
+                    destination.entity_uuid_present_or_unknown(entity.get_entity().entity_uuid)
+                }))
+        {
+            return None;
         }
-        let tree = self_and_passengers(&root);
-        if tree.iter().any(|entity| {
-            let base = entity.get_entity();
-            base.is_removed()
-                || entity.get_player().is_some()
-                || !Arc::ptr_eq(&base.world.load_full(), self)
-                || self.get_entity_by_id(base.entity_id).is_none()
-                || (!same_world && destination.entity_uuid_present_or_unknown(base.entity_uuid))
-        }) {
-            return false;
-        }
+
+        let DimensionTransferTree { nodes, players } = current;
+        let mut unwatched = Vec::new();
         let delta_yaw = yaw - root.get_entity().yaw.load();
         if !same_world {
-            let ids: FxHashSet<_> = tree.iter().map(|e| e.get_entity().entity_id).collect();
-            for entity in &tree {
+            // All players passed validation with their membership gates held.
+            for player in &players {
+                self.detach_player(player);
+                unwatched.extend(player.depart_dimension_transfer(self, destination));
+            }
+            let non_players = nodes
+                .iter()
+                .filter(|(entity, _)| entity.get_player().is_none());
+            let ids: FxHashSet<_> = non_players
+                .clone()
+                .map(|(e, _)| e.get_entity().entity_id)
+                .collect();
+            for (entity, _) in non_players {
                 self.spawn_state.load().remove_entity(self, entity.as_ref());
                 self.entity_tracker.remove_entity(entity.as_ref(), self);
                 if let Some((id, part)) = self
@@ -6904,7 +6975,7 @@ impl World {
                 retained
             });
         }
-        for entity in &tree {
+        for (entity, _) in &nodes {
             let base = entity.get_entity();
             if !same_world {
                 base.set_world(destination.clone());
@@ -6915,35 +6986,66 @@ impl World {
         }
         root.get_entity().set_rotation(yaw, pitch);
         crate::entity::position_riders(root.as_ref());
-        for entity in &tree {
+
+        if !same_world {
+            for player in &players {
+                player.queue_dimension_change(destination);
+            }
+            destination.players.rcu(|current| {
+                let mut present = (**current).clone();
+                present.extend(players.iter().cloned());
+                present
+            });
+            destination.entities.rcu(|current| {
+                let mut present = (**current).clone();
+                present.extend(
+                    nodes
+                        .iter()
+                        .filter(|(e, _)| e.get_player().is_none())
+                        .map(|(e, _)| e.clone()),
+                );
+                present
+            });
+            for player in &players {
+                player.sync_dimension_change(destination);
+            }
+        }
+
+        // Vehicle positions precede passenger corrections. No player position or
+        // passenger link may arrive before the destination's respawn packet.
+        for (entity, _) in &nodes {
             let base = entity.get_entity();
-            base.last_pos.store(base.pos.load());
-            if same_world {
+            let at = base.pos.load();
+            base.last_pos.store(at);
+            if let Some(player) = entity.get_player() {
+                player.teleport_internal(at, base.yaw.load(), base.pitch.load());
+            } else if same_world {
                 base.teleport(
-                    base.pos.load(),
+                    at,
                     Some(base.yaw.load()),
                     Some(base.pitch.load()),
                     destination,
                 );
             } else {
-                base.last_sent_pos.store(base.pos.load());
+                base.last_sent_pos.store(at);
             }
         }
+
         if !same_world {
-            destination.entities.rcu(|current| {
-                let mut entities = (**current).clone();
-                entities.extend(tree.iter().cloned());
-                entities
-            });
-            for entity in &tree {
-                destination
-                    .spawn_state
-                    .load()
-                    .add_entity(destination, entity.as_ref());
-                destination.entity_tracker.add_entity(entity, destination);
+            for player in &players {
+                destination.add_arriving_player(player);
+            }
+            for (entity, _) in &nodes {
+                if entity.get_player().is_none() {
+                    destination
+                        .spawn_state
+                        .load()
+                        .add_entity(destination, entity.as_ref());
+                    destination.entity_tracker.add_entity(entity, destination);
+                }
             }
         }
-        true
+        Some(DimensionTransferArrival { players, unwatched })
     }
 
     /// Returns whether this call claimed the entity's removal.
@@ -11102,6 +11204,172 @@ mod tests {
 
         server.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dimension_transfer_preserves_player_riders_and_rejects_stale_trees()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::{Arc, atomic::Ordering::Relaxed};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let destination = server.create_world("travel_test".into(), Dimension::THE_NETHER);
+        force_test_chunk(&source);
+        force_test_chunk(&destination);
+        let start = Vector3::new(8.5, 80.0, 8.5);
+        let end = Vector3::new(10.5, 70.0, 9.5);
+
+        let boat = from_type(&EntityType::OAK_BOAT, start, &source, Uuid::new_v4());
+        let marker = from_type(&EntityType::MARKER, start, &source, Uuid::new_v4());
+        assert!(source.spawn_entity(boat.clone()));
+        assert!(source.spawn_entity(marker.clone()));
+        assert!(boat.get_entity().configure_stable_seats(2));
+        boat.get_entity().set_custom_seat(1, [0.0, 1.0, 1.0]);
+
+        let (rider, _rider_peer) = test_support::java_sound_recipient(&server, &source, "Rider")?;
+        let (second, _second_peer) =
+            test_support::java_sound_recipient(&server, &source, "Second")?;
+        rider.set_health(9.0);
+        for player in [&rider, &second] {
+            player.get_entity().set_pos(start);
+        }
+        let root_id = boat.get_entity().entity_id;
+        let old_tree = source
+            .dimension_transfer_tree(root_id)
+            .ok_or("missing root")?;
+        let mount = rider.clone() as Arc<dyn EntityBase>;
+        assert!(boat.get_entity().add_passenger_in_seat(
+            boat.clone(),
+            mount.clone(),
+            true,
+            Some(1)
+        ));
+        assert!(boat.get_entity().add_passenger_in_seat(
+            boat.clone(),
+            second.clone(),
+            true,
+            Some(0)
+        ));
+        assert!(rider.get_entity().add_passenger(mount, marker.clone()));
+
+        assert!(
+            source
+                .transfer_entity_tree(&old_tree, &destination, end, (90.0, 0.0))
+                .is_none()
+        );
+        assert_eq!(boat.get_entity().pos.load(), start);
+        assert!(Arc::ptr_eq(&rider.world(), &source));
+        let assert_packet_order = record_dimension_transfer_packets(&server, rider.gameprofile.id);
+        let plan = source
+            .dimension_transfer_tree(root_id)
+            .ok_or("missing mount tree")?;
+        let arrival = source
+            .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
+            .ok_or("transfer rejected")?;
+        assert_eq!(arrival.players.len(), 2);
+
+        for entity in [
+            boat.as_ref(),
+            rider.as_ref(),
+            second.as_ref(),
+            marker.as_ref(),
+        ] {
+            let base = entity.get_entity();
+            assert!(Arc::ptr_eq(&base.world.load_full(), &destination));
+            assert!(source.get_entity_by_id(base.entity_id).is_none());
+            assert!(destination.get_entity_by_id(base.entity_id).is_some());
+            assert!(base.portal_cooldown.load(Relaxed) > 0);
+        }
+        assert_eq!(boat.get_entity().pos.load(), end);
+        assert_eq!(boat.get_entity().passenger_seat(rider.entity_id()), Some(1));
+        assert_eq!(
+            boat.get_entity().passenger_seat(second.entity_id()),
+            Some(0)
+        );
+        assert_eq!(
+            marker
+                .get_entity()
+                .get_vehicle()
+                .map(|vehicle| vehicle.get_entity().entity_id),
+            Some(rider.entity_id())
+        );
+        assert_ne!(rider.position(), end);
+        assert_eq!(rider.living_entity.health.load(), 9.0);
+        // Model the normal destination chunk delivery before pairing a rider with the boat.
+        rider
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_sent_out_of_band(Vector2::new(0, 0));
+        destination.pair_new_player_with_tracked_entities(&rider);
+        assert_packet_order()?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn record_dimension_transfer_packets(
+        server: &std::sync::Arc<crate::server::Server>,
+        player: Uuid,
+    ) -> impl FnOnce() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::{
+            BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
+        };
+        use crate::server::Server;
+        use pumpkin_data::packet::clientbound::play::{
+            ADD_ENTITY, PLAYER_POSITION, RESPAWN, SET_PASSENGERS,
+        };
+        use std::sync::{Arc, Mutex};
+
+        struct PacketOrder {
+            player: Uuid,
+            seen: Arc<Mutex<Vec<i32>>>,
+        }
+
+        impl EventRwHandler<PacketSentEvent> for PacketOrder {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.player.gameprofile.id == self.player {
+                        self.seen
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(event.packet_id);
+                    }
+                })
+            }
+        }
+
+        let packets = Arc::new(Mutex::new(Vec::new()));
+        server.plugin_manager.register_blocking(
+            Arc::new(PacketOrder {
+                player,
+                seen: packets.clone(),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+        move || {
+            let packets = packets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let packet_at = |id| {
+                packets
+                    .iter()
+                    .position(|&packet| packet == id)
+                    .ok_or("missing packet")
+            };
+            assert!(packet_at(RESPAWN.0)? < packet_at(PLAYER_POSITION.0)?);
+            assert!(packet_at(PLAYER_POSITION.0)? < packet_at(ADD_ENTITY.0)?);
+            assert!(packet_at(ADD_ENTITY.0)? < packet_at(SET_PASSENGERS.0)?);
+            Ok(())
+        }
     }
 
     fn record(uuid: Option<Uuid>, id: &str) -> NbtCompound {

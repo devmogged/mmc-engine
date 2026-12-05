@@ -4,8 +4,8 @@ use crate::command::commands::defaultgamemode::DefaultGamemode;
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
+use crate::entity::NBTStorage;
 use crate::entity::player::simulated_player::SimulatedPlayer;
-use crate::entity::{EntityBase, NBTStorage};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
@@ -616,15 +616,16 @@ impl Server {
     }
 
     async fn dimension_teleport(
-        &self,
+        self: &Arc<Self>,
         source: Arc<World>,
         entity_id: i32,
         destination: Arc<World>,
         position: Vector3<f64>,
         rotation: (f32, f32),
     ) -> bool {
+        use crate::plugin::player::player_changed_world::PlayerChangedWorldEvent;
         use pumpkin_util::math::vector2::Vector2;
-        let (yaw, pitch) = rotation;
+
         let pos = Vector2::new(
             (position.x.floor() as i32) >> 4,
             (position.z.floor() as i32) >> 4,
@@ -633,37 +634,10 @@ impl Server {
             return false;
         }
         let _ticket = destination.chunk_load_ticket(pos, true);
-        let loaded = tokio::select! {
-            () = self.stop_token.cancelled() => false,
-            () = destination.level.cancel_token.cancelled() => false,
-            () = destination.level.get_or_fetch_chunk(pos, |_| ()) => true,
-        };
-        if !loaded {
-            return false;
-        }
-        let Some(entity) = source.get_entity_by_id(entity_id) else {
-            return false;
-        };
-        if entity.get_entity().is_removed() || entity.get_entity().get_vehicle().is_some() {
-            return false;
-        }
-        if let Some(player) = entity.get_player() {
-            if entity.get_entity().has_passengers() {
-                return false;
-            }
-            let Some(player) = source.get_player_by_uuid(player.gameprofile.id) else {
-                return false;
-            };
-            player.get_entity().reset_portal_cooldown();
-            if Arc::ptr_eq(&source, &destination) {
-                player.request_teleport(position, yaw, pitch);
-            } else {
-                player
-                    .teleport_world(destination.clone(), position, Some(yaw), Some(pitch))
-                    .await;
-            }
-            return Arc::ptr_eq(&player.get_entity().world.load_full(), &destination)
-                && player.get_entity().pos.load() == position;
+        tokio::select! {
+            () = self.stop_token.cancelled() => return false,
+            () = destination.level.cancel_token.cancelled() => return false,
+            () = destination.level.get_or_fetch_chunk(pos, |_| ()) => {}
         }
         // Activating saved entities before publication avoids introducing a duplicate UUID.
         let chunk = tokio::select! {
@@ -675,17 +649,117 @@ impl Server {
             },
         };
         let _ = destination.activate_entity_chunk(&chunk).await;
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let stop = self.stop_token.clone();
-        self.dimension_transfers.push(Box::new(move || {
-            let transferred = !stop.is_cancelled()
-                && source.transfer_entity_tree(entity_id, &destination, position, yaw, pitch);
-            let _ = send.send(transferred);
-        }));
-        tokio::select! {
-            () = self.stop_token.cancelled() => false,
-            result = receive => result.unwrap_or(false),
+
+        let Some(tree) = source.dimension_transfer_tree(entity_id) else {
+            return false;
+        };
+        let same_world = Arc::ptr_eq(&source, &destination);
+        if !self
+            .approve_dimension_transfer(&source, &destination, &tree.players, position, rotation)
+            .await
+        {
+            return false;
         }
+
+        let (send, mut receive) = tokio::sync::oneshot::channel();
+        let stop = self.stop_token.clone();
+        let claimed = Arc::new(AtomicBool::new(false));
+        let commit_claim = claimed.clone();
+        let from = source.clone();
+        let to = destination.clone();
+        self.dimension_transfers.push(Box::new(move || {
+            let result = if !commit_claim.swap(true, Ordering::AcqRel) && !stop.is_cancelled() {
+                from.transfer_entity_tree(&tree, &to, position, rotation)
+            } else {
+                None
+            };
+            let _ = send.send(result);
+        }));
+        let result = tokio::select! {
+            result = &mut receive => result.ok().flatten(),
+            () = self.stop_token.cancelled() => {
+                if claimed.swap(true, Ordering::AcqRel) {
+                    // The tick claimed the operation. Report its actual outcome.
+                    receive.await.ok().flatten()
+                } else {
+                    None
+                }
+            },
+        };
+        let Some(arrival) = result else {
+            return false;
+        };
+        if !same_world {
+            if !arrival.unwatched.is_empty() {
+                source.remove_entities_in_chunks(&arrival.unwatched).await;
+                source.level.clean_entity_chunks(&arrival.unwatched);
+            }
+            for player in arrival.players {
+                self.plugin_manager
+                    .fire(
+                        self,
+                        PlayerChangedWorldEvent {
+                            player,
+                            from_world: source.clone(),
+                            to_world: destination.clone(),
+                            cancelled: false,
+                        },
+                    )
+                    .await;
+            }
+        }
+        true
+    }
+
+    async fn approve_dimension_transfer(
+        self: &Arc<Self>,
+        source: &Arc<World>,
+        destination: &Arc<World>,
+        players: &[Arc<Player>],
+        position: Vector3<f64>,
+        (yaw, pitch): (f32, f32),
+    ) -> bool {
+        use crate::plugin::player::{
+            player_change_world::PlayerChangeWorldEvent, player_teleport::PlayerTeleportEvent,
+        };
+
+        for player in players {
+            if !Arc::ptr_eq(source, destination) {
+                let change = self
+                    .plugin_manager
+                    .fire(
+                        self,
+                        PlayerChangeWorldEvent::new(
+                            player.clone(),
+                            source.clone(),
+                            destination.clone(),
+                            position,
+                            yaw,
+                            pitch,
+                        ),
+                    )
+                    .await;
+                if change.cancelled
+                    || !Arc::ptr_eq(&change.new_world, destination)
+                    || change.position != position
+                    || change.yaw != yaw
+                    || change.pitch != pitch
+                {
+                    return false;
+                }
+            }
+            let teleport = self
+                .plugin_manager
+                .fire(
+                    self,
+                    PlayerTeleportEvent::new(player.clone(), player.position(), position),
+                )
+                .await;
+            if teleport.cancelled {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn get_world_from_dimension(&self, dimension: &Dimension) -> Arc<World> {
