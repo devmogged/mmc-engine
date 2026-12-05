@@ -609,6 +609,16 @@ impl World {
             .into_iter()
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
+        let mut level_time = LevelTime::new();
+        {
+            let data = level_info.load();
+            let day_time = if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name {
+                data.day_time
+            } else {
+                0
+            };
+            level_time.load_from(day_time, data.game_time);
+        }
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             level,
@@ -629,7 +639,7 @@ impl World {
                 5,
                 300,
             )),
-            level_time: std::sync::Mutex::new(LevelTime::new()),
+            level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             block_registry,
