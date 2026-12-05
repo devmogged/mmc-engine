@@ -21,6 +21,8 @@ use tracing::warn;
 use super::World;
 use crate::{entity::player::Player, net::bedrock::BedrockClient};
 
+mod persistence;
+
 pub trait ScoreboardTarget: Send + Sync {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,
@@ -37,10 +39,28 @@ impl ScoreboardTarget for World {
         be_packet: &B,
     ) {
         self.broadcast_editioned(je_packet, be_packet);
+        if let Some(server) = self.server.upgrade() {
+            for world in server.worlds.load().iter() {
+                if !std::ptr::eq(self, world.as_ref())
+                    && std::sync::Arc::ptr_eq(&self.scoreboard, &world.scoreboard)
+                {
+                    world.broadcast_editioned(je_packet, be_packet);
+                }
+            }
+        }
     }
 
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
         self.broadcast_packet_all(je_packet);
+        if let Some(server) = self.server.upgrade() {
+            for world in server.worlds.load().iter() {
+                if !std::ptr::eq(self, world.as_ref())
+                    && std::sync::Arc::ptr_eq(&self.scoreboard, &world.scoreboard)
+                {
+                    world.broadcast_packet_all(je_packet);
+                }
+            }
+        }
     }
 }
 
@@ -64,11 +84,11 @@ impl ScoreboardTarget for std::sync::Arc<World> {
         je_packet: &J,
         be_packet: &B,
     ) {
-        self.broadcast_editioned(je_packet, be_packet);
+        self.as_ref().send_editioned(je_packet, be_packet);
     }
 
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
-        self.broadcast_packet_all(je_packet);
+        self.as_ref().send_je(je_packet);
     }
 }
 
@@ -119,6 +139,7 @@ pub struct Scoreboard {
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
     teams: FxHashMap<String, Team>,
+    retained_fields: persistence::RetainedFields,
 }
 
 impl Scoreboard {
@@ -346,6 +367,7 @@ impl Scoreboard {
         target.send_editioned(&je_packet, &be_packet);
 
         self.objectives.remove(name);
+        self.retained_fields.objectives.remove(name);
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
     }
@@ -532,6 +554,7 @@ impl Scoreboard {
         });
 
         self.teams.remove(name);
+        self.retained_fields.teams.remove(name);
     }
 
     pub fn add_player_to_team(

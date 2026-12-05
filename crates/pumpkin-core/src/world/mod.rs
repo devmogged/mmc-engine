@@ -316,7 +316,7 @@ pub struct World {
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
-    pub scoreboard: std::sync::Mutex<Scoreboard>,
+    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -595,6 +595,13 @@ impl World {
             )
             .into_iter()
             .collect();
+        let scoreboard = server
+            .upgrade()
+            .filter(|server| level.level_folder.root_folder == server.basic_config.get_world_path())
+            .map_or_else(
+                || Arc::new(std::sync::Mutex::new(Scoreboard::default())),
+                |server| server.scoreboard.clone(),
+            );
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             level,
@@ -606,7 +613,7 @@ impl World {
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
-            scoreboard: std::sync::Mutex::new(Scoreboard::default()),
+            scoreboard,
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
