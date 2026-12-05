@@ -414,6 +414,7 @@ pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
 
 /// Only lease-controlled native types with exact reloadable motion are admitted.
+#[must_use]
 pub fn is_durable_controlled_projectile(record: &NbtCompound) -> bool {
     matches!(
         record.get_string("id"),
@@ -2476,8 +2477,8 @@ impl World {
                 for be in batch {
                     be.tick(self);
                 }
-            });
-        }
+            })
+        };
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
         let block_entity_elapsed = t_be.elapsed();
