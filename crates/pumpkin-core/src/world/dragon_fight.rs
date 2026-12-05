@@ -13,7 +13,7 @@ use pumpkin_util::{
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     text::TextComponent,
 };
-use pumpkin_world::world::BlockFlags;
+use pumpkin_world::{chunk_system::ChunkLoading, world::BlockFlags};
 
 use super::{
     World,
@@ -27,7 +27,7 @@ pub const MAX_TICKS_BEFORE_DRAGON_RESPAWN: i32 = 1200;
 pub const TIME_BETWEEN_CRYSTAL_SCANS: i32 = 100;
 pub const TIME_BETWEEN_PLAYER_SCANS: i32 = 20;
 pub const ARENA_SIZE_CHUNKS: i32 = 8;
-pub const ARENA_TICKET_LEVEL: i32 = 9;
+pub const ARENA_TICKET_LEVEL: u8 = 9;
 pub const GATEWAY_COUNT: usize = 20;
 pub const GATEWAY_DISTANCE: f64 = 96.0;
 pub const GATEWAY_Y: i32 = 75;
@@ -72,6 +72,7 @@ pub struct DragonFight {
     ticks_since_dragon_seen: i32,
     ticks_since_crystals_scanned: i32,
     ticks_since_last_player_scan: i32,
+    has_arena_ticket: bool,
 
     // ── Boss bar ──────────────────────────────────────────────────────────────
     bossbar_uuid: Uuid,
@@ -122,6 +123,7 @@ impl DragonFight {
             ticks_since_crystals_scanned: 0,
             // Start above threshold so first tick with players triggers a scan
             ticks_since_last_player_scan: TIME_BETWEEN_PLAYER_SCANS + 1,
+            has_arena_ticket: false,
             bossbar_uuid: Uuid::new_v4(),
             bossbar_players: Vec::new(),
         }
@@ -160,6 +162,7 @@ impl DragonFight {
         fight.ticks_since_last_player_scan += 1;
         if fight.ticks_since_last_player_scan >= TIME_BETWEEN_PLAYER_SCANS {
             fight.update_players(world);
+            fight.update_arena_ticket(world);
             fight.ticks_since_last_player_scan = 0;
         }
 
@@ -377,6 +380,38 @@ impl DragonFight {
         }
 
         None
+    }
+
+    fn update_arena_ticket(&mut self, world: &World) {
+        let has_players = !self.bossbar_players.is_empty();
+        if self.has_arena_ticket == has_players {
+            return;
+        }
+        let center = self.origin.chunk_position();
+        let ticket_level = ChunkLoading::get_level_from_simulation_distance(ARENA_TICKET_LEVEL);
+        let mut loading = world
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if has_players {
+            loading.add_ticket(center, ticket_level);
+        } else {
+            loading.remove_ticket(center, ticket_level);
+        }
+        loading.send_change();
+        self.has_arena_ticket = has_players;
+    }
+
+    pub(super) fn active_arena_center(&self) -> Option<Vector2<i32>> {
+        self.has_arena_ticket.then(|| self.origin.chunk_position())
+    }
+
+    pub(super) fn keeps_chunk_active(&self, pos: Vector2<i32>) -> bool {
+        self.active_arena_center().is_some_and(|center| {
+            center.x.abs_diff(pos.x) <= u32::from(ARENA_TICKET_LEVEL)
+                && center.y.abs_diff(pos.y) <= u32::from(ARENA_TICKET_LEVEL)
+        })
     }
 
     #[must_use]
