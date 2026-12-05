@@ -33,8 +33,9 @@ impl RangedProfile {
 
 static PROFILES: OnceLock<HashMap<u16, RangedProfile>> = OnceLock::new();
 
-pub fn install(profiles: HashMap<u16, RangedProfile>) -> bool {
-    profiles.values().all(|profile| profile.valid()) && PROFILES.set(profiles).is_ok()
+pub fn install<S: std::hash::BuildHasher>(profiles: HashMap<u16, RangedProfile, S>) -> bool {
+    profiles.values().all(|profile| profile.valid())
+        && PROFILES.set(profiles.into_iter().collect()).is_ok()
 }
 
 #[must_use]
