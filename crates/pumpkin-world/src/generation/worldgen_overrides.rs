@@ -184,11 +184,27 @@ impl WorldgenOverrides {
             registry.set_biomes(key, biome_ids(&biomes)?);
         }
         for (id, path) in &self.structures {
-            let structure: StructureStruct = serde_json::from_value(read_json(path)?)
-                .map_err(|error| format!("structure {id}: {error}"))?;
+            use crate::generation::structure::structures::template_layout;
+
+            let json = read_json(path)?;
+            let layout = (json.get("type").and_then(serde_json::Value::as_str)
+                == Some(template_layout::TYPE_ID))
+            .then(|| template_layout::parse(&json))
+            .transpose()
+            .map_err(|error| format!("structure {id}: {error}"))?;
+            let structure: StructureStruct =
+                serde_json::from_value(json).map_err(|error| format!("structure {id}: {error}"))?;
             let key = registry
                 .key(id)
                 .ok_or_else(|| format!("structure {id}: too many structures"))?;
+            if let Some(layout) = layout {
+                if !matches!(key, StructureKeys::Custom(_)) {
+                    return Err(format!(
+                        "structure {id}: layouts require a new structure ID"
+                    ));
+                }
+                registry.set_template_layout(key, layout);
+            }
             registry.set_biomes(
                 key,
                 biome_ids(&structure.biomes).map_err(|error| format!("structure {id}: {error}"))?,
