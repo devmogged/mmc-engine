@@ -164,7 +164,15 @@ impl EntityBase for WitherSkullEntity {
                 }
                 hurt
             } else {
-                entity.damage(entity.as_ref(), 5.0 * multiplier, DamageType::MAGIC)
+                entity.damage_with_region(
+                    entity.as_ref(),
+                    5.0 * multiplier,
+                    DamageType::MAGIC,
+                    None,
+                    None,
+                    None,
+                    region,
+                )
             };
 
             let duration_seconds = match world.level_info.load().difficulty {

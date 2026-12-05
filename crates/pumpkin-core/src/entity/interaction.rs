@@ -563,6 +563,88 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct RegionCombat {
+        hits: Mutex<Vec<(f32, Option<usize>)>>,
+    }
+
+    impl InteractionBehavior for RegionCombat {
+        fn loaded(&self, _: &InteractionEntity) {}
+        fn tick(&self, _: &InteractionEntity) {}
+        fn interact(&self, _: &InteractionEntity, _: &Player) -> bool {
+            false
+        }
+        fn removed(&self, _: &InteractionEntity, _: RemovalReason) {}
+        fn accepts_damage(&self) -> bool {
+            true
+        }
+        fn damage_region(
+            &self,
+            _: &InteractionEntity,
+            amount: f32,
+            _: DamageType,
+            _: Option<Vector3<f64>>,
+            _: Option<&dyn EntityBase>,
+            _: Option<&dyn EntityBase>,
+            region: Option<usize>,
+        ) -> bool {
+            self.hits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((amount, region));
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn native_damage_keeps_region_and_rejects_invalid_amounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let carrier = InteractionEntity::new(Entity::new(
+            world,
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::INTERACTION,
+        ));
+        let combat = Arc::new(RegionCombat::default());
+        carrier.attach(combat.clone());
+        let actor = carrier.as_ref();
+        assert!(actor.damage_with_region(
+            actor,
+            3.0,
+            DamageType::PLAYER_ATTACK,
+            None,
+            None,
+            None,
+            Some(0)
+        ));
+        assert!(actor.damage_with_region(actor, 7.0, DamageType::ARROW, None, None, None, Some(4)));
+        assert!(actor.damage_with_context(actor, 2.0, DamageType::MAGIC, None, None, None));
+        assert!(!actor.damage_with_region(
+            actor,
+            f32::NAN,
+            DamageType::ARROW,
+            None,
+            None,
+            None,
+            Some(2)
+        ));
+        assert!(!actor.damage_with_region(
+            actor,
+            0.0,
+            DamageType::ARROW,
+            None,
+            None,
+            None,
+            Some(2)
+        ));
+        assert_eq!(
+            *combat.hits.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![(3.0, Some(0)), (7.0, Some(4)), (2.0, None)]
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn only_physical_combat_actors_admit_explosions() -> Result<(), Box<dyn std::error::Error>>
     {
