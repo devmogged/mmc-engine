@@ -92,8 +92,9 @@ pub fn install_brewed_potion_hook(hook: BrewedPotionHook) -> bool {
 
 type RecipeTakenHook = fn(&Player, &ItemStack, Option<i32>);
 static RECIPE_TAKEN_HOOK: OnceLock<RecipeTakenHook> = OnceLock::new();
+type TakenRecipe = (ItemStack, Option<i32>);
 thread_local! {
-    static TAKEN_RECIPES: std::cell::RefCell<Option<Vec<(ItemStack, Option<i32>)>>> = const { std::cell::RefCell::new(None) };
+    static TAKEN_RECIPES: std::cell::RefCell<Option<Vec<TakenRecipe>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Observe successful Java recipe result takes after the screen lock is released.
@@ -8376,7 +8377,7 @@ impl Player {
             packet.mode.clone(),
             self.as_ref(),
         );
-        let taken = TAKEN_RECIPES.with(|taken| taken.take());
+        let taken = TAKEN_RECIPES.with(std::cell::RefCell::take);
 
         for (key, value) in packet.array_of_changed_slots {
             screen_handler.set_received_hash(key as usize, value);

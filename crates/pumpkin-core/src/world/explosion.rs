@@ -717,11 +717,9 @@ impl<'a> Explosion<'a> {
             }
             _ => resistance,
         };
-        let resistance = if let Some(additional) = additional_resistance {
+        let resistance = additional_resistance.map_or(resistance, |additional| {
             Some(resistance.map_or(additional, |native| native.max(additional)))
-        } else {
-            resistance
-        };
+        });
         RayCell {
             pos: block_pos,
             block,
