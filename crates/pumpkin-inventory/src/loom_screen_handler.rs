@@ -11,6 +11,7 @@ use crate::slot::Slot;
 use crate::inventory::Inventory;
 use crate::inventory::SimpleInventory;
 use crate::window_property::PropertyDelegate;
+use pumpkin_data::banner_pattern_registry;
 use pumpkin_data::data_component_impl::{
     BannerPatternLayer, BannerPatternsImpl, DyeImpl, ProvidesBannerPatternsImpl,
 };
@@ -19,7 +20,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::sound::Sound;
-use pumpkin_data::tag::{self, BannerPattern, RegistryKey, Taggable, get_tag_values};
+use pumpkin_data::tag::{self, BannerPattern, Taggable};
 use pumpkin_protocol::java::server::play::SlotActionType;
 
 pub const NO_ITEM_REQUIRED_PATTERNS: &[&str] = BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
@@ -51,35 +52,13 @@ pub fn get_dye_color(stack: &ItemStack) -> Option<DyeColor> {
 #[must_use]
 pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
     if pattern_stack.is_empty() {
-        return BannerPattern::MINECRAFT_NO_ITEM_REQUIRED
-            .0
-            .iter()
-            .map(|s| {
-                if s.contains(':') {
-                    (*s).to_string()
-                } else {
-                    format!("minecraft:{s}")
-                }
-            })
-            .collect();
+        return banner_pattern_registry::tag_patterns("minecraft:no_item_required");
     }
 
     let Some(provides) = pattern_stack.get_data_component::<ProvidesBannerPatternsImpl>() else {
         return Vec::new();
     };
-    let tag_name = provides.key.strip_prefix('#').unwrap_or(&provides.key);
-    get_tag_values(RegistryKey::BannerPattern, tag_name).map_or_else(Vec::new, |values| {
-        values
-            .iter()
-            .map(|s| {
-                if s.contains(':') {
-                    (*s).to_string()
-                } else {
-                    format!("minecraft:{s}")
-                }
-            })
-            .collect()
-    })
+    banner_pattern_registry::tag_patterns(&provides.key)
 }
 
 pub struct LoomPropertyDelegate(Arc<AtomicI32>);
@@ -223,8 +202,11 @@ impl LoomScreenHandler {
     }
 
     pub fn select_pattern(&mut self, pattern: &str) {
-        let clean_pattern = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
-        self.setup_result_slot(clean_pattern);
+        if let Some(name) =
+            banner_pattern_registry::raw_id(pattern).and_then(banner_pattern_registry::name)
+        {
+            self.setup_result_slot(&name);
+        }
     }
 
     fn setup_result_slot(&self, pattern: &str) {
@@ -517,5 +499,52 @@ impl Slot for LoomResultSlot {
 
     fn mark_dirty(&self) {
         self.inventory.mark_dirty();
+    }
+}
+
+#[cfg(test)]
+mod pattern_tests {
+    use super::*;
+    use pumpkin_data::banner_pattern::BannerPattern as VanillaPattern;
+    use std::{borrow::Cow, collections::BTreeMap};
+
+    #[test]
+    fn loom_resolves_vanilla_and_custom_banner_pattern_tags_in_network_order() {
+        let defaults = get_selectable_patterns(ItemStack::EMPTY);
+        assert_eq!(
+            defaults.first().map(String::as_str),
+            Some("minecraft:square_bottom_left")
+        );
+        let mut names: Vec<_> = VanillaPattern::all()
+            .iter()
+            .map(|pattern| pattern.to_name().to_owned())
+            .collect();
+        let custom_id = names.len() as u16;
+        names.push("test:lion".to_owned());
+        let tags = BTreeMap::from([
+            ("minecraft:no_item_required".to_owned(), vec![26, 27]),
+            ("test:pattern_item/lion".to_owned(), vec![custom_id, 1]),
+        ]);
+        banner_pattern_registry::replace(names, tags);
+        assert_eq!(
+            get_selectable_patterns(ItemStack::EMPTY),
+            [
+                "minecraft:square_bottom_left",
+                "minecraft:square_bottom_right"
+            ]
+        );
+        let mut pattern = ItemStack::new(1, &Item::FLOWER_BANNER_PATTERN);
+        pattern.set_data_component(ProvidesBannerPatternsImpl {
+            key: Cow::Borrowed("#test:pattern_item/lion"),
+        });
+        assert!(is_pattern_item(&pattern));
+        assert_eq!(
+            get_selectable_patterns(&pattern),
+            ["test:lion", "minecraft:border"]
+        );
+        pattern.set_data_component(ProvidesBannerPatternsImpl {
+            key: Cow::Borrowed("#test:missing"),
+        });
+        assert!(get_selectable_patterns(&pattern).is_empty());
     }
 }

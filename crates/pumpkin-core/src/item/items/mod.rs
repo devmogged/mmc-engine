@@ -38,6 +38,7 @@ pub mod on_a_stick;
 pub mod place_on_water;
 pub mod potions;
 pub mod projectile_weapon;
+pub mod ranged_profile;
 pub mod shears;
 pub mod shield;
 pub mod shovel;

@@ -13,6 +13,7 @@ pumpkin-data = { workspace = true, features = [
     "data_component",
     "recipes",
     "tag",
+    "banner_pattern",
     "enchantment",
     "potion",
     "statistic",
