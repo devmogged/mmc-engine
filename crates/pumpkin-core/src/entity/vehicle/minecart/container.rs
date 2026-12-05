@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use pumpkin_data::item_stack::ItemStack;
@@ -20,8 +20,12 @@ pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
+    private_owner: Mutex<Option<String>>,
+    access: AtomicU8,
     drops_claimed: AtomicBool,
 }
+
+const PRIVATE_OWNER: &str = "PumpkinPrivateContainerOwner";
 
 impl MinecartInventory {
     pub fn new(size: usize) -> Self {
@@ -29,6 +33,8 @@ impl MinecartInventory {
             items: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
             size,
             loot_table: Mutex::new(None),
+            private_owner: Mutex::new(None),
+            access: AtomicU8::new(0),
             drops_claimed: AtomicBool::new(false),
         }
     }
@@ -46,7 +52,69 @@ impl MinecartInventory {
     }
 
     pub fn claim_drops(&self) -> bool {
-        !self.drops_claimed.swap(true, Ordering::AcqRel)
+        self.claim_vanilla() && !self.drops_claimed.swap(true, Ordering::AcqRel)
+    }
+
+    pub(super) fn claim_vanilla(&self) -> bool {
+        crate::world::container_conversion::claim_vanilla_inventory(&self.access)
+    }
+
+    pub(super) fn is_private(&self) -> bool {
+        self.access.load(Ordering::Acquire) == 2
+    }
+
+    pub(super) fn deferred_source(&self) -> Option<(String, i64)> {
+        let loot = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.access.load(Ordering::Acquire) == 0 {
+            loot.clone().filter(|(table, _)| !table.is_empty())
+        } else {
+            None
+        }
+    }
+
+    /// Keep the native entity, but reserve its untouched loot table for a
+    /// private inventory provider. All vanilla access claims share this fence.
+    pub(super) fn reserve_private(&self, expected: &(String, i64), owner: &str) -> bool {
+        if owner.is_empty() || expected.0.is_empty() || self.size != 27 {
+            return false;
+        }
+        let loot = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut private = self
+            .private_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let items = self.write_items();
+        if loot.as_ref() != Some(expected)
+            || !items.iter().all(ItemStack::is_empty)
+            || self.drops_claimed.load(Ordering::Acquire)
+            || self
+                .access
+                .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return false;
+        }
+        *private = Some(owner.to_owned());
+        true
+    }
+
+    pub(super) fn private_source(&self) -> Option<(String, String, i64)> {
+        let loot = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owner = self
+            .private_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (table, seed) = loot.as_ref()?;
+        Some((owner.as_ref()?.clone(), table.clone(), *seed))
     }
 
     pub fn read_nbt(&self, nbt: &NbtCompound) {
@@ -56,32 +124,57 @@ impl MinecartInventory {
                 nbt.get_long("LootTableSeed").unwrap_or(0),
             )
         });
+        let mut guard = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut owner = self
+            .private_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Do not let a live NBT edit reopen a reserved source.
+        if self.is_private() {
+            return;
+        }
+        let mut items = self.write_items();
         let has_loot_table = loot_table.is_some();
-        if let Ok(mut guard) = self.loot_table.try_lock() {
-            *guard = loot_table;
+        *guard = loot_table;
+        if self.size == 27
+            && let Some(value) = nbt.get_string(PRIVATE_OWNER)
+            && self
+                .access
+                .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            *owner = Some(value.to_owned());
         }
 
         // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
-        if let Ok(mut items) = self.items.try_write() {
-            items.fill_with(|| ItemStack::EMPTY.clone());
-            if !has_loot_table {
-                self.read_data(nbt, &mut items);
-            }
+        items.fill_with(|| ItemStack::EMPTY.clone());
+        if !has_loot_table && !self.is_private() {
+            self.read_data(nbt, &mut items);
         }
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         let loot_table = self
             .loot_table
-            .try_lock()
-            .ok()
-            .and_then(|guard| guard.clone());
-        if let Some((loot_table, seed)) = loot_table {
-            nbt.put_string("LootTable", loot_table);
-            if seed != 0 {
-                nbt.put_long("LootTableSeed", seed);
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owner = self
+            .private_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(owner) = owner.as_ref() {
+            nbt.put_string(PRIVATE_OWNER, owner.clone());
+        }
+        if let Some((loot_table, seed)) = loot_table.as_ref() {
+            nbt.put_string("LootTable", loot_table.clone());
+            if *seed != 0 {
+                nbt.put_long("LootTableSeed", *seed);
             }
-        } else if let Ok(items) = self.items.try_read() {
+        } else if !self.is_private() {
+            let items = self.read_items();
             let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
             for (slot, stack) in items.iter().enumerate() {
                 if let Some(mut compound) = stack.to_nbt() {
@@ -116,6 +209,9 @@ impl MinecartInventory {
     }
 
     pub fn unpack_loot(self: &Arc<Self>, params: &crate::world::loot::LootContextParameters<'_>) {
+        if !self.claim_vanilla() {
+            return;
+        }
         let loot_table = self
             .loot_table
             .lock()
@@ -147,6 +243,9 @@ impl Inventory for MinecartInventory {
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
+        if !self.claim_vanilla() {
+            return ItemStack::EMPTY.clone();
+        }
         self.read_items()
             .get(slot)
             .cloned()
@@ -154,6 +253,9 @@ impl Inventory for MinecartInventory {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
+        if !self.claim_vanilla() {
+            return ItemStack::EMPTY.clone();
+        }
         self.write_items().get_mut(slot).map_or_else(
             || ItemStack::EMPTY.clone(),
             |stack| std::mem::replace(stack, ItemStack::EMPTY.clone()),
@@ -161,6 +263,9 @@ impl Inventory for MinecartInventory {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        if !self.claim_vanilla() {
+            return ItemStack::EMPTY.clone();
+        }
         match self.write_items().get_mut(slot) {
             Some(stack) if !stack.is_empty() && amount > 0 => stack.split(amount),
             _ => ItemStack::EMPTY.clone(),
@@ -168,13 +273,16 @@ impl Inventory for MinecartInventory {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
+        if !self.claim_vanilla() {
+            return;
+        }
         if let Some(slot_stack) = self.write_items().get_mut(slot) {
             *slot_stack = stack;
         }
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        self.claim_vanilla() && pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }
 
     fn try_update_inventory(
@@ -191,7 +299,9 @@ impl Inventory for MinecartInventory {
 
 impl Clearable for MinecartInventory {
     fn clear(&self) {
-        self.write_items().fill_with(|| ItemStack::EMPTY.clone());
+        if self.claim_vanilla() {
+            self.write_items().fill_with(|| ItemStack::EMPTY.clone());
+        }
     }
 }
 
@@ -232,6 +342,9 @@ pub fn open(
     title: TextComponent,
     hopper: bool,
 ) -> bool {
+    if !inventory.claim_vanilla() {
+        return false;
+    }
     if !player.is_spectator() {
         let world = entity.world.load();
         inventory.unpack_loot(&crate::world::loot::LootContextParameters {
@@ -265,7 +378,7 @@ pub(super) fn slowdown(
     velocity: Vector3<f64>,
 ) -> Vector3<f64> {
     let mut keep = 0.98f32;
-    if !inventory.has_loot_table() {
+    if !inventory.is_private() && !inventory.has_loot_table() {
         keep += (15 - inventory.redstone_signal()) as f32 * 0.001;
     }
     if entity.is_in_water() {
@@ -282,6 +395,53 @@ mod tests {
     use pumpkin_data::item_stack::ItemStack;
     use pumpkin_inventory::Inventory;
     use pumpkin_nbt::compound::NbtCompound;
+
+    #[test]
+    fn private_cart_source_survives_save_and_rejects_vanilla_access() {
+        let inventory = std::sync::Arc::new(MinecartInventory::new(27));
+        let mut nbt = NbtCompound::new();
+        nbt.put_string(
+            "LootTable",
+            "minecraft:chests/abandoned_mineshaft".to_owned(),
+        );
+        nbt.put_long("LootTableSeed", 123);
+        inventory.read_nbt(&nbt);
+        let source = inventory.deferred_source().unwrap();
+        assert!(!inventory.reserve_private(&(source.0.clone(), 124), "example"));
+        assert!(inventory.reserve_private(&source, "example"));
+        assert!(!inventory.claim_vanilla());
+        assert!(!inventory.claim_drops());
+        inventory.unpack_loot(&crate::world::loot::LootContextParameters::default());
+        inventory.set_stack(0, ItemStack::new(1, &Item::STONE));
+        assert!(inventory.is_empty());
+        assert!(inventory.remove_stack(0).is_empty());
+        assert!(!inventory.update_stack(0, &mut |_| panic!("private slot exposed")));
+        let mut saved = NbtCompound::new();
+        inventory.write_nbt(&mut saved);
+        let restored = MinecartInventory::new(27);
+        restored.read_nbt(&saved);
+        assert_eq!(
+            restored.private_source(),
+            Some(("example".to_owned(), source.0, 123))
+        );
+        restored.read_nbt(&NbtCompound::new());
+        assert!(restored.is_private());
+        assert!(!restored.claim_vanilla());
+    }
+
+    #[test]
+    fn exposed_cart_cannot_be_reserved() {
+        let inventory = MinecartInventory::new(27);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string(
+            "LootTable",
+            "minecraft:chests/abandoned_mineshaft".to_owned(),
+        );
+        inventory.read_nbt(&nbt);
+        let source = inventory.deferred_source().unwrap();
+        assert!(inventory.claim_vanilla());
+        assert!(!inventory.reserve_private(&source, "example"));
+    }
 
     #[test]
     fn deferred_mineshaft_loot_is_preserved_until_unpacked() {

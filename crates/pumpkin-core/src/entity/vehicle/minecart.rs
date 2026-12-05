@@ -284,6 +284,25 @@ impl AbstractMinecart {
         self.kind.container()
     }
 
+    /// Only a chest cart with a deferred, unexposed loot source may be claimed.
+    pub fn deferred_private_source(&self) -> Option<(String, i64)> {
+        if self.minecart_type() != MinecartType::Chest {
+            return None;
+        }
+        self.container()?.deferred_source()
+    }
+
+    pub fn reserve_private_source(&self, expected: &(String, i64), owner: &str) -> bool {
+        self.minecart_type() == MinecartType::Chest
+            && self
+                .container()
+                .is_some_and(|inventory| inventory.reserve_private(expected, owner))
+    }
+
+    pub fn private_source(&self) -> Option<(String, String, i64)> {
+        self.container()?.private_source()
+    }
+
     /// Vanilla `unpackChestVehicleLootTable`, which every item read runs first.
     fn unpack_container_loot(&self, container: &Arc<MinecartInventory>) {
         if container.has_loot_table() {
@@ -300,6 +319,9 @@ impl AbstractMinecart {
     #[must_use]
     pub fn container_signal(&self) -> Option<u8> {
         let container = self.container()?;
+        if !container.claim_vanilla() {
+            return Some(0);
+        }
         self.unpack_container_loot(container);
         Some(u8::try_from(container.redstone_signal()).unwrap_or(u8::MAX))
     }
@@ -644,11 +666,15 @@ impl EntityBase for AbstractMinecart {
     }
 
     fn has_container_inventory(&self) -> bool {
-        self.container().is_some()
+        self.container()
+            .is_some_and(|inventory| !inventory.is_private())
     }
 
     fn get_container_inventory(&self) -> Option<Arc<dyn Inventory>> {
         let container = self.container()?;
+        if !container.claim_vanilla() {
+            return None;
+        }
         self.unpack_container_loot(container);
         Some(container.clone() as Arc<dyn Inventory>)
     }
@@ -751,6 +777,22 @@ impl EntityBase for AbstractMinecart {
         if !self.vehicle.damage_event_allows(amount, source) {
             return false;
         }
+        if self
+            .container()
+            .is_some_and(|inventory| inventory.is_private())
+            && !self.private_source().is_some_and(|(owner, _, _)| {
+                crate::entity::private_container::damage(
+                    self,
+                    &owner,
+                    amount,
+                    damage_type,
+                    source,
+                    cause,
+                )
+            })
+        {
+            return false;
+        }
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
         // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
         // (MC-312790), and the arrow's speed powers the blast (MC-312963).
@@ -798,6 +840,17 @@ impl EntityBase for AbstractMinecart {
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::Chest(minecart) => {
+                if minecart.inventory().is_private() {
+                    if let Some((owner, _, _)) = self.private_source() {
+                        crate::entity::private_container::interact(
+                            self,
+                            &owner,
+                            player,
+                            !item_stack.is_empty(),
+                        );
+                    }
+                    return true;
+                }
                 minecart.interact(entity, player);
                 true
             }
