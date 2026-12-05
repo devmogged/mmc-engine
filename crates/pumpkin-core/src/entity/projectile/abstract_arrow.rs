@@ -136,7 +136,11 @@ pub trait AbstractArrow: EntityBase {
     }
 
     /// Every entity on the segment the arrow can hit, nearest first is not guaranteed.
-    fn find_hit_entities(&self, from: Vector3<f64>, to: Vector3<f64>) -> Vec<super::EntityHit> {
+    fn find_hit_entities(
+        &self,
+        from: Vector3<f64>,
+        to: Vector3<f64>,
+    ) -> Vec<super::RegionEntityHit> {
         get_many_entity_hit_result(self.get_entity(), from, to, |other| {
             can_hit_entity(self, other)
         })
@@ -295,7 +299,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
     while entity.is_alive() {
         let initial = entity.pos.load();
         let mut hits = arrow.find_hit_entities(initial, block_hit.location);
-        hits.sort_by(|(a, a_hit, _), (b, b_hit, _)| {
+        hits.sort_by(|(a, a_hit, _, _), (b, b_hit, _, _)| {
             let point = |e: &Arc<dyn EntityBase>, hit: &Vector3<f64>| {
                 let base = e.get_entity();
                 if base
@@ -315,7 +319,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
         });
         let next = hits
             .first()
-            .map_or(block_hit.location, |(_, location, _)| *location);
+            .map_or(block_hit.location, |(_, location, _, _)| *location);
         entity.set_pos(next);
         entity.tick_block_collisions(caller);
 
@@ -344,12 +348,13 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
             break;
         }
         let mut deflected = false;
-        for (target, location, multiplier) in hits {
+        for (target, location, multiplier, region) in hits {
             let hit = ProjectileHit::Entity {
                 entity: target,
                 hit_pos: location,
                 normal: entity.velocity.load().normalize() * -1.0,
                 multiplier,
+                region,
             };
             if matches!(
                 hit_target_or_deflect_self(caller, hit, server),
@@ -400,7 +405,7 @@ pub fn get_many_entity_hit_result(
     from: Vector3<f64>,
     to: Vector3<f64>,
     can_hit: impl Fn(&dyn EntityBase) -> bool,
-) -> Vec<super::EntityHit> {
+) -> Vec<super::RegionEntityHit> {
     let world = projectile.world.load();
     let delta = projectile.velocity.load();
     let search_box = projectile
@@ -417,9 +422,9 @@ pub fn get_many_entity_hit_result(
         }
         let nearest = super::hit_boxes(candidate.get_entity())
             .into_iter()
-            .filter_map(|(bounds, multiplier, _)| {
+            .filter_map(|(bounds, multiplier, region)| {
                 if let Some(hit) = bounds.clip(from, to) {
-                    return Some((hit, multiplier));
+                    return Some((hit, multiplier, region));
                 }
                 if margin <= 0.0 {
                     return None;
@@ -435,14 +440,16 @@ pub fn get_many_entity_hit_result(
                 if block_hit.is_hit() {
                     towards = block_hit.location;
                 }
-                bounds.clip(outside, towards).map(|_| (outside, multiplier))
+                bounds
+                    .clip(outside, towards)
+                    .map(|_| (outside, multiplier, region))
             })
-            .min_by(|(a, _), (b, _)| {
+            .min_by(|(a, _, _), (b, _, _)| {
                 from.squared_distance_to_vec(a)
                     .total_cmp(&from.squared_distance_to_vec(b))
             });
-        if let Some((hit, multiplier)) = nearest {
-            hits.push((candidate, hit, multiplier));
+        if let Some((hit, multiplier, region)) = nearest {
+            hits.push((candidate, hit, multiplier, region));
         }
     }
     hits
@@ -454,7 +461,7 @@ pub fn get_entity_hit_result(
     from: Vector3<f64>,
     to: Vector3<f64>,
     can_hit: impl Fn(&dyn EntityBase) -> bool,
-) -> Option<super::EntityHit> {
+) -> Option<super::RegionEntityHit> {
     let world = projectile.world.load();
     let delta = projectile.velocity.load();
     let search_box = projectile

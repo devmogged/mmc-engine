@@ -90,6 +90,7 @@ impl EntityBase for SmallFireballEntity {
                 ref entity,
                 hit_pos,
                 multiplier,
+                region,
                 ..
             } => {
                 let target = entity.get_entity();
@@ -100,13 +101,14 @@ impl EntityBase for SmallFireballEntity {
                 } else {
                     DamageType::UNATTRIBUTED_FIREBALL
                 };
-                if !entity.damage_with_context(
+                if !entity.damage_with_region(
                     entity.as_ref(),
                     5.0 * multiplier,
                     damage_type,
                     Some(hit_pos),
                     Some(self),
                     owner.as_deref(),
+                    region,
                 ) {
                     target.fire_ticks.store(fire_ticks, Ordering::Relaxed);
                 }

@@ -851,7 +851,7 @@ impl<'a> Explosion<'a> {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            for (relative, multiplier) in parts {
+            for (region, (relative, multiplier)) in parts.into_iter().enumerate() {
                 if !entity.is_alive() {
                     break;
                 }
@@ -872,13 +872,14 @@ impl<'a> Explosion<'a> {
                     Self::calculate_exposure_box(&self.pos, bounds, world.as_ref()) as f64;
                 let impact = (1.0 - distance) * exposure;
                 let damage = (f64::midpoint(impact * impact, impact) * 7.0 * radius + 1.0) as f32;
-                parent.damage_with_context(
+                parent.damage_with_region(
                     parent.as_ref(),
                     damage * multiplier,
                     self.damage_type(),
                     None,
                     self.source,
                     self.indirect_source(),
+                    Some(region),
                 );
             }
         }

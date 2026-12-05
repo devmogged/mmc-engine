@@ -82,19 +82,21 @@ impl EntityBase for LlamaSpitEntity {
             ref entity,
             hit_pos,
             multiplier,
+            region,
             ..
         } = hit
         {
             let world = self.get_entity().world.load();
             let owner = self.thrown.owner.get(&world);
 
-            let _ = entity.damage_with_context(
+            let _ = entity.damage_with_region(
                 entity.as_ref(),
                 multiplier,
                 DamageType::SPIT,
                 Some(hit_pos),
                 Some(self),
                 owner.as_deref(),
+                region,
             );
         }
     }

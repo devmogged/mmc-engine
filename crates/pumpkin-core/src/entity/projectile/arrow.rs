@@ -579,8 +579,9 @@ impl EntityBase for ArrowEntity {
                 entity: target,
                 hit_pos,
                 multiplier,
+                region,
                 ..
-            } => self.on_hit_entity(&target, hit_pos, multiplier),
+            } => self.on_hit_entity(&target, hit_pos, multiplier, region),
         }
     }
 
@@ -674,7 +675,13 @@ impl ArrowEntity {
         self.set_pierce_level(0);
     }
 
-    fn on_hit_entity(&self, target: &Arc<dyn EntityBase>, hit_pos: Vector3<f64>, multiplier: f32) {
+    fn on_hit_entity(
+        &self,
+        target: &Arc<dyn EntityBase>,
+        hit_pos: Vector3<f64>,
+        multiplier: f32,
+        region: Option<usize>,
+    ) {
         let entity = self.get_entity();
         let world = entity.world.load();
         let velocity = entity.velocity.load();
@@ -709,7 +716,7 @@ impl ArrowEntity {
         }
 
         let owner = self.owner.get(&world);
-        let hurt = target.damage_with_context(
+        let hurt = target.damage_with_region(
             target.as_ref(),
             damage as f32 * multiplier,
             DamageType::ARROW,
@@ -717,6 +724,7 @@ impl ArrowEntity {
             Some(self),
             // An ownerless arrow is its own cause.
             Some(owner.as_deref().unwrap_or(self)),
+            region,
         );
 
         if hurt {

@@ -680,6 +680,7 @@ pub fn trace_projectile_with_region(
                 hit_pos,
                 normal,
                 multiplier,
+                region,
             }),
             region,
         );
@@ -764,6 +765,7 @@ fn hit_boxes(entity: &Entity) -> Vec<(BoundingBox, f32, Option<usize>)> {
 }
 
 pub type EntityHit = (Arc<dyn EntityBase>, Vector3<f64>, f32);
+pub type RegionEntityHit = (Arc<dyn EntityBase>, Vector3<f64>, f32, Option<usize>);
 
 /// The entity in `search_box` the segment enters first, its box grown by the projectile's age.
 fn nearest_entity_hit(
@@ -774,9 +776,9 @@ fn nearest_entity_hit(
     to: Vector3<f64>,
     margin: f64,
     can_hit: impl Fn(&dyn EntityBase) -> bool,
-) -> Option<EntityHit> {
+) -> Option<RegionEntityHit> {
     nearest_entity_contact(projectile, world, search_box, from, to, margin, can_hit)
-        .map(|(hit, _)| hit)
+        .map(|((entity, point, multiplier), region)| (entity, point, multiplier, region))
 }
 
 fn nearest_entity_contact(
@@ -844,6 +846,7 @@ pub enum ProjectileHit {
         hit_pos: Vector3<f64>,
         normal: Vector3<f64>,
         multiplier: f32,
+        region: Option<usize>,
     },
 }
 
