@@ -458,7 +458,9 @@ impl ScreenHandler for SmithingTableScreenHandler {
             return ItemStack::EMPTY.clone();
         }
 
-        slot.on_take_item(player, &stack);
+        let mut taken = clicked.clone();
+        taken.set_count(clicked.item_count - stack.item_count);
+        slot.on_take_item(player, &taken);
         self.update_output();
 
         clicked
