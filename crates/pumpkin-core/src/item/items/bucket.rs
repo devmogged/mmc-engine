@@ -35,10 +35,13 @@ pub struct EmptyBucketItem;
 pub struct FilledBucketItem;
 pub struct MilkBucketItem;
 
-/// Registered water buckets for custom fish that use a vanilla bucketable carrier.
+/// Registered mob buckets for custom fish that use a vanilla bucketable carrier.
 pub trait CustomFishBuckets: Send + Sync {
     fn bucket_for(&self, mob: &dyn EntityBase) -> Option<&'static Item>;
     fn contains(&self, item: &Item) -> bool;
+    fn is_lava(&self, _item: &Item) -> bool {
+        false
+    }
     fn create(
         &self,
         item: &Item,
@@ -62,6 +65,13 @@ pub(crate) fn is_custom_fish_bucket(item: &Item) -> bool {
         && CUSTOM_FISH_BUCKETS
             .get()
             .is_some_and(|buckets| buckets.contains(item))
+}
+
+pub(crate) fn is_custom_lava_fish_bucket(item: &Item) -> bool {
+    item.id >= Item::VANILLA_COUNT
+        && CUSTOM_FISH_BUCKETS
+            .get()
+            .is_some_and(|buckets| buckets.is_lava(item))
 }
 
 impl ItemMetadata for EmptyBucketItem {
@@ -363,10 +373,10 @@ pub(crate) fn try_pickup_fluid_at(
     None
 }
 
-/// `BucketItem.content`; mob buckets hold water except the sulfur cube.
+/// `BucketItem.content`; native fish buckets hold water.
 fn bucket_content(item: &Item) -> &'static Fluid {
     match item.id {
-        id if id == Item::LAVA_BUCKET.id => &Fluid::LAVA,
+        id if id == Item::LAVA_BUCKET.id || is_custom_lava_fish_bucket(item) => &Fluid::LAVA,
         id if id == Item::SULFUR_CUBE_BUCKET.id => &Fluid::EMPTY,
         id if id == Item::WATER_BUCKET.id => &Fluid::WATER,
         _ if get_mob_for_bucket(item).is_some() || is_custom_fish_bucket(item) => &Fluid::WATER,
@@ -582,7 +592,7 @@ fn try_place_liquid(
     }
     world.set_block_state(
         &place_pos,
-        if item.id == Item::LAVA_BUCKET.id {
+        if *fluid == Fluid::LAVA {
             Block::LAVA.default_state.id
         } else {
             Block::WATER.default_state.id
