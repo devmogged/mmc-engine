@@ -73,7 +73,7 @@ impl CompactBlockStateId {
 }
 
 /// Vanilla `SoundType`: the sounds a block makes when broken, stepped on, placed, hit or fallen on.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SoundType {
     /// The vanilla `SoundType` constant name, e.g. `WOOD`.
     pub name: &'static str,
@@ -295,7 +295,20 @@ impl BlockState {
 
     #[must_use]
     pub fn get_sound_type(&self) -> &'static SoundType {
+        #[cfg(feature = "item")]
+        if let Some(profile) = self.custom_sound_profile() {
+            return profile;
+        }
         &SOUND_TYPES[self.sound_type as usize]
+    }
+
+    #[cfg(feature = "item")]
+    #[must_use]
+    pub fn custom_sound_profile(&self) -> Option<&'static SoundType> {
+        if self.id.is_vanilla() {
+            return None;
+        }
+        crate::content::state(self.id.as_u32()).and_then(|entry| entry.sound_profile)
     }
 
     pub fn get_block_collision_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
