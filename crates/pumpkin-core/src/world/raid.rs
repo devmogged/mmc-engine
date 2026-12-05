@@ -248,6 +248,13 @@ impl Raid {
     pub fn stop(&mut self, world: &World) {
         self.active = false;
         self.status = RaidStatus::Stopped;
+        for &uuid in self.group_raider_map.values().flatten() {
+            if let Some(entity) = world.get_entity_by_uuid(uuid) {
+                Self::clear_raider_assignment(self.id, entity.as_ref());
+            }
+        }
+        self.group_raider_map.clear();
+        self.group_to_leader_map.clear();
         self.remove_all_players(world);
     }
 
@@ -404,10 +411,23 @@ impl Raid {
     }
 
     pub fn join_raid(&mut self, wave: i32, uuid: Uuid, entity_base: &Arc<dyn EntityBase>) {
-        self.group_raider_map.entry(wave).or_default().insert(uuid);
-
-        if let Some(living) = entity_base.get_living_entity() {
+        if let Some(raider) = entity_base.get_mob().and_then(|mob| mob.as_raider()) {
+            raider.set_wave(wave);
+            raider.get_raider_data().raid_id.store(Some(self.id));
+        }
+        if self.group_raider_map.entry(wave).or_default().insert(uuid)
+            && let Some(living) = entity_base.get_living_entity()
+        {
             self.total_health += living.health.load();
+        }
+    }
+
+    fn clear_raider_assignment(raid_id: i32, entity: &dyn EntityBase) {
+        if let Some(raider) = entity.get_mob().and_then(|mob| mob.as_raider()) {
+            let _ = raider
+                .get_raider_data()
+                .raid_id
+                .compare_exchange(Some(raid_id), None);
         }
     }
 
@@ -477,7 +497,7 @@ impl Raid {
         let center_f64 = self.center.to_f64();
         let entities = world.entities.load();
 
-        for raiders in self.group_raider_map.values_mut() {
+        for (&wave, raiders) in &mut self.group_raider_map {
             let mut wave_dead = Vec::new();
             for &raider_uuid in raiders.iter() {
                 let entity = entities
@@ -492,6 +512,7 @@ impl Raid {
                         let pos = e.get_entity().pos.load();
                         let dist_sq = pos.squared_distance_to_vec(&center_f64);
                         if is_dead || dist_sq >= Self::RAID_REMOVAL_THRESHOLD_SQR {
+                            Self::clear_raider_assignment(self.id, e.as_ref());
                             wave_dead.push(raider_uuid);
                         }
                     }
@@ -503,6 +524,9 @@ impl Raid {
 
             for uuid in wave_dead {
                 raiders.remove(&uuid);
+                if self.group_to_leader_map.get(&wave) == Some(&uuid) {
+                    self.group_to_leader_map.remove(&wave);
+                }
             }
         }
     }
