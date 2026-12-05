@@ -547,8 +547,10 @@ pub fn create_block_entity_for_state(
 }
 
 /// Vanilla entities whose placement callback only installs a fresh record.
+///
 /// They can be constructed without a world, including item components, and
 /// replayed as exact saved NBT rather than invoking the placement callback.
+#[must_use]
 pub fn journaled_placement_entity(
     state: BlockStateId,
     position: BlockPos,

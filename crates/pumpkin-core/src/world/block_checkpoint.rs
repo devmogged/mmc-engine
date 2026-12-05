@@ -242,15 +242,13 @@ impl BlockCellCheckpoint<'_> {
             .block_entities
             .get(&self.position.chunk_position())
             .and_then(|entities| entities.get(&self.position).cloned());
-        let (incarnation, entity) = if let Some(live) = live {
+        let (incarnation, entity) = live.map_or((0, None), |live| {
             let incarnation = live
                 .as_any()
                 .downcast_ref::<ContentBlockEntity>()
                 .map_or(0, ContentBlockEntity::incarnation);
             (incarnation, Some(block_entity_nbt(live.as_ref())))
-        } else {
-            (0, None)
-        };
+        });
         if records.get(&self.position) != entity.as_ref()
             || !valid_entity(state, self.position, entity.as_ref())
         {
