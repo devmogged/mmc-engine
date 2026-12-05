@@ -92,6 +92,17 @@ pub fn install_item_blocking_hook(hook: ItemBlockingHook) -> bool {
     ITEM_BLOCKING_HOOK.set(hook).is_ok()
 }
 
+type EquipmentDropHook =
+    fn(&ItemStack, &EquipmentSlot, bool, u32, &mut dyn FnMut() -> u64) -> Option<bool>;
+static EQUIPMENT_DROP_HOOK: std::sync::OnceLock<EquipmentDropHook> = std::sync::OnceLock::new();
+
+/// Override the drop decision for a saved equipment stack before native removal.
+/// None delegates to vanilla. True drops the stack intact, respecting vanishing.
+/// The hook receives the lethal cause's player flag and looting level, and must be pure.
+pub fn install_equipment_drop_hook(hook: EquipmentDropHook) -> bool {
+    EQUIPMENT_DROP_HOOK.set(hook).is_ok()
+}
+
 type ArmorWearHook = fn(&dyn EntityBase, DamageType, f32);
 static ARMOR_WEAR_HOOK: std::sync::OnceLock<ArmorWearHook> = std::sync::OnceLock::new();
 
@@ -3190,7 +3201,9 @@ impl LivingEntity {
 
             if should_drop_loot && self.entity.entity_type != &EntityType::PLAYER {
                 self.drop_equipment(
-                    looting_level.saturating_add(crate::world::loot::looting_bonus(&params)),
+                    cause.and_then(EntityBase::get_player).is_some(),
+                    looting_level,
+                    crate::world::loot::looting_bonus(&params),
                 );
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
@@ -3221,7 +3234,7 @@ impl LivingEntity {
         }
     }
 
-    fn drop_equipment(&self, looting_level: u32) {
+    fn drop_equipment(&self, caused_by_player: bool, looting_level: u32, native_looting: u32) {
         let world = self.entity.world.load();
         let block_pos = self.entity.block_pos.load();
 
@@ -3241,29 +3254,49 @@ impl LivingEntity {
         };
 
         for slot in &slots_to_drop {
-            let mut chance = drop_chances
+            let chance = drop_chances
                 .get(slot)
                 .copied()
                 .unwrap_or(DEFAULT_EQUIPMENT_DROP_CHANCE);
-            if chance == 0.0 {
-                continue;
-            }
-            // A chance above 1.0 marks a guaranteed, undamaged drop.
-            let preserved = chance > 1.0;
-            // Vanilla approximation: EnchantmentHelper.processEquipmentDropChance
-            // adds lootingLevel * 0.01 to the per-slot equipment drop chance.
-            chance += looting_level as f32 * 0.01;
-            chance = chance.min(1.0);
-            if !preserved && rand::random::<f32>() >= chance {
-                continue;
-            }
-            let mut item = self
+            let mut equipment = self
                 .entity_equipment
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .equipment
-                .remove(slot)
-                .unwrap_or_else(|| ItemStack::EMPTY.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let decision = EQUIPMENT_DROP_HOOK.get().and_then(|hook| {
+                let stack = equipment
+                    .equipment
+                    .get(slot)
+                    .filter(|stack| !stack.is_empty())?;
+                hook(
+                    stack,
+                    slot,
+                    caused_by_player,
+                    looting_level,
+                    &mut rand::random,
+                )
+            });
+            let preserved = if let Some(drop) = decision {
+                if !drop {
+                    continue;
+                }
+                true
+            } else {
+                if chance == 0.0 {
+                    continue;
+                }
+                // A chance above 1.0 marks a guaranteed, undamaged drop.
+                let preserved = chance > 1.0;
+                // Vanilla approximation of EnchantmentHelper.processEquipmentDropChance.
+                let chance = chance + looting_level.saturating_add(native_looting) as f32 * 0.01;
+                if !preserved && rand::random::<f32>() >= chance.min(1.0) {
+                    continue;
+                }
+                preserved
+            };
+            let Some(mut item) = equipment.equipment.remove(slot) else {
+                continue;
+            };
+            drop(equipment);
             if item.is_empty() {
                 continue;
             }
