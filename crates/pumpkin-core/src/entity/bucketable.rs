@@ -83,14 +83,19 @@ pub fn bucket_mob_pickup(
     mob: &dyn Bucketable,
 ) -> Option<bool> {
     let entity = mob.get_entity();
-    if stack.item != &Item::WATER_BUCKET
+    let bucket_item = crate::item::items::bucket::custom_fish_bucket_for(mob)
+        .unwrap_or_else(|| mob.bucket_item());
+    let required = if crate::item::items::bucket::is_custom_lava_fish_bucket(bucket_item) {
+        &Item::LAVA_BUCKET
+    } else {
+        &Item::WATER_BUCKET
+    };
+    if stack.item != required
         || !entity.is_alive()
         || mob.get_mob_entity().living_entity.is_dead_or_dying()
     {
         return None;
     }
-    let bucket_item = crate::item::items::bucket::custom_fish_bucket_for(mob)
-        .unwrap_or_else(|| mob.bucket_item());
     let world = entity.world.load();
     if let Some(server) = world.server.upgrade() {
         let mut event =
