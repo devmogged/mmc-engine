@@ -785,6 +785,20 @@ impl World {
                 .keys()
                 .copied(),
         );
+        if let Some(center) = self.dragon_fight.as_ref().and_then(|fight| {
+            fight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active_arena_center()
+        }) {
+            forced_chunks.extend(
+                pumpkin_data::chunk_view_lut::get_chebyshev_square(
+                    dragon_fight::ARENA_TICKET_LEVEL,
+                )
+                .iter()
+                .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
+            );
+        }
         let mut tracker = self
             .active_chunk_tracker
             .lock()
@@ -929,7 +943,13 @@ impl World {
                             .game_test_forced_chunks
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(&pos);
+                            .contains_key(&pos)
+                        || world.dragon_fight.as_ref().is_some_and(|fight| {
+                            fight
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .keeps_chunk_active(pos)
+                        });
                     if still_forced {
                         world.activate_entity_chunk(&chunk).await;
                     }
