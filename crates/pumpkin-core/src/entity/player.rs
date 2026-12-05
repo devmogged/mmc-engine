@@ -5473,22 +5473,114 @@ impl Player {
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
-        let Some(server) = self.world().server.upgrade() else {
-            return;
-        };
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
-            let mut event = PlayerTeleportEvent {
-                player: player_arc,
-                from: self.living_entity.entity.pos.load(),
-                to: position,
-                cancelled: false,
-            };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
+        if self.allow_local_teleport(position) {
+            self.teleport_internal(position, yaw, pitch);
         }
-        self.teleport_internal(position, yaw, pitch);
+    }
+
+    fn allow_local_teleport(&self, position: Vector3<f64>) -> bool {
+        let world = self.world();
+        let Some(server) = world.server.upgrade() else {
+            return false;
+        };
+        world
+            .get_player_by_uuid(self.gameprofile.id)
+            .is_none_or(|player| {
+                let event = PlayerTeleportEvent {
+                    player,
+                    from: self.living_entity.entity.pos.load(),
+                    to: position,
+                    cancelled: false,
+                };
+                !server
+                    .plugin_manager
+                    .fire_blocking(&server, event)
+                    .cancelled
+            })
+    }
+
+    /// Commit same-world movement and an exact point debit after native teleport admission.
+    /// The final callback may commit a prepared participant before movement.
+    /// It cannot reenter experience mutation or wait on a contended inventory lock.
+    pub fn teleport_with_points(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+        expected_points: i32,
+        cost: i32,
+        validate: impl FnOnce() -> bool,
+    ) -> bool {
+        if cost < 0
+            || expected_points < cost
+            || ![position.x, position.y, position.z]
+                .into_iter()
+                .all(|coord| coord.is_finite() && coord.abs() < 30_000_000.0)
+            || !yaw.is_finite()
+            || !pitch.is_finite()
+        {
+            return false;
+        }
+        let world = self.world();
+        let entity = self.get_entity();
+        let from = entity.pos.load();
+        let can_move = || {
+            !self.client.closed()
+                && self.living_entity.is_alive()
+                && !entity.is_removed()
+                && entity.get_vehicle().is_none()
+                && entity.pos.load() == from
+                && Arc::ptr_eq(&self.world(), &world)
+                && world
+                    .get_player_by_uuid(self.gameprofile.id)
+                    .is_some_and(|player| std::ptr::eq(player.as_ref(), self))
+        };
+        if !can_move() || !self.allow_local_teleport(position) {
+            return false;
+        }
+        let commit = || {
+            if !can_move() || !validate() {
+                return false;
+            }
+            self.teleport_internal(position, yaw, pitch);
+            true
+        };
+        let moved = if cost == 0 {
+            commit()
+        } else {
+            self.compare_experience_balance_with(expected_points, -cost, commit)
+        };
+        if moved {
+            self.broadcast_local_teleport(&world, position, yaw, pitch);
+        }
+        moved
+    }
+
+    fn broadcast_local_teleport(
+        &self,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) {
+        // The client may confirm without sending a position change.
+        if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
+            crate::world::chunker::update_position(&player);
+        }
+        let entity = self.get_entity();
+        let chunk_pos = entity.chunk_pos.load();
+        entity.world.load().broadcast_to_chunk_except(
+            chunk_pos,
+            &[entity.entity_uuid],
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                position,
+                Vector3::new(0.0, 0.0, 0.0),
+                yaw,
+                pitch,
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
     }
 
     /// Sends the connection correction for an already accepted teleport.
@@ -9017,24 +9109,7 @@ impl EntityBase for Player {
             let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
             self.request_teleport(position, yaw, pitch);
-            // The client may confirm without sending a position change.
-            if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
-                crate::world::chunker::update_position(&player);
-            }
-            let entity = self.get_entity();
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
+            self.broadcast_local_teleport(&world, position, yaw, pitch);
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             self.spawn_task(async move {
                 player_arc.teleport_world(world, position, yaw, pitch).await;

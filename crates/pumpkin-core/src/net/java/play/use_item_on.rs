@@ -22,6 +22,7 @@ impl JavaClient {
         let cursor_pos = use_item_on.cursor_pos;
 
         let mut placed_position = None;
+        let mut pair_hand_after = None;
 
         if !player.can_interact_with_block_at(&position, 1.0) {
             // TODO: maybe log?
@@ -208,14 +209,40 @@ impl JavaClient {
             // Check if the item is a block, because not every item can be placed :D
             let item_id = item.item.id;
             if let Some(block) = Block::from_item_id(item_id) {
-                placed_position =
-                    Self::run_is_block_place(player, block, server, use_item_on, position, face)?;
+                let live_hand = crate::block::registry::NativePlacementHand {
+                    slot: slot_index,
+                    expected: &before,
+                    committed: &mut pair_hand_after,
+                };
+                placed_position = Self::run_is_block_place(
+                    player,
+                    block,
+                    server,
+                    use_item_on,
+                    position,
+                    face,
+                    live_hand,
+                )?;
             }
         }
 
         if let Some(placed_position) = placed_position {
             let creative = player.gamemode.load() == GameMode::Creative;
-            if let Some(hook) = crate::block::registry::block_item_placed_hook() {
+            let hook = crate::block::registry::block_item_placed_hook();
+            if let Some(remaining) = &pair_hand_after {
+                item = remaining.clone();
+                if let Some(hook) = hook {
+                    hook(
+                        &world,
+                        player,
+                        &before,
+                        &mut item,
+                        hand,
+                        placed_position,
+                        world.get_block_state_id(&placed_position),
+                    );
+                }
+            } else if let Some(hook) = hook {
                 finish_placed_stack(&mut item, creative, |original, live| {
                     hook(
                         &world,
@@ -249,7 +276,13 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(player, hand, slot_index, &before, item);
+        sync_used_hand_item(
+            player,
+            hand,
+            slot_index,
+            pair_hand_after.as_ref().unwrap_or(&before),
+            item,
+        );
 
         Ok(())
     }
@@ -314,11 +347,17 @@ impl JavaClient {
         use_item_on: &SUseItemOn,
         location: BlockPos,
         face: BlockDirection,
+        hand: crate::block::registry::NativePlacementHand<'_>,
     ) -> Result<Option<BlockPos>, BlockPlacingError> {
-        match server
-            .block_registry
-            .place_block(player, block, server, use_item_on, location, face)
-        {
+        match server.block_registry.place_block_with_hand(
+            player,
+            block,
+            server,
+            use_item_on,
+            location,
+            face,
+            hand,
+        ) {
             Ok(Some((final_block_pos, new_state))) => {
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,
