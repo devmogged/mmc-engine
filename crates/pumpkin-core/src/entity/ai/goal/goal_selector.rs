@@ -387,8 +387,7 @@ impl GoalSelector {
             };
             if let Some(owner) = owner {
                 if owner.priority < entry.priority
-                    || (owner.priority == entry.priority
-                        && !(entry.before_native && !owner.managed))
+                    || (owner.priority == entry.priority && (!entry.before_native || owner.managed))
                 {
                     return false;
                 }
@@ -841,7 +840,13 @@ mod tests {
                 clear_on_stop: false,
             })
         };
-        mob.0.add_goal(4, count_goal(native.clone()));
+        mob.0.add_goal(
+            4,
+            CountGoal {
+                controls: Controls::MOVE,
+                ..count_goal(native.clone())
+            },
+        );
         mob.0
             .goals_selector
             .add_managed_goal_before_native(4, managed(chosen.clone()));

@@ -962,13 +962,44 @@ impl Player {
         Some(skin)
     }
 
-    #[expect(clippy::too_many_lines, clippy::items_after_statements)]
     pub fn new(
         client: Arc<ClientPlatform>,
         gameprofile: GameProfile,
         config: PlayerConfig,
         world: &Arc<World>,
         gamemode: GameMode,
+    ) -> Self {
+        Self::new_inner(client, gameprofile, config, world, gamemode, true)
+    }
+
+    /// A short-lived placement context, never admitted to the world or player list.
+    pub(crate) fn placement_actor(world: &Arc<World>) -> Self {
+        Self::new_inner(
+            Arc::new(ClientPlatform::simulated_player(false)),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "[Automation]".into(),
+                properties: ArcSwap::from_pointee(Vec::new()),
+                profile_actions: None,
+            },
+            PlayerConfig {
+                server_listing: false,
+                ..PlayerConfig::default()
+            },
+            world,
+            GameMode::Survival,
+            false,
+        )
+    }
+
+    #[expect(clippy::too_many_lines, clippy::items_after_statements)]
+    fn new_inner(
+        client: Arc<ClientPlatform>,
+        gameprofile: GameProfile,
+        config: PlayerConfig,
+        world: &Arc<World>,
+        gamemode: GameMode,
+        listen_chunks: bool,
     ) -> Self {
         let inventory_changed = Arc::new(AtomicBool::new(true));
 
@@ -1145,7 +1176,11 @@ impl Player {
             experience_mutation: std::sync::Mutex::new(()),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
-            chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
+            chunk_listener: Mutex::new(if listen_chunks {
+                world.level.chunk_listener.add_global_chunk_listener()
+            } else {
+                crossbeam::channel::never()
+            }),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
             last_sent_xp: AtomicI32::new(-1),
