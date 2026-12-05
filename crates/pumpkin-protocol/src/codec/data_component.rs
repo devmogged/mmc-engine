@@ -2909,10 +2909,17 @@ impl DataComponentCodec<Self> for JukeboxPlayableImpl {
 
 impl DataComponentCodec<Self> for ProvidesBannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        // A named HolderSet is encoded with a zero discriminator and its tag ID.
+        seq.write_var_int(&VarInt(0))?;
         seq.write_string(self.key.strip_prefix('#').unwrap_or(&self.key))
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        if seq.get_var_int()?.0 != 0 {
+            return Err(ReadingError::Message(
+                "Unsupported direct banner pattern holder set".into(),
+            ));
+        }
         let tag = seq.get_str()?;
         let key = if tag.starts_with('#') {
             Cow::Owned(tag.to_string())
@@ -3118,7 +3125,13 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            seq.write_var_int(&VarInt(0))?;
+            let holder = pumpkin_data::banner_pattern_registry::raw_id(&layer.pattern)
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(|id| id.checked_add(1))
+                .ok_or_else(|| {
+                    WritingError::Message(format!("Unknown banner pattern {}", layer.pattern))
+                })?;
+            seq.write_var_int(&VarInt(holder))?;
             seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
         }
         Ok(())
@@ -3128,13 +3141,22 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
         let len = read_count(seq, usize::MAX)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..len {
-            let _pattern = seq.get_var_int()?.0;
-            let color_id = seq.get_var_int()?.0 as u8;
-            let color = pumpkin_data::dye_color::DyeColor::by_id(color_id).unwrap_or_default();
-            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer {
-                pattern: String::new(),
-                color,
-            });
+            let holder = seq.get_var_int()?.0;
+            let pattern = u32::try_from(holder)
+                .ok()
+                .and_then(|id| id.checked_sub(1))
+                .and_then(pumpkin_data::banner_pattern_registry::name)
+                .ok_or_else(|| {
+                    ReadingError::Message(format!("Unknown banner pattern holder {holder}"))
+                })?;
+            let color_id = seq.get_var_int()?.0;
+            let color = u8::try_from(color_id)
+                .ok()
+                .and_then(pumpkin_data::dye_color::DyeColor::by_id)
+                .ok_or_else(|| {
+                    ReadingError::Message(format!("Unknown banner dye color {color_id}"))
+                })?;
+            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer { pattern, color });
         }
         Ok(Self { layers })
     }
@@ -3701,6 +3723,84 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "fixture assertions")]
+    fn banner_patterns_use_synced_holder_ids_and_preserve_layers() {
+        use pumpkin_data::{
+            banner_pattern::BannerPattern, banner_pattern_registry, dye_color::DyeColor,
+            registry::Registry,
+        };
+
+        let vanilla = Registry::get_synced(JavaMinecraftVersion::V_26_3)
+            .into_iter()
+            .find(|registry| {
+                registry.registry_id == "minecraft:banner_pattern"
+                    || registry.registry_id == "banner_pattern"
+            })
+            .unwrap();
+        let mut names: Vec<_> = vanilla
+            .registry_entries
+            .into_iter()
+            .map(|entry| entry.entry_id)
+            .collect();
+        for (id, name) in names.iter().enumerate() {
+            assert_eq!(BannerPattern::from_name(name).unwrap().id(), id as u32);
+        }
+        let custom_id = names.len() as u8;
+        names.push("test:lion".to_owned());
+        banner_pattern_registry::replace(names, Default::default());
+
+        let layers = BannerPatternsImpl {
+            layers: vec![
+                BannerPatternLayer {
+                    pattern: "minecraft:border".to_owned(),
+                    color: DyeColor::Red,
+                },
+                BannerPatternLayer {
+                    pattern: "test:lion".to_owned(),
+                    color: DyeColor::Blue,
+                },
+                BannerPatternLayer {
+                    pattern: "minecraft:base".to_owned(),
+                    color: DyeColor::White,
+                },
+            ],
+        };
+        let mut bytes = Vec::new();
+        layers.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes, [3, 2, 14, custom_id + 1, 11, 1, 0]);
+        let mut input = bytes.as_slice();
+        assert_eq!(BannerPatternsImpl::deserialize(&mut input).unwrap(), layers);
+        assert!(input.is_empty());
+        assert_eq!(
+            BannerPatternsImpl::read_data(&layers.write_data()).unwrap(),
+            layers
+        );
+        assert!(BannerPatternsImpl::deserialize(&mut [1, custom_id + 2, 0].as_slice()).is_err());
+        assert!(BannerPatternsImpl::deserialize(&mut [1, 0, 0].as_slice()).is_err());
+        assert!(BannerPatternsImpl::deserialize(&mut [1, 1, 16].as_slice()).is_err());
+        let unknown = BannerPatternsImpl {
+            layers: vec![BannerPatternLayer {
+                pattern: "test:missing".to_owned(),
+                color: DyeColor::White,
+            }],
+        };
+        assert!(unknown.serialize(&mut Vec::new()).is_err());
+
+        let provides = ProvidesBannerPatternsImpl {
+            key: Cow::Borrowed("#test:pattern_item/lion"),
+        };
+        let mut encoded = Vec::new();
+        provides.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded[0], 0);
+        let mut input = encoded.as_slice();
+        assert_eq!(
+            ProvidesBannerPatternsImpl::deserialize(&mut input).unwrap(),
+            provides
+        );
+        assert!(input.is_empty());
+    }
 
     #[test]
     #[expect(clippy::unwrap_used, reason = "fixture assertions")]

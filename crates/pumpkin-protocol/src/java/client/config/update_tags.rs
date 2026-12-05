@@ -15,6 +15,7 @@ pub struct CUpdateTags<'a> {
     block_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
     item_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
     enchantment_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
+    banner_pattern_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
     pub tags: &'a [pumpkin_data::tag::RegistryKey],
 }
 
@@ -26,6 +27,7 @@ impl<'a> CUpdateTags<'a> {
             block_tags: None,
             item_tags: None,
             enchantment_tags: None,
+            banner_pattern_tags: None,
         }
     }
 
@@ -44,6 +46,12 @@ impl<'a> CUpdateTags<'a> {
     #[must_use]
     pub const fn with_enchantment_tags(mut self, tags: &'a BTreeMap<String, Vec<u16>>) -> Self {
         self.enchantment_tags = Some(tags);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_banner_pattern_tags(mut self, tags: &'a BTreeMap<String, Vec<u16>>) -> Self {
+        self.banner_pattern_tags = Some(tags);
         self
     }
 }
@@ -68,6 +76,7 @@ impl ClientPacket for CUpdateTags<'_> {
                 RegistryKey::Block => self.block_tags,
                 RegistryKey::Item => self.item_tags,
                 RegistryKey::Enchantment => self.enchantment_tags,
+                RegistryKey::BannerPattern => self.banner_pattern_tags,
                 _ => None,
             };
             if *version >= JavaMinecraftVersion::V_26_3

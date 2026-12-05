@@ -443,6 +443,13 @@ impl DatapackManager {
             .tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_tags;
+        pumpkin_data::banner_pattern_registry::replace(
+            self.get_dynamic_registry_entries("minecraft:banner_pattern")
+                .into_iter()
+                .map(|entry| entry.entry_id)
+                .collect(),
+            self.network_banner_pattern_tags(),
+        );
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -614,6 +621,33 @@ impl DatapackManager {
                 u16::try_from(self.get_dynamic_registry_raw_id("minecraft:enchantment", name)?).ok()
             },
         )
+    }
+
+    /// Banner pattern tags are ordered: loom button indices refer to this exact sequence.
+    pub(crate) fn network_banner_pattern_tags(
+        &self,
+    ) -> std::collections::BTreeMap<String, Vec<u16>> {
+        use pumpkin_data::tag::RegistryKey;
+
+        let tags = self
+            .tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let empty = HashMap::new();
+        let category_tags = tags.get("banner_pattern").unwrap_or(&empty);
+        let key = RegistryKey::BannerPattern;
+        let lookup = |name: &str| {
+            u16::try_from(self.get_dynamic_registry_raw_id("minecraft:banner_pattern", name)?).ok()
+        };
+        tag_loader::tag_names(category_tags, key)
+            .map(|name| {
+                let mut ids = Vec::new();
+                tag_loader::resolve_tag(category_tags, key, lookup, name, 0, &mut ids);
+                let mut seen = std::collections::HashSet::new();
+                ids.retain(|id| seen.insert(*id));
+                (name.to_owned(), ids)
+            })
+            .collect()
     }
 
     pub(crate) fn worldgen_block_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {
@@ -3928,6 +3962,59 @@ mod tests {
         let client_tags = manager.network_block_tags();
         assert_eq!(client_tags[name], [BlockId::CACTUS.as_u16()]);
         assert!(client_tags["minecraft:climbable"].contains(&BlockId::LADDER.as_u16()));
+    }
+
+    #[test]
+    fn banner_pattern_tags_resolve_custom_nested_members_in_client_order() {
+        use super::tag_loader::DynamicTagEntry;
+        use pumpkin_data::registry::RegistryEntryData;
+
+        let manager = DatapackManager::new();
+        let custom = "test:lion";
+        manager
+            .dynamic_registry_manager
+            .apply_custom_registries(&HashMap::from([(
+                "minecraft:banner_pattern".to_owned(),
+                HashMap::from([(
+                    custom.to_owned(),
+                    RegistryEntryData {
+                        entry_id: custom.to_owned(),
+                        data: None,
+                    },
+                )]),
+            )]));
+        let custom_id = manager
+            .get_dynamic_registry_raw_id("minecraft:banner_pattern", custom)
+            .unwrap() as u16;
+        let border_id = manager
+            .get_dynamic_registry_raw_id("minecraft:banner_pattern", "minecraft:border")
+            .unwrap() as u16;
+        {
+            let mut tags = manager.tags.write().unwrap();
+            let patterns = tags.entry("banner_pattern".to_owned()).or_default();
+            for (name, values) in [
+                (
+                    "test:pattern_item/lion",
+                    vec!["#test:nested", "minecraft:border", custom],
+                ),
+                ("test:nested", vec![custom, "test:missing"]),
+            ] {
+                patterns.insert(
+                    name.to_owned(),
+                    DynamicTagEntry {
+                        id: name.to_owned(),
+                        values: values.into_iter().map(str::to_owned).collect(),
+                        ..DynamicTagEntry::default()
+                    },
+                );
+            }
+        }
+        let tags = manager.network_banner_pattern_tags();
+        assert_eq!(tags["test:pattern_item/lion"], [custom_id, border_id]);
+        assert_eq!(
+            tags["minecraft:no_item_required"],
+            pumpkin_data::tag::BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.1
+        );
     }
 
     #[test]
