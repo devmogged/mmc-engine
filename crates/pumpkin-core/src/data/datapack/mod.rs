@@ -3943,6 +3943,49 @@ mod tests {
     }
 
     #[test]
+    fn ordered_pack_snapshot_rejects_previous_generation() {
+        let world = tempfile::tempdir().unwrap();
+        for name in ["low", "high"] {
+            let dir = world.path().join("datapacks").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("pack.mcmeta"),
+                r#"{"pack":{"description":"test"}}"#,
+            )
+            .unwrap();
+        }
+        let manager = DatapackManager::new();
+        let recipes = super::RecipeManager::new();
+        assert!(manager.get_loaded_packs_at(0).is_none());
+        manager.load_all(
+            world.path(),
+            &["file/low", "file/high"].map(str::to_owned),
+            &recipes,
+        );
+        let generation = manager.generation();
+        let ids = |generation| {
+            manager
+                .get_loaded_packs_at(generation)
+                .map(|packs| packs.into_iter().map(|pack| pack.id).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            ids(generation),
+            Some(vec!["file/low".to_owned(), "file/high".to_owned()])
+        );
+        manager.load_all(
+            world.path(),
+            &["file/high", "file/low"].map(str::to_owned),
+            &recipes,
+        );
+        assert!(manager.generation() > generation);
+        assert!(ids(generation).is_none());
+        assert_eq!(
+            ids(manager.generation()),
+            Some(vec!["file/high".to_owned(), "file/low".to_owned()])
+        );
+    }
+
+    #[test]
     fn datapack_manager_dynamic_registry_and_tag_test() {
         let manager = super::DatapackManager::new();
         assert!(
