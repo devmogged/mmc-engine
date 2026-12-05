@@ -179,6 +179,41 @@ fn dismount_pose_fits(world: &World, passenger: &dyn EntityBase, location: Vecto
     })
 }
 
+/// Search the top two floor cells on the seat's own column, retaining its X and Z.
+pub(super) fn seat_floor_dismount(
+    world: &World,
+    passenger: &dyn EntityBase,
+    seat: Vector3<f64>,
+    top: f64,
+) -> Option<Vector3<f64>> {
+    let upper = BlockPos::floored_v(Vector3::new(seat.x, top, seat.z));
+    let lower = upper.down();
+    if !world.is_loaded(&upper)
+        || !world.is_loaded(&lower)
+        || !world.is_loaded(&lower.down())
+        || world
+            .get_fluid(&lower)
+            .matches_type(&pumpkin_data::fluid::Fluid::WATER)
+    {
+        return None;
+    }
+    let candidates = [upper, lower].map(|pos| {
+        let floor = block_floor_height(world, &pos);
+        is_block_floor_valid(floor)
+            .then(|| Vector3::new(seat.x, f64::from(pos.0.y) + floor, seat.z))
+    });
+    for &pose in dismount_poses(passenger) {
+        for location in candidates.into_iter().flatten() {
+            if passenger_fits(world, passenger, pose_box(passenger, pose, location))
+                && take_pose(passenger, pose)
+            {
+                return Some(location);
+            }
+        }
+    }
+    None
+}
+
 /// Vanilla `Vec3.upFromBottomCenterOf`.
 fn up_from_bottom_center(pos: BlockPos, height: f64) -> Vector3<f64> {
     Vector3::new(
@@ -477,4 +512,37 @@ pub fn strider_dismount_location(vehicle: &Entity, passenger: &dyn EntityBase) -
         }
     }
     vehicle_top(vehicle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn seat_floor_search_keeps_the_station_column() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(5, 63, 6, Block::STONE.default_state.id);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), chunk.clone());
+        let seat = Vector3::new(5.25, 67., 6.75);
+        let passenger =
+            crate::entity::r#type::from_type(&EntityType::COW, seat, &world, uuid::Uuid::new_v4());
+        let dismount = seat_floor_dismount(&world, passenger.as_ref(), seat, 65.);
+        assert_eq!(dismount, Some(Vector3::new(5.25, 64., 6.75)));
+        chunk.set_block_absolute_y(5, 64, 6, Block::WATER.default_state.id);
+        assert_eq!(
+            seat_floor_dismount(&world, passenger.as_ref(), seat, 65.),
+            None
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
 }
