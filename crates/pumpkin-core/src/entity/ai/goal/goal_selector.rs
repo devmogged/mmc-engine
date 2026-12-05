@@ -452,7 +452,7 @@ impl GoalSelector {
     /// pass (including reentry from its own callback) declines the immediate start.
     pub fn try_start_target(&self, mob: &dyn Mob, key: u64) -> bool {
         let native = mob.get_mob_entity();
-        if !std::ptr::eq(self, &native.target_selector)
+        if !std::ptr::eq(self, &raw const native.target_selector)
             || native.is_no_ai()
             || !native.living_entity.is_alive()
         {
@@ -743,13 +743,14 @@ mod tests {
         selector.disable_control(Controls::TARGET);
         assert!(!selector.try_start_target(&mob, 11));
         selector.enable_control(Controls::TARGET);
-        {
+        let started_while_busy = {
             let _execution = selector
                 .execution
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert!(!selector.try_start_target(&mob, 11));
-        }
+            selector.try_start_target(&mob, 11)
+        };
+        assert!(!started_while_busy);
         assert!(selector.try_start_target(&mob, 11));
         assert!(!selector.try_start_target(&mob, 11));
         assert!(selector.try_start_target(&mob, 12));
