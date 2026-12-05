@@ -59,6 +59,7 @@ pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub mod chunk_data;
 pub mod handshake;
+pub(crate) mod logical_shapes;
 pub mod login;
 mod outgoing;
 pub mod pending;
@@ -95,6 +96,7 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
 
 #[repr(C)]
 pub struct JavaClient {
+    pub(crate) logical_shapes: bool,
     pub id: u64,
     /// The protocol the client speaks. Play packets are always encoded/decoded as
     /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
@@ -255,6 +257,7 @@ impl JavaClient {
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
 
         Self {
+            logical_shapes: pending.logical_shapes,
             id: pending.id,
             gameprofile,
             config: ArcSwap::from_pointee(config),
@@ -479,6 +482,7 @@ impl JavaClient {
             .collect();
 
         let (tx, rx) = oneshot::channel();
+        let logical_shapes = self.logical_shapes;
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
             for chunk in valid_chunks {
@@ -490,14 +494,18 @@ impl JavaClient {
                     serialized.push((pos, None));
                     continue;
                 }
-                if let Err(err) =
-                    CChunkData(&chunk).write_packet_data(&mut buf, &CURRENT_MC_VERSION)
-                {
+                let mut shapes = Vec::new();
+                if let Err(err) = chunk_data::v1_18::write_chunk_data_with_shapes(
+                    &chunk,
+                    &mut buf,
+                    &CURRENT_MC_VERSION,
+                    logical_shapes.then_some(&mut shapes),
+                ) {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
                     continue;
                 }
-                serialized.push((pos, Some(Bytes::from(buf))));
+                serialized.push((pos, Some((Bytes::from(buf), shapes))));
             }
             let _ = tx.send(serialized);
         });
@@ -524,11 +532,14 @@ impl JavaClient {
 
         // One FIFO per connection: batch start/data/end stay in enqueue order.
         for (pos, chunk_data) in serialized {
-            let Some(chunk_data) = chunk_data else {
+            let Some((chunk_data, shapes)) = chunk_data else {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
             if self.send_packet_now_data(chunk_data).await {
+                for data in &shapes {
+                    logical_shapes::send(self, data);
+                }
                 outcome.sent.push(pos);
             } else {
                 outcome.failed.push((pos, DeliveryFailure::Deferred));

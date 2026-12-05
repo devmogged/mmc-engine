@@ -370,8 +370,13 @@ impl BlockState {
         pos: &BlockPos,
     ) -> impl Iterator<Item = BoundingBox> + '_ {
         let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
-        self.shapes(self.outline_shapes, true)
+        self.get_block_selection_shapes()
             .map(move |shape| shape.shift(offset))
+    }
+
+    /// Block-local outline without fluid or position-dependent visual offsets.
+    pub fn get_block_selection_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
+        self.shapes(self.outline_shapes, true)
     }
 
     #[must_use]
