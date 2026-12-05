@@ -408,6 +408,69 @@ impl GoalSelector {
         true
     }
 
+    fn start_candidate(selector: &Self, entry: &Arc<RegisteredGoal>, mob: &dyn Mob) -> bool {
+        if !Self::can_replace_all(selector, entry, mob)
+            || Self::call(selector, entry, mob, None, |goal| goal.can_start(mob)) != Some(true)
+            || !Self::can_replace_all(selector, entry, mob)
+        {
+            return false;
+        }
+        for control in Controls::ITER {
+            let owner = {
+                let state = Self::lock(selector);
+                if !Self::candidate(entry, state.disabled_controls.load()) {
+                    break;
+                }
+                if !entry.controls.load().get(control) {
+                    continue;
+                }
+                state.goals_by_control[control.idx()].clone()
+            };
+            if let Some(owner) = owner {
+                Self::call(selector, &owner, mob, Some(false), |goal| goal.stop(mob));
+            }
+        }
+        let can_start = {
+            let mut state = Self::lock(selector);
+            if Self::candidate(entry, state.disabled_controls.load()) {
+                for control in Controls::ITER {
+                    if entry.controls.load().get(control) {
+                        state.goals_by_control[control.idx()] = Some(entry.clone());
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        };
+        can_start
+            && Self::call(selector, entry, mob, Some(true), |goal| goal.start(mob)).is_some()
+            && entry.is_running()
+    }
+
+    /// Run admission and start for a single managed target goal. An active selector
+    /// pass (including reentry from its own callback) declines the immediate start.
+    pub fn try_start_target(&self, mob: &dyn Mob, key: u64) -> bool {
+        let native = mob.get_mob_entity();
+        if !std::ptr::eq(self, &native.target_selector)
+            || native.is_no_ai()
+            || !native.living_entity.is_alive()
+        {
+            return false;
+        }
+        let _execution = match self.execution.try_lock() {
+            Ok(execution) => execution,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
+        Self::snapshot(self).iter().any(|entry| {
+            entry.managed
+                && entry.debug_key == Some(key)
+                && entry.controls.load() == Controls::TARGET
+                && Self::start_candidate(self, entry, mob)
+        })
+    }
+
     /// Runs one selector pass. Scheduler entry points must not be called from callbacks.
     pub(in crate::entity) fn tick(selector: &Self, mob: &dyn Mob) {
         let disabled = Self::lock(selector).disabled_controls.clone();
@@ -431,43 +494,7 @@ impl GoalSelector {
             if !entry.registered.load(Relaxed) || entry.running.load(Relaxed) {
                 continue;
             }
-            if !Self::can_replace_all(selector, entry, mob)
-                || Self::call(selector, entry, mob, None, |goal| goal.can_start(mob)) != Some(true)
-                || !Self::can_replace_all(selector, entry, mob)
-            {
-                continue;
-            }
-            for control in Controls::ITER {
-                let owner = {
-                    let state = Self::lock(selector);
-                    if !Self::candidate(entry, state.disabled_controls.load()) {
-                        break;
-                    }
-                    if !entry.controls.load().get(control) {
-                        continue;
-                    }
-                    state.goals_by_control[control.idx()].clone()
-                };
-                if let Some(owner) = owner {
-                    Self::call(selector, &owner, mob, Some(false), |goal| goal.stop(mob));
-                }
-            }
-            let can_start = {
-                let mut state = Self::lock(selector);
-                if Self::candidate(entry, state.disabled_controls.load()) {
-                    for control in Controls::ITER {
-                        if entry.controls.load().get(control) {
-                            state.goals_by_control[control.idx()] = Some(entry.clone());
-                        }
-                    }
-                    true
-                } else {
-                    false
-                }
-            };
-            if can_start {
-                Self::call(selector, entry, mob, Some(true), |goal| goal.start(mob));
-            }
+            Self::start_candidate(selector, entry, mob);
         }
         Self::tick_running(selector, mob, true);
     }
@@ -659,6 +686,82 @@ mod tests {
         fn controls(&self) -> Controls {
             Controls::MOVE
         }
+    }
+
+    struct TargetProbe {
+        key: u64,
+        goal: CountGoal,
+    }
+
+    impl Goal for TargetProbe {
+        fn debug_key(&self) -> Option<u64> {
+            Some(self.key)
+        }
+
+        fn controls(&self) -> Controls {
+            Controls::TARGET
+        }
+
+        fn can_start(&mut self, mob: &dyn Mob) -> bool {
+            self.goal.can_start(mob)
+        }
+
+        fn start(&mut self, mob: &dyn Mob) {
+            self.goal.start(mob);
+        }
+
+        fn stop(&mut self, mob: &dyn Mob) {
+            self.goal.stop(mob);
+        }
+    }
+
+    #[tokio::test]
+    async fn immediate_target_start_obeys_selector_ownership_and_interrupts_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (world, mob) = probe(&folder);
+        let selector = &mob.0.target_selector;
+        let first = Arc::new(Counts::default());
+        let replacement = Arc::new(Counts::default());
+        selector.add_managed_goal(
+            2,
+            Box::new(TargetProbe {
+                key: 11,
+                goal: count_goal(first.clone()),
+            }),
+        );
+        selector.add_managed_goal(
+            1,
+            Box::new(TargetProbe {
+                key: 12,
+                goal: count_goal(replacement.clone()),
+            }),
+        );
+        mob.0.set_no_ai(true);
+        assert!(!selector.try_start_target(&mob, 11));
+        mob.0.set_no_ai(false);
+        selector.disable_control(Controls::TARGET);
+        assert!(!selector.try_start_target(&mob, 11));
+        selector.enable_control(Controls::TARGET);
+        {
+            let _execution = selector
+                .execution
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(!selector.try_start_target(&mob, 11));
+        }
+        assert!(selector.try_start_target(&mob, 11));
+        assert!(!selector.try_start_target(&mob, 11));
+        assert!(selector.try_start_target(&mob, 12));
+        assert!(!selector.try_start_target(&mob, 11));
+        assert_eq!(first.starts.load(Ordering::Relaxed), 1);
+        assert_eq!(first.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(replacement.starts.load(Ordering::Relaxed), 1);
+        selector.disable_control(Controls::TARGET);
+        GoalSelector::tick(selector, &mob);
+        assert_eq!(replacement.stops.load(Ordering::Relaxed), 1);
+        world.level.shutdown().await;
+        Ok(())
     }
 
     struct KeyedGoal;
