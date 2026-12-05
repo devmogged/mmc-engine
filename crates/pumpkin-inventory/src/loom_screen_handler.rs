@@ -510,7 +510,7 @@ mod pattern_tests {
 
     #[test]
     fn loom_resolves_vanilla_and_custom_banner_pattern_tags_in_network_order() {
-        let defaults = get_selectable_patterns(&ItemStack::EMPTY);
+        let defaults = get_selectable_patterns(ItemStack::EMPTY);
         assert_eq!(
             defaults.first().map(String::as_str),
             Some("minecraft:square_bottom_left")
@@ -527,7 +527,7 @@ mod pattern_tests {
         ]);
         banner_pattern_registry::replace(names, tags);
         assert_eq!(
-            get_selectable_patterns(&ItemStack::EMPTY),
+            get_selectable_patterns(ItemStack::EMPTY),
             [
                 "minecraft:square_bottom_left",
                 "minecraft:square_bottom_right"
