@@ -140,6 +140,8 @@ pub struct LivingEntity {
     pub item_use_duration: AtomicI32,
     /// Original selected slot for a content main-hand use; MAX otherwise.
     pub content_use_slot: AtomicU8,
+    /// A content block whose interaction continues while the native hand is active.
+    pub content_block_use: AtomicCell<Option<(BlockPos, u32)>>,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
     pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
@@ -546,6 +548,7 @@ impl LivingEntity {
             item_use_time: AtomicI32::new(0),
             item_use_duration: AtomicI32::new(0),
             content_use_slot: AtomicU8::new(u8::MAX),
+            content_block_use: AtomicCell::new(None),
             item_in_use: std::sync::Mutex::new(None),
             active_hand: std::sync::Mutex::new(None),
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
@@ -1121,6 +1124,7 @@ impl LivingEntity {
     }
 
     pub fn set_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
+        self.content_block_use.store(None);
         let is_blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some();
         self.cause_use_vibration(
             &stack,
@@ -1221,6 +1225,7 @@ impl LivingEntity {
     }
 
     pub fn clear_active_hand(&self) {
+        self.content_block_use.store(None);
         let prev = self
             .item_in_use
             .lock()
