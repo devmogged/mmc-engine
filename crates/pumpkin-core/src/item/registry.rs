@@ -178,7 +178,15 @@ impl ItemRegistry {
 
     fn use_item_component(stack: &ItemStack, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
         let item = stack.item;
-        if stack
+        if let Some(profile) = crate::item::items::ranged_profile::get(item.id) {
+            if profile.crossbow {
+                crate::item::items::crossbow::CrossbowItem
+                    .normal_use_with_hand(item, player, yaw, pitch, hand);
+            } else {
+                crate::item::items::bow::BowItem
+                    .normal_use_with_hand(item, player, yaw, pitch, hand);
+            }
+        } else if stack
             .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
             .is_some()
         {
@@ -245,6 +253,12 @@ impl ItemRegistry {
         }
         if let Some(behaviour) = self.get_pumpkin_item(stack.item.id) {
             behaviour.on_stopped_using(stack, player);
+        } else if let Some(profile) = crate::item::items::ranged_profile::get(stack.item.id) {
+            if profile.crossbow {
+                crate::item::items::crossbow::CrossbowItem.on_stopped_using(stack, player);
+            } else {
+                crate::item::items::bow::BowItem.on_stopped_using(stack, player);
+            }
         }
     }
 
@@ -279,6 +293,14 @@ impl ItemRegistry {
         }
         if let Some(behaviour) = self.get_pumpkin_item(stack.item.id) {
             behaviour.on_use_tick(stack, user, remaining_use_ticks);
+        } else if let Some(profile) = crate::item::items::ranged_profile::get(stack.item.id) {
+            if profile.crossbow {
+                crate::item::items::crossbow::CrossbowItem.on_use_tick(
+                    stack,
+                    user,
+                    remaining_use_ticks,
+                );
+            }
         } else if stack
             .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
             .is_some()
@@ -293,6 +315,15 @@ impl ItemRegistry {
     pub fn get_use_duration(&self, item_id: u16) -> Option<i32> {
         self.get_pumpkin_item(item_id)
             .map(|b| b.get_use_duration())
+            .or_else(|| {
+                crate::item::items::ranged_profile::get(item_id).map(|profile| {
+                    if profile.crossbow {
+                        profile.pull_ticks + 3
+                    } else {
+                        crate::item::items::bow::BowItem::USE_DURATION
+                    }
+                })
+            })
             .filter(|&d| d > 0)
     }
 

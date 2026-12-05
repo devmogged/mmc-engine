@@ -43,9 +43,7 @@ impl ItemBehaviour for BowItem {
         let stack = player.inventory.get_stack_in_hand(hand);
 
         // Start the bow drawing animation
-        player
-            .living_entity
-            .set_active_hand(hand, stack, Self::USE_DURATION);
+        super::ranged_profile::start(player, hand, stack, Self::USE_DURATION);
     }
 
     fn on_stopped_using(&self, stack: &ItemStack, player: &Player) {
@@ -64,7 +62,7 @@ impl ItemBehaviour for BowItem {
 impl BowItem {
     /// The maximum number of ticks a bow can be drawn for
     pub const USE_DURATION: i32 = 72000;
-    const MAX_DRAW_DURATION: f32 = 20.0;
+    const MAX_DRAW_DURATION: i32 = 20;
     pub const ARROW_SPEED_MULTIPLIER: f32 = 3.0;
 
     /// Called when the player releases the bow
@@ -73,8 +71,27 @@ impl BowItem {
         let use_ticks = player.living_entity.item_use_time.load(Ordering::Relaxed);
         let use_ticks = Self::USE_DURATION - use_ticks;
 
-        // Check minimum draw time
-        if use_ticks < 3 {
+        let profile = super::ranged_profile::get(weapon.item.id);
+        if profile.is_some() {
+            let hand = *player
+                .living_entity
+                .active_hand
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(hand) = hand else {
+                return;
+            };
+            let held = player.inventory().get_stack_in_hand(hand);
+            if !super::ranged_profile::matches(player, hand, weapon, &held) {
+                return;
+            }
+        }
+        let power = Self::power_for_draw(
+            use_ticks,
+            profile.map_or(Self::MAX_DRAW_DURATION, |profile| profile.pull_ticks),
+        );
+        // Reject weak shots before drawing or consuming ammunition.
+        if power < 0.1 {
             return;
         }
 
@@ -96,7 +113,6 @@ impl BowItem {
         let infinite_projectile = projectile.item.id == Item::ARROW.id;
 
         // Calculate power and fire
-        let power = Self::get_power_for_time(use_ticks);
         let is_creative = gamemode == GameMode::Creative;
 
         // Check for Infinity enchantment
@@ -148,7 +164,12 @@ impl BowItem {
     /// Calculate the power/charge of the bow based on time held
     #[must_use]
     pub fn get_power_for_time(time_held: i32) -> f32 {
-        let mut power = time_held as f32 / Self::MAX_DRAW_DURATION;
+        Self::power_for_draw(time_held, Self::MAX_DRAW_DURATION)
+    }
+
+    #[must_use]
+    pub fn power_for_draw(time_held: i32, draw_ticks: i32) -> f32 {
+        let mut power = time_held.max(0) as f32 / draw_ticks.max(1) as f32;
         power = (power * power + power * 2.0) / 3.0;
         if power > 1.0 {
             power = 1.0;
@@ -190,7 +211,11 @@ impl BowItem {
 
         let world = player.world();
         let is_creative = player.gamemode.load() == GameMode::Creative;
-        let speed = power * ProjectileWeaponItem::ARROW_SPEED_MULTIPLIER;
+        let speed = power
+            * super::ranged_profile::get(weapon.item.id)
+                .map_or(ProjectileWeaponItem::ARROW_SPEED_MULTIPLIER, |profile| {
+                    profile.projectile_speed
+                });
 
         ProjectileWeaponItem::shoot_projectiles(
             &world,
