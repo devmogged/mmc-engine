@@ -119,7 +119,8 @@ pub(crate) fn block_attack_start_handled(
         .is_some_and(|hook| hook(player, position, state, face))
 }
 
-type PlayerPreDamageHook = fn(&Player, &DamageType) -> bool;
+type PlayerPreDamageHook =
+    fn(&Player, &DamageType, Option<&dyn EntityBase>, Option<&dyn EntityBase>) -> bool;
 static PRE_DAMAGE_HOOK: OnceLock<PlayerPreDamageHook> = OnceLock::new();
 
 /// Install a synchronous player damage veto. True rejects the hit before damage processing.
@@ -127,10 +128,15 @@ pub fn install_player_pre_damage_hook(hook: PlayerPreDamageHook) -> bool {
     PRE_DAMAGE_HOOK.set(hook).is_ok()
 }
 
-pub(super) fn player_damage_vetoed(player: &Player, damage_type: &DamageType) -> bool {
+pub(super) fn player_damage_vetoed(
+    player: &Player,
+    damage_type: &DamageType,
+    direct: Option<&dyn EntityBase>,
+    causing: Option<&dyn EntityBase>,
+) -> bool {
     PRE_DAMAGE_HOOK
         .get()
-        .is_some_and(|hook| hook(player, damage_type))
+        .is_some_and(|hook| hook(player, damage_type, direct, causing))
 }
 
 #[derive(Clone, Debug)]
@@ -5953,7 +5959,7 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
-        if player_damage_vetoed(self, &damage_type) {
+        if player_damage_vetoed(self, &damage_type, source, cause) {
             return false;
         }
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
@@ -10900,8 +10906,14 @@ mod tests {
         use std::sync::atomic::Ordering::Relaxed;
 
         const KEY: &str = "fixture:global_damage_veto";
-        static OBSERVED: std::sync::Mutex<Vec<(DamageType, Option<DamageType>)>> =
-            std::sync::Mutex::new(Vec::new());
+        #[derive(Debug, PartialEq)]
+        struct Hit {
+            incoming: DamageType,
+            previous: Option<DamageType>,
+            direct: Option<i32>,
+            causing: Option<i32>,
+        }
+        static OBSERVED: std::sync::Mutex<Vec<Hit>> = std::sync::Mutex::new(Vec::new());
         let effect_type = register_custom_effect(StatusEffect {
             minecraft_name: KEY,
             id: 0,
@@ -10916,15 +10928,19 @@ mod tests {
             fade_out_threshold_ticks: 0,
         })
         .ok_or("effect registration failed")?;
-        assert!(install_player_pre_damage_hook(|player, incoming| {
-            if player.gameprofile.name == "DamageVetoTest" {
-                OBSERVED
-                    .lock()
-                    .unwrap()
-                    .push((*incoming, player.living_entity.get_last_damage_type()));
+        assert!(install_player_pre_damage_hook(
+            |player, incoming, direct, causing| {
+                if player.gameprofile.name == "DamageVetoTest" {
+                    OBSERVED.lock().unwrap().push(Hit {
+                        incoming: *incoming,
+                        previous: player.living_entity.get_last_damage_type(),
+                        direct: direct.map(|entity| entity.get_entity().entity_id),
+                        causing: causing.map(|entity| entity.get_entity().entity_id),
+                    });
+                }
+                resolve_status_effect(KEY).is_some_and(|effect| player.has_effect(effect))
             }
-            resolve_status_effect(KEY).is_some_and(|effect| player.has_effect(effect))
-        }));
+        ));
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -10985,7 +11001,16 @@ mod tests {
         );
         let health = living.health.load();
         let cooldown = living.hurt_cooldown.load(Relaxed);
-        assert!(!player.damage(&player, 10.0, DamageType::GENERIC));
+        let direct = make_player();
+        let causing = make_player();
+        assert!(!player.damage_with_context(
+            &player,
+            10.0,
+            DamageType::ARROW,
+            None,
+            Some(&direct),
+            Some(&causing),
+        ));
         assert_eq!(living.health.load(), health);
         assert_eq!(living.hurt_cooldown.load(Relaxed), cooldown);
         assert_eq!(
@@ -11004,8 +11029,18 @@ mod tests {
         assert_eq!(
             OBSERVED.lock().unwrap().as_slice(),
             &[
-                (DamageType::LIGHTNING_BOLT, None),
-                (DamageType::GENERIC, Some(DamageType::LIGHTNING_BOLT)),
+                Hit {
+                    incoming: DamageType::LIGHTNING_BOLT,
+                    previous: None,
+                    direct: None,
+                    causing: None,
+                },
+                Hit {
+                    incoming: DamageType::ARROW,
+                    previous: Some(DamageType::LIGHTNING_BOLT),
+                    direct: Some(direct.living_entity.entity.entity_id),
+                    causing: Some(causing.living_entity.entity.entity_id),
+                },
             ]
         );
         living.entity_equipment.lock().unwrap().clear();

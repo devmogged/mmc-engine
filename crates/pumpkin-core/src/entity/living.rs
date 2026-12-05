@@ -4470,10 +4470,9 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if caller
-            .get_player()
-            .is_some_and(|player| super::player::player_damage_vetoed(player, &damage_type))
-        {
+        if caller.get_player().is_some_and(|player| {
+            super::player::player_damage_vetoed(player, &damage_type, source, cause)
+        }) {
             return false;
         }
         self.damage_after_player_veto(caller, amount, damage_type, position, source, cause)
