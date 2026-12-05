@@ -161,7 +161,7 @@ impl World {
         hand: crate::block::registry::NativePlacementHand<'_>,
     ) -> bool {
         use pumpkin_data::item_stack::ItemStack;
-        use pumpkin_inventory::PlayerInventory;
+        use pumpkin_inventory::player::player_inventory::PlayerInventory;
 
         let Some(gate) = self.try_entity_checkpoint() else {
             return false;
