@@ -211,8 +211,8 @@ impl CommandExecutor for ObjectivesSetDisplayExecutor {
         let slot_name = StringArgumentType::get(context, ARG_DISPLAY_SLOT)?;
         let slot = display_slot_by_name(slot_name).ok_or_else(|| {
             CommandErrorType::<1>::new(
-                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
-                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
+                translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
+                translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
             )
             .create_without_context(TextComponent::text(slot_name.to_owned()))
         })?;
@@ -227,17 +227,31 @@ impl CommandExecutor for ObjectivesSetDisplayExecutor {
             let name = ObjectiveArgumentType::objective_or_error(&scoreboard, objective)?
                 .display_name
                 .clone();
+            if scoreboard.get_display_objective(slot) == Some(objective) {
+                return Err(CommandErrorType::<0>::new(
+                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+                )
+                .create_without_context());
+            }
             scoreboard.set_display_objective(&world, slot, Some(objective));
             TextComponent::translate_cross(
-                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSSET,
-                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSSET,
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_SET,
+                translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSSET,
                 [slot_text, name],
             )
         } else {
+            if scoreboard.get_display_objective(slot).is_none() {
+                return Err(CommandErrorType::<0>::new(
+                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
+                    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
+                )
+                .create_without_context());
+            }
             scoreboard.clear_display_objective(&world, slot);
             TextComponent::translate_cross(
-                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSCLEARED,
-                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSCLEARED,
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_CLEARED,
+                translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSCLEARED,
                 [slot_text],
             )
         };
