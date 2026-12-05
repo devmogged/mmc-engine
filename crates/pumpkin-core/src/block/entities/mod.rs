@@ -734,6 +734,53 @@ mod test {
     use pumpkin_util::math::position::BlockPos;
     use std::sync::Arc;
 
+    #[test]
+    fn detached_container_images_preserve_item_components() {
+        use pumpkin_data::{
+            Block,
+            data_component_impl::{ContainerImpl, CustomNameImpl},
+        };
+        use pumpkin_util::text::TextComponent;
+
+        let position = BlockPos::new(1, 100, -2);
+        for (block, item) in [
+            (&Block::BARREL, &Item::BARREL),
+            (&Block::SHULKER_BOX, &Item::SHULKER_BOX),
+        ] {
+            let state = block.default_state.id;
+            let mut stack = ItemStack::new(1, item);
+            stack.set_data_component(ContainerImpl {
+                items: vec![(5, ItemStack::new(7, &Item::DIAMOND))],
+            });
+            stack.set_data_component(CustomNameImpl {
+                name: TextComponent::text("Durable Payload"),
+            });
+            let saved = super::journaled_placement_entity(state, position, &stack).unwrap();
+            assert!(super::valid_journaled_vanilla_entity(
+                state, position, &saved
+            ));
+            assert!(!super::valid_journaled_vanilla_entity(
+                state,
+                position.up(),
+                &saved
+            ));
+            assert!(!super::valid_journaled_vanilla_entity(
+                Block::STONE.default_state.id,
+                position,
+                &saved
+            ));
+            let reloaded = block_entity_from_nbt(&saved).unwrap();
+            assert_eq!(
+                reloaded.get_custom_name().unwrap().get_text(),
+                "Durable Payload"
+            );
+            let inventory = reloaded.get_inventory().unwrap();
+            assert_eq!(inventory.get_stack(5).get_item().id, Item::DIAMOND.id);
+            assert_eq!(inventory.get_stack(5).item_count, 7);
+            assert!(inventory.get_stack(0).is_empty());
+        }
+    }
+
     /// A loaded block entity is serialized back into its chunk with
     /// `write_internal`, so whatever it holds has to survive that round trip or
     /// it is gone the next time the chunk is read.
