@@ -30,6 +30,24 @@ pub fn install_loot_append_hook(hook: LootAppendHook) -> bool {
     LOOT_APPEND.set(hook).is_ok()
 }
 
+type LootingBonusHook = fn(&dyn EntityBase) -> u32;
+static LOOTING_BONUS: std::sync::OnceLock<LootingBonusHook> = std::sync::OnceLock::new();
+
+/// Add a species-specific bonus to the killing entity's native Looting level.
+pub fn install_looting_bonus_hook(hook: LootingBonusHook) -> bool {
+    LOOTING_BONUS.set(hook).is_ok()
+}
+
+pub(crate) fn looting_bonus(params: &LootContextParameters<'_>) -> u32 {
+    if params.damage_type.is_none() {
+        return 0;
+    }
+    LOOTING_BONUS
+        .get()
+        .zip(params.killer_entity)
+        .map_or(0, |(hook, killer)| hook(killer))
+}
+
 /// Append a native loot table using the current generation context and RNG.
 pub struct LootAppendTable {
     pub key: String,
@@ -122,7 +140,12 @@ fn attacker_enchantment_level(params: &LootContextParameters<'_>, name: &str) ->
         .as_ref()
         .filter(|weapon| !weapon.is_empty())
         .map_or(0, |weapon| weapon.get_enchantment_level(enchantment));
-    entity_level.max(weapon_level)
+    let level = entity_level.max(weapon_level);
+    if enchantment.id == pumpkin_data::Enchantment::LOOTING.id {
+        level.saturating_add(i32::try_from(looting_bonus(params)).unwrap_or(i32::MAX))
+    } else {
+        level
+    }
 }
 
 fn tool_enchantment_level(params: &LootContextParameters<'_>, name: &str) -> i32 {

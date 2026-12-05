@@ -925,6 +925,48 @@ fn empty_location_and_state_predicates_preserve_their_context_requirements() {
 }
 
 #[tokio::test]
+async fn killer_looting_bonus_applies_only_to_marked_killers_in_death_contexts() {
+    fn bonus(entity: &dyn EntityBase) -> u32 {
+        if entity
+            .get_entity()
+            .get_custom_data("loot_test", "bonus")
+            .is_some()
+        {
+            2
+        } else {
+            0
+        }
+    }
+    assert!(install_looting_bonus_hook(bonus));
+    let folder = tempfile::tempdir().unwrap();
+    let world = world(&folder);
+    let attacker = SheepEntity::new(Entity::new(world, Vector3::default(), &EntityType::SHEEP));
+    let params = LootContextParameters {
+        killer_entity: Some(attacker.as_ref()),
+        damage_type: Some(DamageType::MOB_ATTACK),
+        ..Default::default()
+    };
+    assert_eq!(attacker_enchantment_level(&params, "minecraft:looting"), 0);
+    attacker
+        .get_entity()
+        .set_custom_data("loot_test", "bonus", pumpkin_nbt::tag::NbtTag::Byte(1));
+    assert_eq!(attacker_enchantment_level(&params, "minecraft:looting"), 2);
+    assert_eq!(attacker_enchantment_level(&params, "minecraft:fortune"), 0);
+    let table = parse_loot_table(r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:diamond","modifier":[{"type":"minecraft:set_count","count":1},{"type":"minecraft:enchanted_count_increase","enchantment":"minecraft:looting","count":1}]}]}]}"#).unwrap();
+    assert_eq!(
+        generate_dynamic_loot_with_context(&table, 0, &params)[0].item_count,
+        3
+    );
+    assert_eq!(
+        looting_bonus(&LootContextParameters {
+            damage_type: None,
+            ..params
+        }),
+        0
+    );
+}
+
+#[tokio::test]
 async fn random_chance_with_looting_respects_level_and_multiplier() {
     use pumpkin_data::{Enchantment, data_component_impl::EquipmentSlot};
 
