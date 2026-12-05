@@ -1,12 +1,25 @@
 //! Deferred-container proposals run outside world and inventory locks.
-//! The initial transaction supports untouched, single vanilla chests.
+//! Transactions support untouched native chests, barrels, shulker boxes, pots and brushables.
 use super::{Arc, Block, BlockFlags, BlockPos, BlockStateId, NbtCompound, World};
-use crate::block::entities::{BlockEntity, chest::ChestBlockEntity, content::ContentBlockEntity};
-use pumpkin_data::block_properties::{ChestLikeProperties, ChestType};
+use crate::block::entities::{
+    BlockEntity, barrel::BarrelBlockEntity, brushable_block::BrushableBlockBlockEntity,
+    chest::ChestBlockEntity, content::ContentBlockEntity, decorated_pot::DecoratedPotBlockEntity,
+    shulker_box::ShulkerBoxBlockEntity, trapped_chest::TrappedChestBlockEntity,
+};
+use pumpkin_data::block_properties::{
+    BlockProperties, ChestLikeProperties, ChestType, SuspiciousSandLikeProperties,
+};
+use pumpkin_data::{
+    item_stack::ItemStack,
+    tag::{self, Taggable},
+};
 use pumpkin_world::chunk::io::Dirtiable;
 use std::{
     cell::Cell,
-    sync::{OnceLock, atomic::Ordering},
+    sync::{
+        Mutex, OnceLock, RwLock,
+        atomic::{AtomicI64, AtomicU8, Ordering},
+    },
 };
 
 pub enum Proposal {
@@ -31,9 +44,39 @@ pub fn install(hook: Hook) -> bool {
 }
 
 fn supported(state: BlockStateId, nbt: &NbtCompound) -> bool {
-    state.to_block() == &Block::CHEST
-        && ChestLikeProperties::from_state_id(state).r#type == ChestType::Single
-        && nbt.get_string("id") == Some("minecraft:chest")
+    let block = state.to_block();
+    let expected_id = if ChestLikeProperties::handles_block_id(block.id) {
+        if ChestLikeProperties::from_state_id(state).r#type != ChestType::Single {
+            return false;
+        }
+        if block == &Block::TRAPPED_CHEST {
+            TrappedChestBlockEntity::ID
+        } else {
+            ChestBlockEntity::ID
+        }
+    } else if block == &Block::BARREL {
+        BarrelBlockEntity::ID
+    } else if block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
+        ShulkerBoxBlockEntity::ID
+    } else if block == &Block::DECORATED_POT {
+        if nbt.get("item").is_some() {
+            return false;
+        }
+        DecoratedPotBlockEntity::ID
+    } else if block == &Block::SUSPICIOUS_SAND || block == &Block::SUSPICIOUS_GRAVEL {
+        if nbt.get("item").is_some()
+            || nbt.get("hits").is_some()
+            || nbt.get("hit_direction").is_some()
+            || nbt.get("direction").is_some()
+            || SuspiciousSandLikeProperties::from_state_id(state).dusted != 0
+        {
+            return false;
+        }
+        BrushableBlockBlockEntity::ID
+    } else {
+        return false;
+    };
+    nbt.get_string("id") == Some(expected_id)
         && nbt
             .get_string("LootTable")
             .is_some_and(|key| !key.is_empty())
@@ -43,6 +86,99 @@ fn supported(state: BlockStateId, nbt: &NbtCompound) -> bool {
             || nbt
                 .get_list("Items")
                 .is_some_and(<[pumpkin_nbt::tag::NbtTag]>::is_empty))
+}
+
+struct NativeSource<'a> {
+    items: NativeSlots<'a>,
+    loot: &'a Mutex<Option<String>>,
+    seed: NativeSeed<'a>,
+    access: &'a AtomicU8,
+}
+
+enum NativeSeed<'a> {
+    Fixed(i64),
+    Atomic(&'a AtomicI64),
+    Locked(&'a Mutex<i64>),
+}
+
+impl NativeSeed<'_> {
+    fn get(&self) -> i64 {
+        match self {
+            Self::Fixed(seed) => *seed,
+            Self::Atomic(seed) => seed.load(Ordering::Acquire),
+            Self::Locked(seed) => *seed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        }
+    }
+}
+
+enum NativeSlots<'a> {
+    Inventory(&'a RwLock<[ItemStack; 27]>),
+    Single(&'a Mutex<Option<ItemStack>>),
+}
+
+impl NativeSlots<'_> {
+    fn commit_if_empty(self, commit: impl FnOnce() -> bool) -> bool {
+        match self {
+            Self::Inventory(items) => {
+                let items = items
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                items.iter().all(ItemStack::is_empty) && commit()
+            }
+            Self::Single(item) => {
+                let item = item
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                item.as_ref().is_none_or(ItemStack::is_empty) && commit()
+            }
+        }
+    }
+}
+
+/// Mark inventory as exposed, or reject a stale source that has been converted.
+pub(crate) fn claim_vanilla_inventory(access: &AtomicU8) -> bool {
+    matches!(
+        access.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire),
+        Ok(_) | Err(1)
+    )
+}
+
+fn native_source(entity: &dyn BlockEntity) -> Option<NativeSource<'_>> {
+    macro_rules! source {
+        ($ty:ty) => {
+            if let Some(entity) = entity.as_any().downcast_ref::<$ty>() {
+                return Some(NativeSource {
+                    items: NativeSlots::Inventory(&entity.items),
+                    loot: &entity.loot_table,
+                    seed: NativeSeed::Fixed(entity.loot_table_seed),
+                    access: &entity.inventory_access,
+                });
+            }
+        };
+    }
+    source!(ChestBlockEntity);
+    source!(TrappedChestBlockEntity);
+    source!(BarrelBlockEntity);
+    source!(ShulkerBoxBlockEntity);
+    if let Some(pot) = entity.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
+        return Some(NativeSource {
+            items: NativeSlots::Single(&pot.item),
+            loot: &pot.loot_table,
+            seed: NativeSeed::Atomic(&pot.loot_table_seed),
+            access: &pot.inventory_access,
+        });
+    }
+    if let Some(brushable) = entity.as_any().downcast_ref::<BrushableBlockBlockEntity>() {
+        return Some(NativeSource {
+            items: NativeSlots::Single(&brushable.item),
+            loot: &brushable.loot_table,
+            seed: NativeSeed::Locked(&brushable.loot_table_seed),
+            access: &brushable.inventory_access,
+        });
+    }
+    None
 }
 
 /// Propose only for the pending record; live conversion has a separate guard.
@@ -91,18 +227,18 @@ pub fn live(world: &World, entity: &Arc<dyn BlockEntity>, commit: bool) -> Outco
     let Some(hook) = HOOK.get() else {
         return Outcome::Pass;
     };
-    let Some(chest) = entity.as_any().downcast_ref::<ChestBlockEntity>() else {
+    let Some(container) = native_source(entity.as_ref()) else {
         return Outcome::Pass;
     };
-    match chest.inventory_access.load(Ordering::Acquire) {
+    match container.access.load(Ordering::Acquire) {
         2 => return Outcome::Converted,
         1 => return Outcome::Pass,
         _ => {}
     }
-    if !chest.has_loot_table() {
+    if !entity.has_loot_table() {
         return Outcome::Pass;
     }
-    let pos = chest.position;
+    let pos = entity.get_position();
     let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
         return Outcome::Deferred;
     };
@@ -232,7 +368,7 @@ fn replace(
                 {
                     return false;
                 }
-                let Some(chest) = previous.as_any().downcast_ref::<ChestBlockEntity>() else {
+                let Some(container) = native_source(previous.as_ref()) else {
                     return false;
                 };
                 // The pending copy can include metadata that vanilla does not
@@ -240,30 +376,33 @@ fn replace(
                 if pending.get(&pos) != Some(source) {
                     return false;
                 }
-                let mut loot = chest
-                    .loot_table
+                let mut loot = container
+                    .loot
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let items = chest
-                    .items
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if loot.as_deref() != source.get_string("LootTable")
-                    || chest.loot_table_seed != source.get_long("LootTableSeed").unwrap_or(0)
-                    || items.iter().any(|stack| !stack.is_empty())
-                    || chest
-                        .inventory_access
-                        .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-                        .is_err()
+                    || container.seed.get() != source.get_long("LootTableSeed").unwrap_or(0)
                 {
                     return false;
                 }
-                if !write() {
-                    chest.inventory_access.store(0, Ordering::Release);
+                if !container.items.commit_if_empty(|| {
+                    if container
+                        .access
+                        .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    if !write() {
+                        container.access.store(0, Ordering::Release);
+                        return false;
+                    }
+                    // No stale Arc can obtain a vanilla inventory or unpack this key.
+                    *loot = None;
+                    true
+                }) {
                     return false;
                 }
-                // No stale Arc can obtain a vanilla inventory or unpack this key.
-                *loot = None;
             } else if pending.get(&pos) != Some(source) || entities.contains_key(&pos) || !write() {
                 return false;
             }
@@ -307,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_unopened_vanilla_single_chests() {
+    fn accepts_unopened_supported_native_container_families() {
         let single = Block::CHEST.default_state.id;
         let base = unopened();
         assert_eq!(
@@ -317,6 +456,22 @@ mod tests {
         assert!(supported(single, &base));
         assert!(!supported(Block::TRAPPED_CHEST.default_state.id, &base));
         assert!(!supported(Block::BARREL.default_state.id, &base));
+        assert!(supported(Block::COPPER_CHEST.default_state.id, &base));
+        assert!(supported(
+            Block::WAXED_OXIDIZED_COPPER_CHEST.default_state.id,
+            &base
+        ));
+        for (block, id) in [
+            (&Block::TRAPPED_CHEST, TrappedChestBlockEntity::ID),
+            (&Block::BARREL, BarrelBlockEntity::ID),
+            (&Block::SHULKER_BOX, ShulkerBoxBlockEntity::ID),
+        ] {
+            let mut nbt = base.clone();
+            nbt.put_string("id", id.to_owned());
+            assert!(supported(block.default_state.id, &nbt));
+            nbt.put_string("lock", "secret".to_owned());
+            assert!(!supported(block.default_state.id, &nbt));
+        }
         let other_half = Block::CHEST
             .states
             .iter()
@@ -349,5 +504,40 @@ mod tests {
         let mut missing_id = base;
         missing_id.put_string("id", "minecraft:barrel".to_owned());
         assert!(!supported(single, &missing_id));
+    }
+
+    #[test]
+    fn single_slot_candidates_must_be_unopened_and_unbrushed() {
+        for (block, id) in [
+            (&Block::DECORATED_POT, DecoratedPotBlockEntity::ID),
+            (&Block::SUSPICIOUS_SAND, BrushableBlockBlockEntity::ID),
+            (&Block::SUSPICIOUS_GRAVEL, BrushableBlockBlockEntity::ID),
+        ] {
+            let mut nbt = unopened();
+            nbt.put_string("id", id.to_owned());
+            assert!(supported(block.default_state.id, &nbt));
+            let mut occupied = nbt.clone();
+            occupied.put_compound("item", NbtCompound::new());
+            assert!(!supported(block.default_state.id, &occupied));
+            if id == BrushableBlockBlockEntity::ID {
+                let mut props = SuspiciousSandLikeProperties::default(block);
+                props.dusted = 1;
+                assert!(!supported(props.to_state_id(block), &nbt));
+                nbt.put_int("hits", 1);
+                assert!(!supported(block.default_state.id, &nbt));
+            }
+        }
+    }
+
+    #[test]
+    fn occupied_single_slot_cannot_reserve_conversion() {
+        let item = Mutex::new(Some(ItemStack::new(1, &pumpkin_data::item::Item::BRICK)));
+        let access = AtomicU8::new(0);
+        assert!(!NativeSlots::Single(&item).commit_if_empty(|| {
+            access.store(2, Ordering::Release);
+            true
+        }));
+        assert!(claim_vanilla_inventory(&access));
+        assert_eq!(access.load(Ordering::Acquire), 1);
     }
 }

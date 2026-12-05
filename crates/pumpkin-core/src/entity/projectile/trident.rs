@@ -361,7 +361,13 @@ impl TridentEntity {
         self.set_critical(false);
     }
 
-    fn on_hit_entity(&self, target: &Arc<dyn EntityBase>, hit_pos: Vector3<f64>, multiplier: f32) {
+    fn on_hit_entity(
+        &self,
+        target: &Arc<dyn EntityBase>,
+        hit_pos: Vector3<f64>,
+        multiplier: f32,
+        region: Option<usize>,
+    ) {
         let world = self.entity.world.load();
         let weapon_stack = self.item();
         let damage = EnchantmentHelper::modify_damage_against(
@@ -372,13 +378,14 @@ impl TridentEntity {
 
         let owner = self.owner.get(&world);
         self.dealt_damage.store(true, Ordering::Relaxed);
-        let hurt = target.damage_with_context(
+        let hurt = target.damage_with_region(
             target.as_ref(),
             damage as f32 * multiplier,
             DamageType::TRIDENT,
             Some(hit_pos),
             Some(self),
             Some(owner.as_deref().unwrap_or(self)),
+            region,
         );
         if hurt {
             EnchantmentHelper::on_trident_post_attack(
@@ -450,7 +457,11 @@ impl AbstractArrow for TridentEntity {
         }
     }
 
-    fn find_hit_entities(&self, from: Vector3<f64>, to: Vector3<f64>) -> Vec<super::EntityHit> {
+    fn find_hit_entities(
+        &self,
+        from: Vector3<f64>,
+        to: Vector3<f64>,
+    ) -> Vec<super::RegionEntityHit> {
         if self.dealt_damage.load(Ordering::Relaxed) {
             return Vec::new();
         }
@@ -665,8 +676,9 @@ impl EntityBase for TridentEntity {
                 entity: target,
                 hit_pos,
                 multiplier,
+                region,
                 ..
-            } => self.on_hit_entity(&target, hit_pos, multiplier),
+            } => self.on_hit_entity(&target, hit_pos, multiplier, region),
         }
     }
 

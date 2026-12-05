@@ -150,7 +150,16 @@ impl ItemBehaviour for BrushItem {
             }
         }
 
+        if !world
+            .get_block_entity(&location)
+            .is_some_and(|entity| BrushableBlockBlockEntity::begin_vanilla_use(&world, &entity))
+        {
+            return BlockActionResult::Fail;
+        }
         let current_state_id = world.get_block_state_id(&location);
+        if current_state_id.to_block().id != block.id {
+            return BlockActionResult::Fail;
+        }
         let mut props = SuspiciousSandLikeProperties::from_state_id(current_state_id);
 
         if props.dusted < 3 {

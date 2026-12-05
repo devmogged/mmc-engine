@@ -274,6 +274,11 @@ fn build(
             .filter_map(Value::as_str)
             .map(leak),
     );
+    let loot = match json.get("rewards").and_then(|rewards| rewards.get("loot")) {
+        Some(Value::String(id)) => leak_list(std::iter::once(leak(id))),
+        Some(Value::Array(ids)) => leak_list(ids.iter().filter_map(Value::as_str).map(leak)),
+        _ => &[],
+    };
     Box::leak(Box::new(Advancement {
         id,
         parent: json
@@ -287,6 +292,7 @@ fn build(
         reward: Box::leak(Box::new(AdvancementReward {
             experience,
             recipes,
+            loot,
         })),
         requirements: Box::leak(requirements.into_boxed_slice()),
         criteria,
@@ -339,7 +345,8 @@ mod tests {
         let json = serde_json::json!({
             "rewards": {
                 "experience": 5,
-                "recipes": ["minecraft:oak_planks", "mod:dragon_sword"]
+                "recipes": ["minecraft:oak_planks", "mod:dragon_sword"],
+                "loot": ["mod:reward/first", "mod:reward/second"]
             }
         });
         let id = Identifier::parse("mod:reward").unwrap();
@@ -354,6 +361,14 @@ mod tests {
             advancement.reward.recipes,
             ["minecraft:oak_planks", "mod:dragon_sword"]
         );
+        assert_eq!(
+            advancement.reward.loot,
+            ["mod:reward/first", "mod:reward/second"]
+        );
+        let single = serde_json::json!({"rewards": {"loot": "lootr:reward/trophy"}});
+        let id = Identifier::parse("mod:single_reward").unwrap();
+        let advancement = build(id, &single, &definition, None);
+        assert_eq!(advancement.reward.loot, ["lootr:reward/trophy"]);
     }
 
     #[test]

@@ -101,8 +101,10 @@ pub mod mob;
 pub mod ominous_item_spawner;
 pub mod passive;
 pub mod player;
+pub mod private_container;
 pub mod projectile;
 pub mod projectile_deflection;
+pub mod riding_policy;
 pub mod shearable;
 pub mod sound_overrides;
 pub mod spawn_util;
@@ -471,6 +473,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn get_container_inventory(&self) -> Option<Arc<dyn pumpkin_inventory::Inventory>> {
+        None
+    }
+
+    /// A loaded inventory whose contents may be checkpointed without generating loot.
+    fn checkpoint_container_inventory(&self) -> Option<Arc<dyn pumpkin_inventory::Inventory>> {
         None
     }
 
@@ -1018,6 +1025,22 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Damage a specific published multipart region, when one was hit.
+    /// Entities without region-aware behavior retain their ordinary damage path.
+    #[allow(clippy::too_many_arguments)]
+    fn damage_with_region(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        _region: Option<usize>,
+    ) -> bool {
+        self.damage_with_context(caller, amount, damage_type, position, source, cause)
+    }
+
     /// Called when a player right-clicks this entity with an item.
     /// Called when a player right-clicks this entity with an item.
     /// Returns true if the interaction was handled.
@@ -1514,8 +1537,8 @@ fn position_rider_with(
     else {
         return false;
     };
-    let Some(seat) = vehicle_entity
-        .custom_seat_for_passenger(passenger_entity.entity_id, index)
+    let custom_seat = vehicle_entity.custom_seat_for_passenger(passenger_entity.entity_id, index);
+    let Some(seat) = custom_seat
         .or_else(|| vehicle.passenger_attachment_point(passenger, index))
         .or_else(|| default_passenger_attachment_point(vehicle, index))
     else {
@@ -1527,6 +1550,9 @@ fn position_rider_with(
             let (own, own_scale) = attachments_of(passenger);
             attachment_point(own.vehicle, own_scale, passenger_entity.yaw.load())
         });
+    if custom_seat.is_some() {
+        riding_policy::position_yaw(vehicle_entity, passenger);
+    }
     move_to(passenger_entity, vehicle_entity.pos.load() + seat - offset);
     vehicle.on_rider_positioned(passenger);
     true
@@ -1664,6 +1690,8 @@ struct StableSeats {
     count: usize,
     riders: BTreeMap<i32, usize>,
     dismounts: Vec<[f64; 3]>,
+    policies: Vec<riding_policy::SeatPolicy>,
+    vehicle_yaw: BTreeMap<i32, f32>,
 }
 
 impl StableSeats {
@@ -1672,6 +1700,22 @@ impl StableSeats {
         requested.map_or_else(
             || (0..self.count).find(free),
             |index| Some(index).filter(free),
+        )
+    }
+
+    fn available_to(&self, requested: Option<usize>, class: u8) -> Option<usize> {
+        if self.policies.is_empty() {
+            return self.available(requested);
+        }
+        let admits = |index: &usize| {
+            self.policies
+                .get(*index)
+                .is_some_and(|policy| policy.allowed & class != 0)
+                && self.available(Some(*index)).is_some()
+        };
+        requested.map_or_else(
+            || (0..self.count).find(admits),
+            |index| Some(index).filter(admits),
         )
     }
 
@@ -1730,6 +1774,39 @@ mod stable_seat_tests {
         assert!(seats.switch(13, 22));
         assert_eq!(seats.riders.get(&12), Some(&1));
         assert_eq!(seats.riders.get(&13), Some(&22));
+    }
+
+    #[test]
+    fn seat_policy_reserves_only_eligible_stations() {
+        let policy = |allowed| super::riding_policy::SeatPolicy {
+            allowed,
+            rotate: 0,
+            yaw_limit: 180.0,
+            floor_search: false,
+        };
+        let mut seats = StableSeats {
+            count: 2,
+            policies: vec![
+                policy(super::riding_policy::PLAYER),
+                policy(super::riding_policy::EQUINE),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            seats.available_to(None, super::riding_policy::PLAYER),
+            Some(0)
+        );
+        assert_eq!(seats.available_to(None, super::riding_policy::LIVING), None);
+        assert_eq!(
+            seats.available_to(Some(0), super::riding_policy::EQUINE),
+            None
+        );
+        assert_eq!(
+            seats.available_to(None, super::riding_policy::EQUINE),
+            Some(1)
+        );
+        assert!(seats.reserve(10, Some(1)));
+        assert_eq!(seats.available_to(None, super::riding_policy::EQUINE), None);
     }
 
     #[tokio::test]
@@ -3615,9 +3692,8 @@ impl Entity {
         }
     }
 
-    // Entity.updateVelocity in yarn
-
-    fn update_velocity_from_input(&self, movement_input: Vector3<f64>, speed: f64) {
+    /// Vanilla moveRelative: add yaw-relative input to the current velocity.
+    pub fn update_velocity_from_input(&self, movement_input: Vector3<f64>, speed: f64) {
         let final_input = self.movement_input_to_velocity(movement_input, speed);
 
         self.velocity.store(self.velocity.load() + final_input);
@@ -6151,6 +6227,10 @@ impl Entity {
         if next.dismounts.len() != count {
             next.dismounts.clear();
         }
+        if next.policies.len() != count {
+            next.policies.clear();
+            next.vehicle_yaw.clear();
+        }
         for passenger in passengers.iter() {
             if !next.reserve(passenger.get_entity().entity_id, None) {
                 return false;
@@ -6204,10 +6284,14 @@ impl Entity {
                 .stable_seats
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !seats
-                .as_mut()
-                .is_some_and(|seats| seats.switch(passenger, index))
-            {
+            if !seats.as_mut().is_some_and(|seats| {
+                let class = riding_policy::class(rider.as_ref());
+                seats
+                    .policies
+                    .get(index)
+                    .is_none_or(|policy| policy.allowed & class != 0)
+                    && seats.switch(passenger, index)
+            }) {
                 return false;
             }
             rider.clone()
@@ -6248,36 +6332,58 @@ impl Entity {
         true
     }
 
-    fn reserve_passenger_seat(&self, passenger: i32, requested: Option<usize>) -> bool {
+    fn reserve_passenger_seat(
+        &self,
+        passenger: &dyn EntityBase,
+        requested: Option<usize>,
+        check_policy: bool,
+    ) -> bool {
+        let id = passenger.get_entity().entity_id;
+        let class = riding_policy::class(passenger);
         let mut seats = self
             .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match seats.as_mut() {
-            Some(seats) if seats.count != 0 => seats.reserve(passenger, requested),
+            Some(seats) if seats.count != 0 && !check_policy => seats.reserve(id, requested),
+            Some(seats) if seats.count != 0 => seats
+                .available_to(requested, class)
+                .is_some_and(|index| seats.reserve(id, Some(index))),
             _ => requested.is_none(),
         }
     }
 
-    fn passenger_seat_available(&self, requested: Option<usize>) -> bool {
+    fn passenger_seat_available(
+        &self,
+        passenger: &dyn EntityBase,
+        requested: Option<usize>,
+    ) -> bool {
         self.stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .filter(|seats| seats.count != 0)
             .map_or(requested.is_none(), |seats| {
-                seats.available(requested).is_some()
+                seats
+                    .available_to(requested, riding_policy::class(passenger))
+                    .is_some()
             })
     }
 
-    fn release_passenger_seat(&self, passenger: i32) -> Option<[f64; 3]> {
+    fn release_passenger_seat(&self, passenger: i32) -> Option<([f64; 3], bool)> {
         let mut seats = self
             .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let seats = seats.as_mut()?;
         let index = seats.riders.remove(&passenger)?;
-        seats.dismounts.get(index).copied()
+        seats.vehicle_yaw.remove(&passenger);
+        let offset = *seats.dismounts.get(index)?;
+        let floor_search = seats
+            .policies
+            .get(index)
+            .is_some_and(|policy| policy.floor_search);
+        Some((offset, floor_search))
     }
 
     /// Set preferred local dismount candidates; unsafe positions are skipped at dismount.
@@ -6432,7 +6538,7 @@ impl Entity {
         force: bool,
         seat: Option<usize>,
     ) -> bool {
-        if !self.passenger_seat_available(seat)
+        if !self.passenger_seat_available(passenger.as_ref(), seat)
             || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
             || vehicle.forced_passenger_limit().is_some_and(|limit| {
                 self.passengers
@@ -6499,7 +6605,7 @@ impl Entity {
         {
             return false;
         }
-        if !self.reserve_passenger_seat(passenger_id, seat) {
+        if !self.reserve_passenger_seat(passenger.as_ref(), seat, true) {
             return false;
         }
 
@@ -6635,7 +6741,7 @@ impl Entity {
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !self.reserve_passenger_seat(passenger_entity.entity_id, None) {
+        if !self.reserve_passenger_seat(passenger.as_ref(), None, false) {
             return;
         }
         *passenger_entity
@@ -6885,8 +6991,18 @@ impl Entity {
                 return;
             }
             let dismount_pos = seat_dismount
-                .and_then(|offset| {
+                .and_then(|(offset, floor_search)| {
                     let target = self.pos.load() + attachment_point(offset, 1.0, self.yaw.load());
+                    if floor_search
+                        && let Some(location) = dismount_helper::seat_floor_dismount(
+                            &world,
+                            passenger.as_ref(),
+                            target,
+                            self.bounding_box.load().max.y,
+                        )
+                    {
+                        return Some(location);
+                    }
                     let dimensions = passenger_entity.get_dimensions(EntityPose::Standing);
                     let bounds =
                         BoundingBox::new_from_pos(target.x, target.y, target.z, &dimensions);

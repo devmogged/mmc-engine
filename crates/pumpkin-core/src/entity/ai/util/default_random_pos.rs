@@ -6,6 +6,34 @@ use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 use crate::world::World;
 
+#[cfg(test)]
+thread_local! {
+    static AWAY_TEST_RNG: std::cell::RefCell<Option<rand::rngs::StdRng>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Keep the real candidate sampler in deterministic avoidance tests.
+#[cfg(test)]
+pub(crate) fn with_seeded_away_rng<T>(seed: u64, test: impl FnOnce() -> T) -> T {
+    use rand::SeedableRng;
+    struct Reset<'a>(
+        &'a std::cell::RefCell<Option<rand::rngs::StdRng>>,
+        Option<rand::rngs::StdRng>,
+    );
+    impl Drop for Reset<'_> {
+        fn drop(&mut self) {
+            self.0.replace(self.1.take());
+        }
+    }
+    AWAY_TEST_RNG.with(|slot| {
+        let _reset = Reset(
+            slot,
+            slot.replace(Some(rand::rngs::StdRng::seed_from_u64(seed))),
+        );
+        test()
+    })
+}
+
 #[must_use]
 pub fn get_pos(mob: &dyn Mob, horizontal_dist: i32, vertical_dist: i32) -> Option<Vector3<f64>> {
     let restrict = goal_utils::mob_restricted(mob, f64::from(horizontal_dist));
@@ -46,6 +74,7 @@ pub fn get_pos_towards(
         vertical_dist,
         dir,
         max_xz_radians_from_dir,
+        &mut mob.get_random(),
     )
 }
 
@@ -57,12 +86,28 @@ pub fn get_pos_away(
     avoid_pos: Vector3<f64>,
 ) -> Option<Vector3<f64>> {
     let dir_away = mob.get_entity().pos.load() - avoid_pos;
+    #[cfg(test)]
+    if let Some(result) = AWAY_TEST_RNG.with(|slot| {
+        slot.borrow_mut().as_mut().map(|rng| {
+            generate_in_direction(
+                mob,
+                horizontal_dist,
+                vertical_dist,
+                dir_away,
+                std::f64::consts::FRAC_PI_2,
+                rng,
+            )
+        })
+    }) {
+        return result;
+    }
     generate_in_direction(
         mob,
         horizontal_dist,
         vertical_dist,
         dir_away,
         std::f64::consts::FRAC_PI_2,
+        &mut mob.get_random(),
     )
 }
 
@@ -72,16 +117,15 @@ fn generate_in_direction(
     vertical_dist: i32,
     dir: Vector3<f64>,
     max_xz_radians_from_dir: f64,
+    rng: &mut impl rand::RngExt,
 ) -> Option<Vector3<f64>> {
     let restrict = goal_utils::mob_restricted(mob, f64::from(horizontal_dist));
     let world = mob.get_entity().world.load_full();
     let mut context = new_context(mob, &world);
-    let mut rng = mob.get_random();
-
     random_pos::generate_random_pos(
         || {
             let direction = random_pos::generate_random_direction_within_radians(
-                &mut rng,
+                rng,
                 0.0,
                 f64::from(horizontal_dist),
                 vertical_dist,
@@ -97,7 +141,7 @@ fn generate_in_direction(
                 f64::from(horizontal_dist),
                 restrict,
                 direction,
-                &mut rng,
+                rng,
             )
         },
         |pos| f64::from(mob.get_walk_target_value(pos)),

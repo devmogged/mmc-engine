@@ -343,19 +343,21 @@ impl EntityBase for ShulkerBulletEntity {
             ProjectileHit::Entity {
                 entity: ref target,
                 multiplier,
+                region,
                 ..
             } => {
                 let owner = self
                     .owner
                     .get(&world)
                     .filter(|owner| owner.get_living_entity().is_some());
-                let hurt = target.damage_with_context(
+                let hurt = target.damage_with_region(
                     target.as_ref(),
                     4.0 * multiplier,
                     DamageType::MOB_PROJECTILE,
                     None,
                     Some(self),
                     owner.as_deref(),
+                    region,
                 );
                 if hurt && let Some(living) = target.get_living_entity() {
                     let source_owner = self.owner.get(&world);

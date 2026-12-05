@@ -27,12 +27,20 @@ pub struct EmbedderBreeding {
     pub kind: fn(&dyn EntityBase) -> Option<String>,
     pub create: BreedingFactory,
     pub initialize: fn(&Arc<World>, &dyn EntityBase, &dyn EntityBase, &dyn EntityBase),
+    pub enabled: fn(&dyn EntityBase) -> bool,
 }
 
 static EMBEDDER_BREEDING: OnceLock<EmbedderBreeding> = OnceLock::new();
 
 pub fn install_embedder_breeding(hooks: EmbedderBreeding) -> bool {
     EMBEDDER_BREEDING.set(hooks).is_ok()
+}
+
+#[must_use]
+pub fn logical_breeding_enabled(entity: &dyn EntityBase) -> bool {
+    EMBEDDER_BREEDING
+        .get()
+        .is_some_and(|hooks| (hooks.enabled)(entity))
 }
 
 fn embedded_kind(entity: &dyn EntityBase) -> Option<String> {
@@ -366,6 +374,40 @@ impl Goal for BreedGoal {
 #[cfg(test)]
 mod tests {
     use super::compatible_kinds;
+
+    #[tokio::test]
+    async fn logical_breeding_restores_babies_on_adult_only_carriers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, r#type::from_type};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::atomic::Ordering::Relaxed;
+        use uuid::Uuid;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        for ty in [&EntityType::BAT, &EntityType::PARROT] {
+            let entity = from_type(ty, Vector3::new(0., 64., 0.), &world, Uuid::new_v4());
+            let mob = entity.get_mob().ok_or("expected a mob carrier")?;
+            assert!(!mob.spawn_as_baby());
+            mob.enable_logical_breeding();
+            assert!(mob.spawn_as_baby());
+            assert_eq!(mob.get_entity().age.load(Relaxed), -24000);
+            assert!(!mob.get_mob_entity().is_breeding_ready());
+            let mut saved = pumpkin_nbt::compound::NbtCompound::default();
+            entity.write_custom_nbt(&mut saved);
+            let restored = from_type(ty, Vector3::new(0., 64., 0.), &world, Uuid::new_v4());
+            let restored_mob = restored
+                .get_mob()
+                .ok_or("expected a restored mob carrier")?;
+            restored_mob.enable_logical_breeding();
+            restored.read_custom_nbt(&saved);
+            assert_eq!(restored_mob.get_entity().age.load(Relaxed), -24000);
+            assert!(!restored_mob.get_mob_entity().is_breeding_ready());
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn logical_species_never_cross_with_carrier_or_another_species() {

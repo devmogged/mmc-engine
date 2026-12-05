@@ -101,6 +101,7 @@ impl FrameType {
 pub struct AdvancementReward {
     pub experience: i32,
     pub recipes: &'static [&'static str],
+    pub loot: &'static [&'static str],
 }
 
 pub struct AdvancementNode {

@@ -59,19 +59,21 @@ impl EntityBase for SnowballEntity {
             ref entity,
             hit_pos,
             multiplier,
+            region,
             ..
         } = hit
         {
             let is_blaze = entity.get_entity().entity_type.id == EntityType::BLAZE.id;
             let damage = if is_blaze { 3.0 } else { 0.0 };
             let owner = self.thrown.owner.get(&world);
-            entity.damage_with_context(
+            entity.damage_with_region(
                 entity.as_ref(),
                 damage * multiplier,
                 DamageType::THROWN,
                 Some(hit_pos),
                 Some(self),
                 owner.as_deref(),
+                region,
             );
         }
         world.send_entity_status(self.get_entity(), EntityStatus::Death, ActorEventID::Death);
@@ -111,6 +113,7 @@ mod tests {
             hit_pos: target.get_entity().pos.load(),
             normal: Vector3::new(-1.0, 0.0, 0.0),
             multiplier: 1.0,
+            region: None,
         });
         assert_eq!(
             target.entity.living_entity.get_last_damage_source(),

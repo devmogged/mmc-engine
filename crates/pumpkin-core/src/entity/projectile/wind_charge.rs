@@ -185,6 +185,7 @@ impl EntityBase for WindChargeEntity {
                 ref entity,
                 hit_pos,
                 multiplier,
+                region,
                 ..
             } => {
                 let world = self.get_entity().world.load();
@@ -193,13 +194,14 @@ impl EntityBase for WindChargeEntity {
                     .owner
                     .get(&world)
                     .filter(|owner| owner.get_living_entity().is_some());
-                entity.damage_with_context(
+                entity.damage_with_region(
                     entity.as_ref(),
                     multiplier,
                     DamageType::WIND_CHARGE,
                     Some(hit_pos),
                     Some(self),
                     owner.as_deref(),
+                    region,
                 );
                 self.create_explosion(self.get_entity().pos.load());
             }

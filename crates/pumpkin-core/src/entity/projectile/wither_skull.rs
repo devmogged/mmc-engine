@@ -142,6 +142,7 @@ impl EntityBase for WitherSkullEntity {
             ref entity,
             hit_pos,
             multiplier,
+            region,
             ..
         } = hit
         {
@@ -149,20 +150,29 @@ impl EntityBase for WitherSkullEntity {
             let hurt = if let Some(owner) = owner.as_ref()
                 && let Some(living_owner) = owner.get_living_entity()
             {
-                let hurt = entity.damage_with_context(
+                let hurt = entity.damage_with_region(
                     entity.as_ref(),
                     8.0 * multiplier,
                     DamageType::WITHER_SKULL,
                     Some(hit_pos),
                     Some(self),
                     Some(owner.as_ref()),
+                    region,
                 );
                 if hurt && !entity.get_entity().is_alive() {
                     living_owner.heal(5.0);
                 }
                 hurt
             } else {
-                entity.damage(entity.as_ref(), 5.0 * multiplier, DamageType::MAGIC)
+                entity.damage_with_region(
+                    entity.as_ref(),
+                    5.0 * multiplier,
+                    DamageType::MAGIC,
+                    None,
+                    None,
+                    None,
+                    region,
+                )
             };
 
             let duration_seconds = match world.level_info.load().difficulty {

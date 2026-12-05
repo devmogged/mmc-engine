@@ -28,12 +28,16 @@ impl BrushableBlock {
         block: &Block,
     ) {
         let state = world.get_block_state(pos);
+        if state.id.to_block().id != block.id {
+            return;
+        }
         let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
 
         let is_gravel = block.id == BlockId::SUSPICIOUS_GRAVEL;
 
         if let Some(be) = world.get_block_entity(pos)
             && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
+            && BrushableBlockBlockEntity::begin_vanilla_use(world, &be)
         {
             let mut hits = brush_be
                 .hits
@@ -129,8 +133,18 @@ impl BlockBehaviour for BrushableBlock {
         if !FallingBlock::can_fall_through(state, block) || args.position.0.y < args.world.min_y {
             return;
         }
-        let state = args.world.get_block_state(args.position);
         // Vanilla `BrushableBlock.tick`: a falling suspicious block breaks on landing.
+        if !args
+            .world
+            .get_block_entity(args.position)
+            .is_some_and(|entity| BrushableBlockBlockEntity::begin_vanilla_use(args.world, &entity))
+        {
+            return;
+        }
+        let state = args.world.get_block_state(args.position);
+        if state.id.to_block().id != args.block.id {
+            return;
+        }
         if let Some(falling) = FallingEntity::replace_spawn(args.world, *args.position, state.id) {
             falling.disable_drop();
         }

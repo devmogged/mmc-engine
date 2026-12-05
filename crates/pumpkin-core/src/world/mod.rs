@@ -6786,6 +6786,7 @@ impl World {
     #[expect(clippy::needless_pass_by_value)]
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base_entity = entity.get_entity();
+        crate::entity::private_container::prepare(entity.as_ref(), false);
 
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
@@ -10630,6 +10631,7 @@ impl WorldPortalExt for WorldPortal {
                     entity.as_ref(),
                     crate::entity::mob::spawn::EntitySpawnReason::Structure,
                 );
+                crate::entity::private_container::prepare(entity.as_ref(), true);
                 self.0.spawn_entity(entity);
             }
         }

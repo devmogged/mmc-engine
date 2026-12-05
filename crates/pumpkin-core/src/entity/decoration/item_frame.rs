@@ -15,6 +15,13 @@ use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_util::math::vector3::Vector3;
 
+const PRIVATE_OWNER: &str = "PumpkinPrivateContainerOwner";
+
+struct FrameContents {
+    item: ItemStack,
+    owner: Option<String>,
+}
+
 /// An item frame or glow item frame.
 ///
 /// Holds the displayed item and its rotation so that comparators can read the
@@ -22,7 +29,7 @@ use pumpkin_util::math::vector3::Vector3;
 /// across save cycles.
 pub struct ItemFrameEntity {
     entity: Entity,
-    item_stack: Mutex<ItemStack>,
+    contents: Mutex<FrameContents>,
     /// Rotation of the displayed item, always in `0..8`.
     rotation: AtomicU8,
     /// The direction the frame faces, i.e. the axis pointing away from the
@@ -45,7 +52,10 @@ impl ItemFrameEntity {
         entity.data.store(i32::from(facing), Ordering::Relaxed);
         Self {
             entity,
-            item_stack: Mutex::new(ItemStack::EMPTY.clone()),
+            contents: Mutex::new(FrameContents {
+                item: ItemStack::EMPTY.clone(),
+                owner: None,
+            }),
             rotation: AtomicU8::new(0),
             facing: AtomicU8::new(facing),
             item_drop_chance: AtomicCell::new(1.0),
@@ -110,10 +120,99 @@ impl ItemFrameEntity {
     }
 
     pub fn get_item(&self) -> ItemStack {
-        self.item_stack
+        self.contents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .item
             .clone()
+    }
+
+    /// Snapshot an eligible reference item before this frame is published.
+    pub fn deferred_private_source(&self) -> Option<ItemStack> {
+        let contents = self
+            .contents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if contents.owner.is_some()
+            || contents.item.is_empty()
+            || self.is_fixed()
+            || self.is_invisible()
+        {
+            return None;
+        }
+        Some(contents.item.clone())
+    }
+
+    /// Reserve the exact reference item without replacing the native frame.
+    /// Called before tracking begins; the shared tracker must never publish
+    /// the private reference to all viewers.
+    pub fn reserve_private_source(&self, expected: &ItemStack, owner: &str) -> bool {
+        let mut contents = self
+            .contents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owner.is_empty()
+            || contents.owner.is_some()
+            || contents.item.is_empty()
+            || contents.item.to_nbt() != expected.to_nbt()
+            || self.is_fixed()
+            || self.is_invisible()
+        {
+            return false;
+        }
+        contents.owner = Some(owner.to_owned());
+        self.entity
+            .synched_data
+            .omit_before_tracking(pumpkin_data::tracked_data::item_frame::ITEM);
+        true
+    }
+
+    pub fn private_source(&self) -> Option<(String, ItemStack)> {
+        let contents = self
+            .contents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some((contents.owner.as_ref()?.clone(), contents.item.clone()))
+    }
+
+    /// Re-project the immutable reference after a provider changes its claims.
+    /// Never store this owner-specific value in the shared metadata tracker.
+    pub fn refresh_private_views(&self) {
+        let Some((owner, item)) = self.private_source() else {
+            return;
+        };
+        let world = self.entity.world.load();
+        let Some(tracked) = world
+            .entity_tracker
+            .get_tracked_entity(self.entity.entity_id)
+        else {
+            return;
+        };
+        for player in world.players.load().iter() {
+            if !tracked.is_seen_by(&player.get_entity().entity_uuid) {
+                continue;
+            }
+            let stack = if crate::entity::private_container::frame_visible(self, &owner, player) {
+                item.clone()
+            } else {
+                ItemStack::EMPTY.clone()
+            };
+            let mut data = Vec::new();
+            let metadata = Metadata::new(
+                pumpkin_data::tracked_data::item_frame::ITEM,
+                ItemStackSerializer::from(stack),
+            );
+            if metadata
+                .write(&mut data, &pumpkin_data::packet::CURRENT_MC_VERSION)
+                .is_ok()
+            {
+                data.push(255);
+                player.try_send_client_packet(&CSetEntityMetadata::new(
+                    self.entity.entity_id.into(),
+                    data.into(),
+                ));
+            }
+        }
     }
 
     pub fn set_item(&self, mut item_stack: ItemStack, update_neighbours: bool) {
@@ -123,15 +222,20 @@ impl ItemFrameEntity {
 
         let play_sound = !item_stack.is_empty();
         let item_serializer = ItemStackSerializer::from(item_stack.clone());
-        *self
-            .item_stack
+        let mut contents = self
+            .contents
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = item_stack;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if contents.owner.is_some() {
+            return;
+        }
+        contents.item = item_stack;
 
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::item_frame::ITEM,
             item_serializer,
         );
+        drop(contents);
 
         if play_sound {
             self.entity.play_sound(self.get_add_item_sound());
@@ -203,6 +307,9 @@ impl ItemFrameEntity {
     }
 
     pub fn get_pick_result(&self) -> ItemStack {
+        if self.private_source().is_some() {
+            return self.get_frame_item_stack_with_data();
+        }
         let framed_stack = self.get_item();
         if framed_stack.is_empty() {
             self.get_frame_item_stack_with_data()
@@ -216,9 +323,10 @@ impl ItemFrameEntity {
     /// Vanilla: `getItem().isEmpty() ? 0 : getRotation() % 8 + 1`.
     pub fn get_analog_output(&self) -> u8 {
         if self
-            .item_stack
+            .contents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .item
             .is_empty()
         {
             0
@@ -232,16 +340,24 @@ impl ItemFrameEntity {
             return;
         }
 
-        let item_stack = self.get_item();
-        *self
-            .item_stack
+        let mut contents = self
+            .contents
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::EMPTY.clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let private = contents.owner.is_some();
+        let item_stack = if private {
+            ItemStack::EMPTY.clone()
+        } else {
+            std::mem::replace(&mut contents.item, ItemStack::EMPTY.clone())
+        };
         let item_serializer = ItemStackSerializer::from(ItemStack::EMPTY.clone());
-        self.entity.set_synced_data(
-            pumpkin_data::tracked_data::item_frame::ITEM,
-            item_serializer,
-        );
+        if !private {
+            self.entity.set_synced_data(
+                pumpkin_data::tracked_data::item_frame::ITEM,
+                item_serializer,
+            );
+        }
+        drop(contents);
 
         let is_creative_player = caused_by.is_some_and(|s| {
             s.cast_any()
@@ -275,12 +391,15 @@ impl EntityBase for ItemFrameEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        let item = self
-            .item_stack
+        let contents = self
+            .contents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(item_compound) = item.to_nbt() {
+        if let Some(item_compound) = contents.item.to_nbt() {
             nbt.put_compound("Item", item_compound);
+        }
+        if let Some(owner) = &contents.owner {
+            nbt.put_string(PRIVATE_OWNER, owner.clone());
         }
         nbt.put_float("ItemDropChance", self.item_drop_chance.load());
         nbt.put_byte("ItemRotation", self.rotation.load(Ordering::Relaxed) as i8);
@@ -290,13 +409,19 @@ impl EntityBase for ItemFrameEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        if let Some(item_compound) = nbt.get_compound("Item")
-            && let Some(stack) = ItemStack::read_item_stack(item_compound)
         {
-            *self
-                .item_stack
+            let mut contents = self
+                .contents
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if contents.owner.is_none() {
+                if let Some(item_compound) = nbt.get_compound("Item")
+                    && let Some(stack) = ItemStack::read_item_stack(item_compound)
+                {
+                    contents.item = stack;
+                }
+                contents.owner = nbt.get_string(PRIVATE_OWNER).map(str::to_owned);
+            }
         }
         self.rotation.store(
             (nbt.get_byte("ItemRotation").unwrap_or(0) as u8) % 8,
@@ -325,18 +450,22 @@ impl EntityBase for ItemFrameEntity {
     }
 
     fn init_data_tracker(&self) {
-        let item_serializer = ItemStackSerializer::from(
-            self.item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        );
+        let contents = self
+            .contents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rotation = self.get_rotation() as i32;
 
-        self.entity.set_synced_data(
-            pumpkin_data::tracked_data::item_frame::ITEM,
-            item_serializer,
-        );
+        if contents.owner.is_none() {
+            self.entity.set_synced_data(
+                pumpkin_data::tracked_data::item_frame::ITEM,
+                ItemStackSerializer::from(contents.item.clone()),
+            );
+        } else {
+            self.entity
+                .synched_data
+                .omit_before_tracking(pumpkin_data::tracked_data::item_frame::ITEM);
+        }
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::item_frame::ROTATION, rotation);
     }
@@ -348,12 +477,24 @@ impl EntityBase for ItemFrameEntity {
         }
 
         let ver = pumpkin_data::packet::CURRENT_MC_VERSION;
-        let item_serializer = ItemStackSerializer::from(
-            self.item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        );
+        let item_serializer = ItemStackSerializer::from(match self.private_source() {
+            Some((owner, item)) => {
+                if client
+                    .player
+                    .load()
+                    .as_ref()
+                    .as_ref()
+                    .is_some_and(|player| {
+                        crate::entity::private_container::frame_visible(self, &owner, player)
+                    })
+                {
+                    item
+                } else {
+                    ItemStack::EMPTY.clone()
+                }
+            }
+            None => self.get_item(),
+        });
         let rotation = self.get_rotation() as i32;
 
         let mut data = Vec::new();
@@ -373,6 +514,19 @@ impl EntityBase for ItemFrameEntity {
     }
 
     fn interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
+        if let Some((owner, _)) = self.private_source() {
+            if crate::entity::private_container::interact(
+                self,
+                &owner,
+                player,
+                !item_stack.is_empty(),
+            ) && item_stack.is_empty()
+            {
+                self.set_rotation(self.get_rotation() + 1, true);
+                self.entity.play_sound(self.get_rotate_item_sound());
+            }
+            return true;
+        }
         if self.is_fixed() {
             return false;
         }
@@ -402,12 +556,29 @@ impl EntityBase for ItemFrameEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
+        amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
+        if let Some((owner, _)) = self.private_source() {
+            if !crate::entity::private_container::damage(
+                self,
+                &owner,
+                amount,
+                damage_type,
+                source,
+                cause,
+            ) {
+                self.refresh_private_views();
+                return false;
+            }
+            self.drop_item(cause.or(source), true);
+            self.entity.play_sound(self.get_break_sound());
+            self.entity.remove();
+            return true;
+        }
         let fixed = self.is_fixed();
         let is_creative_player = source.is_some_and(|s| {
             s.cast_any()
@@ -443,5 +614,49 @@ impl EntityBase for ItemFrameEntity {
 
     fn cast_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+
+    #[tokio::test]
+    async fn private_frame_keeps_reference_and_rejects_stale_edits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let frame = ItemFrameEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ITEM_FRAME,
+        ));
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("Item", ItemStack::new(1, &Item::DIAMOND).to_nbt().unwrap());
+        frame.read_custom_nbt(&nbt);
+        frame.init_data_tracker();
+        let source = frame.deferred_private_source().unwrap();
+        assert!(!frame.reserve_private_source(&ItemStack::new(1, &Item::STONE), "example"));
+        assert!(frame.reserve_private_source(&source, "example"));
+        frame.set_item(ItemStack::new(1, &Item::STONE), false);
+        frame.drop_item(None, false);
+        assert_eq!(frame.get_item().get_item().id, Item::DIAMOND.id);
+        assert_eq!(frame.get_pick_result().get_item().id, Item::ITEM_FRAME.id);
+        let mut saved = NbtCompound::new();
+        frame.write_custom_nbt(&mut saved);
+        let restored = ItemFrameEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ITEM_FRAME,
+        ));
+        restored.read_custom_nbt(&saved);
+        let (owner, item) = restored.private_source().unwrap();
+        assert_eq!(owner, "example");
+        assert_eq!(item.to_nbt(), source.to_nbt());
+        restored.read_custom_nbt(&NbtCompound::new());
+        assert!(restored.private_source().is_some());
+        world.level.shutdown().await;
+        Ok(())
     }
 }

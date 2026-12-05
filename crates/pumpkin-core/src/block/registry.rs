@@ -626,6 +626,25 @@ pub enum BlockPlacingError {
     BlockOutOfWorld,
 }
 
+/// Exact destination image selected by detached native placement. All cells
+/// must be validated and committed together before publishing any callbacks.
+pub struct JournaledPlacementCell {
+    pub position: BlockPos,
+    pub before: BlockStateId,
+    pub after: BlockStateId,
+    pub entity: Option<pumpkin_nbt::compound::NbtCompound>,
+}
+
+type PlacementCommit<'a> = &'a mut dyn FnMut(&[JournaledPlacementCell]) -> bool;
+
+// These native onPlace callbacks only select state and install the cell(s)
+// represented below. Do not admit arbitrary mod or scheduled-effect hooks.
+fn journaled_behaviour(block: &Block) -> bool {
+    block.has_tag(&tag::Block::MINECRAFT_DOORS)
+        || block == &Block::BARREL
+        || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+}
+
 pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) -> bool {
     // Vanilla SnowLayerBlock.canBeReplaced: only a single layer gives way to another item.
     if block == &Block::SNOW {
@@ -922,7 +941,109 @@ impl BlockRegistry {
         pitch: f32,
         commit: &mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool,
     ) -> bool {
-        self.place_block_at_inner(world, stack, hit, face, yaw, pitch, Some(commit))
+        self.place_block_at_inner(
+            world,
+            stack,
+            hit,
+            face,
+            yaw,
+            pitch,
+            Some((false, &mut |cells| {
+                cells.len() == 1 && commit(cells[0].position, cells[0].before, cells[0].after)
+            })),
+        )
+    }
+
+    /// Commit a complete supported native placement plan, not a sequence of
+    /// live writes. Unsupported placement callbacks fail before settlement.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_block_at_plan_journaled(
+        &self,
+        world: &Arc<World>,
+        stack: &ItemStack,
+        hit: &SUseItemOn,
+        face: BlockDirection,
+        yaw: f32,
+        pitch: f32,
+        commit: PlacementCommit<'_>,
+    ) -> bool {
+        self.place_block_at_inner(world, stack, hit, face, yaw, pitch, Some((true, commit)))
+    }
+
+    fn journaled_placement_plan(
+        &self,
+        world: &World,
+        position: BlockPos,
+        before: BlockStateId,
+        after: BlockStateId,
+        stack: Option<&ItemStack>,
+        complex: bool,
+    ) -> Option<Vec<JournaledPlacementCell>> {
+        use pumpkin_data::block_properties::{DoubleBlockHalf, OakDoorLikeProperties};
+
+        let block = after.to_block();
+        if !after.is_vanilla()
+            || (!complex && after.to_state().has_block_entity())
+            || before == after
+            || !self.journaled_replaceable(before)
+            || crate::world::is_protected_cell(after)
+        {
+            return None;
+        }
+        let entity = if after.to_state().has_block_entity() {
+            Some(crate::block::entities::journaled_placement_entity(
+                after, position, stack?,
+            )?)
+        } else {
+            None
+        };
+        let mut plan = vec![JournaledPlacementCell {
+            position,
+            before,
+            after,
+            entity,
+        }];
+        if complex && block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+            let mut properties = OakDoorLikeProperties::from_state_id(after);
+            if properties.half != DoubleBlockHalf::Lower {
+                return None;
+            }
+            properties.half = DoubleBlockHalf::Upper;
+            let upper = position.up();
+            let upper_before = world.get_block_state_id_if_loaded(&upper)?;
+            let upper_after = properties.to_state_id(block);
+            if !world.is_in_build_limit(upper)
+                || !upper_before.to_state().replaceable()
+                || !self.journaled_replaceable(upper_before)
+                || crate::world::is_protected_cell(upper_after)
+                || upper_after
+                    .to_state()
+                    .get_block_collision_shapes_at(&upper)
+                    .any(|shape| Self::has_blocking_entity_in_box(world, &shape.at_pos(upper)))
+            {
+                return None;
+            }
+            plan.push(JournaledPlacementCell {
+                position: upper,
+                before: upper_before,
+                after: upper_after,
+                entity: None,
+            });
+        }
+        Some(plan)
+    }
+
+    fn journaled_replaceable(&self, before: BlockStateId) -> bool {
+        let block = before.to_block();
+        before.is_vanilla()
+            && !before.to_state().has_block_entity()
+            && !crate::world::is_protected_cell(before)
+            && can_replace_with_other_block(block, before.to_state())
+            && (self.get_pumpkin_block(block.id).is_none()
+                || block == &Block::SHORT_GRASS
+                || block == &Block::FERN
+                || block == &Block::SNOW
+                || block == &Block::WATER)
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -934,7 +1055,7 @@ impl BlockRegistry {
         face: BlockDirection,
         yaw: f32,
         pitch: f32,
-        commit: Option<&mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool>,
+        commit: Option<(bool, PlacementCommit<'_>)>,
     ) -> bool {
         let location = hit.position;
         let Some(server) = world.server.upgrade() else {
@@ -973,7 +1094,7 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
         exact_target: bool,
-        commit: Option<&mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool>,
+        commit: Option<(bool, PlacementCommit<'_>)>,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
@@ -992,15 +1113,14 @@ impl BlockRegistry {
         let clicked_block =
             expected.map_or_else(|| world.get_block(&clicked_block_pos), Block::from_state_id);
 
-        // Until a behaviour supplies a replayable placement plan, admit only
-        // vanilla blocks with no registered behaviour or block entity and an
-        // empty destination. In particular, never execute a door/bed hook
-        // before an atomic source debit has been decided.
-        if commit.is_some()
-            && (expected != Some(BlockStateId::AIR)
+        // Only explicitly supported native callbacks may be represented in a
+        // durable plan. The legacy entry retains its original admission rule.
+        if let Some((complex, _)) = &commit
+            && ((!complex && expected != Some(BlockStateId::AIR))
                 || placed_block.id.as_u16() >= BlockId::COUNT
-                || placed_block.default_state.has_block_entity()
-                || self.get_pumpkin_block(placed_block.id).is_some()
+                || (!complex && placed_block.default_state.has_block_entity())
+                || (self.get_pumpkin_block(placed_block.id).is_some()
+                    && !(*complex && journaled_behaviour(placed_block)))
                 || server
                     .plugin_manager
                     .has_handlers::<crate::plugin::block::block_can_build::BlockCanBuildEvent>()
@@ -1243,16 +1363,25 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        if let Some(commit) = commit {
+        let journaled = commit.is_some();
+        if let Some((complex, commit)) = commit {
             let Some(expected) = expected else {
                 return Ok(None);
             };
-            if !new_state.is_vanilla()
-                || new_state.to_state().has_block_entity()
-                || crate::world::is_protected_cell(new_state)
-                || portable.is_some()
-                || !commit(final_block_pos, expected, new_state)
-            {
+            if portable.is_some() {
+                return Ok(None);
+            }
+            let Some(plan) = self.journaled_placement_plan(
+                &world,
+                final_block_pos,
+                expected,
+                new_state,
+                held_stack.as_ref(),
+                complex,
+            ) else {
+                return Ok(None);
+            };
+            if !commit(&plan) {
                 return Ok(None);
             }
         } else if let (Some(stack), Some(expected)) = (portable, portable_expected) {
@@ -1286,7 +1415,8 @@ impl BlockRegistry {
             BlockState::to_be_network_id(new_state) as i32,
         );
 
-        if let Some(ref stack) = held_stack
+        if !journaled
+            && let Some(ref stack) = held_stack
             && portable_expected.is_none()
             && placed_block.default_state.has_block_entity()
         {
@@ -1320,18 +1450,21 @@ impl BlockRegistry {
             }
         }
 
-        if let (Some(hook), Some(stack)) = (BLOCK_PLACED_HOOK.get(), &held_stack) {
-            hook(&world, player, stack, final_block_pos, placed_block);
+        // Journaled plans include the placement images; never run mutation
+        // callbacks a second time after retirement.
+        if !journaled {
+            if let (Some(hook), Some(stack)) = (BLOCK_PLACED_HOOK.get(), &held_stack) {
+                hook(&world, player, stack, final_block_pos, placed_block);
+            }
+            self.player_placed(
+                &world,
+                placed_block,
+                new_state,
+                &final_block_pos,
+                face,
+                player,
+            );
         }
-
-        self.player_placed(
-            &world,
-            placed_block,
-            new_state,
-            &final_block_pos,
-            face,
-            player,
-        );
 
         if !exact_target {
             player.trigger_advancement(
