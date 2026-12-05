@@ -72,16 +72,22 @@ impl BowItem {
         let use_ticks = Self::USE_DURATION - use_ticks;
 
         let profile = super::ranged_profile::get(weapon.item.id);
+        let active_hand = *player
+            .living_entity
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(hand) = active_hand else {
+            return;
+        };
+        let inventory = player.inventory();
+        let weapon_slot = if hand == Hand::Left {
+            pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT
+        } else {
+            usize::from(inventory.get_selected_slot())
+        };
         if profile.is_some() {
-            let hand = *player
-                .living_entity
-                .active_hand
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(hand) = hand else {
-                return;
-            };
-            let held = player.inventory().get_stack_in_hand(hand);
+            let held = inventory.get_slot(weapon_slot);
             if !super::ranged_profile::matches(player, hand, weapon, &held) {
                 return;
             }
@@ -105,54 +111,38 @@ impl BowItem {
 
         let projectile = arrow_slot.map_or_else(
             || ItemStack::new(1, &Item::ARROW),
-            |slot| {
-                let stack = player.inventory.get_slot(slot);
-                stack.copy_with_count(1)
-            },
+            |slot| inventory.get_slot(slot),
         );
-        let infinite_projectile = projectile.item.id == Item::ARROW.id;
 
         // Calculate power and fire
         let is_creative = gamemode == GameMode::Creative;
 
-        // Check for Infinity enchantment
-        let has_infinity = weapon
-            .get_data_component::<pumpkin_data::data_component_impl::EnchantmentsImpl>()
-            .is_some_and(|enchantments| {
-                enchantments
-                    .enchantment
-                    .iter()
-                    .any(|(e, _)| **e == pumpkin_data::Enchantment::INFINITY)
-            });
-
-        let fired_projectiles = ProjectileWeaponItem::draw(weapon, &projectile, is_creative);
-        if fired_projectiles.is_empty() {
+        let (fired_projectiles, cost) =
+            ProjectileWeaponItem::draw_with_cost(weapon, &projectile, is_creative);
+        if fired_projectiles.is_empty()
+            || !ProjectileWeaponItem::commit_draw(
+                inventory,
+                hand,
+                weapon_slot,
+                weapon,
+                arrow_slot.map(|slot| (slot, &projectile, cost)),
+                None,
+            )
+        {
             return;
         }
 
         let is_crit = (power - 1.0).abs() < f32::EPSILON;
         Self::shoot(player, weapon, &fired_projectiles, power, 1.0, is_crit);
 
-        // Consume arrow (if not creative and no Infinity)
-        if let Some(slot) = arrow_slot
-            && !is_creative
-            && !(has_infinity && infinite_projectile)
-        {
-            player.consume_arrow(slot);
-        }
-
         // Damage bow
-        let active_hand = *player
-            .living_entity
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = if active_hand == Some(Hand::Left) {
+        let slot = if hand == Hand::Left {
             pumpkin_data::data_component_impl::EquipmentSlot::OFF_HAND
         } else {
             pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND
         };
         player.damage_item_in_slot(&slot, 1);
+        player.sync_inventory_to_client();
         player.increment_stat(StatisticCategory::Used, i32::from(weapon.item.id), 1);
     }
 

@@ -230,6 +230,19 @@ impl CrossbowItem {
     }
 
     fn try_load_projectiles(player: &Player, hand: Hand, stack: &mut ItemStack) -> bool {
+        let inventory = player.inventory();
+        let weapon_slot = if hand == Hand::Left {
+            pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT
+        } else if super::ranged_profile::get(stack.item.id).is_some() {
+            usize::from(
+                player
+                    .living_entity
+                    .content_use_slot
+                    .load(Ordering::Relaxed),
+            )
+        } else {
+            usize::from(inventory.get_selected_slot())
+        };
         let arrow_slot = player.find_crossbow_projectile();
         let gamemode = player.gamemode.load();
         let is_creative = gamemode == GameMode::Creative;
@@ -240,33 +253,38 @@ impl CrossbowItem {
 
         let projectile = arrow_slot.map_or_else(
             || ItemStack::new(1, &Item::ARROW),
-            |slot| player.inventory().get_slot(slot).copy_with_count(1),
+            |slot| inventory.get_slot(slot),
         );
 
-        let drawn = ProjectileWeaponItem::draw(stack, &projectile, is_creative);
+        let (drawn, cost) = ProjectileWeaponItem::draw_with_cost(stack, &projectile, is_creative);
         if drawn.is_empty() {
             return false;
         }
 
-        let charged_nbts: Vec<_> = drawn.iter().filter_map(ItemStack::to_nbt).collect();
+        let Some(charged_nbts) = drawn
+            .iter()
+            .map(ItemStack::to_nbt)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
 
-        stack
-            .patch
-            .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
-        stack.patch.push((
-            DataComponent::ChargedProjectiles,
-            Some(Box::new(ChargedProjectilesImpl {
-                projectiles: charged_nbts,
-            })),
-        ));
-        player.inventory().set_stack_in_hand(hand, stack.clone());
-
-        if let Some(slot) = arrow_slot
-            && !is_creative
-        {
-            player.consume_arrow(slot);
+        let mut charged = stack.clone();
+        charged.set_data_component(ChargedProjectilesImpl {
+            projectiles: charged_nbts,
+        });
+        if !ProjectileWeaponItem::commit_draw(
+            inventory,
+            hand,
+            weapon_slot,
+            stack,
+            arrow_slot.map(|slot| (slot, &projectile, cost)),
+            Some(charged.clone()),
+        ) {
+            return false;
         }
-
+        *stack = charged;
+        player.sync_inventory_to_client();
         true
     }
 

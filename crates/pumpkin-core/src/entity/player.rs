@@ -8481,6 +8481,16 @@ impl Player {
             return Some(PlayerInventory::OFF_HAND_SLOT);
         }
 
+        // Vanilla checks both hands before scanning inventory, including when
+        // the bow is in the offhand and another hotbar slot holds arrows.
+        let selected = usize::from(inventory.get_selected_slot());
+        let stack = inventory.get_slot(selected);
+        if crate::item::items::projectile_weapon::ProjectileWeaponItem::is_arrow(stack.item)
+            && stack.item_count > 0
+        {
+            return Some(selected);
+        }
+
         // Check hotbar and main inventory
         for slot in 0..PlayerInventory::MAIN_SIZE {
             let stack = inventory.get_slot(slot);
