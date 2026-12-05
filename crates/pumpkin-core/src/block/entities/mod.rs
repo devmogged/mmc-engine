@@ -546,6 +546,75 @@ pub fn create_block_entity_for_state(
     }
 }
 
+/// Vanilla entities whose placement callback only installs a fresh record.
+/// They can be constructed without a world, including item components, and
+/// replayed as exact saved NBT rather than invoking the placement callback.
+pub fn journaled_placement_entity(
+    state: BlockStateId,
+    position: BlockPos,
+    stack: &ItemStack,
+) -> Option<NbtCompound> {
+    let mut entity = create_block_entity_for_state(state, position)?;
+    if !journaled_vanilla_entity_kind(state, entity.resource_location()) {
+        return None;
+    }
+    if let Some(data) =
+        stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
+    {
+        let id = entity.resource_location();
+        if data.nbt.get_string("id").is_none_or(|saved| {
+            saved.strip_prefix("minecraft:").unwrap_or(saved)
+                == id.strip_prefix("minecraft:").unwrap_or(id)
+        }) {
+            let mut tag = NbtCompound::new();
+            entity.write_internal(&mut tag);
+            for (key, value) in &data.nbt.child_tags {
+                if !matches!(key.as_ref(), "x" | "y" | "z" | "id") {
+                    tag.child_tags.insert(key.clone(), value.clone());
+                }
+            }
+            entity = block_entity_from_nbt(&tag)?;
+        }
+    }
+    entity.apply_item_components(stack);
+    let mut tag = NbtCompound::new();
+    entity.write_internal(&mut tag);
+    valid_journaled_vanilla_entity(state, position, &tag).then_some(tag)
+}
+
+fn journaled_vanilla_entity_kind(state: BlockStateId, kind: &str) -> bool {
+    use pumpkin_data::tag::{self, Taggable};
+    let block = state.to_block();
+    state.is_vanilla()
+        && ((block == &Block::BARREL && kind == barrel::BarrelBlockEntity::ID)
+            || (block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+                && kind == shulker_box::ShulkerBoxBlockEntity::ID))
+}
+
+/// Validate the exact replayable saved representation, not merely its type.
+#[must_use]
+pub fn valid_journaled_vanilla_entity(
+    state: BlockStateId,
+    position: BlockPos,
+    tag: &NbtCompound,
+) -> bool {
+    if !tag
+        .get_string("id")
+        .is_some_and(|id| journaled_vanilla_entity_kind(state, id))
+        || tag.get_int("x") != Some(position.0.x)
+        || tag.get_int("y") != Some(position.0.y)
+        || tag.get_int("z") != Some(position.0.z)
+    {
+        return false;
+    }
+    let Some(entity) = block_entity_from_nbt(tag) else {
+        return false;
+    };
+    let mut roundtrip = NbtCompound::new();
+    entity.write_internal(&mut roundtrip);
+    &roundtrip == tag
+}
+
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn create_block_entity(
