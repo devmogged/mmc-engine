@@ -6876,9 +6876,11 @@ impl World {
         }
         let mut nodes = Vec::new();
         let mut players = Vec::new();
+        let mut identities = FxHashSet::default();
         for entity in self_and_passengers(&root) {
             let base = entity.get_entity();
-            if base.is_removed()
+            if !identities.insert(base.entity_uuid)
+                || base.is_removed()
                 || !Arc::ptr_eq(&base.world.load_full(), self)
                 || !self
                     .get_entity_by_id(base.entity_id)
