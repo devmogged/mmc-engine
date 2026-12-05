@@ -342,7 +342,6 @@ use pumpkin_inventory::screen_handler::{
     ScreenHandlerListener, SharedScreenHandler,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
-use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::IdOr;
@@ -693,8 +692,6 @@ pub struct Player {
     pub camera_target_id: AtomicCell<Option<i32>>,
     /// The player's spawnpoint
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
-    /// Serializes removal and world membership changes for this connection.
-    pub(crate) world_transition: tokio::sync::Mutex<()>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
     pub last_death_location: std::sync::Mutex<Option<(ResourceLocation, BlockPos)>>,
     /// The player's sleep status
@@ -752,6 +749,8 @@ pub struct Player {
     pub pending_riding_jump: AtomicCell<Option<(i32, i32, i32)>>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
+    /// Serializes removal and world membership changes for this connection.
+    pub(crate) dimension_transfer: Arc<tokio::sync::Mutex<()>>,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
@@ -1117,6 +1116,7 @@ impl Player {
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
+            dimension_transfer: Arc::new(tokio::sync::Mutex::new(())),
             mining: AtomicBool::new(false),
             mining_pos: Mutex::new(BlockPos::ZERO),
             mining_face: AtomicU8::new(0),
@@ -1131,7 +1131,6 @@ impl Player {
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
-            world_transition: tokio::sync::Mutex::new(()),
             last_death_location: std::sync::Mutex::new(None),
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
@@ -1605,7 +1604,7 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
-        let transition = self.world_transition.lock().await;
+        let transfer = self.dimension_transfer.lock().await;
         if !self
             .current_screen_handler
             .lock()
@@ -1632,10 +1631,13 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-        let removed = world.detach_player(self);
-        drop(transition);
-        if let Some(removed) = removed {
-            world.announce_player_leave(&removed).await;
+        let detached = world.detach_player(self);
+        if detached {
+            world.publish_player_departure(self);
+        }
+        drop(transfer);
+        if detached {
+            world.announce_player_leave(self).await;
         }
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -5459,129 +5461,252 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) {
-        let current_world = self.living_entity.entity.world.load_full();
+        let previous_world = self.world();
         let yaw = yaw.unwrap_or(new_world.level_info.load().spawn_yaw);
         let pitch = pitch.unwrap_or(new_world.level_info.load().spawn_pitch);
-
         let Some(server) = new_world.server.upgrade() else {
             return;
         };
+        let event = PlayerChangeWorldEvent::new(
+            self.clone(),
+            previous_world.clone(),
+            new_world,
+            position,
+            yaw,
+            pitch,
+        );
+        let event = server.plugin_manager.fire(&server, event).await;
+        if event.cancelled {
+            return;
+        }
+        let Ok(transfer) = self.dimension_transfer.clone().try_lock_owned() else {
+            return;
+        };
+        if !self.can_change_world(&previous_world, &event.new_world)
+            || !previous_world.detach_player(self)
+        {
+            return;
+        }
+        self.attach_to_world(&event);
+        self.finish_world_teleport(&server, event, transfer, false)
+            .await;
+    }
 
-        send_cancellable! {{
-            server;
-            PlayerChangeWorldEvent {
+    pub(crate) fn can_change_world(&self, source: &World, target: &World) -> bool {
+        !self.client.closed()
+            && !source.level.cancel_token.is_cancelled()
+            && !target.level.cancel_token.is_cancelled()
+            && std::ptr::eq(self.world().as_ref(), source)
+            && source
+                .get_player_by_uuid(self.gameprofile.id)
+                .is_some_and(|live| std::ptr::eq(live.as_ref(), self))
+            && (std::ptr::eq(source, target)
+                || target.get_player_by_uuid(self.gameprofile.id).is_none())
+    }
+
+    pub(crate) fn attach_to_world(self: &Arc<Self>, event: &PlayerChangeWorldEvent) {
+        self.reset_mining();
+        self.set_client_loaded(false);
+        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        let entity = self.get_entity();
+        entity.set_world(event.new_world.clone());
+        entity.set_pos(event.position);
+        entity.set_rotation(event.yaw, event.pitch);
+        entity.last_pos.store(event.position);
+        event.new_world.attach_transferred_player(self);
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) async fn finish_world_teleport(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        event: PlayerChangeWorldEvent,
+        transfer: tokio::sync::OwnedMutexGuard<()>,
+        preflighted: bool,
+    ) {
+        let PlayerChangeWorldEvent {
+            previous_world: current_world,
+            new_world,
+            position,
+            yaw,
+            pitch,
+            ..
+        } = event;
+        current_world.publish_player_departure(self);
+        self.unload_watched_chunks(&current_world).await;
+
+        self.change_world_chunks(&current_world.level, &new_world);
+
+        self.trigger_entered_dimension(&new_world);
+
+        match self.client.as_ref() {
+            ClientPlatform::Java(java) => {
+                let packet = self.dimension_respawn_packet(&new_world);
+                if let Ok(data) = java.serialize_packet(&packet) {
+                    java.send_packet_now(data).await;
+                }
+            }
+            ClientPlatform::Bedrock(bedrock) => {
+                let change_dim_packet = Self::bedrock_dimension_packet(&new_world, position);
+                if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
+                    bedrock.enqueue_packet(data).await;
+                }
+                self.bedrock_spawned.store(false, Ordering::Relaxed);
+            }
+
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+
+        self.send_permission_lvl_update();
+
+        // Registered after positioning, so spawns carry the new position.
+        new_world.add_arriving_player(self);
+
+        self.send_abilities_update();
+
+        self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
+            self.get_inventory().get_selected_slot() as i8,
+        ));
+
+        self.on_screen_handler_opened(&self.player_screen_handler);
+
+        self.send_health();
+
+        new_world.send_world_info(self);
+        new_world.send_center_chunk(self).await;
+
+        if preflighted {
+            self.teleport_internal(position, yaw, pitch);
+        } else {
+            self.request_teleport(position, yaw, pitch);
+        }
+
+        drop(transfer);
+        let changed_world_event =
+            crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                 player: self.clone(),
-                previous_world: current_world.clone(),
-                new_world: new_world.clone(),
-                position,
-                yaw,
-                pitch,
+                from_world: current_world,
+                to_world: new_world,
                 cancelled: false,
             };
-
-            'after: {
-                // TODO: this is duplicate code from world
-                let position = event.position;
-                let yaw = event.yaw;
-                let pitch = event.pitch;
-                let new_world = event.new_world;
-                let transition = self.world_transition.lock().await;
-                if !Arc::ptr_eq(&self.world(), &current_world) {
-                    return;
-                }
-
-                self.reset_mining();
-                self.set_client_loaded(false);
-                let Some(player) = current_world.remove_player(self, false).await else {
-                    return;
-                };
-               new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
-                self.unload_watched_chunks(&current_world).await;
-
-                self.change_world_chunks(&current_world.level, &new_world);
-                self.living_entity.entity.set_world(new_world.clone());
-
-                self.trigger_entered_dimension(&new_world);
-
-                match self.client.as_ref() {
-                    ClientPlatform::Java(java) => {
-                        let packet = self.dimension_respawn_packet(&new_world);
-                        if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
-                        }
-                    }
-                    ClientPlatform::Bedrock(bedrock) => {
-                        let change_dim_packet = Self::bedrock_dimension_packet(&new_world, position);
-                        if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
-                            bedrock.enqueue_packet(data).await;
-                        }
-                        self.bedrock_spawned.store(false, Ordering::Relaxed);
-                    }
-
-                    ClientPlatform::SimulatedPlayer(_) => {}
-                }
-
-                self.send_permission_lvl_update();
-
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
-
-                // Registered after positioning, so spawns carry the new position.
-                new_world.add_arriving_player(&player);
-
-                self.send_abilities_update();
-
-                self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
-                    self.get_inventory().get_selected_slot() as i8,
-                ));
-
-                self.on_screen_handler_opened(&self.player_screen_handler);
-
-                self.send_health();
-
-                new_world.send_world_info(&player);
-                new_world.send_center_chunk(&player).await;
-
-                drop(transition);
-                player.request_teleport(position, yaw, pitch);
-
-
-                let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
-                    player: player.clone(),
-                    from_world: current_world,
-                    to_world: new_world,
-                    cancelled: false,
-                };
-                server.plugin_manager.fire(&server, changed_world_event).await;
-            }
-        }}
+        server
+            .plugin_manager
+            .fire(server, changed_world_event)
+            .await;
     }
 
     /// `yaw` and `pitch` are in degrees.
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
-        let Some(server) = self.world().server.upgrade() else {
-            return;
-        };
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
-            let mut event = PlayerTeleportEvent {
-                player: player_arc,
-                from: self.living_entity.entity.pos.load(),
-                to: position,
-                cancelled: false,
-            };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
+        if self.allow_local_teleport(position) {
+            self.teleport_internal(position, yaw, pitch);
         }
-        self.teleport_internal(position, yaw, pitch);
+    }
+
+    pub(crate) fn allow_local_teleport(&self, position: Vector3<f64>) -> bool {
+        let world = self.world();
+        let Some(server) = world.server.upgrade() else {
+            return false;
+        };
+        world
+            .get_player_by_uuid(self.gameprofile.id)
+            .is_none_or(|player| {
+                let event = PlayerTeleportEvent {
+                    player,
+                    from: self.living_entity.entity.pos.load(),
+                    to: position,
+                    cancelled: false,
+                };
+                !server
+                    .plugin_manager
+                    .fire_blocking(&server, event)
+                    .cancelled
+            })
+    }
+
+    /// Commit same-world movement and an exact point debit after native teleport admission.
+    /// The final callback may commit a prepared participant before movement.
+    /// It cannot reenter experience mutation or wait on a contended inventory lock.
+    pub fn teleport_with_points(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+        expected_points: i32,
+        cost: i32,
+        validate: impl FnOnce() -> bool,
+    ) -> bool {
+        if cost < 0
+            || expected_points < cost
+            || ![position.x, position.y, position.z]
+                .into_iter()
+                .all(|coord| coord.is_finite() && coord.abs() < 30_000_000.0)
+            || !yaw.is_finite()
+            || !pitch.is_finite()
+        {
+            return false;
+        }
+        let world = self.world();
+        let entity = self.get_entity();
+        let from = entity.pos.load();
+        let can_move = || {
+            !self.client.closed()
+                && self.living_entity.is_alive()
+                && !entity.is_removed()
+                && entity.get_vehicle().is_none()
+                && entity.pos.load() == from
+                && Arc::ptr_eq(&self.world(), &world)
+                && world
+                    .get_player_by_uuid(self.gameprofile.id)
+                    .is_some_and(|player| std::ptr::eq(player.as_ref(), self))
+        };
+        if !can_move() || !self.allow_local_teleport(position) {
+            return false;
+        }
+        let commit = || {
+            if !can_move() || !validate() {
+                return false;
+            }
+            self.teleport_internal(position, yaw, pitch);
+            true
+        };
+        let moved = if cost == 0 {
+            commit()
+        } else {
+            self.compare_experience_balance_with(expected_points, -cost, commit)
+        };
+        if moved {
+            self.broadcast_local_teleport(&world, position, yaw, pitch);
+        }
+        moved
+    }
+
+    fn broadcast_local_teleport(
+        &self,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) {
+        // The client may confirm without sending a position change.
+        if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
+            crate::world::chunker::update_position(&player);
+        }
+        let entity = self.get_entity();
+        let chunk_pos = entity.chunk_pos.load();
+        entity.world.load().broadcast_to_chunk_except(
+            chunk_pos,
+            &[entity.entity_uuid],
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                position,
+                Vector3::new(0.0, 0.0, 0.0),
+                yaw,
+                pitch,
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
     }
 
     /// Sends the connection correction for an already accepted teleport.
@@ -9247,24 +9372,7 @@ impl EntityBase for Player {
             let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
             self.request_teleport(position, yaw, pitch);
-            // The client may confirm without sending a position change.
-            if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
-                crate::world::chunker::update_position(&player);
-            }
-            let entity = self.get_entity();
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
+            self.broadcast_local_teleport(&world, position, yaw, pitch);
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             self.spawn_task(async move {
                 player_arc.teleport_world(world, position, yaw, pitch).await;

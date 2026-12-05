@@ -5358,21 +5358,19 @@ impl World {
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
                         );
 
-                        let _transition = player.world_transition.lock().await;
-                        if !Arc::ptr_eq(&player.world(), self) {
+                        let _transfer = player.dimension_transfer.lock().await;
+                        if !player.can_change_world(self, &destination)
+                            || !self.detach_player(player)
+                        {
                             return;
                         }
                         // Detach from the old world before publishing into the new one, so no
                         // observer sees the player in a world whose chunk manager doesn't match.
-                        self.remove_player(player, false).await;
+                        self.publish_player_departure(player);
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
                         player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
+                        destination.attach_transferred_player(player);
                     }
 
                     (Some(destination), position, yaw, pitch)
@@ -6591,56 +6589,72 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let removed = self.detach_player(player)?;
-        if fire_event {
-            self.announce_player_leave(&removed).await;
+        {
+            let _transfer = player.dimension_transfer.lock().await;
+            if !self.detach_player(player) {
+                return None;
+            }
+            self.publish_player_departure(player);
         }
-        Some(removed)
+        if fire_event {
+            self.announce_player_leave(player).await;
+        }
+        Some(player.clone())
     }
 
-    pub(crate) fn detach_player(&self, player: &Arc<Player>) -> Option<Arc<Player>> {
-        let mut removed_player = None;
-
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            // Find the player before we filter them out
-            removed_player = new_list
+    pub(crate) fn detach_player(&self, player: &Arc<Player>) -> bool {
+        let mut removed = false;
+        self.players.rcu(|current| {
+            let mut next = (**current).clone();
+            removed = next
                 .iter()
-                .position(|p| Arc::ptr_eq(p, player))
-                .map(|pos| new_list.remove(pos));
-            new_list
+                .position(|entry| Arc::ptr_eq(entry, player))
+                .is_some_and(|index| {
+                    next.remove(index);
+                    true
+                });
+            next
         });
-        if let Some(ref player) = removed_player {
-            self.entity_tracker
-                .remove_entity(player.as_ref() as &dyn EntityBase, self);
-            let uuid = player.gameprofile.id;
-            let entity_id = player.entity_id();
+        removed
+    }
 
-            let bedrock_remove_player = CPlayerList {
-                action: CPlayerList::ACTION_REMOVE,
-                entries: vec![PlayerListEntry {
-                    uuid,
-                    entity_unique_id: VarLong(entity_id as i64),
-                    username: player.gameprofile.name.clone(),
-                    xuid: String::new(),
-                    platform_chat_id: String::new(),
-                    build_platform: BuildPlatform::Unknown,
-                    skin: Skin::steve(),
-                    is_teacher: false,
-                    is_host: false,
-                    is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                    player_color: [0, 0, 0, 0],
-                }],
-            };
+    pub(crate) fn attach_transferred_player(&self, player: &Arc<Player>) {
+        self.players.rcu(|current| {
+            let mut next = (**current).clone();
+            next.push(player.clone());
+            next
+        });
+    }
 
-            self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
+    pub(crate) fn publish_player_departure(&self, player: &Arc<Player>) {
+        self.entity_tracker
+            .remove_entity(player.as_ref() as &dyn EntityBase, self);
+        let uuid = player.gameprofile.id;
+        let entity_id = player.entity_id();
 
-            self.broadcast_editioned(
-                &CRemoveEntities::new(&[entity_id.into()]),
-                &CRemoveActor::new(VarLong(entity_id as i64)),
-            );
-        }
-        removed_player
+        let bedrock_remove_player = CPlayerList {
+            action: CPlayerList::ACTION_REMOVE,
+            entries: vec![PlayerListEntry {
+                uuid,
+                entity_unique_id: VarLong(entity_id as i64),
+                username: player.gameprofile.name.clone(),
+                xuid: String::new(),
+                platform_chat_id: String::new(),
+                build_platform: BuildPlatform::Unknown,
+                skin: Skin::steve(),
+                is_teacher: false,
+                is_host: false,
+                is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
+                player_color: [0, 0, 0, 0],
+            }],
+        };
+
+        self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
+
+        self.broadcast_editioned(
+            &CRemoveEntities::new(&[entity_id.into()]),
+            &CRemoveActor::new(VarLong(entity_id as i64)),
+        );
     }
 
     pub(crate) async fn announce_player_leave(&self, player: &Arc<Player>) {
@@ -6889,7 +6903,9 @@ impl World {
                 return None;
             }
             if let Some(player) = entity.get_player() {
-                let player = self.get_player_by_uuid(player.gameprofile.id)?;
+                let player = self
+                    .get_player_by_uuid(player.gameprofile.id)
+                    .filter(|live| std::ptr::eq(live.as_ref(), player))?;
                 if player.client.closed() || !base.is_alive() {
                     return None;
                 }
@@ -6922,7 +6938,7 @@ impl World {
         let _player_gates = expected
             .players
             .iter()
-            .map(|player| player.world_transition.try_lock().ok())
+            .map(|player| player.dimension_transfer.try_lock().ok())
             .collect::<Option<Vec<_>>>()?;
         if self.level.cancel_token.is_cancelled() || destination.level.cancel_token.is_cancelled() {
             return None;
@@ -6950,6 +6966,7 @@ impl World {
             // All players passed validation with their membership gates held.
             for player in &players {
                 self.detach_player(player);
+                self.publish_player_departure(player);
                 unwatched.extend(player.depart_dimension_transfer(self, destination));
             }
             let non_players = nodes
@@ -11267,6 +11284,30 @@ mod tests {
         let plan = source
             .dimension_transfer_tree(root_id)
             .ok_or("missing mount tree")?;
+        let transfer = rider.dimension_transfer.lock().await;
+        assert!(
+            source
+                .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
+                .is_none()
+        );
+        drop(transfer);
+
+        let duplicate = from_type(
+            &EntityType::MARKER,
+            end,
+            &destination,
+            marker.get_entity().entity_uuid,
+        );
+        assert!(destination.spawn_entity(duplicate.clone()));
+        assert!(
+            source
+                .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
+                .is_none()
+        );
+        assert_eq!(boat.get_entity().pos.load(), start);
+        assert!(Arc::ptr_eq(&rider.world(), &source));
+        assert!(destination.discard_entity(duplicate.as_ref()));
+
         let arrival = source
             .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
             .ok_or("transfer rejected")?;

@@ -4,8 +4,8 @@ use crate::command::commands::defaultgamemode::DefaultGamemode;
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
-use crate::entity::NBTStorage;
 use crate::entity::player::simulated_player::SimulatedPlayer;
+use crate::entity::{EntityBase, NBTStorage};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
@@ -78,6 +78,44 @@ pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
+
+/// A bounded request for a guarded cross-world player movement.
+pub struct GuardedDimensionTeleport {
+    pub source: Arc<World>,
+    pub destination: Arc<World>,
+    pub position: Vector3<f64>,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub expected_points: i32,
+    pub cost: i32,
+}
+
+struct DimensionCompletion<F: FnOnce(bool)>(Option<F>);
+
+impl<F: FnOnce(bool)> DimensionCompletion<F> {
+    fn report(mut self, moved: bool) {
+        if let Some(complete) = self.0.take() {
+            complete(moved);
+        }
+    }
+}
+
+impl<F: FnOnce(bool)> Drop for DimensionCompletion<F> {
+    fn drop(&mut self) {
+        if let Some(complete) = self.0.take() {
+            complete(false);
+        }
+    }
+}
+
+fn guarded_transfer_available(player: &Player, source: &World, destination: &World) -> bool {
+    let entity = player.get_entity();
+    !entity.is_removed()
+        && player.living_entity.is_alive()
+        && entity.get_vehicle().is_none()
+        && !entity.has_passengers()
+        && player.can_change_world(source, destination)
+}
 
 /// Represents a Minecraft server instance.
 #[repr(C)]
@@ -593,6 +631,117 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn_on(task, &self.runtime)
+    }
+
+    /// Enqueue a guarded player transfer after destination loading and cancellable admission.
+    /// The callbacks must use the supplied scopes. Validation is read-only, and settlement
+    /// may only take the already-prepared inventory participant's nonblocking locks.
+    pub fn request_guarded_dimension_teleport(
+        self: &Arc<Self>,
+        player: Arc<Player>,
+        request: GuardedDimensionTeleport,
+        validate: impl FnOnce(&Player, &World, &World) -> bool + Send + 'static,
+        settle_hand: impl FnOnce(&Player) -> bool + Send + 'static,
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) {
+        use crate::plugin::api::events::player::player_change_world::PlayerChangeWorldEvent;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let completion = DimensionCompletion(Some(complete));
+        let GuardedDimensionTeleport {
+            source,
+            destination,
+            position,
+            yaw,
+            pitch,
+            expected_points,
+            cost,
+        } = request;
+        if Arc::ptr_eq(&source, &destination)
+            || cost < 0
+            || expected_points < cost
+            || ![position.x, position.y, position.z]
+                .into_iter()
+                .all(|v| v.is_finite() && v.abs() < 30_000_000.0)
+            || !yaw.is_finite()
+            || !pitch.is_finite()
+        {
+            return;
+        }
+        let server = self.clone();
+        self.spawn_task(async move {
+            let chunk = Vector2::new(
+                (position.x.floor() as i32) >> 4,
+                (position.z.floor() as i32) >> 4,
+            );
+            let ticket = destination.chunk_load_ticket(chunk, true);
+            tokio::select! {
+                () = server.stop_token.cancelled() => return,
+                () = source.level.cancel_token.cancelled() => return,
+                () = destination.level.cancel_token.cancelled() => return,
+                () = destination.level.get_or_fetch_chunk(chunk, |_| ()) => {}
+            }
+            if !guarded_transfer_available(&player, &source, &destination) {
+                return;
+            }
+            let event = PlayerChangeWorldEvent::new(
+                player.clone(),
+                source.clone(),
+                destination.clone(),
+                position,
+                yaw,
+                pitch,
+            );
+            let event = server.plugin_manager.fire(&server, event).await;
+            if event.cancelled
+                || !Arc::ptr_eq(&event.new_world, &destination)
+                || event.position != position
+                || event.yaw != yaw
+                || event.pitch != pitch
+                || !player.allow_local_teleport(position)
+            {
+                return;
+            }
+
+            let queued = server.clone();
+            server.dimension_transfers.push(Box::new(move || {
+                if queued.stop_token.is_cancelled() || !validate(&player, &source, &destination) {
+                    return;
+                }
+                // Travel v1 and disconnect use this same membership gate.
+                let Ok(transfer) = player.dimension_transfer.clone().try_lock_owned() else {
+                    return;
+                };
+                if !guarded_transfer_available(&player, &source, &destination) {
+                    return;
+                }
+                let commit = || {
+                    if !settle_hand(&player) {
+                        return false;
+                    }
+                    // All removal paths for this player hold the same transfer lock.
+                    source.detach_player(&player);
+                    player.get_entity().reset_portal_cooldown();
+                    player.attach_to_world(&event);
+                    true
+                };
+                let moved = if cost == 0 {
+                    commit()
+                } else {
+                    player.compare_experience_balance_with(expected_points, -cost, commit)
+                };
+                if moved {
+                    completion.report(true);
+                    let sync = queued.clone();
+                    queued.spawn_task(async move {
+                        let _ticket = ticket;
+                        player
+                            .finish_world_teleport(&sync, event, transfer, true)
+                            .await;
+                    });
+                }
+            }));
+        });
     }
 
     /// Transfer an entity to a loaded world, retaining the destination chunk until completion.
@@ -1907,5 +2056,105 @@ impl Server {
                 plugin_name,
             );
         self.plugin_manager.fire(self, disable_event).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GuardedDimensionTeleport;
+    use crate::entity::{EntityBase, ai::test_support, player::Player};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
+    use pumpkin_world::chunk::ChunkData;
+    use std::{sync::Arc, sync::atomic::Ordering, time::Duration};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_dimension_transfer_settles_only_after_admission()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let destination = server.create_world("paid_travel".into(), Dimension::THE_NETHER);
+        destination
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Traveler")?;
+        let position = Vector3::new(10.5, 70.0, 9.5);
+        player.add_experience_points(27);
+
+        let request = |expected_points, settle_hand: fn(&Player) -> bool| {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            server.request_guarded_dimension_teleport(
+                player.clone(),
+                GuardedDimensionTeleport {
+                    source: source.clone(),
+                    destination: destination.clone(),
+                    position,
+                    yaw: 90.0,
+                    pitch: 0.0,
+                    expected_points,
+                    cost: 27,
+                },
+                |_, _, _| true,
+                settle_hand,
+                move |moved| {
+                    let _ = send.send(moved);
+                },
+            );
+            receive
+        };
+        let run_transfer = |mut receive: tokio::sync::oneshot::Receiver<bool>| {
+            let server = server.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        if let Some(transfer) = server.dimension_transfers.pop() {
+                            transfer();
+                        }
+                        match receive.try_recv() {
+                            Ok(moved) => return Ok(moved),
+                            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                                return Err("completion dropped");
+                            }
+                            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                        }
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+            }
+        };
+
+        let transfer = player.dimension_transfer.lock().await;
+        assert!(!run_transfer(request(27, |_| panic!("contended transfer settled"))).await??);
+        drop(transfer);
+        assert!(!run_transfer(request(28, |_| panic!("stale XP settled"))).await??);
+        assert!(!run_transfer(request(27, |_| false)).await??);
+        assert_eq!(player.experience_balance(), Some(27));
+        assert!(Arc::ptr_eq(&player.world(), &source));
+        assert!(
+            destination
+                .get_player_by_uuid(player.gameprofile.id)
+                .is_none()
+        );
+
+        assert!(run_transfer(request(27, |_| true)).await??);
+        let transfer =
+            tokio::time::timeout(Duration::from_secs(10), player.dimension_transfer.lock()).await?;
+        assert_eq!(player.experience_balance(), Some(0));
+        assert!(Arc::ptr_eq(&player.world(), &destination));
+        assert!(source.get_player_by_uuid(player.gameprofile.id).is_none());
+        assert!(
+            destination
+                .get_player_by_uuid(player.gameprofile.id)
+                .is_some_and(|live| Arc::ptr_eq(&live, &player))
+        );
+        assert_eq!(player.position(), position);
+        assert!(player.get_entity().portal_cooldown.load(Ordering::Relaxed) > 0);
+        drop(transfer);
+
+        server.shutdown().await;
+        Ok(())
     }
 }
