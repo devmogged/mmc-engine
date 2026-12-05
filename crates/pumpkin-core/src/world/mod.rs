@@ -2467,18 +2467,17 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
-        {
-            // Hoppers may touch other block entities during their turn.
-            let _gate = self
-                .block_entity_tick_gate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            block_entities.par_chunks(16).for_each(|batch| {
-                for be in batch {
-                    be.tick(self);
-                }
-            })
-        };
+        // Hoppers may touch other block entities during their turn.
+        let block_entity_ticks = self
+            .block_entity_tick_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        block_entities.par_chunks(16).for_each(|batch| {
+            for be in batch {
+                be.tick(self);
+            }
+        });
+        drop(block_entity_ticks);
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
         let block_entity_elapsed = t_be.elapsed();
