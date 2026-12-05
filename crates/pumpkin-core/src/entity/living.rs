@@ -5246,78 +5246,7 @@ impl EntityBase for LivingEntity {
             {
                 self.clear_active_hand();
             } else if let Some(item) = item_in_use.as_ref() {
-                // Consume item
-                self.consume_food_and_effects(caller, item);
-
-                if let Some(player) = caller.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
-                            item_id: item.item.identifier().into_owned(),
-                        },
-                    );
-
-                    // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
-                    let finish_using = |stack: ItemStack| {
-                        Self::apply_use_remainder(
-                            item,
-                            stack,
-                            player.gamemode.load() == GameMode::Creative,
-                            |mut extra| {
-                                if !player.inventory.insert_stack_anywhere(&mut extra)
-                                    && !extra.is_empty()
-                                {
-                                    player.drop_item(extra);
-                                }
-                            },
-                        )
-                    };
-
-                    // Prefer modifying the exact stack that matches the consumed item:
-                    // 1) selected hotbar (held_item)
-                    // 2) off-hand
-                    // 3) fallback to active_hand if the above didn't match
-                    let mut handled = false;
-
-                    // Check main hand (hotbar selected)
-                    let held = player.inventory.held_item();
-                    if held.are_items_and_components_equal(item) {
-                        player.inventory.set_held_item(finish_using(held));
-                        handled = true;
-                    }
-
-                    if !handled {
-                        // Check off-hand
-                        let off_hand = player.inventory.off_hand_item();
-                        if off_hand.are_items_and_components_equal(item) {
-                            player
-                                .inventory
-                                .set_stack_in_hand(Hand::Left, finish_using(off_hand));
-                            handled = true;
-                        }
-                    }
-
-                    if !handled {
-                        // Use stored active_hand (as a fallback)
-                        let active_hand = *self
-                            .active_hand
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let hand_to_modify = active_hand.unwrap_or(Hand::Right);
-                        let item_stack = self.get_stack_in_hand(caller, hand_to_modify);
-                        player
-                            .inventory
-                            .set_stack_in_hand(hand_to_modify, finish_using(item_stack));
-                    }
-
-                    if let Some(cooldown) = item.get_use_cooldown() {
-                        let group = cooldown
-                            .cooldown_group
-                            .clone()
-                            .unwrap_or_else(|| item.item.registry_key.to_string());
-                        player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
-                    }
-                }
-
+                self.finish_native_consumption(caller, item, hand);
                 self.clear_active_hand();
             }
         }
@@ -5424,6 +5353,50 @@ impl LivingEntity {
         let efficiency = self.get_attribute_value(&Attributes::MOVEMENT_EFFICIENCY) as f32;
         let super_factor = self.entity.get_block_speed_factor();
         super_factor + efficiency * (1.0 - super_factor)
+    }
+
+    fn finish_native_consumption(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        hand: Option<Hand>,
+    ) {
+        let Some(player) = caller.get_player() else {
+            self.consume_food_and_effects(caller, item);
+            return;
+        };
+        let Some(hand) = hand else { return };
+        let held = player.inventory.get_stack_in_hand(hand);
+        // A replaced or moved stack cannot finish consumption or debit the other hand.
+        if held.is_empty() || !held.are_items_and_components_equal(item) {
+            return;
+        }
+
+        self.consume_food_and_effects(caller, item);
+        player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
+                item_id: item.item.identifier().into_owned(),
+            },
+        );
+        let remainder = Self::apply_use_remainder(
+            item,
+            held,
+            player.gamemode.load() == GameMode::Creative,
+            |mut extra| {
+                if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
+                    player.drop_item(extra);
+                }
+            },
+        );
+        player.inventory.set_stack_in_hand(hand, remainder);
+
+        if let Some(cooldown) = item.get_use_cooldown() {
+            let group = cooldown
+                .cooldown_group
+                .clone()
+                .unwrap_or_else(|| item.item.registry_key.to_string());
+            player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
+        }
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
@@ -5581,7 +5554,7 @@ impl LivingEntity {
 
                     for effect in effects.iter() {
                         let Some(effect_type) =
-                            StatusEffect::from_minecraft_name(&effect.effect_id)
+                            crate::entity::effect::resolve_status_effect(&effect.effect_id)
                         else {
                             continue;
                         };

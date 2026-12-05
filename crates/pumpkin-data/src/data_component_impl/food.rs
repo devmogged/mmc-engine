@@ -62,6 +62,14 @@ pub struct StatusEffectInstance {
 }
 
 impl StatusEffectInstance {
+    /// Non-vanilla identifiers are server-owned and have no stock-client registry ID.
+    #[must_use]
+    pub fn is_server_only(&self) -> bool {
+        self.effect_id
+            .split_once(':')
+            .is_some_and(|(namespace, _)| namespace != "minecraft")
+    }
+
     pub fn read_data(nbt: &NbtTag) -> Option<Self> {
         let compound = nbt.extract_compound()?;
         let effect_id = Cow::Owned(compound.get_string("id")?.to_string());
@@ -199,6 +207,17 @@ impl Hash for ConsumeEffect {
     }
 }
 impl ConsumeEffect {
+    /// The client must not receive an apply-effects group containing only custom effects.
+    #[must_use]
+    pub fn is_wire_visible(&self) -> bool {
+        match self {
+            Self::ApplyEffects((effects, _)) => {
+                effects.is_empty() || effects.iter().any(|effect| !effect.is_server_only())
+            }
+            _ => true,
+        }
+    }
+
     pub fn to_str(&self) -> &str {
         match self {
             ConsumeEffect::ApplyEffects(_) => "apply_effects",
@@ -270,7 +289,7 @@ impl ConsumeEffect {
         match self {
             ConsumeEffect::ApplyEffects((effects, probability)) => {
                 digest.update(&[1u8]);
-                for effect in effects.iter() {
+                for effect in effects.iter().filter(|effect| !effect.is_server_only()) {
                     digest.update(&effect.get_hash().to_le_bytes());
                 }
                 digest.update(&[13u8]);
@@ -376,7 +395,11 @@ impl DataComponentImpl for ConsumableImpl {
         digest.update(&get_i32_hash(self.animation as i32).to_le_bytes());
         digest.update(&get_idor_hash(&self.sound_event).to_be_bytes());
         digest.update(&[self.consume_particles as u8]);
-        for effect in self.effects.iter() {
+        for effect in self
+            .effects
+            .iter()
+            .filter(|effect| effect.is_wire_visible())
+        {
             digest.update(&effect.get_hash().to_le_bytes());
         }
         digest.update(&[3u8]);
