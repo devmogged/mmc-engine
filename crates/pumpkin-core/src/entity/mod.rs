@@ -1336,6 +1336,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Kills the Entity.
     fn kill(&self, caller: &dyn EntityBase) {
+        if self.get_mob().is_some_and(mob::Mob::mob_kill) {
+            return;
+        }
         if self.get_living_entity().is_some() {
             caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
         } else {
@@ -2166,8 +2169,13 @@ impl Entity {
         position: Vector3<f64>,
         entity_type: &'static EntityType,
     ) -> Self {
+        let id_count = if entity_type == &EntityType::ENDER_DRAGON {
+            1 + boss::ender_dragon::PART_COUNT as i32
+        } else {
+            1
+        };
         Self::from_uuid_with_id(
-            CURRENT_ID.fetch_add(1, Relaxed),
+            Self::reserve_ids(id_count),
             entity_uuid,
             world,
             position,
