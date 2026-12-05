@@ -805,6 +805,7 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
         display_name: "Alloy".into(),
         carrier: &Item::IRON_INGOT,
         components: Vec::new(),
+        removed_components: Vec::new(),
         client_components: Vec::new(),
         crafting_remainder: None,
     };
@@ -819,6 +820,7 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
         display_name: "Nugget".into(),
         carrier: &Item::IRON_NUGGET,
         components: Vec::new(),
+        removed_components: Vec::new(),
         client_components: Vec::new(),
         crafting_remainder: None,
     };
@@ -840,6 +842,7 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
         display_name: "Shaft".into(),
         carrier: &Item::STICK,
         components: Vec::new(),
+        removed_components: Vec::new(),
         client_components: Vec::new(),
         crafting_remainder: None,
     };
