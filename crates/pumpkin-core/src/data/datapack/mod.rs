@@ -3968,6 +3968,7 @@ mod tests {
     fn banner_pattern_tags_resolve_custom_nested_members_in_client_order() {
         use super::tag_loader::DynamicTagEntry;
         use pumpkin_data::registry::RegistryEntryData;
+        use std::collections::HashMap;
 
         let manager = DatapackManager::new();
         let custom = "test:lion";
