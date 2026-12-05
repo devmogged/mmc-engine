@@ -355,10 +355,6 @@ impl DatapackManager {
             resolve_recipe_overrides(all_recipes),
             blocked_vanilla_recipes,
         );
-        *self
-            .loaded_packs
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded_packs_vec;
         let all_functions = share_function_bodies(all_functions);
         *self
             .functions
@@ -443,6 +439,13 @@ impl DatapackManager {
             .tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_tags;
+        // Publish the pack order and its generation together. Resource readers
+        // must not observe a new order labelled with the previous generation.
+        let mut loaded = self
+            .loaded_packs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *loaded = loaded_packs_vec;
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -702,6 +705,15 @@ impl DatapackManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Return the ordered pack list only for the requested completed generation.
+    pub fn get_loaded_packs_at(&self, generation: u64) -> Option<Vec<LoadedDatapack>> {
+        let loaded = self
+            .loaded_packs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (generation != 0 && self.generation() == generation).then(|| loaded.clone())
     }
 
     pub fn get_functions(&self) -> HashMap<String, Vec<String>> {
