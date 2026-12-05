@@ -216,6 +216,7 @@ impl BlockPhysics {
 
 pub struct StateEntry {
     pub state: &'static BlockState,
+    pub sound_profile: Option<&'static crate::block_state::SoundType>,
     pub comparator_output: Option<u8>,
     pub water_fill: Option<bool>,
     pub connections: Option<ConnectionOverrides>,
@@ -590,6 +591,7 @@ impl Registry {
                     state.id.as_u32(),
                     StateEntry {
                         state,
+                        sound_profile: None,
                         comparator_output,
                         water_fill: definition.water_fill,
                         connections: definition.connections,
@@ -721,6 +723,40 @@ impl Registry {
     #[must_use]
     pub fn state(&self, id: u32) -> Option<&StateEntry> {
         self.states.get(&id)
+    }
+
+    /// Set one native sound profile for every state of a registered custom block.
+    /// The vanilla sound template remains the fallback for blocks without an override.
+    pub fn set_sound_profile(
+        &mut self,
+        name: &str,
+        profile: crate::block_state::SoundType,
+    ) -> io::Result<()> {
+        if !profile.volume.is_finite()
+            || profile.volume < 0.0
+            || !profile.pitch.is_finite()
+            || profile.pitch < 0.0
+        {
+            return Err(invalid("invalid native block sound profile"));
+        }
+        let block = self
+            .block(name)
+            .ok_or_else(|| invalid("unknown custom sound block"))?;
+        if block.states.iter().any(|state| {
+            self.states
+                .get(&state.id.as_u32())
+                .is_none_or(|entry| entry.sound_profile.is_some())
+        }) {
+            return Err(invalid("invalid or duplicate native block sound profile"));
+        }
+        let profile = &*Box::leak(Box::new(profile));
+        for state in block.states {
+            self.states
+                .get_mut(&state.id.as_u32())
+                .ok_or_else(|| invalid("missing custom sound state"))?
+                .sound_profile = Some(profile);
+        }
+        Ok(())
     }
 
     pub fn set_outline_shape(

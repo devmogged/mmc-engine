@@ -7616,6 +7616,29 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
+            if let Some(profile) = broken_state_id.to_state().custom_sound_profile() {
+                let center = position.to_centered_f64();
+                let volume = (profile.volume + 1.0) / 2.0;
+                let pitch = profile.pitch * 0.8;
+                if let Some(player) = cause {
+                    self.play_sound_raw_expect(
+                        player,
+                        profile.break_sound as u16,
+                        SoundCategory::Blocks,
+                        &center,
+                        volume,
+                        pitch,
+                    );
+                } else {
+                    self.play_sound_fine(
+                        profile.break_sound,
+                        SoundCategory::Blocks,
+                        &center,
+                        volume,
+                        pitch,
+                    );
+                }
+            }
             let je_packet = CWorldEvent::new(
                 WorldEvent::ParticlesDestroyBlock as i32,
                 *position,
@@ -7734,6 +7757,15 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
+            if let Some(profile) = broken_state_id.to_state().custom_sound_profile() {
+                self.play_sound_fine(
+                    profile.break_sound,
+                    SoundCategory::Blocks,
+                    &position.to_centered_f64(),
+                    (profile.volume + 1.0) / 2.0,
+                    profile.pitch * 0.8,
+                );
+            }
             let je_packet = CWorldEvent::new(
                 WorldEvent::ParticlesDestroyBlock as i32,
                 *position,
