@@ -406,18 +406,26 @@ mod tests {
         ocelot.get_entity().on_ground.store(true, Ordering::Relaxed);
         world.spawn_entity(ocelot);
 
-        let mut started_at = None;
-        for tick in 1..=30 {
-            creeper
-                .get_entity()
-                .tick_count
-                .store(tick, Ordering::Relaxed);
-            creeper.mob_entity.server_ai_step(&*creeper, &*creeper);
-            if !creeper.is_navigator_idle() {
-                started_at = Some(tick);
-                break;
+        // The flat floor only accepts one of the sampled vertical offsets.
+        // Use a reproducible stream and distinguish fleeing from random wandering.
+        let started_at = default_random_pos::with_seeded_away_rng(42, || {
+            for tick in 1..=30 {
+                creeper
+                    .get_entity()
+                    .tick_count
+                    .store(tick, Ordering::Relaxed);
+                creeper.mob_entity.server_ai_step(&*creeper, &*creeper);
+                if creeper
+                    .mob_entity
+                    .goals_selector
+                    .is_running::<AvoidEntityGoal>()
+                    && !creeper.is_navigator_idle()
+                {
+                    return Some(tick);
+                }
             }
-        }
+            None
+        });
         world.level.shutdown().await;
 
         let started_at = started_at.ok_or("creeper never started fleeing the ocelot")?;
