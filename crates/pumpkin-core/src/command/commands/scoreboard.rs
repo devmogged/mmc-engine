@@ -13,7 +13,7 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::world::scoreboard::{
-    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget,
+    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, display_slot_by_name,
 };
 use pumpkin_data::translation;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -28,6 +28,7 @@ const PERMISSION: &str = "minecraft:command.scoreboard";
 const ARG_OBJECTIVE: &str = "objective";
 const ARG_CRITERION: &str = "criteria";
 const ARG_DISPLAY_NAME: &str = "displayName";
+const ARG_DISPLAY_SLOT: &str = "slot";
 const ARG_TARGETS: &str = "targets";
 const ARG_SCORE: &str = "score";
 const ARG_OPERATION: &str = "operation";
@@ -52,6 +53,19 @@ const INVALID_ENABLE_ERROR: CommandErrorType<0> = CommandErrorType::new(
 const FAILED_ENABLE_ERROR: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_ENABLE_FAILED,
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_ENABLE_FAILED,
+);
+
+const INVALID_DISPLAY_SLOT_ERROR: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
+    translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_INVALIDSLOT,
+);
+const DISPLAY_ALREADY_SET_ERROR: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
+);
+const DISPLAY_ALREADY_EMPTY_ERROR: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
+    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
 );
 
 struct ObjectivesAddExecutor {
@@ -200,6 +214,54 @@ impl PlayersEnableExecutor {
 }
 
 struct ObjectivesRemoveExecutor;
+
+struct ObjectivesSetDisplayExecutor {
+    has_objective: bool,
+}
+
+impl CommandExecutor for ObjectivesSetDisplayExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let slot_name = StringArgumentType::get(context, ARG_DISPLAY_SLOT)?;
+        let slot = display_slot_by_name(slot_name).ok_or_else(|| {
+            INVALID_DISPLAY_SLOT_ERROR
+                .create_without_context(TextComponent::text(slot_name.to_owned()))
+        })?;
+        let world = context.world().clone();
+        let mut scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot_text = TextComponent::text(slot_name.to_owned());
+        let feedback = if self.has_objective {
+            let objective = ObjectiveArgumentType::get(context, ARG_OBJECTIVE)?;
+            let name = ObjectiveArgumentType::objective_or_error(&scoreboard, objective)?
+                .display_name
+                .clone();
+            if scoreboard.get_display_objective(slot) == Some(objective) {
+                return Err(DISPLAY_ALREADY_SET_ERROR.create_without_context());
+            }
+            scoreboard.set_display_objective(&world, slot, Some(objective));
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_SET,
+                translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSSET,
+                [slot_text, name],
+            )
+        } else {
+            if scoreboard.get_display_objective(slot).is_none() {
+                return Err(DISPLAY_ALREADY_EMPTY_ERROR.create_without_context());
+            }
+            scoreboard.clear_display_objective(&world, slot);
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_CLEARED,
+                translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_SETDISPLAY_SUCCESSCLEARED,
+                [slot_text],
+            )
+        };
+        drop(scoreboard);
+        context.source.send_feedback(feedback, true);
+        Ok(1)
+    }
+}
 
 impl CommandExecutor for ObjectivesRemoveExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
@@ -652,6 +714,27 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                         literal("remove").then(
                             argument(ARG_OBJECTIVE, ObjectiveArgumentType)
                                 .executes(ObjectivesRemoveExecutor),
+                        ),
+                    )
+                    .then(
+                        literal("setdisplay").then(
+                            argument(
+                                ARG_DISPLAY_SLOT,
+                                ClientParsed::new(
+                                    WordArgumentType,
+                                    JavaClientArgumentType::ScoreboardSlot,
+                                ),
+                            )
+                            .executes(ObjectivesSetDisplayExecutor {
+                                has_objective: false,
+                            })
+                            .then(
+                                argument(ARG_OBJECTIVE, ObjectiveArgumentType).executes(
+                                    ObjectivesSetDisplayExecutor {
+                                        has_objective: true,
+                                    },
+                                ),
+                            ),
                         ),
                     ),
             )

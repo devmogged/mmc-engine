@@ -889,6 +889,9 @@ pub fn write_random_sequences_stub(
 }
 
 pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
+    if find_overworld_data_file(level_folder, "scoreboard.dat").is_some() {
+        return Ok(());
+    }
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("scoreboard.dat");
     if path.exists() {
@@ -902,6 +905,36 @@ pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+}
+
+/// Read the native scoreboard data without replacing an unreadable existing file.
+pub fn read_scoreboard(level_folder: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
+    let Some(path) = find_overworld_data_file(level_folder, "scoreboard.dat") else {
+        return Ok(None);
+    };
+    let root = read_gzip_compound_tag(File::open(path)?)
+        .map_err(|e| WorldInfoError::DeserializationError(e.to_string()))?;
+    root.get_compound("data").cloned().map(Some).ok_or_else(|| {
+        WorldInfoError::DeserializationError("scoreboard.dat has no data compound".to_string())
+    })
+}
+
+/// Replace the scoreboard save only after its complete compressed NBT has been written.
+pub fn write_scoreboard(level_folder: &Path, data: NbtCompound) -> Result<(), WorldInfoError> {
+    let dir = ensure_minecraft_data_dir(level_folder)?;
+    let path = dir.join("scoreboard.dat");
+    let temporary = dir.join("scoreboard.dat.tmp");
+    let mut root = NbtCompound::new();
+    root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+    root.put_compound("data", data);
+    let mut writer = BufWriter::new(File::create(&temporary)?);
+    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
+        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    drop(writer);
+    fs::rename(temporary, path)?;
+    Ok(())
 }
 
 pub fn write_stopwatches_stub(
