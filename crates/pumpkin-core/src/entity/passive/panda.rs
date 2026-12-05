@@ -1301,16 +1301,10 @@ mod tests {
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         hold(&panda, &Item::BAMBOO);
-        let steps = |from: i32, to: i32| {
-            for tick in from..to {
-                set_tick(&panda, tick);
-                panda
-                    .mob_entity
-                    .server_ai_step(panda.as_ref(), panda.as_ref());
-            }
-        };
-
-        steps(1, 11);
+        set_tick(&panda, 1);
+        panda
+            .mob_entity
+            .server_ai_step(panda.as_ref(), panda.as_ref());
         assert!(panda.mob_entity.goals_selector.is_running::<PandaSitGoal>());
         assert!(panda.is_sitting(), "the panda did not sit down");
 
@@ -1322,7 +1316,13 @@ mod tests {
         // down again with its item.
         panda.damage(panda.as_ref(), 1.0, DamageType::MOB_ATTACK);
         assert!(!panda.is_sitting(), "the panda kept sitting when hurt");
-        steps(11, 15);
+        // Exercise the running goal's tick without rolling its independent random
+        // continuation decision (covered by eating_and_sitting_roll_their_chances_in_vanilla_order).
+        crate::entity::ai::goal::goal_selector::GoalSelector::tick_goals(
+            &panda.mob_entity.goals_selector,
+            panda.as_ref(),
+            true,
+        );
         assert!(panda.is_sitting());
         world.level.shutdown().await;
         Ok(())
