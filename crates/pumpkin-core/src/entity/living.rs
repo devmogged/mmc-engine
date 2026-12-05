@@ -96,8 +96,9 @@ type EquipmentDropHook =
     fn(&ItemStack, &EquipmentSlot, bool, u32, &mut dyn FnMut() -> u64) -> Option<bool>;
 static EQUIPMENT_DROP_HOOK: std::sync::OnceLock<EquipmentDropHook> = std::sync::OnceLock::new();
 
-/// Override the drop decision for a saved equipment stack before native removal.
-/// None delegates to vanilla. True drops the stack intact, respecting vanishing.
+/// Override the native drop decision for a saved equipment stack.
+///
+/// Returning None delegates to vanilla. True drops the stack intact, respecting vanishing.
 /// The hook receives the lethal cause's player flag and looting level, and must be pure.
 pub fn install_equipment_drop_hook(hook: EquipmentDropHook) -> bool {
     EQUIPMENT_DROP_HOOK.set(hook).is_ok()
