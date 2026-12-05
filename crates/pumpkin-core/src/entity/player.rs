@@ -90,6 +90,17 @@ pub fn install_brewed_potion_hook(hook: BrewedPotionHook) -> bool {
     BREWED_POTION_HOOK.set(hook).is_ok()
 }
 
+type RecipeTakenHook = fn(&Player, &ItemStack);
+static RECIPE_TAKEN_HOOK: OnceLock<RecipeTakenHook> = OnceLock::new();
+thread_local! {
+    static TAKEN_RECIPES: std::cell::RefCell<Option<Vec<ItemStack>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Observe successful Java recipe result takes after the screen lock is released.
+pub fn install_recipe_taken_hook(hook: RecipeTakenHook) -> bool {
+    RECIPE_TAKEN_HOOK.set(hook).is_ok()
+}
+
 type PlayerPreAttackHook = fn(&Player, &dyn EntityBase);
 static PRE_ATTACK_HOOK: OnceLock<PlayerPreAttackHook> = OnceLock::new();
 
@@ -8342,12 +8353,16 @@ impl Player {
                 .load(Ordering::Relaxed) as i32);
 
         screen_handler.disable_sync();
+        if RECIPE_TAKEN_HOOK.get().is_some() {
+            TAKEN_RECIPES.with(|taken| taken.replace(Some(Vec::new())));
+        }
         screen_handler.on_slot_click(
             i32::from(slot),
             i32::from(packet.button),
             packet.mode.clone(),
             self.as_ref(),
         );
+        let taken = TAKEN_RECIPES.with(|taken| taken.take());
 
         for (key, value) in packet.array_of_changed_slots {
             screen_handler.set_received_hash(key as usize, value);
@@ -8363,6 +8378,11 @@ impl Player {
         }
         let action = screen_handler.take_slot_action();
         drop(screen_handler);
+        if let (Some(hook), Some(taken)) = (RECIPE_TAKEN_HOOK.get(), taken) {
+            for stack in &taken {
+                hook(self, stack);
+            }
+        }
         if let Some(action) = action {
             let current = self
                 .current_screen_handler
@@ -10543,6 +10563,11 @@ impl InventoryPlayer for Player {
     }
 
     fn on_recipe_crafted(&self, item: &pumpkin_data::item_stack::ItemStack) {
+        TAKEN_RECIPES.with(|taken| {
+            if let Some(stacks) = taken.borrow_mut().as_mut() {
+                stacks.push(item.clone());
+            }
+        });
         let key = item.item.identifier();
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeCrafted {
