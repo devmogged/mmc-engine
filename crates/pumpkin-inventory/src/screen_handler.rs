@@ -153,6 +153,11 @@ pub trait InventoryPlayer: Send + Sync {
     /// - `retain_ownership` - If true, the player keeps ownership (for pickup delay)
     fn drop_item(&self, item: ItemStack, retain_ownership: bool);
 
+    /// Drop the exact stack removed from a recipe result slot.
+    fn drop_recipe_result(&self, item: ItemStack, retain_ownership: bool) {
+        self.drop_item(item, retain_ownership);
+    }
+
     /// The persistent menu already owns publication; record any local drop
     /// statistics without spawning another entity.
     fn record_durable_menu_drop(&self, _item: &ItemStack) {}
@@ -343,6 +348,19 @@ impl SlotClickEffects<'_> {
         match self {
             Self::Immediate => player.drop_item(stack, retain),
             Self::Staged { effects, .. } => effects.push(SlotClickEffect::Drop(stack, retain)),
+        }
+    }
+
+    fn drop_taken_item(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        slot: &dyn crate::slot::Slot,
+        stack: ItemStack,
+    ) {
+        if matches!(self, Self::Immediate) && slot.is_recipe_result() {
+            player.drop_recipe_result(stack, true);
+        } else {
+            self.drop_item(player, stack, true);
         }
     }
 
@@ -1106,12 +1124,12 @@ pub trait ScreenHandler: Send + Sync {
                             if drop_stack.is_empty() {
                                 break;
                             }
-                            effects.drop_item(player, drop_stack, true);
+                            effects.drop_taken_item(player, slot.as_ref(), drop_stack);
                         }
                     } else {
                         let drop_stack = slot.safe_take(1, u8::MAX, player);
                         if !drop_stack.is_empty() {
-                            effects.drop_item(player, drop_stack, true);
+                            effects.drop_taken_item(player, slot.as_ref(), drop_stack);
                         }
                     }
                     if self.window_type().is_none() {

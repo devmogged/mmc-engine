@@ -495,6 +495,10 @@ impl SmithingOutputSlot {
 }
 
 impl Slot for SmithingOutputSlot {
+    fn is_recipe_result(&self) -> bool {
+        true
+    }
+
     fn can_take_items(&self, player: &dyn InventoryPlayer) -> bool {
         let inputs: Vec<_> = (0..self.input_inventory.size())
             .map(|i| self.input_inventory.get_stack(i))
