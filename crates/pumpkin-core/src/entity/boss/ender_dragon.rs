@@ -869,6 +869,10 @@ impl Mob for EnderDragonEntity {
         &self.mob_entity
     }
 
+    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        false
+    }
+
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         self.ai_step();
     }
