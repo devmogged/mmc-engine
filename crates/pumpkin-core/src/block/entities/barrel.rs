@@ -27,6 +27,9 @@ pub struct BarrelBlockEntity {
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
+    pub(crate) inventory_access: std::sync::atomic::AtomicU8,
+    pub loot_table: Mutex<Option<String>>,
+    pub loot_table_seed: i64,
 
     // Viewer
     viewers: ViewerCountTracker,
@@ -55,6 +58,9 @@ impl BlockEntity for BarrelBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            inventory_access: std::sync::atomic::AtomicU8::new(0),
+            loot_table: Mutex::new(nbt.get_string("LootTable").map(str::to_owned)),
+            loot_table_seed: nbt.get_long("LootTableSeed").unwrap_or(0),
             viewers: ViewerCountTracker::new(),
             viewer_world: Mutex::new(Weak::new()),
             viewer_update: Mutex::new(()),
@@ -73,8 +79,39 @@ impl BlockEntity for BarrelBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        if let Some(key) = self.loot_table_key() {
+            nbt.put_string("LootTable", key);
+            if self.loot_table_seed != 0 {
+                nbt.put_long("LootTableSeed", self.loot_table_seed);
+            }
+        } else {
+            self.write_inventory_nbt(nbt, true);
+        }
         self.metadata.write_nbt(nbt);
+    }
+
+    fn loot_table_key(&self) -> Option<String> {
+        self.loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn has_loot_table(&self) -> bool {
+        self.loot_table_key().is_some()
+    }
+
+    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+        if crate::world::loot::unpack_loot_into_slots(
+            &self.loot_table,
+            self.loot_table_seed,
+            &self.items,
+            generate,
+        )
+        .is_some()
+        {
+            self.mark_dirty();
+        }
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
@@ -130,7 +167,24 @@ impl BlockEntity for BarrelBlockEntity {
     }
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
-        Some(self)
+        if self.has_loot_table() {
+            let world = self
+                .viewer_world
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .upgrade()?;
+            let entity: Arc<dyn BlockEntity> = self.clone();
+            if !crate::block::blocks::chests::unpack_loot_table(&world, &entity, None) {
+                return None;
+            }
+        }
+        match self
+            .inventory_access
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) | Err(1) => Some(self),
+            Err(_) => None,
+        }
     }
 
     fn is_comparator_dirty(&self) -> bool {
@@ -196,6 +250,9 @@ impl BarrelBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            inventory_access: std::sync::atomic::AtomicU8::new(0),
+            loot_table: Mutex::new(None),
+            loot_table_seed: 0,
             viewers: ViewerCountTracker::new(),
             viewer_world: Mutex::new(Weak::new()),
             viewer_update: Mutex::new(()),

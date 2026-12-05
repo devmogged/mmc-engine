@@ -1,5 +1,6 @@
 use super::BlockEntity;
 use crate::world::World;
+use crate::world::container_conversion::{self, Outcome};
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle, place_items_in_slots};
 use pumpkin_data::data_component_impl::{
     ContainerImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
@@ -10,7 +11,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct DecoratedPotBlockEntity {
@@ -19,6 +20,7 @@ pub struct DecoratedPotBlockEntity {
     pub item: Mutex<Option<ItemStack>>,
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: AtomicI64,
+    pub(crate) inventory_access: AtomicU8,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
@@ -57,6 +59,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             item: Mutex::new(item),
             loot_table: Mutex::new(loot_table),
             loot_table_seed: AtomicI64::new(loot_table_seed),
+            inventory_access: AtomicU8::new(0),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -147,11 +150,12 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = decorations;
 
         if let Some(loot) = stack.get_data_component::<ContainerLootImpl>() {
-            *self
+            let mut table = self
                 .loot_table
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loot.loot_table.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.loot_table_seed.store(loot.seed, Ordering::Relaxed);
+            *table = Some(loot.loot_table.clone());
         }
         if let Some(container) = stack.get_data_component::<ContainerImpl>()
             && let Some((_, it)) = container.items.first()
@@ -179,13 +183,17 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
-        Self::unpack_loot_table(&self, world);
-        let inventory: Arc<dyn Inventory> = self;
-        world.scatter_inventory(position, &inventory);
+        // A detached vanilla pot still spills its loot when broken.
+        if container_conversion::claim_vanilla_inventory(&self.inventory_access) {
+            self.unpack_loot(world);
+            let inventory: Arc<dyn Inventory> = self;
+            world.scatter_inventory(position, &inventory);
+        }
     }
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
-        Some(self)
+        container_conversion::claim_vanilla_inventory(&self.inventory_access)
+            .then_some(self as Arc<dyn Inventory>)
     }
 
     fn is_dirty(&self) -> bool {
@@ -220,6 +228,7 @@ impl DecoratedPotBlockEntity {
             item: Mutex::new(None),
             loot_table: Mutex::new(None),
             loot_table_seed: AtomicI64::new(0),
+            inventory_access: AtomicU8::new(0),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -236,8 +245,19 @@ impl DecoratedPotBlockEntity {
             .map(|key| (key, self.loot_table_seed.swap(0, Ordering::Relaxed)))
     }
 
-    pub fn unpack_loot_table(this: &Arc<Self>, world: &Arc<World>) {
-        if let Some((loot_key, seed)) = this.take_loot_table()
+    pub fn unpack_loot_table(this: &Arc<Self>, world: &Arc<World>) -> bool {
+        let entity: Arc<dyn BlockEntity> = this.clone();
+        if container_conversion::live(world, &entity, false) != Outcome::Pass
+            || !container_conversion::claim_vanilla_inventory(&this.inventory_access)
+        {
+            return false;
+        }
+        this.unpack_loot(world);
+        true
+    }
+
+    fn unpack_loot(&self, world: &Arc<World>) {
+        if let Some((loot_key, seed)) = self.take_loot_table()
             && let Some(handle) = world.get_loot_table(&loot_key)
         {
             // Generate without the item lock, then check the slot and place under one lock so a
@@ -249,11 +269,11 @@ impl DecoratedPotBlockEntity {
                 &LootContextParameters {
                     world: Some(world),
                     // TODO vanilla `RandomizableContainer.unpackLootTable` ORIGIN is `Vec3.atCenterOf`.
-                    position: Some(this.position.to_f64()),
+                    position: Some(self.position.to_f64()),
                     ..Default::default()
                 },
             );
-            let mut item = this
+            let mut item = self
                 .item
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -262,7 +282,7 @@ impl DecoratedPotBlockEntity {
             let [slot] = slots;
             *item = (!slot.is_empty()).then_some(slot);
             drop(item);
-            this.mark_dirty();
+            self.mark_dirty();
         }
     }
 

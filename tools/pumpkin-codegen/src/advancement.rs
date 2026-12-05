@@ -126,7 +126,8 @@ impl ToTokens for FrameTypeStruct {
 pub struct AdvancementRewards {
     #[serde(default)]
     experience: i32,
-    //loot: Vec<ResourceLocation> TODO,
+    #[serde(default)]
+    loot: Vec<ResourceLocation>,
     #[serde(default)]
     recipes: Vec<ResourceLocation>,
     //functions: Option<Function> TODO
@@ -136,10 +137,12 @@ impl ToTokens for AdvancementRewards {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let experience = self.experience;
         let recipes = &self.recipes;
+        let loot = &self.loot;
         tokens.extend(quote! {
             AdvancementReward {
                 experience: #experience,
                 recipes: &[#(#recipes),*],
+                loot: &[#(#loot),*],
             }
         })
     }

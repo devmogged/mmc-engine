@@ -564,6 +564,27 @@ impl PlayerAdvancement {
     /// Grants the rewards (like experience) associated with completing an advancement.
     pub fn grant_reward(player: &Arc<Player>, reward: &'static AdvancementReward) {
         player.add_experience_points(reward.experience);
+        let world = player.world();
+        for key in reward.loot {
+            let Some(table) = world.get_loot_table(key) else {
+                warn!("Missing advancement loot reward table: {key}");
+                continue;
+            };
+            let params = crate::world::loot::LootContextParameters {
+                world: Some(&world),
+                position: Some(player.position()),
+                this_entity: Some(player.as_ref()),
+                ..Default::default()
+            };
+            for mut stack in
+                crate::world::loot::generate_loot_from_handle(&table, rand::random(), &params)
+            {
+                player.inventory().insert_stack_anywhere(&mut stack);
+                if !stack.is_empty() {
+                    player.drop_item(stack);
+                }
+            }
+        }
         if !reward.recipes.is_empty()
             && let Some(server) = player.world().server.upgrade()
         {
