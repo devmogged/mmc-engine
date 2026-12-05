@@ -99,7 +99,7 @@ static NAMED_ENTITY_TYPES: LazyLock<RwLock<HashMap<String, &'static NamedEntityT
 pub fn register_named_entity_type(name: &str) -> bool {
     let mut types = NAMED_ENTITY_TYPES
         .write()
-        .unwrap_or_else(|e| e.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if types.contains_key(name) {
         return false;
     }
@@ -117,7 +117,7 @@ pub static ENTITY_TYPE_ARGUMENT: ResourceArgument =
         } else {
             NAMED_ENTITY_TYPES
                 .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&id.to_string())
                 .map(|value| *value as &'static (dyn Any + Send + Sync))
         }
@@ -205,7 +205,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
                 .map(|entity_type| format!("minecraft:{}", entity_type.resource_name));
             let named = NAMED_ENTITY_TYPES
                 .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>();
@@ -292,6 +292,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
 }
 
 impl ResourceArgument {
+    #[must_use]
     pub fn get_named_entity_type<S: crate::source::CommandSource>(
         context: &CommandContext<S>,
         name: &str,

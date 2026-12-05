@@ -14,7 +14,9 @@ static FACTORIES: LazyLock<RwLock<HashMap<String, Factory>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 pub fn register(name: &str, factory: Factory) -> bool {
-    let mut factories = FACTORIES.write().unwrap_or_else(|e| e.into_inner());
+    let mut factories = FACTORIES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if factories.contains_key(name)
         || !crate::command::argument_types::resource::register_named_entity_type(name)
     {
@@ -24,6 +26,7 @@ pub fn register(name: &str, factory: Factory) -> bool {
     true
 }
 
+#[must_use]
 pub fn create(
     name: &str,
     world: &Arc<World>,
@@ -31,7 +34,7 @@ pub fn create(
 ) -> Option<Arc<dyn EntityBase>> {
     let factory = FACTORIES
         .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(name)
         .copied()?;
     factory(name, world, position)
