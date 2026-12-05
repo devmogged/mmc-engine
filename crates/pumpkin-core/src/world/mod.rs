@@ -354,7 +354,7 @@ pub struct World {
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
-    /// `GameTest` force leases, separate from persistent `/forceload` chunks.
+    /// Temporary ticking leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
@@ -533,11 +533,22 @@ impl World {
     }
 
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "world construction initializes its fields in one place"
-    )]
     pub fn load(
+        level: Arc<Level>,
+        level_info: Arc<ArcSwap<LevelData>>,
+        dimension: Dimension,
+        block_registry: Arc<BlockRegistry>,
+        server: Weak<Server>,
+    ) -> Arc<Self> {
+        let world =
+            Self::load_before_activation(level, level_info, dimension, block_registry, server);
+        world.activate_saved_force_tickets();
+        world
+    }
+
+    /// Construct the world without activating persisted force-load tickets.
+    /// Startup recovery must finish before any saved chunk can become live.
+    pub(crate) fn load_before_activation(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
         dimension: Dimension,
@@ -584,16 +595,6 @@ impl World {
             )
             .into_iter()
             .collect();
-        let mut chunk_loading = level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for &pos in &forced_chunks {
-            chunk_loading.add_force_ticket(pos);
-        }
-        chunk_loading.send_change();
-        drop(chunk_loading);
-
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             level,
@@ -655,6 +656,88 @@ impl World {
             }
         });
         world
+    }
+
+    /// Retain a full chunk until the returned ticket is dropped.
+    pub fn chunk_load_ticket(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+        ticking: bool,
+    ) -> ChunkLoadTicket {
+        if ticking {
+            self.acquire_ticking_chunk(pos);
+        } else {
+            let mut loading = self
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.add_ticket(
+                pos,
+                pumpkin_world::chunk_system::ChunkLoading::FULL_CHUNK_LEVEL,
+            );
+            loading.send_change();
+        }
+        ChunkLoadTicket {
+            world: self.clone(),
+            pos,
+            ticking,
+        }
+    }
+
+    pub(crate) fn acquire_ticking_chunk(&self, pos: Vector2<i32>) {
+        let mut leases = self
+            .game_test_forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = leases.entry(pos).or_default();
+        if *count == 0 {
+            let mut loading = self
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.add_force_ticket(pos);
+            loading.send_change();
+        }
+        *count += 1;
+    }
+
+    pub(crate) fn release_ticking_chunk(&self, pos: Vector2<i32>) {
+        let mut leases = self
+            .game_test_forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(count) = leases.get_mut(&pos) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            leases.remove(&pos);
+            let mut loading = self
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.remove_force_ticket(pos);
+            loading.send_change();
+        }
+    }
+
+    pub(crate) fn activate_saved_force_tickets(&self) {
+        let forced_chunks = self
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut chunk_loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &pos in forced_chunks.iter() {
+            chunk_loading.add_force_ticket(pos);
+        }
+        chunk_loading.send_change();
     }
 
     #[expect(
@@ -6657,6 +6740,9 @@ impl World {
         reason: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason,
         player: Option<Arc<Player>>,
     ) -> bool {
+        use crate::entity::mob::spawn::{EntitySpawnReason, mark_spawn};
+        use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+
         let base = entity.get_entity();
         let mut event = crate::plugin::api::events::entity::creature_spawn::CreatureSpawnEvent::new(
             base.entity_id,
@@ -6672,8 +6758,6 @@ impl World {
         if event.cancelled {
             return false;
         }
-        use crate::entity::mob::spawn::{EntitySpawnReason, mark_spawn};
-        use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
         mark_spawn(
             entity.as_ref(),
             match reason {
@@ -6722,6 +6806,109 @@ impl World {
 
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
         self.discard_entity(entity);
+    }
+
+    /// Publish a live non-player mount tree in another world at the server tick boundary.
+    /// This preserves entity identity and seat assignments, without firing removal or spawn hooks.
+    pub(crate) fn transfer_entity_tree(
+        self: &Arc<Self>,
+        entity_id: i32,
+        destination: &Arc<Self>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) -> bool {
+        let Some(_source_gate) = self.try_entity_checkpoint() else {
+            return false;
+        };
+        let same_world = Arc::ptr_eq(self, destination);
+        let _destination_gate = if same_world {
+            None
+        } else {
+            let Some(gate) = destination.try_entity_checkpoint() else {
+                return false;
+            };
+            Some(gate)
+        };
+        if self.level.cancel_token.is_cancelled() || destination.level.cancel_token.is_cancelled() {
+            return false;
+        }
+        let Some(root) = self.get_entity_by_id(entity_id) else {
+            return false;
+        };
+        if root.get_entity().get_vehicle().is_some() {
+            return false;
+        }
+        let tree = self_and_passengers(&root);
+        if tree.iter().any(|entity| {
+            let base = entity.get_entity();
+            base.is_removed()
+                || entity.get_player().is_some()
+                || !Arc::ptr_eq(&base.world.load_full(), self)
+                || self.get_entity_by_id(base.entity_id).is_none()
+                || (!same_world && destination.entity_uuid_present_or_unknown(base.entity_uuid))
+        }) {
+            return false;
+        }
+        let delta_yaw = yaw - root.get_entity().yaw.load();
+        if !same_world {
+            let ids: FxHashSet<_> = tree.iter().map(|e| e.get_entity().entity_id).collect();
+            for entity in &tree {
+                self.spawn_state.load().remove_entity(self, entity.as_ref());
+                self.entity_tracker.remove_entity(entity.as_ref(), self);
+                if let Some((id, part)) = self
+                    .multipart_entities
+                    .remove(&entity.get_entity().entity_id)
+                {
+                    destination.multipart_entities.insert(id, part);
+                }
+            }
+            self.entities.rcu(|current| {
+                let mut retained = (**current).clone();
+                retained.retain(|entity| !ids.contains(&entity.get_entity().entity_id));
+                retained
+            });
+        }
+        for entity in &tree {
+            let base = entity.get_entity();
+            if !same_world {
+                base.set_world(destination.clone());
+            }
+            base.reset_portal_cooldown();
+            base.set_pos(position);
+            base.set_rotation(base.yaw.load() + delta_yaw, base.pitch.load());
+        }
+        root.get_entity().set_rotation(yaw, pitch);
+        crate::entity::position_riders(root.as_ref());
+        for entity in &tree {
+            let base = entity.get_entity();
+            base.last_pos.store(base.pos.load());
+            if same_world {
+                base.teleport(
+                    base.pos.load(),
+                    Some(base.yaw.load()),
+                    Some(base.pitch.load()),
+                    destination,
+                );
+            } else {
+                base.last_sent_pos.store(base.pos.load());
+            }
+        }
+        if !same_world {
+            destination.entities.rcu(|current| {
+                let mut entities = (**current).clone();
+                entities.extend(tree.iter().cloned());
+                entities
+            });
+            for entity in &tree {
+                destination
+                    .spawn_state
+                    .load()
+                    .add_entity(destination, entity.as_ref());
+                destination.entity_tracker.add_entity(entity, destination);
+            }
+        }
+        true
     }
 
     /// Returns whether this call claimed the entity's removal.
@@ -10529,6 +10716,33 @@ fn saved_chunk_pos(entity: &dyn EntityBase) -> Vector2<i32> {
             |vehicle| saved_chunk_pos(vehicle.as_ref()),
         )
     })
+}
+
+/// A non-persistent, reference-counted chunk lease.
+pub struct ChunkLoadTicket {
+    world: Arc<World>,
+    pos: Vector2<i32>,
+    ticking: bool,
+}
+
+impl Drop for ChunkLoadTicket {
+    fn drop(&mut self) {
+        if self.ticking {
+            self.world.release_ticking_chunk(self.pos);
+        } else {
+            let mut loading = self
+                .world
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loading.remove_ticket(
+                self.pos,
+                pumpkin_world::chunk_system::ChunkLoading::FULL_CHUNK_LEVEL,
+            );
+            loading.send_change();
+        }
+    }
 }
 
 struct DurableEntityTicket<'a> {

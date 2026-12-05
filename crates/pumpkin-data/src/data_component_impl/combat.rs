@@ -862,7 +862,11 @@ impl DataComponentImpl for DeathProtectionImpl {
     }
     fn get_hash(&self) -> i32 {
         let mut digest = Digest::new();
-        for effect in self.death_effects.iter() {
+        for effect in self
+            .death_effects
+            .iter()
+            .filter(|effect| effect.is_wire_visible())
+        {
             digest.update(&effect.get_hash().to_le_bytes());
         }
         digest.finalize() as i32

@@ -4,8 +4,8 @@ use crate::command::commands::defaultgamemode::DefaultGamemode;
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
-use crate::entity::NBTStorage;
 use crate::entity::player::simulated_player::SimulatedPlayer;
+use crate::entity::{EntityBase, NBTStorage};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
@@ -113,6 +113,8 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
+    // World workers run in parallel; cross-world publication waits until they join.
+    dimension_transfers: crossbeam::queue::SegQueue<Box<dyn FnOnce() + Send>>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -404,6 +406,7 @@ impl Server {
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
+            dimension_transfers: crossbeam::queue::SegQueue::new(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -525,7 +528,7 @@ impl Server {
                 dim.clone(),
                 Some(&worldgen),
             );
-            let world = World::load(
+            let world = World::load_before_activation(
                 level.clone(),
                 server.level_info.clone(),
                 dim,
@@ -535,6 +538,21 @@ impl Server {
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
             worlds_vec.push(world);
+        }
+
+        // Recovery needs the world registry, but must precede both persisted
+        // force tickets and plugin callbacks that can load or mutate chunks.
+        if let Some(recover) = WORLD_RECOVERY_HOOK.get() {
+            server.worlds.store(Arc::new(worlds_vec.clone()));
+            if !recover(&server) {
+                server.stop();
+                return Err(WorldInfoError::IoError(std::io::Error::other(
+                    "durable world transfer recovery failed; refusing to start",
+                )));
+            }
+        }
+        for world in &worlds_vec {
+            world.activate_saved_force_tickets();
         }
 
         // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
@@ -550,16 +568,8 @@ impl Server {
             world_load_event = server.plugin_manager.fire(&server, world_load_event).await;
         }
 
-        server.worlds.store(Arc::new(worlds_vec));
-
-        if WORLD_RECOVERY_HOOK
-            .get()
-            .is_some_and(|recover| !recover(&server))
-        {
-            server.stop();
-            return Err(WorldInfoError::IoError(std::io::Error::other(
-                "durable world transfer recovery failed; refusing to start",
-            )));
+        if WORLD_RECOVERY_HOOK.get().is_none() {
+            server.worlds.store(Arc::new(worlds_vec));
         }
 
         info!("All worlds loaded successfully.");
@@ -580,6 +590,99 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn_on(task, &self.runtime)
+    }
+
+    /// Transfer an entity to a loaded world, retaining the destination chunk until completion.
+    /// The completion runs on the runtime and reports whether the transfer occurred.
+    pub fn request_dimension_teleport(
+        self: &Arc<Self>,
+        source: Arc<World>,
+        entity_id: i32,
+        destination: Arc<World>,
+        position: Vector3<f64>,
+        rotation: (f32, f32),
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) {
+        let server = self.clone();
+        self.spawn_task(async move {
+            let transferred = server
+                .dimension_teleport(source, entity_id, destination, position, rotation)
+                .await;
+            complete(transferred);
+        });
+    }
+
+    async fn dimension_teleport(
+        &self,
+        source: Arc<World>,
+        entity_id: i32,
+        destination: Arc<World>,
+        position: Vector3<f64>,
+        rotation: (f32, f32),
+    ) -> bool {
+        use pumpkin_util::math::vector2::Vector2;
+        let (yaw, pitch) = rotation;
+        let pos = Vector2::new(
+            (position.x.floor() as i32) >> 4,
+            (position.z.floor() as i32) >> 4,
+        );
+        if self.stop_token.is_cancelled() || destination.level.cancel_token.is_cancelled() {
+            return false;
+        }
+        let _ticket = destination.chunk_load_ticket(pos, true);
+        let loaded = tokio::select! {
+            () = self.stop_token.cancelled() => false,
+            () = destination.level.cancel_token.cancelled() => false,
+            () = destination.level.get_or_fetch_chunk(pos, |_| ()) => true,
+        };
+        if !loaded {
+            return false;
+        }
+        let Some(entity) = source.get_entity_by_id(entity_id) else {
+            return false;
+        };
+        if entity.get_entity().is_removed() || entity.get_entity().get_vehicle().is_some() {
+            return false;
+        }
+        if let Some(player) = entity.get_player() {
+            if entity.get_entity().has_passengers() {
+                return false;
+            }
+            let Some(player) = source.get_player_by_uuid(player.gameprofile.id) else {
+                return false;
+            };
+            player.get_entity().reset_portal_cooldown();
+            if Arc::ptr_eq(&source, &destination) {
+                player.request_teleport(position, yaw, pitch);
+            } else {
+                player
+                    .teleport_world(destination.clone(), position, Some(yaw), Some(pitch))
+                    .await;
+            }
+            return Arc::ptr_eq(&player.get_entity().world.load_full(), &destination)
+                && player.get_entity().pos.load() == position;
+        }
+        // Activating saved entities before publication avoids introducing a duplicate UUID.
+        let chunk = tokio::select! {
+            () = self.stop_token.cancelled() => return false,
+            () = destination.level.cancel_token.cancelled() => return false,
+            result = destination.level.get_entity_chunk_checked(pos) => match result {
+                Ok(chunk) => chunk,
+                Err(_) => return false,
+            },
+        };
+        let _ = destination.activate_entity_chunk(&chunk).await;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let stop = self.stop_token.clone();
+        self.dimension_transfers.push(Box::new(move || {
+            let transferred = !stop.is_cancelled()
+                && source.transfer_entity_tree(entity_id, &destination, position, yaw, pitch);
+            let _ = send.send(transferred);
+        }));
+        tokio::select! {
+            () = self.stop_token.cancelled() => false,
+            result = receive => result.unwrap_or(false),
+        }
     }
 
     pub fn get_world_from_dimension(&self, dimension: &Dimension) -> Arc<World> {
@@ -1131,6 +1234,7 @@ impl Server {
         debug!("Awaiting tasks for server");
         self.tasks.wait().await;
         debug!("Done awaiting tasks for server");
+        while self.dimension_transfers.pop().is_some() {}
 
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
@@ -1537,6 +1641,11 @@ impl Server {
             } else {
                 self.sync_game_time();
                 self.tick_players_and_network();
+            }
+            for _ in 0..self.dimension_transfers.len() {
+                if let Some(transfer) = self.dimension_transfers.pop() {
+                    transfer();
+                }
             }
             self.flush_pending_block_updates();
             Self::resume_player_flushes(&suspended);

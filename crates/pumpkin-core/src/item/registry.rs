@@ -97,6 +97,10 @@ pub struct ItemRegistry {
 }
 
 impl ItemRegistry {
+    pub(crate) fn dispenser_behaviour(item: u16) -> Option<super::DispenserBehaviour> {
+        CONTENT_BEHAVIOUR.get()?.dispenser_behaviour(item)
+    }
+
     pub fn register<T: ItemBehaviour + ItemMetadata + 'static>(&mut self, item: T) {
         let val = Arc::new(item);
         self.items.reserve(T::ids().len());

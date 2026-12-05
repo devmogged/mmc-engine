@@ -873,7 +873,6 @@ impl BlockRegistry {
         replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -883,13 +882,134 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_inner(
+            player,
+            placed_block,
+            server,
+            use_item_on,
+            location,
+            face,
+            false,
+            None,
+        )
+    }
+
+    /// Place one exact block item at the specified cell. No admitted player or
+    /// inventory debit; the caller owns settlement of the source stack.
+    pub fn place_block_at(
+        &self,
+        world: &Arc<World>,
+        stack: &ItemStack,
+        hit: &SUseItemOn,
+        face: BlockDirection,
+        yaw: f32,
+        pitch: f32,
+    ) -> bool {
+        self.place_block_at_inner(world, stack, hit, face, yaw, pitch, None)
+    }
+
+    /// Native selection and admission followed by a caller-provided durable
+    /// commit of a single plain cell. Behaviours with additional placement
+    /// side effects must use a future multi-cell plan, never a partial debit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_block_at_journaled(
+        &self,
+        world: &Arc<World>,
+        stack: &ItemStack,
+        hit: &SUseItemOn,
+        face: BlockDirection,
+        yaw: f32,
+        pitch: f32,
+        commit: &mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool,
+    ) -> bool {
+        self.place_block_at_inner(world, stack, hit, face, yaw, pitch, Some(commit))
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn place_block_at_inner(
+        &self,
+        world: &Arc<World>,
+        stack: &ItemStack,
+        hit: &SUseItemOn,
+        face: BlockDirection,
+        yaw: f32,
+        pitch: f32,
+        commit: Option<&mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool>,
+    ) -> bool {
+        let location = hit.position;
+        let Some(server) = world.server.upgrade() else {
+            return false;
+        };
+        let Some(block) = Block::from_item_id(stack.item.id).filter(|_| !stack.is_empty()) else {
+            return false;
+        };
+        if world.get_block_state_id_if_loaded(&location).is_none()
+            || !world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(f64::from(location.0.x), f64::from(location.0.z))
+        {
+            return false;
+        }
+        let actor = Arc::new(Player::placement_actor(world));
+        actor.get_entity().set_pos(location.to_centered_f64());
+        actor.get_entity().set_rotation(yaw, pitch);
+        actor
+            .inventory()
+            .set_stack_in_hand(pumpkin_util::Hand::Right, stack.clone());
+        self.place_block_inner(&actor, block, &server, hit, location, face, true, commit)
+            .is_ok_and(|placed| placed.is_some())
+    }
+
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
+    fn place_block_inner(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+        exact_target: bool,
+        commit: Option<&mut dyn FnMut(BlockPos, BlockStateId, BlockStateId) -> bool>,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
             .ok()
             .map(|hand| player.inventory().get_stack_in_hand(hand));
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
-        let clicked_block = world.get_block(&clicked_block_pos);
+        let expected = if exact_target {
+            let Some(state) = world.get_block_state_id_if_loaded(&clicked_block_pos) else {
+                return Ok(None);
+            };
+            Some(state)
+        } else {
+            None
+        };
+        let clicked_block =
+            expected.map_or_else(|| world.get_block(&clicked_block_pos), Block::from_state_id);
+
+        // Until a behaviour supplies a replayable placement plan, admit only
+        // vanilla blocks with no registered behaviour or block entity and an
+        // empty destination. In particular, never execute a door/bed hook
+        // before an atomic source debit has been decided.
+        if commit.is_some()
+            && (expected != Some(BlockStateId::AIR)
+                || placed_block.id.as_u16() >= BlockId::COUNT
+                || placed_block.default_state.has_block_entity()
+                || self.get_pumpkin_block(placed_block.id).is_some()
+                || server
+                    .plugin_manager
+                    .has_handlers::<crate::plugin::block::block_can_build::BlockCanBuildEvent>()
+                || server
+                    .plugin_manager
+                    .has_handlers::<crate::plugin::block::block_place::BlockPlaceEvent>())
+        {
+            return Ok(None);
+        }
 
         match player.gamemode.load() {
             pumpkin_util::GameMode::Spectator => {
@@ -909,8 +1029,9 @@ impl BlockRegistry {
             _ => {}
         }
 
-        let extends_scaffolding = self.extends_scaffolding(clicked_block, placed_block);
-        if !extends_scaffolding {
+        let extends_scaffolding =
+            !exact_target && self.extends_scaffolding(clicked_block, placed_block);
+        if !extends_scaffolding && !exact_target {
             let target_y = location.0.y + face.to_offset().y;
             if target_y < world.get_bottom_y() {
                 return Err(BlockPlacingError::BlockOutOfWorld);
@@ -921,9 +1042,38 @@ impl BlockRegistry {
             }
         }
 
-        let Some((final_block_pos, final_face, replacing)) =
-            self.placement_target(&world, player, placed_block, use_item_on, location, face)
-        else {
+        let target = expected.map_or_else(
+            || self.placement_target(&world, player, placed_block, use_item_on, location, face),
+            |existing| {
+                let replacing = if clicked_block == placed_block {
+                    self.can_update_at(
+                        &world,
+                        clicked_block,
+                        existing,
+                        &location,
+                        face,
+                        use_item_on,
+                        player,
+                    )
+                    .then_some(BlockIsReplacing::Itself(existing))
+                } else if can_replace_with_other_block(clicked_block, existing.to_state()) {
+                    Some(if clicked_block == &Block::WATER {
+                        BlockIsReplacing::Water(
+                            pumpkin_data::block_properties::WaterLikeProperties::from_state_id(
+                                existing,
+                            )
+                            .level,
+                        )
+                    } else {
+                        BlockIsReplacing::Other
+                    })
+                } else {
+                    None
+                };
+                replacing.map(|replacing| (location, face.opposite(), replacing))
+            },
+        );
+        let Some((final_block_pos, final_face, replacing)) = target else {
             return Ok(None);
         };
         let portable = held_stack
@@ -933,7 +1083,9 @@ impl BlockRegistry {
             let Some(state) = world.get_block_state_id_if_loaded(&final_block_pos) else {
                 return Ok(None);
             };
-            if !can_replace_with_other_block(Block::from_state_id(state), state.to_state()) {
+            if expected.is_some_and(|expected| state != expected)
+                || !can_replace_with_other_block(Block::from_state_id(state), state.to_state())
+            {
                 return Ok(None);
             }
             Some(state)
@@ -941,7 +1093,7 @@ impl BlockRegistry {
             None
         };
 
-        if world.is_in_spawn_protection(player, &final_block_pos) {
+        if !exact_target && world.is_in_spawn_protection(player, &final_block_pos) {
             player.send_system_message(&pumpkin_util::text::TextComponent::translate_cross(
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
@@ -983,7 +1135,9 @@ impl BlockRegistry {
 
         // A native placement selector may reject a candidate. Abort before the
         // component override, collision checks, mutation or held-item debit.
-        if new_state == BlockStateId::AIR && placed_block.id.as_u16() >= BlockId::COUNT {
+        if new_state == BlockStateId::AIR
+            && (exact_target || placed_block.id.as_u16() >= BlockId::COUNT)
+        {
             return Ok(None);
         }
 
@@ -1013,6 +1167,23 @@ impl BlockRegistry {
             new_state = placed_block
                 .from_properties(&prop_list)
                 .to_state_id(placed_block);
+        }
+
+        if exact_target
+            && (expected == Some(new_state)
+                || !self.can_place_at(
+                    Some(server),
+                    Some(&*world),
+                    &*world,
+                    None,
+                    new_state.to_block(),
+                    new_state.to_state(),
+                    &final_block_pos,
+                    Some(final_face),
+                    Some(use_item_on),
+                ))
+        {
+            return Ok(None);
         }
 
         // Mirror vanilla obstruction checks: only entities that block building should prevent
@@ -1072,13 +1243,37 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        if let (Some(stack), Some(expected)) = (portable, portable_expected) {
+        if let Some(commit) = commit {
+            let Some(expected) = expected else {
+                return Ok(None);
+            };
+            if !new_state.is_vanilla()
+                || new_state.to_state().has_block_entity()
+                || crate::world::is_protected_cell(new_state)
+                || portable.is_some()
+                || !commit(final_block_pos, expected, new_state)
+            {
+                return Ok(None);
+            }
+        } else if let (Some(stack), Some(expected)) = (portable, portable_expected) {
             let Some(saved) =
                 crate::block::entities::portable::placement_data(stack, new_state, final_block_pos)
             else {
                 return Ok(None);
             };
             if !world.place_portable_content_entity(&final_block_pos, expected, new_state, &saved) {
+                return Ok(None);
+            }
+        } else if let Some(expected) = expected {
+            if world
+                .set_block_state_if(
+                    &final_block_pos,
+                    new_state,
+                    BlockFlags::NOTIFY_ALL,
+                    |state| state == expected,
+                )
+                .is_none()
+            {
                 return Ok(None);
             }
         } else {
@@ -1138,17 +1333,19 @@ impl BlockRegistry {
             player,
         );
 
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::PlacedBlock {
-                block_id: format!("minecraft:{}", placed_block.name),
-            },
-        );
+        if !exact_target {
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::PlacedBlock {
+                    block_id: format!("minecraft:{}", placed_block.name),
+                },
+            );
+        }
 
         let sound = world.get_block_state(&final_block_pos).get_sound_type();
         let position = final_block_pos.to_centered_f64();
         let volume = f32::midpoint(sound.volume, 1.0);
         let pitch = sound.pitch * 0.8;
-        if placed_block.id.as_u16() >= BlockId::COUNT {
+        if exact_target || placed_block.id.as_u16() >= BlockId::COUNT {
             // The stock client cannot predict placement from a custom item's paper carrier.
             world.play_sound_fine(
                 sound.place_sound,
