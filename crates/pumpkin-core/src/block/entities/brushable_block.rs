@@ -1,8 +1,12 @@
 use super::BlockEntity;
+use crate::world::{
+    World,
+    container_conversion::{self, Outcome},
+};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, atomic::AtomicU8};
 
 pub struct BrushableBlockBlockEntity {
     pub position: BlockPos,
@@ -11,6 +15,7 @@ pub struct BrushableBlockBlockEntity {
     pub hit_direction: Mutex<Option<u8>>,
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: Mutex<i64>,
+    pub(crate) inventory_access: AtomicU8,
 }
 
 impl BlockEntity for BrushableBlockBlockEntity {
@@ -43,6 +48,7 @@ impl BlockEntity for BrushableBlockBlockEntity {
             hit_direction: Mutex::new(hit_direction),
             loot_table: Mutex::new(loot_table),
             loot_table_seed: Mutex::new(loot_table_seed),
+            inventory_access: AtomicU8::new(0),
         }
     }
 
@@ -90,6 +96,13 @@ impl BlockEntity for BrushableBlockBlockEntity {
         Some(nbt)
     }
 
+    fn has_loot_table(&self) -> bool {
+        self.loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -106,6 +119,15 @@ impl BrushableBlockBlockEntity {
             hit_direction: Mutex::new(None),
             loot_table: Mutex::new(None),
             loot_table_seed: Mutex::new(0),
+            inventory_access: AtomicU8::new(0),
         }
+    }
+
+    pub(crate) fn begin_vanilla_use(world: &World, entity: &Arc<dyn BlockEntity>) -> bool {
+        let Some(brushable) = entity.as_any().downcast_ref::<Self>() else {
+            return false;
+        };
+        container_conversion::live(world, entity, false) == Outcome::Pass
+            && container_conversion::claim_vanilla_inventory(&brushable.inventory_access)
     }
 }

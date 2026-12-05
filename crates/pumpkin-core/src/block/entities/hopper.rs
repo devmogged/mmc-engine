@@ -370,7 +370,9 @@ impl HopperBlockEntity {
             chest_container(world, block, pos, state.id, &entity)
         } else if let Ok(pot) = Arc::downcast::<DecoratedPotBlockEntity>(entity.clone()) {
             // Vanilla `DecoratedPotBlockEntity.getTheItem` unpacks before hopper slot access.
-            DecoratedPotBlockEntity::unpack_loot_table(&pot, world);
+            if !DecoratedPotBlockEntity::unpack_loot_table(&pot, world) {
+                return None;
+            }
             pot.get_container()
         } else {
             // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks barrels, shulker boxes,
