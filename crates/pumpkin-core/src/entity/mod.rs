@@ -475,6 +475,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
+    /// A loaded inventory whose contents may be checkpointed without generating loot.
+    fn checkpoint_container_inventory(&self) -> Option<Arc<dyn pumpkin_inventory::Inventory>> {
+        None
+    }
+
     /// Players are tracked by profile name, every other entity by its UUID.
     fn get_scoreboard_name(&self) -> String {
         self.get_player().map_or_else(
