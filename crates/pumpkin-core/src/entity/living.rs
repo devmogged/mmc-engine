@@ -2275,7 +2275,10 @@ impl LivingEntity {
             caller.damage(caller, 1.0, DamageType::DROWN);
         }
 
-        if let Some(ageable) = caller.get_mob().and_then(|mob| mob.as_ageable())
+        if let Some(ageable) = caller
+            .get_mob()
+            .filter(|mob| !mob.has_logical_breeding())
+            .and_then(|mob| mob.as_ageable())
             && self.entity.is_alive()
             && !self.is_dead_or_dying()
         {

@@ -216,6 +216,8 @@ pub struct MobEntity {
     was_leashed: AtomicBool,
     pub love_ticks: AtomicI32,
     pub breeding_cooldown: AtomicI32,
+    logical_breeding: AtomicBool,
+    logical_forced_age: AtomicI32,
     pub breeder: AtomicCell<Option<Uuid>>,
     pub persistence_required: AtomicBool,
     pub death_loot_table: std::sync::Mutex<Option<String>>,
@@ -457,6 +459,8 @@ impl MobEntity {
             was_leashed: AtomicBool::new(false),
             love_ticks: AtomicI32::new(0),
             breeding_cooldown: AtomicI32::new(0),
+            logical_breeding: AtomicBool::new(false),
+            logical_forced_age: AtomicI32::new(0),
             breeder: AtomicCell::new(None),
             persistence_required: AtomicBool::new(false),
             death_loot_table: std::sync::Mutex::new(None),
@@ -2612,7 +2616,7 @@ pub trait Mob: EntityBase + Send + Sync {
         cause: Option<&dyn EntityBase>,
         damage: f32,
     ) -> (f32, f32) {
-        if self.as_animal().is_some() {
+        if self.as_animal().is_some() || self.has_logical_breeding() {
             self.get_mob_entity().reset_love_ticks();
         }
         self.get_mob_entity().living_entity.actually_hurt(
@@ -2693,8 +2697,70 @@ pub trait Mob: EntityBase + Send + Sync {
         None
     }
 
+    /// Enable animal growth for a registered species whose carrier lacks a baby form.
+    fn enable_logical_breeding(&self) {
+        if self
+            .as_ageable()
+            .is_none_or(|ageable| !ageable.can_be_a_baby())
+        {
+            self.get_mob_entity().logical_breeding.store(true, Relaxed);
+        }
+    }
+
+    fn has_logical_breeding(&self) -> bool {
+        self.get_mob_entity().logical_breeding.load(Relaxed)
+    }
+
+    /// The caller has validated the logical species' food.
+    fn logical_breeding_interact(&self, player: &Arc<Player>, stack: &mut ItemStack) -> bool {
+        if !self.has_logical_breeding() || stack.is_empty() {
+            return false;
+        }
+        let mob = self.get_mob_entity();
+        let entity = self.get_entity();
+        let age = entity.age.load(Relaxed);
+        if age == 0 && mob.is_breeding_ready() && !mob.is_in_love() {
+            stack.decrement_unless_creative(player.gamemode.load(), 1);
+            if let Some(ticks) = self.approve_love(Some(player.entity_id()), 600) {
+                mob.set_love_ticks(ticks, Some(player.gameprofile.id));
+                entity.world.load().send_entity_status(
+                    entity,
+                    pumpkin_data::entity::EntityStatus::InLoveHearts,
+                    pumpkin_protocol::bedrock::server::actor_event::ActorEventID::InLoveHearts,
+                );
+            }
+            return true;
+        }
+        if age < 0 {
+            stack.decrement_unless_creative(player.gamemode.load(), 1);
+            let seconds =
+                crate::entity::ageable::get_speed_up_seconds_when_feeding(age.saturating_neg());
+            let next = age.saturating_add(seconds.saturating_mul(20)).min(0);
+            let forced = mob
+                .logical_forced_age
+                .load(Relaxed)
+                .saturating_add(next - age);
+            mob.logical_forced_age.store(forced, Relaxed);
+            entity.set_age(if next == 0 { forced } else { next });
+            entity.world.load().spawn_particle(
+                entity.pos.load() + Vector3::new(0.0, f64::from(entity.height()), 0.0),
+                Vector3::new(0.5, 0.5, 0.5),
+                1.0,
+                7,
+                pumpkin_data::particle::Particle::HappyVillager,
+            );
+            return true;
+        }
+        false
+    }
+
     /// turns the mob into a baby. False when it has no baby form.
     fn spawn_as_baby(&self) -> bool {
+        if self.has_logical_breeding() {
+            self.get_entity()
+                .set_age(crate::entity::ageable::BABY_START_AGE);
+            return true;
+        }
         self.as_ageable().is_some_and(|ageable| {
             ageable.set_baby(true);
             ageable.is_baby()
@@ -3542,6 +3608,15 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             mob_entity.breeding_cooldown.fetch_sub(1, Relaxed);
         }
 
+        if self.has_logical_breeding() {
+            let entity = self.get_entity();
+            let age = entity.age.load(Relaxed);
+            if age != 0 {
+                mob_entity.reset_love_ticks();
+                entity.set_age(age - age.signum());
+            }
+        }
+
         if self.as_animal().is_some() && self.as_ageable().is_some_and(|a| a.get_age() != 0) {
             mob_entity.reset_love_ticks();
         }
@@ -3763,6 +3838,16 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         if let Some(animal) = self.as_animal() {
             animal.write_animal_nbt(nbt);
         }
+        if self.has_logical_breeding() {
+            let mob = self.get_mob_entity();
+            nbt.put_int("Age", self.get_entity().age.load(Relaxed));
+            nbt.put_int("ForcedAge", mob.logical_forced_age.load(Relaxed));
+            nbt.put_int("BreedingCooldown", mob.breeding_cooldown.load(Relaxed));
+            nbt.put_int("InLove", mob.love_ticks.load(Relaxed));
+            if let Some(uuid) = mob.breeder.load() {
+                nbt.put_uuid("LoveCause", uuid);
+            }
+        }
         if let Some(tamable) = self.as_tamable() {
             tamable.write_tamable_nbt(nbt);
         }
@@ -3783,6 +3868,21 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
         if let Some(animal) = self.as_animal() {
             animal.read_animal_nbt(nbt);
+        }
+        if crate::entity::ai::goal::breed::logical_breeding_enabled(self) {
+            self.enable_logical_breeding();
+        }
+        if self.has_logical_breeding() {
+            let mob = self.get_mob_entity();
+            self.get_entity().set_age(nbt.get_int("Age").unwrap_or(0));
+            mob.logical_forced_age
+                .store(nbt.get_int("ForcedAge").unwrap_or(0).max(0), Relaxed);
+            mob.breeding_cooldown
+                .store(nbt.get_int("BreedingCooldown").unwrap_or(0).max(0), Relaxed);
+            mob.set_love_ticks(
+                nbt.get_int("InLove").unwrap_or(0).max(0),
+                nbt.get_uuid("LoveCause"),
+            );
         }
         if let Some(tamable) = self.as_tamable() {
             tamable.read_tamable_nbt(nbt);
