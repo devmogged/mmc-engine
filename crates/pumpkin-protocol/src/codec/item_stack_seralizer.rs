@@ -48,6 +48,11 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
             view.patch.push((id, Some(default.clone_dyn())));
         }
     }
+    for &id in entry.wire_removals {
+        if !view.patch.iter().any(|(patched, _)| *patched == id) {
+            view.patch.push((id, None));
+        }
+    }
     view.set_data_component(ItemModelImpl {
         id: Cow::Borrowed(entry.item.registry_key),
     });
@@ -106,6 +111,9 @@ pub(super) fn restore_content_item(mut stack: ItemStack) -> ItemStack {
         }
         stack.patch.retain(|(id, value)| {
             if *id == DataComponent::ItemModel {
+                return false;
+            }
+            if value.is_none() && entry.wire_removals.contains(id) {
                 return false;
             }
             if let Some(name) = value
@@ -1043,6 +1051,7 @@ mod content_tests {
                 name: "test:tool".into(),
                 display_name: "Tool".into(),
                 carrier: &Item::IRON_PICKAXE,
+                removed_components: vec![DataComponent::Repairable],
                 components: vec![(
                     DataComponent::MaxDamage,
                     Box::new(MaxDamageImpl { max_damage: 1950 }),
@@ -1199,6 +1208,7 @@ mod content_tests {
         );
         assert_eq!(tool.get_max_stack_size(), 1);
         assert_eq!(wire_tool.get_max_stack_size(), 3);
+        assert_removed_repair_component(&tool, &wire_tool);
         assert!(
             wire_tool
                 .patch
@@ -1226,6 +1236,28 @@ mod content_tests {
         assert!(wire.is_empty());
         assert_eq!(carrier.id.vanilla_view(), Block::NOTE_BLOCK.states[1].id);
         Ok(())
+    }
+
+    fn assert_removed_repair_component(tool: &ItemStack, wire_tool: &ItemStack) {
+        assert!(
+            Item::IRON_PICKAXE
+                .components
+                .iter()
+                .any(|(id, _)| *id == DataComponent::Repairable)
+        );
+        assert!(
+            !tool
+                .item
+                .components
+                .iter()
+                .any(|(id, _)| *id == DataComponent::Repairable)
+        );
+        assert!(
+            wire_tool
+                .patch
+                .iter()
+                .any(|(id, value)| *id == DataComponent::Repairable && value.is_none())
+        );
     }
 }
 

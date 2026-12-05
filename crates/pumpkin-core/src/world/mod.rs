@@ -165,7 +165,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, xoroshiro128::Xoroshiro},
+    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -308,6 +308,7 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     // Serialize durable entity publication with activation and chunk snapshots.
     entity_checkpoint_gate: tokio::sync::Mutex<()>,
+    gameplay_random: std::sync::Mutex<LegacyRand>,
     // Ordinary block mutations take shared ownership. The journal adapter
     // only tries exclusive ownership, so nested vanilla callbacks never
     // wait behind a queued writer while holding a shared guard.
@@ -459,6 +460,30 @@ pub fn install_structure_entity_loader(loader: StructureEntityLoader) -> bool {
 }
 
 impl World {
+    /// Java-compatible gameplay random stream, seeded once per world.
+    pub fn next_gameplay_int(&self, bound: i32) -> Option<i32> {
+        (bound > 0).then(|| {
+            self.gameplay_random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_bounded_i32(bound)
+        })
+    }
+
+    pub fn next_gameplay_double(&self) -> f64 {
+        self.gameplay_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_f64()
+    }
+
+    pub fn next_gameplay_float(&self) -> f32 {
+        self.gameplay_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_f32()
+    }
+
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
         | PlayerInfoFlags::UPDATE_LISTED.bits()
         | PlayerInfoFlags::UPDATE_GAME_MODE.bits()
@@ -611,6 +636,7 @@ impl World {
         let scoreboard = Self::scoreboard_for_world(&level, &server);
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
+            gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
             level,
             level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
