@@ -79,6 +79,44 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
+/// A bounded request for a guarded cross-world player movement.
+pub struct GuardedDimensionTeleport {
+    pub source: Arc<World>,
+    pub destination: Arc<World>,
+    pub position: Vector3<f64>,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub expected_points: i32,
+    pub cost: i32,
+}
+
+struct DimensionCompletion<F: FnOnce(bool)>(Option<F>);
+
+impl<F: FnOnce(bool)> DimensionCompletion<F> {
+    fn report(mut self, moved: bool) {
+        if let Some(complete) = self.0.take() {
+            complete(moved);
+        }
+    }
+}
+
+impl<F: FnOnce(bool)> Drop for DimensionCompletion<F> {
+    fn drop(&mut self) {
+        if let Some(complete) = self.0.take() {
+            complete(false);
+        }
+    }
+}
+
+fn guarded_transfer_available(player: &Player, source: &World, destination: &World) -> bool {
+    let entity = player.get_entity();
+    !entity.is_removed()
+        && player.living_entity.is_alive()
+        && entity.get_vehicle().is_none()
+        && !entity.has_passengers()
+        && player.can_change_world(source, destination)
+}
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
@@ -593,6 +631,116 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn_on(task, &self.runtime)
+    }
+
+    /// Enqueue a guarded player transfer after destination loading and cancellable admission.
+    /// The callbacks must use the supplied scopes. Validation is read-only, and settlement
+    /// may only take the already-prepared inventory participant's nonblocking locks.
+    pub fn request_guarded_dimension_teleport(
+        self: &Arc<Self>,
+        player: Arc<Player>,
+        request: GuardedDimensionTeleport,
+        validate: impl FnOnce(&Player, &World, &World) -> bool + Send + 'static,
+        settle_hand: impl FnOnce(&Player) -> bool + Send + 'static,
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) {
+        use crate::plugin::api::events::player::player_change_world::PlayerChangeWorldEvent;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let completion = DimensionCompletion(Some(complete));
+        let GuardedDimensionTeleport {
+            source,
+            destination,
+            position,
+            yaw,
+            pitch,
+            expected_points,
+            cost,
+        } = request;
+        if Arc::ptr_eq(&source, &destination)
+            || cost < 0
+            || expected_points < cost
+            || ![position.x, position.y, position.z]
+                .into_iter()
+                .all(|v| v.is_finite() && v.abs() < 30_000_000.0)
+            || !yaw.is_finite()
+            || !pitch.is_finite()
+        {
+            return;
+        }
+        let server = self.clone();
+        self.spawn_task(async move {
+            let chunk = Vector2::new(
+                (position.x.floor() as i32) >> 4,
+                (position.z.floor() as i32) >> 4,
+            );
+            let ticket = destination.chunk_load_ticket(chunk, true);
+            tokio::select! {
+                () = server.stop_token.cancelled() => return,
+                () = source.level.cancel_token.cancelled() => return,
+                () = destination.level.cancel_token.cancelled() => return,
+                () = destination.level.get_or_fetch_chunk(chunk, |_| ()) => {}
+            }
+            if !guarded_transfer_available(&player, &source, &destination) {
+                return;
+            }
+            let event = PlayerChangeWorldEvent::new(
+                player.clone(),
+                source.clone(),
+                destination.clone(),
+                position,
+                yaw,
+                pitch,
+            );
+            let event = server.plugin_manager.fire(&server, event).await;
+            if event.cancelled
+                || !Arc::ptr_eq(&event.new_world, &destination)
+                || event.position != position
+                || event.yaw != yaw
+                || event.pitch != pitch
+                || !player.allow_local_teleport(position)
+            {
+                return;
+            }
+
+            let queued = server.clone();
+            server.dimension_transfers.push(Box::new(move || {
+                if queued.stop_token.is_cancelled() || !validate(&player, &source, &destination) {
+                    return;
+                }
+                let Ok(transfer) = player.dimension_transfer.clone().try_lock_owned() else {
+                    return;
+                };
+                if !guarded_transfer_available(&player, &source, &destination) {
+                    return;
+                }
+                let commit = || {
+                    if !settle_hand(&player) {
+                        return false;
+                    }
+                    // All removal paths for this player hold the same transfer lock.
+                    source.detach_player(&player);
+                    player.get_entity().reset_portal_cooldown();
+                    player.attach_to_world(&event);
+                    true
+                };
+                let moved = if cost == 0 {
+                    commit()
+                } else {
+                    player.compare_experience_balance_with(expected_points, -cost, commit)
+                };
+                if moved {
+                    completion.report(true);
+                    let sync = queued.clone();
+                    queued.spawn_task(async move {
+                        let _ticket = ticket;
+                        player
+                            .finish_world_teleport(&sync, event, transfer, true)
+                            .await;
+                    });
+                }
+            }));
+        });
     }
 
     /// Transfer an entity to a loaded world, retaining the destination chunk until completion.

@@ -528,6 +528,23 @@ pub fn install_content_behaviour(behaviour: Arc<dyn BlockBehaviour>) -> bool {
     CONTENT_BEHAVIOUR.set(behaviour).is_ok()
 }
 
+/// Select an optional upper cell for the already selected lower state.
+pub type NativeUpperPlacementHook =
+    fn(&World, BlockPos, BlockStateId, Option<BlockStateId>) -> Option<BlockStateId>;
+static NATIVE_UPPER_PLACEMENT: std::sync::OnceLock<NativeUpperPlacementHook> =
+    std::sync::OnceLock::new();
+
+pub fn install_native_upper_placement(hook: NativeUpperPlacementHook) -> bool {
+    NATIVE_UPPER_PLACEMENT.set(hook).is_ok()
+}
+
+/// The original Java placing hand and the resulting image for a native pair.
+pub struct NativePlacementHand<'a> {
+    pub slot: usize,
+    pub expected: &'a ItemStack,
+    pub committed: &'a mut Option<ItemStack>,
+}
+
 /// Observes a player placement once the block and its block entity exist, before
 /// `player_placed`. The stack is the placing hand's, as it was before the placement.
 pub type BlockPlacedHook = fn(&Arc<World>, &Arc<Player>, &ItemStack, BlockPos, &'static Block);
@@ -910,6 +927,32 @@ impl BlockRegistry {
             face,
             false,
             None,
+            None,
+        )
+    }
+
+    /// Place a Java player's block with the original hand available for a multi-cell commit.
+    #[expect(clippy::too_many_arguments)]
+    pub fn place_block_with_hand(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+        hand: NativePlacementHand<'_>,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_inner(
+            player,
+            placed_block,
+            server,
+            use_item_on,
+            location,
+            face,
+            false,
+            None,
+            Some(hand),
         )
     }
 
@@ -1079,8 +1122,10 @@ impl BlockRegistry {
         actor
             .inventory()
             .set_stack_in_hand(pumpkin_util::Hand::Right, stack.clone());
-        self.place_block_inner(&actor, block, &server, hit, location, face, true, commit)
-            .is_ok_and(|placed| placed.is_some())
+        self.place_block_inner(
+            &actor, block, &server, hit, location, face, true, commit, None,
+        )
+        .is_ok_and(|placed| placed.is_some())
     }
 
     #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -1095,6 +1140,7 @@ impl BlockRegistry {
         face: BlockDirection,
         exact_target: bool,
         commit: Option<(bool, PlacementCommit<'_>)>,
+        live_hand: Option<NativePlacementHand<'_>>,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
@@ -1306,6 +1352,43 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        let upper_position = final_block_pos.up();
+        let upper = if new_state.is_vanilla() {
+            None
+        } else {
+            NATIVE_UPPER_PLACEMENT.get().and_then(|hook| {
+                let before = world.get_block_state_id_if_loaded(&upper_position);
+                hook(&world, final_block_pos, new_state, before).map(|after| (before, after))
+            })
+        };
+        let pair = if let Some((upper_before, upper_after)) = upper {
+            let (Some(upper_before), Some(lower_before)) = (
+                upper_before,
+                world.get_block_state_id_if_loaded(&final_block_pos),
+            ) else {
+                return Ok(None);
+            };
+            if exact_target
+                || portable.is_some()
+                || live_hand.is_none()
+                || upper_after == BlockStateId::AIR
+                || upper_after.to_block() != new_state.to_block()
+                || !world.is_in_build_limit(upper_position)
+                || world.is_in_spawn_protection(player, &upper_position)
+                || !self.journaled_replaceable(lower_before)
+                || !self.journaled_replaceable(upper_before)
+                || !player_block_allowed(&world, player, upper_position, upper_after, true)
+            {
+                return Ok(None);
+            }
+            Some([
+                (final_block_pos, lower_before, new_state),
+                (upper_position, upper_before, upper_after),
+            ])
+        } else {
+            None
+        };
+
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement. (e.g. arrows/xp orbs/displays/markers should not)
         let state = BlockState::from_id(new_state);
@@ -1325,6 +1408,15 @@ impl BlockRegistry {
                 buildable = false;
                 break;
             }
+        }
+
+        if let Some([_, (position, _, state)]) = pair
+            && state
+                .to_state()
+                .get_block_collision_shapes_at(&position)
+                .any(|shape| Self::has_blocking_entity_in_box(&world, &shape.at_pos(position)))
+        {
+            buildable = false;
         }
 
         if !player_block_allowed(&world, player, final_block_pos, new_state, true) {
@@ -1363,6 +1455,19 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        if let Some([_, (position, _, state)]) = pair {
+            let upper = crate::plugin::block::block_place::BlockPlaceEvent::new(
+                player.clone(),
+                state.to_block(),
+                clicked_block,
+                position,
+                true,
+            );
+            if server.plugin_manager.fire_blocking(server, upper).cancelled {
+                return Ok(None);
+            }
+        }
+
         let journaled = commit.is_some();
         if let Some((complex, commit)) = commit {
             let Some(expected) = expected else {
@@ -1382,6 +1487,22 @@ impl BlockRegistry {
                 return Ok(None);
             };
             if !commit(&plan) {
+                return Ok(None);
+            }
+        } else if let Some(cells) = pair {
+            let Some(hand) = live_hand else {
+                return Ok(None);
+            };
+            if cells.iter().any(|&(position, _, state)| {
+                !player_block_allowed(&world, player, position, state, true)
+                    || state
+                        .to_state()
+                        .get_block_collision_shapes_at(&position)
+                        .any(|shape| {
+                            Self::has_blocking_entity_in_box(&world, &shape.at_pos(position))
+                        })
+            }) || !world.place_native_pair(player, cells, hand)
+            {
                 return Ok(None);
             }
         } else if let (Some(stack), Some(expected)) = (portable, portable_expected) {
