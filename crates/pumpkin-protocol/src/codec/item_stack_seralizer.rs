@@ -1056,37 +1056,10 @@ mod content_tests {
         )?)
     }
 
-    #[test]
-    fn custom_ids_are_translated_at_the_java_wire_boundary()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("registry.dat");
-        // Reserve the last narrow ID so the packet test cannot pass by truncation.
-        std::fs::write(
-            &path,
-            r#"{"blocks":{},"states":{"test:removed{}":65535},"items":{}}"#,
-        )?;
-        let carrier = &Block::NOTE_BLOCK.states[0];
-        let registry = registry_with_custom_content(&path)?;
-        let block = registry.block("test:machine").ok_or("missing definition")?;
-        assert_eq!(block.default_state.id.as_u32(), 65536);
-        registry.install()?;
-        let item = Item::from_id(block.item_id).ok_or("missing item")?;
-        let stack = ItemStackSerializer::from(ItemStack::new(3, item));
-        let mut bytes = Vec::new();
-        let version = JavaMinecraftVersion::V_26_3;
-
-        stack.write_untrusted_with_version(&mut bytes, &version)?;
-        let mut wire = bytes.as_slice();
-        assert_eq!(wire.get_var_int()?.0, 3);
-        assert_eq!(wire.get_var_int()?.0, i32::from(Item::PAPER.id));
-        let restored =
-            ItemStackSerializer::read_untrusted_with_version(&mut bytes.as_slice(), &version)?
-                .to_stack();
-        assert_eq!(restored.item, item);
-        assert_eq!(restored.item_count, 3);
-        assert!(restored.patch.is_empty());
-
+    fn assert_native_block_entity_round_trip(
+        item: &'static Item,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut charged = ItemStack::new(1, item);
         let mut payload = NbtCompound::new();
         payload.put_string("id", "test:machine".into());
@@ -1106,10 +1079,10 @@ mod content_tests {
             projected_data.nbt.get_compound(NATIVE_BLOCK_ENTITY_PAYLOAD),
             Some(&payload)
         );
-        bytes.clear();
-        ItemStackSerializer::from(charged).write_untrusted_with_version(&mut bytes, &version)?;
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(charged).write_untrusted_with_version(&mut bytes, version)?;
         let restored =
-            ItemStackSerializer::read_untrusted_with_version(&mut bytes.as_slice(), &version)?
+            ItemStackSerializer::read_untrusted_with_version(&mut bytes.as_slice(), version)?
                 .to_stack();
         assert_eq!(restored.item, item);
         assert_eq!(
@@ -1150,6 +1123,40 @@ mod content_tests {
                 .nbt,
             vanilla_data
         );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_ids_are_translated_at_the_java_wire_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("registry.dat");
+        // Reserve the last narrow ID so the packet test cannot pass by truncation.
+        std::fs::write(
+            &path,
+            r#"{"blocks":{},"states":{"test:removed{}":65535},"items":{}}"#,
+        )?;
+        let carrier = &Block::NOTE_BLOCK.states[0];
+        let registry = registry_with_custom_content(&path)?;
+        let block = registry.block("test:machine").ok_or("missing definition")?;
+        assert_eq!(block.default_state.id.as_u32(), 65536);
+        registry.install()?;
+        let item = Item::from_id(block.item_id).ok_or("missing item")?;
+        let stack = ItemStackSerializer::from(ItemStack::new(3, item));
+        let mut bytes = Vec::new();
+        let version = JavaMinecraftVersion::V_26_3;
+
+        stack.write_untrusted_with_version(&mut bytes, &version)?;
+        let mut wire = bytes.as_slice();
+        assert_eq!(wire.get_var_int()?.0, 3);
+        assert_eq!(wire.get_var_int()?.0, i32::from(Item::PAPER.id));
+        let restored =
+            ItemStackSerializer::read_untrusted_with_version(&mut bytes.as_slice(), &version)?
+                .to_stack();
+        assert_eq!(restored.item, item);
+        assert_eq!(restored.item_count, 3);
+        assert!(restored.patch.is_empty());
+        assert_native_block_entity_round_trip(item, &version)?;
 
         let tool = Item::from_registry_key("test:tool").ok_or("missing tool")?;
         let tool = ItemStack::new(1, tool);
