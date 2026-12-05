@@ -4471,7 +4471,7 @@ impl LivingEntity {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if caller.get_player().is_some_and(|player| {
-            super::player::player_damage_vetoed(player, &damage_type, source, cause)
+            super::player::player_damage_vetoed(player, &damage_type, amount, source, cause)
         }) {
             return false;
         }

@@ -120,7 +120,7 @@ pub(crate) fn block_attack_start_handled(
 }
 
 type PlayerPreDamageHook =
-    fn(&Player, &DamageType, Option<&dyn EntityBase>, Option<&dyn EntityBase>) -> bool;
+    fn(&Player, &DamageType, f32, Option<&dyn EntityBase>, Option<&dyn EntityBase>) -> bool;
 static PRE_DAMAGE_HOOK: OnceLock<PlayerPreDamageHook> = OnceLock::new();
 
 /// Install a synchronous player damage veto. True rejects the hit before damage processing.
@@ -131,12 +131,13 @@ pub fn install_player_pre_damage_hook(hook: PlayerPreDamageHook) -> bool {
 pub(super) fn player_damage_vetoed(
     player: &Player,
     damage_type: &DamageType,
+    amount: f32,
     direct: Option<&dyn EntityBase>,
     causing: Option<&dyn EntityBase>,
 ) -> bool {
     PRE_DAMAGE_HOOK
         .get()
-        .is_some_and(|hook| hook(player, damage_type, direct, causing))
+        .is_some_and(|hook| hook(player, damage_type, amount, direct, causing))
 }
 
 #[derive(Clone, Debug)]
@@ -5959,7 +5960,7 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
-        if player_damage_vetoed(self, &damage_type, source, cause) {
+        if player_damage_vetoed(self, &damage_type, amount, source, cause) {
             return false;
         }
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
@@ -10909,6 +10910,7 @@ mod tests {
         #[derive(Debug, PartialEq)]
         struct Hit {
             incoming: DamageType,
+            amount: f32,
             previous: Option<DamageType>,
             direct: Option<i32>,
             causing: Option<i32>,
@@ -10929,10 +10931,11 @@ mod tests {
         })
         .ok_or("effect registration failed")?;
         assert!(install_player_pre_damage_hook(
-            |player, incoming, direct, causing| {
+            |player, incoming, amount, direct, causing| {
                 if player.gameprofile.name == "DamageVetoTest" {
                     OBSERVED.lock().unwrap().push(Hit {
                         incoming: *incoming,
+                        amount,
                         previous: player.living_entity.get_last_damage_type(),
                         direct: direct.map(|entity| entity.get_entity().entity_id),
                         causing: causing.map(|entity| entity.get_entity().entity_id),
@@ -11031,12 +11034,14 @@ mod tests {
             &[
                 Hit {
                     incoming: DamageType::LIGHTNING_BOLT,
+                    amount: 2.0,
                     previous: None,
                     direct: None,
                     causing: None,
                 },
                 Hit {
                     incoming: DamageType::ARROW,
+                    amount: 10.0,
                     previous: Some(DamageType::LIGHTNING_BOLT),
                     direct: Some(direct.living_entity.entity.entity_id),
                     causing: Some(causing.living_entity.entity.entity_id),
