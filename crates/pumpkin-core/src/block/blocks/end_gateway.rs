@@ -4,6 +4,7 @@ use pumpkin_macros::pumpkin_block;
 
 use crate::block::entities::end_gateway::EndGatewayBlockEntity;
 use crate::block::{BlockBehaviour, OnEntityCollisionArgs, OnSyncedBlockEventArgs, PlacedArgs};
+use crate::world::portal::PortalType;
 
 #[pumpkin_block("minecraft:end_gateway")]
 pub struct EndGatewayBlock;
@@ -35,12 +36,11 @@ impl BlockBehaviour for EndGatewayBlock {
 
         end_gateway.trigger_cooldown(args.world, *args.position);
 
-        if let Some(destination) = end_gateway.get_portal_position(args.world, *args.position) {
-            let yaw = entity.yaw.load();
-            let pitch = entity.pitch.load();
-            args.entity
-                .teleport(destination, Some(yaw), Some(pitch), args.world.clone());
-        }
+        entity.try_use_portal_type(
+            args.world.clone(),
+            *args.position,
+            PortalType::EndGateway(*args.position),
+        );
     }
 
     fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
