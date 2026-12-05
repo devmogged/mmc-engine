@@ -239,6 +239,7 @@ mod tests {
             display_name: "Bucket".into(),
             carrier: &Item::WATER_BUCKET,
             components: Vec::new(),
+            removed_components: Vec::new(),
             client_components: Vec::new(),
             crafting_remainder: None,
         }];
