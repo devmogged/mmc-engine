@@ -738,10 +738,6 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "ordinary and multipart damage share an explosion pass"
-    )]
     fn entity_bounds(&self) -> BoundingBox {
         let radius = self.power as f64 * 2.0;
         let min_x = (self.pos.x - radius - 1.0).floor() as i32;
@@ -1328,6 +1324,10 @@ impl QueuedExplosion {
     }
 
     /// True once all phases have completed or the native event canceled the operation.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match defines the four ordered blast phases"
+    )]
     fn step(&mut self, world: &Arc<World>) -> bool {
         let source = self
             .source
