@@ -8,7 +8,9 @@ use std::sync::LazyLock;
 use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME_SOURCE};
 
 use self::position_finder::default_distance_metric;
-use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
+use crate::generation::{
+    native_biomes::Selection, noise::router::multi_noise_sampler::MultiNoiseSampler,
+};
 pub mod end;
 pub mod multi_noise;
 pub mod position_finder;
@@ -272,9 +274,8 @@ impl MultiNoiseBiomeSupplier {
     }
 }
 
-impl BiomeSupplier for MultiNoiseBiomeSupplier {
-    fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
-        let point = noise.sample(x, y, z);
+impl MultiNoiseBiomeSupplier {
+    fn biome_at_point(&self, point: &TargetPoint) -> &'static Biome {
         let point_list = point.convert_to_list();
         let flat_tree = match self.flat_kind {
             FlatTreeKind::Overworld => &*OVERWORLD_FLAT_TREE,
@@ -282,6 +283,12 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
         };
         LAST_FLAT_LEAF
             .with_borrow_mut(|last_result| flat_tree.get(self.flat_kind, &point_list, last_result))
+    }
+}
+
+impl BiomeSupplier for MultiNoiseBiomeSupplier {
+    fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
+        self.biome_at_point(&noise.sample(x, y, z))
     }
 }
 
@@ -316,10 +323,44 @@ thread_local! {
         RefCell::default();
 }
 
+fn direct_biome(tree: &'static ClimateTree, point: &TargetPoint) -> &'static Biome {
+    LAST_RUNTIME_LEAF.with_borrow_mut(|cache| {
+        cache
+            .entry(std::ptr::from_ref(tree).addr())
+            .and_modify(|leaf| {
+                *leaf = tree.find_leaf(point, Some(*leaf), &default_distance_metric);
+            })
+            .or_insert_with(|| tree.find_leaf(point, None, &default_distance_metric))
+            .value
+    })
+}
+
+#[derive(Clone, Copy)]
+enum MultiNoiseSource {
+    Preset(MultiNoiseBiomeSupplier),
+    Direct(&'static ClimateTree),
+}
+
+#[derive(Clone, Copy)]
+pub struct NativeMultiNoiseSupplier {
+    base: MultiNoiseSource,
+    selection: Selection,
+}
+
+impl NativeMultiNoiseSupplier {
+    const fn base(self) -> ActiveBiomeSupplier {
+        match self.base {
+            MultiNoiseSource::Preset(supplier) => ActiveBiomeSupplier::MultiNoise(supplier),
+            MultiNoiseSource::Direct(tree) => ActiveBiomeSupplier::DirectMultiNoise(tree),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum ActiveBiomeSupplier {
     MultiNoise(MultiNoiseBiomeSupplier),
     DirectMultiNoise(&'static ClimateTree),
+    NativeMultiNoise(NativeMultiNoiseSupplier),
     Checkerboard {
         biomes: &'static [&'static Biome],
         bit_shift: u32,
@@ -332,17 +373,16 @@ impl BiomeSupplier for ActiveBiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
         match self {
             Self::MultiNoise(supplier) => supplier.biome(x, y, z, noise),
-            Self::DirectMultiNoise(tree) => {
-                let point = noise.sample(x, y, z);
-                LAST_RUNTIME_LEAF.with_borrow_mut(|cache| {
-                    cache
-                        .entry(std::ptr::from_ref(*tree).addr())
-                        .and_modify(|leaf| {
-                            *leaf = tree.find_leaf(&point, Some(*leaf), &default_distance_metric);
-                        })
-                        .or_insert_with(|| tree.find_leaf(&point, None, &default_distance_metric))
-                        .value
-                })
+            Self::DirectMultiNoise(tree) => direct_biome(tree, &noise.sample(x, y, z)),
+            Self::NativeMultiNoise(supplier) => {
+                let climate = noise.sample(x, y, z);
+                let original = match supplier.base {
+                    MultiNoiseSource::Preset(preset) => preset.biome_at_point(&climate),
+                    MultiNoiseSource::Direct(tree) => direct_biome(tree, &climate),
+                };
+                supplier
+                    .selection
+                    .select([x, y, z], climate, original, noise)
             }
             Self::Checkerboard { biomes, bit_shift } => {
                 let column = (x >> bit_shift).wrapping_add(z >> bit_shift);
@@ -355,6 +395,32 @@ impl BiomeSupplier for ActiveBiomeSupplier {
 }
 
 impl ActiveBiomeSupplier {
+    pub(crate) fn with_native(self, seed: u64, dimension: &'static str) -> Self {
+        let base = match self {
+            Self::MultiNoise(preset) => MultiNoiseSource::Preset(preset),
+            Self::DirectMultiNoise(tree) => MultiNoiseSource::Direct(tree),
+            _ => return self,
+        };
+        Selection::for_dimension(seed, dimension).map_or(self, |selection| {
+            Self::NativeMultiNoise(NativeMultiNoiseSupplier { base, selection })
+        })
+    }
+
+    pub(crate) fn native_candidates(self) -> impl Iterator<Item = &'static Biome> {
+        let selection = match self {
+            Self::NativeMultiNoise(supplier) => Some(supplier.selection),
+            _ => None,
+        };
+        selection.into_iter().flat_map(Selection::candidates)
+    }
+
+    pub(crate) const fn base(self) -> Self {
+        match self {
+            Self::NativeMultiNoise(supplier) => supplier.base(),
+            _ => self,
+        }
+    }
+
     #[must_use]
     pub fn possible_biomes(&self) -> FxHashSet<u16> {
         fn collect(tree: &BiomeTree, biomes: &mut FxHashSet<u16>) {
@@ -391,6 +457,16 @@ impl ActiveBiomeSupplier {
                 }
                 let mut biomes = FxHashSet::default();
                 collect(&tree.root, &mut biomes);
+                biomes
+            }
+            Self::NativeMultiNoise(supplier) => {
+                let mut biomes = supplier.base().possible_biomes();
+                biomes.extend(
+                    supplier
+                        .selection
+                        .candidates()
+                        .map(|biome| u16::from(biome.id)),
+                );
                 biomes
             }
             Self::Checkerboard { biomes, .. } => {
