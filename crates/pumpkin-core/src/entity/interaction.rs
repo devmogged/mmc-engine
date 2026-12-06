@@ -12,7 +12,10 @@ use pumpkin_util::{
 };
 
 use crate::{
-    entity::{Entity, EntityBase, RemovalReason, living::LivingEntity, player::Player},
+    entity::{
+        Entity, EntityBase, RemovalReason, living::LivingEntity, player::Player,
+        projectile::owner::ProjectileOwner,
+    },
     server::Server,
 };
 
@@ -51,6 +54,8 @@ pub struct InteractionEntity {
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
     passenger_limit: AtomicUsize,
+    projectile: OnceLock<ProjectileOwner>,
+    arrow: AtomicBool,
     rider_input: Mutex<Option<(i32, i64, i32)>>,
     consumption: OnceLock<QueuedConsumption>,
 }
@@ -139,6 +144,8 @@ impl InteractionEntity {
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
             passenger_limit: AtomicUsize::new(0),
+            projectile: OnceLock::new(),
+            arrow: AtomicBool::new(false),
             rider_input: Mutex::new(None),
             consumption: OnceLock::new(),
         })
@@ -257,6 +264,15 @@ impl InteractionEntity {
         }
     }
 
+    /// Attach owner attribution for a mod-controlled projectile's native effects.
+    pub fn set_projectile_context(&self, owner: Option<Uuid>, arrow: bool) {
+        let context = self.projectile.get_or_init(ProjectileOwner::none);
+        if context.uuid() != owner {
+            context.set_uuid(owner);
+        }
+        self.arrow.store(arrow, Ordering::Relaxed);
+    }
+
     pub fn get_width(&self) -> f32 {
         *self
             .width
@@ -335,6 +351,14 @@ impl InteractionEntity {
 impl EntityBase for InteractionEntity {
     fn named_entity_type(&self) -> Option<&str> {
         self.named_entity_type.get().map(String::as_str)
+    }
+
+    fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
+        self.projectile.get()
+    }
+
+    fn is_arrow_projectile(&self) -> bool {
+        self.arrow.load(Ordering::Relaxed)
     }
 
     fn max_passengers(&self) -> usize {
@@ -545,6 +569,8 @@ impl EntityBase for InteractionEntity {
         {
             return amount.is_finite()
                 && amount > 0.0
+                && (self.entity.no_physics.load(Ordering::Relaxed)
+                    || !self.entity.is_invulnerable_to(&damage_type, cause))
                 && self.run(false, |behavior| {
                     behavior.damage_region(
                         self,
@@ -750,6 +776,29 @@ mod tests {
             *combat.hits.lock().unwrap_or_else(PoisonError::into_inner),
             vec![(3.0, Some(0)), (7.0, Some(4)), (2.0, None)]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn physical_combat_actors_obey_base_damage_immunity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let carrier = InteractionEntity::new(Entity::new(
+            world(&folder),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::INTERACTION,
+        ));
+        carrier.entity.no_physics.store(false, Ordering::Relaxed);
+        carrier.attach(Arc::new(RegionCombat::default()));
+        let actor = carrier.as_ref();
+        let hit = |damage| actor.damage_with_context(actor, 3.0, damage, None, None, None);
+        carrier.entity.set_invulnerable(true);
+        assert!(!hit(DamageType::ARROW));
+        assert!(hit(DamageType::GENERIC_KILL));
+        carrier.entity.set_invulnerable(false);
+        carrier.entity.fire_immune.store(true, Ordering::Relaxed);
+        assert!(!hit(DamageType::LAVA));
+        assert!(hit(DamageType::ARROW));
         Ok(())
     }
 

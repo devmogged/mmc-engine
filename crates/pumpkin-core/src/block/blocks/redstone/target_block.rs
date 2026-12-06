@@ -9,7 +9,6 @@ use crate::block::{
     BlockBehaviour, EmitsRedstonePowerArgs, GetRedstonePowerArgs, OnProjectileHitArgs,
     OnScheduledTickArgs, PlacedArgs,
 };
-use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
 
 fn get_redstone_strength(hit_pos: &Vector3<f64>) -> u8 {
     let dist_x = ((hit_pos.x - hit_pos.x.floor()) - 0.5).abs();
@@ -68,8 +67,7 @@ impl BlockBehaviour for TargetBlock {
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_ALL,
             );
-            let entity_type = args.projectile.get_entity().entity_type;
-            let delay = if is_abstract_arrow(entity_type) {
+            let delay = if args.projectile.is_arrow_projectile() {
                 20
             } else {
                 8
