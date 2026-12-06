@@ -1542,7 +1542,7 @@ impl World {
             }
             _ => return false,
         }
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.swap(Arc::new(new_info));
         if *rule == GameRule::AdvanceTime {
             let level_time = self
                 .level_time
@@ -1550,8 +1550,40 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             level_time.send_time(self);
+        } else if *rule == GameRule::ImmediateRespawn {
+            // MinecraftServer.onGameRuleChanged sends this to players in every dimension.
+            let server = self.server.upgrade();
+            self.publish_immediate_respawn(
+                Some(previous_info.game_rules.immediate_respawn),
+                |packet| {
+                    if let Some(server) = &server {
+                        server.broadcast_packet_all(packet);
+                    } else {
+                        self.broadcast_packet_all(packet);
+                    }
+                },
+            );
         }
         true
+    }
+
+    fn publish_immediate_respawn(&self, mut previous: Option<bool>, send: impl Fn(&CGameEvent)) {
+        loop {
+            let immediate_respawn = self.level_info.load().game_rules.immediate_respawn;
+            if previous == Some(immediate_respawn) {
+                return;
+            }
+            send(&CGameEvent::new(
+                GameEvent::EnabledRespawnScreen,
+                if immediate_respawn { 1.0 } else { 0.0 },
+            ));
+            // Another writer can change the rule while packet observers run.
+            previous = Some(immediate_respawn);
+        }
+    }
+
+    pub(crate) fn sync_immediate_respawn(&self, player: &Player, previous: Option<bool>) {
+        self.publish_immediate_respawn(previous, |packet| player.try_send_client_packet(packet));
     }
 
     pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
@@ -4552,8 +4584,13 @@ impl World {
         server.notify_update_if_op(player);
     }
 
-    /// Queues Login before world ticks or broadcasts can see the joining player.
-    pub(crate) fn queue_java_login(&self, client: &JavaClient, player: &Player, server: &Server) {
+    /// Queues Login before world ticks or broadcasts can see the player and returns the sent rule.
+    pub(crate) fn queue_java_login(
+        &self,
+        client: &JavaClient,
+        player: &Player,
+        server: &Server,
+    ) -> bool {
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -4564,6 +4601,7 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let immediate_respawn = self.level_info.load().game_rules.immediate_respawn;
         client.try_send_packet(&CLogin::new(
             player.entity_id(),
             server.basic_config.hardcore,
@@ -4590,7 +4628,7 @@ impl World {
                 .get()
                 .into(), // TODO: sim view distance
             false,
-            true,
+            !immediate_respawn,
             false,
             PlayerSpawnData::new(
                 self.dimension.clone(),
@@ -4611,6 +4649,7 @@ impl World {
             // Keep this true to avoid the report warning when joining.
             true,
         ));
+        immediate_respawn
     }
 
     #[expect(clippy::too_many_lines)]
@@ -5117,6 +5156,8 @@ impl World {
 
     pub fn send_world_info(&self, player: &Arc<Player>) {
         if let ClientPlatform::Java(client) = player.client.as_ref() {
+            // A player can miss a rule broadcast while detached during a dimension change.
+            self.sync_immediate_respawn(player, None);
             self.worldborder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
