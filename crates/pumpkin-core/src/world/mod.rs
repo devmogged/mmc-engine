@@ -7134,8 +7134,8 @@ impl World {
             {
                 return false;
             }
-            base_entity.removed.store(true, Ordering::Release)
-        };
+            base_entity.removed.store(true, Ordering::Release);
+        }
         on_claim();
         self.multipart_entities.remove(&base_entity.entity_id);
 
