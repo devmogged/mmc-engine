@@ -11,7 +11,7 @@ use crate::command::argument_types::coordinates::vec3::Vec3ArgumentType;
 use crate::command::argument_types::nbt::NbtCompoundArgumentType;
 use crate::command::argument_types::resource::{ENTITY_TYPE_ARGUMENT, ResourceArgument};
 use crate::command::context::command_context::CommandContext;
-use crate::command::errors::error_types::CommandErrorType;
+use crate::command::errors::error_types::{CommandErrorType, DISPATCHER_PARSE_EXCEPTION};
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::mob::spawn::finalize_spawn;
@@ -41,7 +41,6 @@ struct SummonExecutor {
 
 impl CommandExecutor for SummonExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let entity_type = ResourceArgument::get_summonable_entity_type(context, "entity")?;
         let pos = if self.has_pos {
             Vec3ArgumentType::get_coordinates(context, "pos")?.resolve(&context.source)
         } else {
@@ -54,6 +53,32 @@ impl CommandExecutor for SummonExecutor {
         }
 
         let world = context.source.world();
+        if let Some(kind) = ResourceArgument::get_named_entity_type(context, "entity") {
+            if self.has_nbt {
+                return Err(DISPATCHER_PARSE_EXCEPTION.create_without_context(
+                    TextComponent::text("Named entity factories do not accept raw NBT"),
+                ));
+            }
+            let entity =
+                crate::entity::named_entity::create(&kind.0, world, pos).ok_or_else(|| {
+                    DISPATCHER_PARSE_EXCEPTION.create_without_context(TextComponent::text(
+                        "Named entity factory rejected spawn",
+                    ))
+                })?;
+            if !world.spawn_entity(entity) {
+                return Err(ERROR_DUPLICATE_UUID.create_without_context());
+            }
+            context.source.send_feedback(
+                TextComponent::translate_cross(
+                    translation::java::COMMANDS_SUMMON_SUCCESS,
+                    translation::bedrock::COMMANDS_SUMMON_SUCCESS,
+                    [TextComponent::text(kind.0.clone())],
+                ),
+                true,
+            );
+            return Ok(1);
+        }
+        let entity_type = ResourceArgument::get_summonable_entity_type(context, "entity")?;
         let difficulty = world.level_info.load().difficulty;
         if difficulty == Difficulty::Peaceful && !entity_type.category.is_friendly {
             return Err(ERROR_FAILED_PEACEFUL.create_without_context());
@@ -151,6 +176,23 @@ mod tests {
     use crate::command::commands::fetchprofile;
     use crate::command::context::command_source::CommandSource;
     use std::sync::Arc;
+
+    #[test]
+    fn parse_registered_named_projectile() {
+        use crate::command::argument_types::resource::register_named_entity_type;
+        assert!(register_named_entity_type("test:summon_projectile"));
+        assert!(!register_named_entity_type("test:summon_projectile"));
+        let mut dispatcher = CommandDispatcher::new();
+        register(&mut dispatcher, &PermissionRegistry::default());
+        let source = Arc::new(CommandSource::dummy());
+        let input = "summon test:summon_projectile ~ ~ ~";
+        let result = dispatcher.parse_input(input, &source);
+        assert!(result.errors.is_empty());
+        let context = result.context.build(input);
+        let kind = ResourceArgument::get_named_entity_type(&context, "entity").unwrap();
+        assert_eq!(kind.0, "test:summon_projectile");
+        assert!(ResourceArgument::get_summonable_entity_type(&context, "entity").is_err());
+    }
 
     #[test]
     fn parse_summon_cat() {
