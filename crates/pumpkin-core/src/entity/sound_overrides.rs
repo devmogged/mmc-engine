@@ -36,10 +36,24 @@ impl SoundOverride {
 }
 
 pub struct MobSoundOverrides {
-    pub ambient: SoundOverride,
-    pub hurt: SoundOverride,
-    pub death: SoundOverride,
-    pub step: SoundOverride,
+    pub ambient: Option<SoundOverride>,
+    pub hurt: Option<SoundOverride>,
+    pub death: Option<SoundOverride>,
+    pub step: Option<SoundOverride>,
+    pub blocking_hurt: Option<SoundOverride>,
+    pub voice_volume: f32,
+}
+
+impl MobSoundOverrides {
+    #[must_use]
+    pub fn hurt_sound(&self, blocking: impl FnOnce() -> bool) -> Option<&SoundOverride> {
+        if let Some(hurt) = &self.blocking_hurt
+            && blocking()
+        {
+            return Some(hurt);
+        }
+        self.hurt.as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -56,6 +70,25 @@ mod tests {
         assert_eq!(
             SoundOverride::from_key("example:mob.hurt"),
             SoundOverride::Custom("example:mob.hurt".to_owned())
+        );
+    }
+
+    #[test]
+    fn blocking_hurt_can_override_or_inherit_the_normal_cue() {
+        let mut sounds = MobSoundOverrides {
+            ambient: None,
+            hurt: Some(SoundOverride::Vanilla(Sound::EntityGenericHurt)),
+            death: None,
+            step: None,
+            blocking_hurt: Some(SoundOverride::Silent),
+            voice_volume: 0.4,
+        };
+        assert_eq!(sounds.hurt_sound(|| true), Some(&SoundOverride::Silent));
+        assert_eq!(sounds.hurt_sound(|| false), sounds.hurt.as_ref());
+        sounds.blocking_hurt = None;
+        assert_eq!(
+            sounds.hurt_sound(|| panic!("native blocking state is unnecessary")),
+            sounds.hurt.as_ref()
         );
     }
 }
