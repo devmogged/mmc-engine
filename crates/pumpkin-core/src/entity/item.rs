@@ -93,8 +93,34 @@ pub fn install_item_destroyed_hook(hook: ItemDestroyedHook) -> bool {
     ITEM_DESTROYED_HOOK.set(hook).is_ok()
 }
 
+/// A pre-tick callback for one item type. Its filter is also used by entity-island planning.
+pub struct ItemTickHook {
+    pub item_id: u16,
+    pub max_y_exclusive: f64,
+    pub run: fn(u16, &ItemEntity),
+}
+
+impl ItemTickHook {
+    const fn applies(&self, y: f64) -> bool {
+        y < self.max_y_exclusive
+    }
+}
+
+type ItemTickResolver = fn(u16) -> Option<&'static ItemTickHook>;
+static ITEM_TICK_RESOLVER: OnceLock<ItemTickResolver> = OnceLock::new();
+
+pub fn install_item_tick_hooks(resolve: ItemTickResolver) -> bool {
+    ITEM_TICK_RESOLVER.set(resolve).is_ok()
+}
+
+fn item_tick_hook(stack: &ItemStack) -> Option<&'static ItemTickHook> {
+    ITEM_TICK_RESOLVER.get()?(stack.item.id)
+}
+
 pub struct ItemEntity {
     entity: Entity,
+    // The item type is fixed except during NBT load. Cache misses as well as hits.
+    item_tick: crossbeam::atomic::AtomicCell<Option<&'static ItemTickHook>>,
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
     thrower: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
@@ -178,6 +204,7 @@ impl ItemEntity {
 
         Self {
             entity,
+            item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
@@ -200,6 +227,7 @@ impl ItemEntity {
 
         Self {
             entity,
+            item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
@@ -214,6 +242,7 @@ impl ItemEntity {
     pub fn new_empty(entity: Entity) -> Self {
         Self {
             entity,
+            item_tick: crossbeam::atomic::AtomicCell::new(None),
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
@@ -819,8 +848,12 @@ impl EntityBase for ItemEntity {
             block_reads: 1.0,
             route: None,
             changes_blocks: false,
-            global: ITEM_VOID_HOOK.get().is_some()
-                && entity.pos.load().y - vertical < f64::from(world.dimension.min_y) - 64.0,
+            global: self
+                .item_tick
+                .load()
+                .is_some_and(|hook| hook.applies(entity.pos.load().y - vertical))
+                || (ITEM_VOID_HOOK.get().is_some()
+                    && entity.pos.load().y - vertical < f64::from(world.dimension.min_y) - 64.0),
             links,
         };
         reach.scan_contact_blocks(&world);
@@ -828,8 +861,26 @@ impl EntityBase for ItemEntity {
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
-        let _mutation = self.entity.checkpoint_mutation();
         let entity = &self.entity;
+        if let Some(hook) = self.item_tick.load()
+            && hook.applies(entity.pos.load().y)
+            && !entity.is_removed()
+        {
+            let empty = self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty();
+            if !empty {
+                // Callbacks can acquire their own checkpoint and inventory locks.
+                (hook.run)(hook.item_id, self);
+                if entity.is_removed() {
+                    return;
+                }
+            }
+        }
+
+        let _mutation = entity.checkpoint_mutation();
         if self
             .item_stack
             .lock()
@@ -1156,6 +1207,7 @@ impl EntityBase for ItemEntity {
         {
             // `new_empty` had no item yet to derive this from.
             Self::update_fire_immune(&self.entity, &stack);
+            self.item_tick.store(item_tick_hook(&stack));
             *self
                 .item_stack
                 .lock()
@@ -1266,6 +1318,18 @@ mod tests {
             true,
             || true
         ));
+    }
+
+    #[test]
+    fn item_tick_height_filter_is_exclusive() {
+        let hook = super::ItemTickHook {
+            item_id: Item::STONE.id,
+            max_y_exclusive: -60.0,
+            run: |_, _| {},
+        };
+        assert!(hook.applies(-60.001));
+        assert!(!hook.applies(-60.0));
+        assert!(!hook.applies(0.0));
     }
 
     #[test]
