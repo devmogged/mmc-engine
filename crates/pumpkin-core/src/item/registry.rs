@@ -11,7 +11,7 @@ use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
-use std::sync::Arc;
+use std::{cell::Cell, ptr, sync::Arc};
 
 use super::{ContentItemUse, ItemBehaviour, ItemMetadata};
 
@@ -20,6 +20,43 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
 }
 
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct BlockItemHand {
+    player: *const Player,
+    stack: *const ItemStack,
+    hand: Hand,
+}
+
+thread_local! {
+    static BLOCK_ITEM_HAND: Cell<Option<BlockItemHand>> = const { Cell::new(None) };
+}
+
+pub(crate) fn with_block_item_hand<R>(
+    player: &Player,
+    stack: &mut ItemStack,
+    hand: Hand,
+    use_item: impl FnOnce(&mut ItemStack) -> R,
+) -> R {
+    struct Reset(Option<BlockItemHand>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BLOCK_ITEM_HAND.set(self.0);
+        }
+    }
+    let _reset = Reset(BLOCK_ITEM_HAND.replace(Some(BlockItemHand {
+        player: ptr::from_ref(player),
+        stack: ptr::from_ref(stack),
+        hand,
+    })));
+    use_item(stack)
+}
+
+/// Physical hand of the matching live item-on-block callback.
+pub fn block_item_hand(player: &Player, stack: &ItemStack) -> Option<Hand> {
+    let active = BLOCK_ITEM_HAND.get()?;
+    (ptr::eq(active.player, player) && ptr::eq(active.stack, stack)).then_some(active.hand)
+}
 
 /// Server-validated ray and physical hand, before native use. True consumes it.
 pub type PreUseRayHook =

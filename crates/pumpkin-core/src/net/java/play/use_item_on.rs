@@ -210,9 +210,12 @@ impl JavaClient {
             return Ok(());
         }
 
-        let item_result = server
-            .item_registry
-            .use_on_block(&mut item, player, position, face, cursor_pos, block, server);
+        let item_result =
+            crate::item::registry::with_block_item_hand(player, &mut item, hand, |stack| {
+                server
+                    .item_registry
+                    .use_on_block(stack, player, position, face, cursor_pos, block, server)
+            });
 
         if should_try_block_placement(&item_result) {
             // Check if the item is a block, because not every item can be placed :D
@@ -285,13 +288,15 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(
-            player,
-            hand,
-            slot_index,
-            pair_hand_after.as_ref().unwrap_or(&before),
-            item,
-        );
+        if !matches!(item_result, BlockActionResult::ConsumeWithHandCommit) {
+            sync_used_hand_item(
+                player,
+                hand,
+                slot_index,
+                pair_hand_after.as_ref().unwrap_or(&before),
+                item,
+            );
+        }
 
         Ok(())
     }

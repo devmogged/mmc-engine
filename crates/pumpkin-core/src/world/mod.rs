@@ -5750,16 +5750,20 @@ impl World {
             return false;
         };
         if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !matches!(
-                record.get_string("id"),
-                Some("minecraft:item" | "minecraft:interaction")
-            )
+            || record.get("Passengers").is_some()
         {
             return false;
         }
         let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
             return false;
         };
+        if !matches!(
+            record.get_string("id"),
+            Some("minecraft:item" | "minecraft:interaction")
+        ) && (entity.get_mob().is_none() || !entity.get_entity().is_alive())
+        {
+            return false;
+        }
         let pos = entity.get_entity().chunk_pos.load();
         let _gate = self.entity_checkpoint_gate.lock().await;
         let _ticket = DurableEntityTicket::new(&self.level, pos);
