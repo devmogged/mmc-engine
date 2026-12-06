@@ -11712,14 +11712,15 @@ mod tests {
 
         let world = test_world(&folder);
         let chunk = world.level.get_entity_chunk(pos).await;
-        {
+        let raid_id_cleared = {
             let records = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert!(matches!(&records[..], [record]
-                if record.get_uuid("UUID") == Some(uuid) && record.get_int("RaidId").is_none()))
+            matches!(&records[..], [record]
+                if record.get_uuid("UUID") == Some(uuid) && record.get_int("RaidId").is_none())
         };
+        assert!(raid_id_cleared);
         world.level.shutdown().await;
         Ok(())
     }
