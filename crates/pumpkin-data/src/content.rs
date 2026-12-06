@@ -254,6 +254,7 @@ pub struct Registry {
     blocks: HashMap<u16, &'static Block>,
     names: HashMap<&'static str, &'static Block>,
     states: HashMap<u32, StateEntry>,
+    collision_padding: [[f64; 3]; 2],
     items: HashMap<u16, ItemEntry>,
     item_names: HashMap<&'static str, &'static Item>,
     entity_names: HashMap<&'static str, &'static str>,
@@ -280,6 +281,40 @@ struct IdMap {
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
+
+/// Extra block search distances below and above a movement box for custom shapes.
+#[must_use]
+pub fn collision_padding() -> [[f64; 3]; 2] {
+    CONTENT
+        .get()
+        .map_or([[0.0; 3]; 2], |registry| registry.collision_padding)
+}
+
+fn shape_padding<'a>(shapes: impl Iterator<Item = &'a BoundingBox>) -> [[f64; 3]; 2] {
+    let mut padding: [[f64; 3]; 2] = [[0.0; 3]; 2];
+    for shape in shapes {
+        let max = [shape.max.x, shape.max.y, shape.max.z];
+        let min = [shape.min.x, shape.min.y, shape.min.z];
+        for axis in 0..3 {
+            padding[0][axis] = padding[0][axis].max(max[axis] - 1.0);
+            padding[1][axis] = padding[1][axis].max(-min[axis]);
+        }
+    }
+    padding
+}
+
+#[test]
+fn collision_search_includes_anchors_outside_the_entity_box() {
+    use pumpkin_util::math::vector3::Vector3;
+
+    let raised_boiler = BoundingBox::new(Vector3::new(-0.5, 0.0, 0.0), Vector3::new(1.5, 2.0, 1.0));
+    let slab = BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.5, 1.0));
+    assert_eq!(shape_padding(std::iter::once(&slab)), [[0.0; 3]; 2]);
+    assert_eq!(
+        shape_padding([&raised_boiler, &slab].into_iter()),
+        [[0.5, 1.0, 0.0], [0.5, 0.0, 0.0]]
+    );
+}
 
 /// Internal block-entity marker. Custom entities are named on disk and kept off the wire.
 pub const CUSTOM_ENTITY_TYPE: u16 = u16::MAX - 1;
@@ -737,7 +772,8 @@ impl Registry {
     }
 
     /// Publish the completed registry once, before opening the worlds.
-    pub fn install(self) -> io::Result<()> {
+    pub fn install(mut self) -> io::Result<()> {
+        self.collision_padding = shape_padding(self.states.values().flat_map(|entry| &entry.shape));
         CONTENT
             .set(self)
             .map_err(|_| invalid("custom content already installed"))
