@@ -208,6 +208,12 @@ fn plant_seed(world: &Arc<World>, pos: BlockPos, villager: &VillagerEntity) {
     };
 
     if world.get_block(&pos.down()) != &Block::FARMLAND
+        || !crate::block::registry::entity_block_placement_allowed(
+            world,
+            Some(villager),
+            pos,
+            block.default_state.id,
+        )
         || world
             .set_block_state_if(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL, |id| {
                 Block::from_state_id(id).is_air()
