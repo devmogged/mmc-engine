@@ -258,6 +258,217 @@ pub fn live(world: &World, entity: &Arc<dyn BlockEntity>, commit: bool) -> Outco
     outcome
 }
 
+/// Convert a native inventory only when the block-entity map is the sole
+/// owner. A screen, hopper or other borrowed inventory pins the old entity
+/// until its operation completes. New borrowers are excluded at commit.
+pub fn populated(
+    world: &World,
+    pos: BlockPos,
+    propose: impl FnOnce(BlockStateId, &NbtCompound) -> Option<(BlockStateId, NbtCompound)>,
+) -> bool {
+    if !world.is_in_build_limit(pos) {
+        return false;
+    }
+    let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
+        return false;
+    };
+    if !populated_family(state) {
+        return false;
+    }
+    let Some(previous) = world.get_block_entity(&pos) else {
+        return false;
+    };
+    let Some(native) = native_source(previous.as_ref()) else {
+        return false;
+    };
+    let NativeSlots::Inventory(items) = &native.items else {
+        return false;
+    };
+    let snapshot = super::block_entity_nbt(previous.as_ref());
+    if !has_populated_slots(&snapshot) {
+        return false;
+    }
+    let Some((destination, mut data)) = propose(state, &snapshot) else {
+        return false;
+    };
+    let Some(id) =
+        pumpkin_data::content::state(destination.as_u32()).and_then(|entry| entry.entity)
+    else {
+        return false;
+    };
+    data.put_string("id", id.to_owned());
+    data.put_int("x", pos.0.x);
+    data.put_int("y", pos.0.y);
+    data.put_int("z", pos.0.z);
+    if !["Lock", "lock", "CustomName", "custom_name"]
+        .into_iter()
+        .all(|key| snapshot.get(key) == data.get(key))
+    {
+        return false;
+    }
+
+    let chunk_pos = pos.chunk_position();
+    let relative = pos.chunk_relative_position();
+    let mutation = world.block_mutation();
+    let committed = world
+        .level
+        .read_chunk_sync(&chunk_pos, |chunk| {
+            if chunk.has_pending_post_processing() {
+                return false;
+            }
+            let Ok(mut pending) = chunk.pending_block_entities.lock() else {
+                return false;
+            };
+            let mut entities = world.block_entities.entry(chunk_pos).or_default();
+            if !entities
+                .get(&pos)
+                .is_some_and(|current| Arc::ptr_eq(current, &previous))
+                || Arc::strong_count(&previous) != 2
+                || world.custom_block_entity_data.contains_key(&pos)
+                || super::block_entity_nbt(previous.as_ref()) != snapshot
+            {
+                return false;
+            }
+            let Ok(slots) = items.read() else {
+                return false;
+            };
+            if snapshot.get_list("Items").map_or(0, <[_]>::len)
+                != slots.iter().filter(|stack| !stack.is_empty()).count()
+            {
+                return false;
+            }
+            if chunk
+                .set_block_absolute_y_if(
+                    relative.x as usize,
+                    relative.y,
+                    relative.z as usize,
+                    destination,
+                    |current| {
+                        current == state
+                            && !super::is_protected_cell(current)
+                            && !super::is_protected_cell(destination)
+                    },
+                )
+                .is_none()
+            {
+                return false;
+            }
+            native.access.store(2, Ordering::Release);
+            let entity = ContentBlockEntity::from_saved(id, &data, pos);
+            if let Some(weak) = world.weak_self() {
+                entity.set_world(weak);
+            }
+            entities.insert(pos, Arc::new(entity));
+            pending.insert(pos, data);
+            world.clear_block_entity_metadata(&pos);
+            chunk.mark_dirty(true);
+            true
+        })
+        .unwrap_or(false);
+    drop(mutation);
+    if committed && let Some(world) = world.weak_self().and_then(|weak| weak.upgrade()) {
+        world.on_block_state_set(
+            &pos,
+            state,
+            destination,
+            BlockFlags::NOTIFY_LISTENERS
+                | BlockFlags::NOTIFY_NEIGHBORS
+                | BlockFlags::SKIP_DROPS
+                | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+            true,
+        );
+    }
+    committed
+}
+
+fn populated_family(state: BlockStateId) -> bool {
+    let block = state.to_block();
+    block == &Block::BARREL
+        || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+        || (ChestLikeProperties::handles_block_id(block.id)
+            && ChestLikeProperties::from_state_id(state).r#type == ChestType::Single)
+}
+
+fn has_populated_slots(snapshot: &NbtCompound) -> bool {
+    snapshot.get("LootTable").is_none()
+        && snapshot
+            .get_list("Items")
+            .is_some_and(|items| !items.is_empty())
+}
+
+/// The index of saved candidates is advisory. The actual replacement still
+/// checks the loaded inventory and source state under the normal fence.
+pub fn saved_populated_positions(
+    chunk: &pumpkin_world::chunk::ChunkData,
+    bounds: Option<(BlockPos, BlockPos)>,
+) -> Vec<BlockPos> {
+    if chunk.status != pumpkin_data::chunk::ChunkStatus::Full {
+        return Vec::new();
+    }
+    let pending = chunk
+        .pending_block_entities
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pending
+        .iter()
+        .filter_map(|(&pos, record)| {
+            if !within_bounds(bounds, pos) || !has_populated_slots(record) {
+                return None;
+            }
+            let relative = pos.chunk_relative_position();
+            let state = chunk.section.get_block_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+            )?;
+            populated_family(state).then_some(pos)
+        })
+        .collect()
+}
+
+fn within_bounds(bounds: Option<(BlockPos, BlockPos)>, pos: BlockPos) -> bool {
+    bounds.is_none_or(|(lo, hi)| {
+        (lo.0.x..=hi.0.x).contains(&pos.0.x)
+            && (lo.0.y..=hi.0.y).contains(&pos.0.y)
+            && (lo.0.z..=hi.0.z).contains(&pos.0.z)
+    })
+}
+
+/// Snapshot block-entity positions in loaded chunks without activating the
+/// entities. The conversion itself rechecks each position after the scan.
+pub fn loaded_positions(world: &World, bounds: Option<(BlockPos, BlockPos)>) -> Vec<BlockPos> {
+    let in_bounds = |pos| within_bounds(bounds, pos);
+    let mut positions = Vec::new();
+    // Release loaded-map guards before taking any world block-entity locks.
+    let keys: Vec<_> = world
+        .level
+        .loaded_chunks
+        .iter()
+        .map(|chunk| *chunk.key())
+        .collect();
+    for key in keys {
+        if bounds.is_some_and(|(lo, hi)| {
+            let min = lo.chunk_position();
+            let max = hi.chunk_position();
+            !(min.x..=max.x).contains(&key.x) || !(min.y..=max.y).contains(&key.y)
+        }) {
+            continue;
+        }
+        world.level.read_chunk_sync(&key, |chunk| {
+            if let Ok(pending) = chunk.pending_block_entities.lock() {
+                positions.extend(pending.keys().copied().filter(|pos| in_bounds(*pos)));
+            }
+        });
+        if let Some(live) = world.block_entities.get(&key) {
+            positions.extend(live.keys().copied().filter(|pos| in_bounds(*pos)));
+        }
+    }
+    positions.sort_unstable_by_key(|pos| (pos.0.x, pos.0.y, pos.0.z));
+    positions.dedup();
+    positions
+}
+
 fn neighborhood_ready(
     pos: BlockPos,
     border: Option<&Worldborder>,

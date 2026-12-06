@@ -260,6 +260,7 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     {
         cart.tick_hopper_inventory();
     }
+    crate::entity::private_container::tick(entity, server.tick_count.load(Relaxed));
 }
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
