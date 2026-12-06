@@ -147,8 +147,8 @@ impl ItemFrameEntity {
         };
         let state = state.to_state();
         let diode = facing.is_horizontal()
-            && (state.to_block_id() == Block::REPEATER.id
-                || state.to_block_id() == Block::COMPARATOR.id);
+            && (state.id.to_block_id() == Block::REPEATER.id
+                || state.id.to_block_id() == Block::COMPARATOR.id);
         let center = self.entity.pos.load();
         let thickness = |axis| if axis == 0 { 0.375 } else { 0.03125 };
         let half = Vector3::new(
