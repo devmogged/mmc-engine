@@ -20,6 +20,8 @@ use crate::entity::r#type::from_type;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 
+pub(super) mod storage;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RaidStatus {
     Ongoing,
@@ -549,6 +551,12 @@ impl Raid {
         if self.status == RaidStatus::Ongoing {
             if world.level_info.load().difficulty == Difficulty::Peaceful {
                 self.stop(world);
+                return;
+            }
+
+            self.active = world.level.is_chunk_loaded(&self.center.chunk_position());
+            if !self.active {
+                self.remove_all_players(world);
                 return;
             }
 
