@@ -84,7 +84,14 @@ pub struct ItemBlockingHit<'a> {
     pub disable_ticks: i32,
 }
 
-type ItemBlockingHook = fn(&ItemBlockingHit<'_>) -> (f32, i32);
+/// Native block adjustment and an optional separate hit without a source entity.
+pub struct ItemBlockingResult {
+    pub blocked: f32,
+    pub wear: i32,
+    pub secondary: Option<(DamageType, f32)>,
+}
+
+type ItemBlockingHook = fn(&ItemBlockingHit<'_>) -> ItemBlockingResult;
 static ITEM_BLOCKING_HOOK: std::sync::OnceLock<ItemBlockingHook> = std::sync::OnceLock::new();
 
 /// Register policy for a natively resolved blocking hit.
@@ -3930,32 +3937,33 @@ impl LivingEntity {
         let wear = blocks_attacks.item_damage.apply(damage_blocked);
         let disable_ticks = blocks_attacks
             .disable_blocking_for_ticks(Self::attacker_shield_disable_seconds(damage_type, source));
-        let (damage_blocked, durability_damage) =
-            ITEM_BLOCKING_HOOK
-                .get()
-                .map_or((damage_blocked, wear), |hook| {
-                    let hit = ItemBlockingHit {
-                        defender: caller,
-                        attacker: cause.or(source),
-                        direct: source,
-                        item: held.item,
-                        hand,
-                        damage_type,
-                        incoming: amount,
-                        blocked: damage_blocked,
-                        wear,
-                        disable_ticks,
-                    };
-                    let (blocked, wear_override) = hook(&hit);
-                    if blocked.is_finite()
-                        && (0.0..=damage_blocked).contains(&blocked)
-                        && wear_override >= 0
-                    {
-                        (blocked, wear_override)
-                    } else {
-                        (damage_blocked, wear)
-                    }
-                });
+        let mut resolution = ItemBlockingResult {
+            blocked: damage_blocked,
+            wear,
+            secondary: None,
+        };
+        if let Some(hook) = ITEM_BLOCKING_HOOK.get() {
+            let candidate = hook(&ItemBlockingHit {
+                defender: caller,
+                attacker: cause.or(source),
+                direct: source,
+                item: held.item,
+                hand,
+                damage_type,
+                incoming: amount,
+                blocked: damage_blocked,
+                wear,
+                disable_ticks,
+            });
+            if (0.0..=damage_blocked).contains(&candidate.blocked) && candidate.wear >= 0 {
+                resolution = candidate;
+            }
+        }
+        let ItemBlockingResult {
+            blocked: damage_blocked,
+            wear: durability_damage,
+            secondary,
+        } = resolution;
         if let Some(ref block_sound) = blocks_attacks.block_sound {
             world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
         }
@@ -4034,6 +4042,17 @@ impl LivingEntity {
                 world.play_sound_event(disabled_sound, SoundCategory::Players, &player_pos);
             }
             world.play_bedrock_level_sound("item.shield.break", &player_pos, 0);
+        }
+
+        // Only a hit with a source position can start a follow-up. The follow-up
+        // itself has no position or entities, so it cannot start another chain.
+        if source_position.is_some()
+            && let Some((damage_type, extra)) = secondary
+            && extra > 0.0
+            && extra.is_finite()
+            && extra <= amount
+        {
+            caller.damage_with_context(caller, extra, damage_type, None, None, None);
         }
 
         damage_blocked
@@ -5699,11 +5718,9 @@ impl LivingEntity {
             player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
         }
         self.complete_consumption(caller, item);
-        Some(Self::apply_use_remainder(
+        Some(Self::detached_use_remainder(
             item,
-            item.clone(),
             player.is_some_and(super::player::Player::is_creative),
-            |_| {},
         ))
     }
 
@@ -5712,6 +5729,18 @@ impl LivingEntity {
             self.play_consume_sound(caller, item);
         }
         self.consume_food_and_effects(caller, item);
+        self.finish_consumption_events(caller, item);
+    }
+
+    /// Notify a successful external food checkpoint. Its hunger and effects
+    /// have already been published by the transaction.
+    pub fn publish_checkpointed_food(&self, player: &super::player::Player, item: &ItemStack) {
+        self.play_food_sounds(item);
+        player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
+        self.finish_consumption_events(player, item);
+    }
+
+    fn finish_consumption_events(&self, caller: &dyn EntityBase, item: &ItemStack) {
         if let Some(player) = caller.get_player() {
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
@@ -5785,6 +5814,46 @@ impl LivingEntity {
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
+        self.consume_effects_without_food(caller, item);
+    }
+
+    /// Effects that can be resumed from the player's own checkpoint.
+    pub fn supports_checkpointed_food_effects(
+        &self,
+        player: &super::player::Player,
+        item: &ItemStack,
+    ) -> bool {
+        use crate::plugin::api::events::{
+            entity::entity_potion_effect::EntityPotionEffectEvent,
+            player::player_teleport::PlayerTeleportEvent,
+        };
+        use pumpkin_data::data_component_impl::PotionContentsImpl;
+
+        let Some(server) = player.world().server.upgrade() else {
+            return false;
+        };
+        // Direct potion damage can leave a corpse and independent item drops.
+        if item.get_data_component::<PotionContentsImpl>().is_some()
+            || server
+                .plugin_manager
+                .has_plugin_handlers::<EntityPotionEffectEvent>()
+        {
+            return false;
+        }
+        let teleport = item
+            .get_data_component::<ConsumableImpl>()
+            .is_some_and(|consumable| {
+                consumable
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, ConsumeEffect::TeleportRandomly(_)))
+            });
+        !teleport
+            || (!self.entity.has_vehicle()
+                && !server.plugin_manager.has_handlers::<PlayerTeleportEvent>())
+    }
+
+    pub(crate) fn consume_effects_without_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
         self.apply_consumable_effects(caller, item);
 
         if item
@@ -5833,6 +5902,11 @@ impl LivingEntity {
                 }
             }
         }
+    }
+
+    /// Compute the exact remainder of a detached, one-count use.
+    pub fn detached_use_remainder(item: &ItemStack, creative: bool) -> ItemStack {
+        Self::apply_use_remainder(item, item.clone(), creative, |_| {})
     }
 
     pub(crate) fn apply_use_remainder(
@@ -5888,30 +5962,34 @@ impl LivingEntity {
             return;
         };
         if let Some(player) = caller.get_player() {
-            let world = self.entity.world.load();
-            let pos = self.entity.pos.load();
-            let mut rng = rand::rng();
-            if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
-                world.play_sound_event_fine(
-                    &consumable.sound_event,
-                    SoundCategory::Neutral,
-                    &pos,
-                    1.0,
-                    rng.triangle(1.0, 0.4) as f32,
-                );
-            }
             player
                 .hunger_manager
                 .eat(player, food.nutrition as u8, food.saturation);
-            world.play_sound_fine(
-                Sound::EntityPlayerBurp,
-                SoundCategory::Players,
-                &pos,
-                0.5,
-                rng.random_range(0.9..1.0),
-            );
-            world.play_bedrock_level_sound("burp", &pos, -1);
+            self.play_food_sounds(item);
         }
+    }
+
+    fn play_food_sounds(&self, item: &ItemStack) {
+        let world = self.entity.world.load();
+        let pos = self.entity.pos.load();
+        let mut rng = rand::rng();
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+            world.play_sound_event_fine(
+                &consumable.sound_event,
+                SoundCategory::Neutral,
+                &pos,
+                1.0,
+                rng.triangle(1.0, 0.4) as f32,
+            );
+        }
+        world.play_sound_fine(
+            Sound::EntityPlayerBurp,
+            SoundCategory::Players,
+            &pos,
+            0.5,
+            rng.random_range(0.9..1.0),
+        );
+        world.play_bedrock_level_sound("burp", &pos, -1);
     }
 
     /// Applies data-driven `apply_effects` consume effects after an item completes use.
