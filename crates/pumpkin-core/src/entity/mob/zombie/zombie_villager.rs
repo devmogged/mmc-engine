@@ -223,6 +223,30 @@ impl ZombieVillagerEntity {
         );
     }
 
+    pub fn can_cure(&self) -> bool {
+        !self.is_converting()
+            && self.get_entity().is_alive()
+            && self
+                .mob_entity
+                .mob_entity
+                .living_entity
+                .has_effect(&StatusEffect::WEAKNESS)
+    }
+
+    /// Cure without a credited player, as with detached item use.
+    pub fn cure_without_player(&self) -> bool {
+        if !self.can_cure() {
+            return false;
+        }
+        self.start_converting(
+            None,
+            rand::random_range(
+                Self::VILLAGER_CONVERSION_WAIT_MIN..=Self::VILLAGER_CONVERSION_WAIT_MAX,
+            ),
+        );
+        true
+    }
+
     /// Iron bars and beds nearby speed the cure up.
     #[expect(clippy::cast_possible_truncation)]
     fn conversion_progress(&self) -> i32 {
