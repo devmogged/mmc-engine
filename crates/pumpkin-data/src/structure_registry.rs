@@ -27,8 +27,19 @@ pub struct StructureRegistry {
 /// A fixed arrangement of templates rotated together around a chunk origin.
 #[derive(serde::Deserialize)]
 pub struct TemplateLayout {
+    /// Absolute Y for a fixed layout, or signed offset from the sampled surface.
     pub y: i32,
+    /// Optional X and Z offsets from the start chunk's northwest corner.
+    pub origin: Option<[u8; 2]>,
+    pub surface: Option<TemplateLayoutSurface>,
     pub pieces: Vec<TemplateLayoutPiece>,
+}
+
+/// Samples the unmodified terrain at the layout origin or the chunk center.
+#[derive(serde::Deserialize)]
+pub struct TemplateLayoutSurface {
+    #[serde(default)]
+    pub require_dry: bool,
 }
 
 /// One template and its offset from the unrotated layout origin.
