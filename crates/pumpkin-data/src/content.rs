@@ -254,12 +254,15 @@ pub struct Registry {
     blocks: HashMap<u16, &'static Block>,
     names: HashMap<&'static str, &'static Block>,
     states: HashMap<u32, StateEntry>,
+    collision_padding: [[f64; 3]; 2],
     items: HashMap<u16, ItemEntry>,
     item_names: HashMap<&'static str, &'static Item>,
     entity_names: HashMap<&'static str, &'static str>,
     copper: HashMap<BlockId, ([BlockId; 8], usize)>,
     pots_by_item: HashMap<u16, BlockId>,
     plants_by_pot: HashMap<BlockId, &'static Item>,
+    state_map_colors: HashMap<BlockStateId, u8>,
+    stripped_blocks: HashMap<BlockId, BlockId>,
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
     fire: HashMap<BlockId, BlockFire>,
@@ -280,6 +283,40 @@ struct IdMap {
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
+
+/// Extra block search distances below and above a movement box for custom shapes.
+#[must_use]
+pub fn collision_padding() -> [[f64; 3]; 2] {
+    CONTENT
+        .get()
+        .map_or([[0.0; 3]; 2], |registry| registry.collision_padding)
+}
+
+fn shape_padding<'a>(shapes: impl Iterator<Item = &'a BoundingBox>) -> [[f64; 3]; 2] {
+    let mut padding: [[f64; 3]; 2] = [[0.0; 3]; 2];
+    for shape in shapes {
+        let max = [shape.max.x, shape.max.y, shape.max.z];
+        let min = [shape.min.x, shape.min.y, shape.min.z];
+        for axis in 0..3 {
+            padding[0][axis] = padding[0][axis].max(max[axis] - 1.0);
+            padding[1][axis] = padding[1][axis].max(-min[axis]);
+        }
+    }
+    padding
+}
+
+#[test]
+fn collision_search_includes_anchors_outside_the_entity_box() {
+    use pumpkin_util::math::vector3::Vector3;
+
+    let raised_boiler = BoundingBox::new(Vector3::new(-0.5, 0.0, 0.0), Vector3::new(1.5, 2.0, 1.0));
+    let slab = BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.5, 1.0));
+    assert_eq!(shape_padding(std::iter::once(&slab)), [[0.0; 3]; 2]);
+    assert_eq!(
+        shape_padding([&raised_boiler, &slab].into_iter()),
+        [[0.5, 1.0, 0.0], [0.5, 0.0, 0.0]]
+    );
+}
 
 /// Internal block-entity marker. Custom entities are named on disk and kept off the wire.
 pub const CUSTOM_ENTITY_TYPE: u16 = u16::MAX - 1;
@@ -737,7 +774,8 @@ impl Registry {
     }
 
     /// Publish the completed registry once, before opening the worlds.
-    pub fn install(self) -> io::Result<()> {
+    pub fn install(mut self) -> io::Result<()> {
+        self.collision_padding = shape_padding(self.states.values().flat_map(|entry| &entry.shape));
         CONTENT
             .set(self)
             .map_err(|_| invalid("custom content already installed"))
@@ -804,6 +842,34 @@ impl Registry {
     #[must_use]
     pub fn fire(&self, id: BlockId) -> Option<BlockFire> {
         self.fire.get(&id).copied()
+    }
+
+    /// Override the filled-map color of a registered custom state.
+    pub fn set_state_map_color(&mut self, state: BlockStateId, color: u8) -> io::Result<()> {
+        // Map pixels store the shade in their low two bits.
+        if color > u8::MAX >> 2 || !self.states.contains_key(&state.as_u32()) {
+            return Err(invalid("invalid custom state map color"));
+        }
+        if self.state_map_colors.contains_key(&state) {
+            return Err(invalid("duplicate custom state map color"));
+        }
+        self.state_map_colors.insert(state, color);
+        Ok(())
+    }
+
+    /// Register a custom block's native axe stripping target.
+    pub fn add_axe_stripping(&mut self, name: &str, stripped: &str) -> io::Result<()> {
+        let source = self
+            .block(name)
+            .ok_or_else(|| invalid("unknown axe stripping source"))?;
+        let target = self
+            .block(stripped)
+            .ok_or_else(|| invalid("unknown axe stripping target"))?;
+        if source.id == target.id || self.stripped_blocks.contains_key(&source.id) {
+            return Err(invalid("invalid or duplicate axe stripping binding"));
+        }
+        self.stripped_blocks.insert(source.id, target.id);
+        Ok(())
     }
 
     /// Associate a registered flower pot with the plant held by the player.
@@ -982,6 +1048,21 @@ pub fn has_equippable_block_items() -> bool {
 #[must_use]
 pub fn item(id: u16) -> Option<&'static ItemEntry> {
     CONTENT.get()?.items.get(&id)
+}
+
+/// Return the filled-map color override for a custom state.
+#[must_use]
+pub fn state_map_color(state: BlockStateId) -> Option<u8> {
+    if state.is_vanilla() {
+        return None;
+    }
+    CONTENT.get()?.state_map_colors.get(&state).copied()
+}
+
+/// Return the registered native axe stripping target for a custom block.
+#[must_use]
+pub fn stripped_block(block: BlockId) -> Option<BlockId> {
+    CONTENT.get()?.stripped_blocks.get(&block).copied()
 }
 
 /// Return the custom pot registered for the item.

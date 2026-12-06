@@ -111,9 +111,9 @@ impl MapData {
                 let world_z = (img_z as i32 - 64) * scale + center_z;
 
                 let top_y = world.get_top_block(Vector2::new(world_x, world_z));
-                let block = world.get_block(&BlockPos::new(world_x, top_y, world_z));
-
-                let color_base = block.map_color;
+                let state = world.get_block_state_id(&BlockPos::new(world_x, top_y, world_z));
+                let color_base = pumpkin_data::content::state_map_color(state)
+                    .unwrap_or_else(|| state.to_block().map_color);
 
                 let mut brightness = 2; // Normal
                 if prev_y != -1 {
