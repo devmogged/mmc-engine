@@ -362,9 +362,18 @@ fn rule(json: &Value, tags: &BlockTags) -> Result<RuleTest, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
+pub(super) fn configured_feature_fixture_dir() -> PathBuf {
+    // The Android test workflow pushes the built assets to the emulator.
+    #[cfg(target_os = "android")]
+    let assets = PathBuf::from("/data/local/tmp/assets");
+    #[cfg(not(target_os = "android"))]
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
 
+    assets.join("datapack/data/minecraft/worldgen/feature")
+}
+
+#[cfg(test)]
+mod tests {
     use super::*;
     use crate::generation::{get_world_gen, proto_chunk_test::stage_parity::TestBlockRegistry};
     use pumpkin_data::dimension::Dimension;
@@ -432,15 +441,14 @@ mod tests {
 
     #[test]
     fn runtime_oak_matches_generated_oak() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/datapack/data/minecraft/worldgen");
+        let assets = configured_feature_fixture_dir();
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),
             providers: &BTreeMap::new(),
             block_tags: &BTreeMap::new(),
         };
-        let json = read_json(&assets.join("feature/oak.json")).unwrap();
+        let json = read_json(&assets.join("oak.json")).unwrap();
         let ConfiguredFeature::Tree(runtime) = files
             .configured(&json, &mut |_| Err("unexpected placed holder".into()))
             .unwrap()

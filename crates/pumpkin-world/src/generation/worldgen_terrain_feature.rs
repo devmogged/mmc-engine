@@ -443,7 +443,7 @@ fn holder_names(value: &Value, tags: &BlockTags) -> Result<BlockWrapper, String>
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, path::Path};
+    use std::collections::BTreeMap;
 
     use pumpkin_data::{
         configured_feature::ConfiguredFeature as ConfiguredId, dimension::Dimension,
@@ -463,7 +463,7 @@ mod tests {
         get_world_gen,
         proto_chunk::{GenerationCache, ProtoChunk},
         proto_chunk_test::stage_parity::TestBlockRegistry,
-        worldgen_feature::FeatureFiles,
+        worldgen_feature::{FeatureFiles, configured_feature_fixture_dir},
         worldgen_overrides::read_json,
     };
 
@@ -515,8 +515,7 @@ mod tests {
 
     #[test]
     fn runtime_huge_mushrooms_match_generated_on_mycelium() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/datapack/data/minecraft/worldgen/feature");
+        let assets = configured_feature_fixture_dir();
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),
@@ -564,8 +563,7 @@ mod tests {
 
     #[test]
     fn runtime_terrain_features_match_generated() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/datapack/data/minecraft/worldgen/feature");
+        let assets = configured_feature_fixture_dir();
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),
@@ -635,8 +633,7 @@ mod tests {
 
     #[test]
     fn runtime_dripstone_matches_generated_in_caves() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/datapack/data/minecraft/worldgen/feature");
+        let assets = configured_feature_fixture_dir();
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),
