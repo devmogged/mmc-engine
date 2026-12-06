@@ -261,7 +261,8 @@ impl EffectParticle {
     }
 }
 
-pub(crate) fn is_allowed_by_team_rules(
+/// Apply the native entity-pushing rules for the two scoreboard teams.
+pub fn is_allowed_by_team_rules(
     own_team: Option<&crate::world::scoreboard::Team>,
     their_team: Option<&crate::world::scoreboard::Team>,
 ) -> bool {
