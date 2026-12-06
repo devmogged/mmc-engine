@@ -4,7 +4,7 @@ use std::sync::{
 };
 use uuid::Uuid;
 
-use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
+use pumpkin_data::{damage::DamageType, entity::EntityType, item::Item, item_stack::ItemStack};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     Hand,
@@ -51,6 +51,26 @@ pub struct InteractionEntity {
     pending_removal: Mutex<Option<RemovalReason>>,
     passenger_limit: AtomicUsize,
     rider_input: Mutex<Option<(i32, i64, i32)>>,
+    consumption: OnceLock<QueuedConsumption>,
+}
+
+const QUEUED_CONSUMPTION: &str = "moddedmc:queued_consumption";
+
+struct QueuedConsumption {
+    target: Uuid,
+    item: ItemStack,
+}
+
+impl QueuedConsumption {
+    fn read(nbt: &NbtCompound) -> Option<Self> {
+        let record = nbt.get_compound(QUEUED_CONSUMPTION)?;
+        let item = ItemStack::read_item_stack(record.get_compound("item")?)?;
+        LivingEntity::checkpointed_consumable_info(&item)?;
+        Some(Self {
+            target: record.get_uuid("target")?,
+            item,
+        })
+    }
 }
 
 /// Optional server-side behavior for an interaction entity. The vanilla
@@ -118,7 +138,47 @@ impl InteractionEntity {
             pending_removal: Mutex::new(None),
             passenger_limit: AtomicUsize::new(0),
             rider_input: Mutex::new(None),
+            consumption: OnceLock::new(),
         })
+    }
+
+    /// Persist an admitted detached item until the original living recipient can run native use.
+    pub fn queued_consumption_record(
+        world: &Arc<crate::world::World>,
+        target: &dyn EntityBase,
+        item: ItemStack,
+    ) -> Option<NbtCompound> {
+        let actor = target.get_entity();
+        if !target.get_living_entity()?.is_alive()
+            || target.is_spectator()
+            || !Arc::ptr_eq(world, &actor.world.load_full())
+        {
+            return None;
+        }
+        LivingEntity::checkpointed_consumable_info(&item)?;
+        let carrier = Self::new(Entity::new(
+            world.clone(),
+            actor.pos.load(),
+            &EntityType::INTERACTION,
+        ));
+        *carrier.width.lock().unwrap_or_else(PoisonError::into_inner) = 0.0;
+        *carrier
+            .height
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = 0.0;
+        let mut nbt = NbtCompound::new();
+        carrier.write_nbt(&mut nbt);
+        let mut use_record = NbtCompound::new();
+        use_record.put_uuid("target", actor.entity_uuid);
+        use_record.put_compound("item", item.to_nbt()?);
+        nbt.put_compound(QUEUED_CONSUMPTION, use_record);
+        Some(nbt)
+    }
+
+    pub fn is_queued_consumption_record(nbt: &NbtCompound) -> bool {
+        nbt.get_float("width") == Some(0.0)
+            && nbt.get_float("height") == Some(0.0)
+            && QueuedConsumption::read(nbt).is_some()
     }
 
     /// Store transient input for a particular rider; never persisted.
@@ -308,6 +368,14 @@ impl EntityBase for InteractionEntity {
         if let Some(interaction) = interaction {
             nbt.put("interaction", NbtTag::Compound(interaction.to_nbt()));
         }
+        if let Some(use_) = self.consumption.get()
+            && let Some(item) = use_.item.to_nbt()
+        {
+            let mut record = NbtCompound::new();
+            record.put_uuid("target", use_.target);
+            record.put_compound("item", item);
+            nbt.put_compound(QUEUED_CONSUMPTION, record);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -326,6 +394,9 @@ impl EntityBase for InteractionEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = height;
         self.response.store(response, Ordering::Relaxed);
         self.update_dimensions();
+        if let Some(pending) = QueuedConsumption::read(nbt) {
+            let _ = self.consumption.set(pending);
+        }
 
         if let Some(attack_compound) = nbt.get_compound("attack") {
             *self
@@ -354,7 +425,24 @@ impl EntityBase for InteractionEntity {
         }
     }
 
-    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
+        let Some(use_) = self.consumption.get() else {
+            return;
+        };
+        let world = self.entity.world.load();
+        let Some(target) = world.get_entity_by_uuid(use_.target) else {
+            return;
+        };
+        if use_.item.item == &Item::GOLDEN_APPLE
+            && let Some(villager) = target.cast_any().downcast_ref::<crate::entity::mob::zombie::zombie_villager::ZombieVillagerEntity>()
+        {
+            villager.cure_without_player();
+        } else if let Some(living) = target.get_living_entity() {
+            // The source has already exchanged the item and its native remainder.
+            living.finish_detached_consumable(target.as_ref(), &use_.item);
+        }
+        self.entity.remove();
+    }
 
     fn init_data_tracker(&self) {
         let width = *self

@@ -27,6 +27,7 @@ pub struct SplashPotionEntity {
     impact: RwLock<Option<FixedImpact>>,
 }
 
+#[derive(Clone, Copy)]
 struct FixedImpact {
     target: uuid::Uuid,
     hit: Vector3<f64>,
@@ -284,11 +285,10 @@ impl EntityBase for SplashPotionEntity {
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
-        let fixed = self
+        let fixed = *self
             .impact
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(fixed) = fixed {
             let world = self.get_entity().world.load();
             let mut position = self.get_entity().pos.load();
