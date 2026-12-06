@@ -430,7 +430,11 @@ impl EntityBase for InteractionEntity {
             return;
         };
         let world = self.entity.world.load();
-        let Some(target) = world.get_entity_by_uuid(use_.target) else {
+        let target = world
+            .get_player_by_uuid(use_.target)
+            .map(|player| player as Arc<dyn EntityBase>)
+            .or_else(|| world.get_entity_by_uuid(use_.target));
+        let Some(target) = target else {
             return;
         };
         if use_.item.item == &Item::GOLDEN_APPLE

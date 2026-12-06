@@ -5719,13 +5719,20 @@ impl LivingEntity {
                 ConsumeEffect::ClearAllEffects => {
                     self.reset_effects_and_attributes();
                 }
-                ConsumeEffect::RemoveEffects(idset) => {
-                    if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {
+                ConsumeEffect::RemoveEffects(idset) => match idset {
+                    pumpkin_data::data_component_impl::IDSet::IDs(ids) => {
                         for effect_type in ids.iter() {
                             self.remove_effect(effect_type);
                         }
                     }
-                }
+                    pumpkin_data::data_component_impl::IDSet::Tag(tag) => {
+                        if let Some(server) = self.entity.world.load().server.upgrade() {
+                            for effect_type in self.active_effects_in_tag(&server, tag) {
+                                self.remove_effect(effect_type);
+                            }
+                        }
+                    }
+                },
                 ConsumeEffect::TeleportRandomly(diameter) => {
                     // Java Edition dismounts the consumer before random teleport attempts.
                     if let Some(vehicle) = caller.get_entity().get_vehicle() {
@@ -5776,6 +5783,24 @@ impl LivingEntity {
                 }
             }
         }
+    }
+
+    fn active_effects_in_tag(&self, server: &Server, tag: &str) -> Vec<&'static StatusEffect> {
+        let active: Vec<_> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+        active
+            .into_iter()
+            .filter(|effect| {
+                server
+                    .datapack_manager
+                    .status_effect_tag_contains(tag, effect)
+            })
+            .collect()
     }
 
     /// Teleports to the first standable block at or below the target, when the spot is free.

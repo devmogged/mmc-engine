@@ -61,11 +61,7 @@ impl LivingEntity {
                 u8::try_from(food.nutrition).is_err() || !food.saturation.is_finite()
             })
             || use_data.effects.iter().any(|effect| {
-                matches!(
-                    effect,
-                    ConsumeEffect::TeleportRandomly(_)
-                        | ConsumeEffect::RemoveEffects(IDSet::Tag(_))
-                )
+                matches!(effect, ConsumeEffect::TeleportRandomly(diameter) if !diameter.is_finite() || *diameter < 0.0)
             })
         {
             return None;
@@ -73,6 +69,16 @@ impl LivingEntity {
         let ticks = u32::try_from(use_data.consume_ticks()).ok()?.max(1);
         let remainder = Self::apply_use_remainder(item, item.clone(), false, |_| {});
         Some((ticks, remainder))
+    }
+
+    pub fn consumable_uses_world(item: &ItemStack) -> bool {
+        item.get_data_component::<ConsumableImpl>()
+            .is_some_and(|use_data| {
+                use_data
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, ConsumeEffect::TeleportRandomly(_)))
+            })
     }
 
     /// Run native effect vetoes before taking the journal's save and mutation locks.
@@ -89,6 +95,7 @@ impl LivingEntity {
         let use_data = item.get_data_component::<ConsumableImpl>()?;
         let nutrition = item.get_data_component::<FoodImpl>();
         if !self.is_alive()
+            || Self::consumable_uses_world(item)
             || player.is_some_and(Player::is_spectator)
             || (potion_only
                 && (item.item != &Item::POTION
@@ -160,6 +167,10 @@ impl LivingEntity {
                 }
                 ConsumeEffect::RemoveEffects(IDSet::IDs(kinds)) => {
                     shadow.remove_projected_effects(kinds.iter().copied(), &mut changes);
+                }
+                ConsumeEffect::RemoveEffects(IDSet::Tag(tag)) => {
+                    let kinds = shadow.active_effects_in_tag(&server, tag);
+                    shadow.remove_projected_effects(kinds, &mut changes);
                 }
                 _ => {}
             }
