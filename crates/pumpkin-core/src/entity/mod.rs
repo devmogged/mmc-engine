@@ -6729,21 +6729,25 @@ impl Entity {
         self.ground_side_dismount.store(true, Relaxed);
     }
 
-    fn custom_dismount_position(&self, passenger: &Self, world: &World) -> Option<Vector3<f64>> {
+    fn custom_dismount_position(
+        &self,
+        passenger: &dyn EntityBase,
+        world: &World,
+    ) -> Option<Vector3<f64>> {
         let offsets = self
             .custom_dismount
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let origin = self.pos.load();
         let yaw = self.yaw.load();
-        offsets.iter().find_map(|&offset| {
+        offsets.into_iter().find_map(|offset| {
             let target = origin + attachment_point(offset, 1.0, yaw);
-            let block = BlockPos(Vector3::new(
-                target.x.floor() as i32,
-                target.y.floor() as i32,
-                target.z.floor() as i32,
-            ));
-            dismount_helper::find_safe_dismount_location(passenger.entity_type, world, &block, true)
+            dismount_helper::configured_floor_dismount(
+                world,
+                passenger,
+                &BlockPos::floored_v(target),
+            )
         })
     }
 
@@ -7358,20 +7362,15 @@ impl Entity {
                     {
                         return Some(location);
                     }
-                    let dimensions = passenger_entity.get_dimensions(EntityPose::Standing);
-                    let bounds =
-                        BoundingBox::new_from_pos(target.x, target.y, target.z, &dimensions);
-                    dismount_helper::can_dismount_to(&world, &bounds).then(|| {
-                        passenger_entity.set_pose(EntityPose::Standing);
-                        target
-                    })
+                    dismount_helper::dismount_pose_fits(&world, passenger.as_ref(), target)
+                        .then_some(target)
                 })
                 .or_else(|| {
                     (self.ground_side_dismount.load(Relaxed)
                         && passenger.get_living_entity().is_some())
                     .then(|| dismount_helper::horse_dismount_location(self, passenger.as_ref()))
                 })
-                .or_else(|| self.custom_dismount_position(passenger_entity, &world))
+                .or_else(|| self.custom_dismount_position(passenger.as_ref(), &world))
                 .unwrap_or_else(|| {
                     self.dismount_target(vehicle.and_then(|vehicle| vehicle.upgrade()), &passenger)
                 });
