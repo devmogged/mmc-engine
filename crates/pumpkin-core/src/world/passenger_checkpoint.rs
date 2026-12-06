@@ -1,13 +1,9 @@
-use super::{
-    DURABLE_ENTITY_MARKER, DurableEntityTicket, World, entity_record_chunk,
-    is_durable_controlled_projectile, replace_root_record,
-};
-use crate::entity::r#type::load_entity_from_nbt;
+use super::{World, entity_record_chunk, replace_root_record};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::chunk::io::Dirtiable;
 use pumpkin_world::level::SyncEntityChunk;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::atomic::Ordering;
 use tokio::sync::MutexGuard;
 use uuid::Uuid;
 
@@ -130,66 +126,6 @@ impl World {
             saved,
         })
     }
-
-    /// Persist a fenced item, interaction or controlled projectile record
-    /// and acknowledge its transaction before it can enter the live entity set.
-    pub async fn publish_durable_entity(
-        self: &Arc<Self>,
-        record: &NbtCompound,
-        acknowledge: impl FnOnce() -> bool + Send,
-    ) -> bool {
-        let Some(id) = record.get_uuid("UUID") else {
-            return false;
-        };
-        if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !(matches!(
-                record.get_string("id"),
-                Some("minecraft:item" | "minecraft:interaction")
-            ) || is_durable_controlled_projectile(record))
-        {
-            return false;
-        }
-        let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
-            return false;
-        };
-        let pos = entity.get_entity().chunk_pos.load();
-        let gate = self.level.lock_entity_checkpoint().await;
-        let _ticket = DurableEntityTicket::new(&self.level, pos);
-        if self.get_entity_by_uuid(id).is_some() {
-            return false;
-        }
-        let Ok(mut checkpoint) = self.root_entity_checkpoint(&gate, pos, id).await else {
-            return false;
-        };
-        let (Ok(saved), Ok(cached)) = (
-            checkpoint.record(),
-            checkpoint.find_root(&checkpoint.cached),
-        ) else {
-            return false;
-        };
-        if saved.as_ref().is_some_and(|saved| saved != record)
-            || cached.as_ref().is_some_and(|cached| cached != record)
-        {
-            return false;
-        }
-        // Leave the marker in the cache on write or acknowledgement failure.
-        // Activation and ordinary saves must continue to fence that UUID.
-        if checkpoint
-            .replace(saved.as_ref(), Some(record))
-            .await
-            .is_err()
-            || !acknowledge()
-        {
-            return false;
-        }
-        if checkpoint.is_active() {
-            entity.init_data_tracker();
-            if !self.add_entity_silent(entity) || checkpoint.reconcile_cache(None).is_err() {
-                return false;
-            }
-        }
-        true
-    }
 }
 
 impl RootEntityCheckpoint<'_, '_> {
@@ -269,23 +205,8 @@ impl RootEntityCheckpoint<'_, '_> {
     fn reconcile_cache(&self, after: Option<&NbtCompound>) -> Result<(), String> {
         let mut records = self.cached.data.lock().map_err(|error| error.to_string())?;
         reconcile_roots(&mut records, &[self.id], after);
-        if self.is_active() {
-            self.world
-                .level
-                .replace_active_entity_snapshot_uuids(self.pos, &records);
-            let pending: Vec<_> = records
-                .iter()
-                .filter(|record| record.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
-                .cloned()
-                .collect();
-            self.world
-                .level
-                .replace_dormant_entity_uuids(self.pos, &pending);
-        } else {
-            self.world
-                .level
-                .replace_dormant_entity_uuids(self.pos, &records);
-        }
+        self.world
+            .index_durable_snapshot(self.pos, &records, self.is_active());
         Ok(())
     }
 }

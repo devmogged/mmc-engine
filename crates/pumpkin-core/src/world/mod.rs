@@ -5967,60 +5967,49 @@ impl World {
         let Some((entries, ids, pos)) = self.prepare_durable_publications(records) else {
             return false;
         };
-        let _gate = self.entity_checkpoint_gate.lock().await;
+        let gate = self.level.lock_entity_checkpoint().await;
         let _ticket = DurableEntityTicket::new(&self.level, pos);
-        if ids.iter().any(|&id| self.get_entity_by_uuid(id).is_some()) {
+        if ids.iter().any(|&id| self.get_entity_by_uuid(id).is_some())
+            || self
+                .level
+                .drain_entity_checkpoint_writes(&gate)
+                .await
+                .is_err()
+        {
             return false;
         }
-        let Ok(chunk) = self.level.get_entity_chunk_checked(pos).await else {
+        let Ok(cached) = self.level.get_entity_checkpoint_chunk(pos, true).await else {
             return false;
         };
-        if chunk.live.load(Ordering::Acquire) {
-            // A region write must include the current live population, not the
-            // stale serialized snapshot from a prior autosave.
-            let entities = self.entities.load_full();
-            let local: Vec<_> = entities
-                .iter()
-                .filter(|e| e.get_entity().chunk_pos.load() == pos)
-                .cloned()
-                .collect();
-            self.save_entities_by_chunk(&local, [pos], false).await;
-        }
-        {
-            let mut data = chunk
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !stage_durable_records(&mut data, records) {
+        let Ok(saved) = self.level.saved_entity_checkpoint_chunk(&gate, pos).await else {
+            return false;
+        };
+        let active = cached.live.load(Ordering::Acquire);
+        let changed = {
+            let (Ok(mut disk), Ok(mut snapshot)) = (saved.data.lock(), cached.data.lock()) else {
+                return false;
+            };
+            let Some(changed) = stage_durable_records(&mut disk, &mut snapshot, records) else {
+                return false;
+            };
+            self.index_durable_snapshot(pos, &snapshot, active);
+            changed
+        };
+        if changed {
+            saved.mark_dirty(true);
+            if self
+                .level
+                .write_entity_chunk_durable(&gate, pos, saved)
+                .await
+                .is_err()
+            {
                 return false;
             }
-            chunk.mark_dirty(true);
-            if chunk.live.load(Ordering::Acquire) {
-                let pending: Vec<_> = data
-                    .iter()
-                    .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
-                    .cloned()
-                    .collect();
-                self.level.replace_dormant_entity_uuids(pos, &pending);
-            } else {
-                self.level.replace_dormant_entity_uuids(pos, &data);
-            }
-        }
-        if self
-            .level
-            .write_entity_chunk_durable(pos, chunk.clone())
-            .await
-            .is_err()
-        {
-            return false;
         }
         if !acknowledge() {
             return false;
         }
-        // For a dormant chunk the acknowledged disk record will become live
-        // when a player watches it. For a live chunk, replace the fenced
-        // record with its live counterpart under the same gate.
-        if chunk.live.load(Ordering::Acquire) {
+        if active {
             for entity in entries {
                 match entity.get_mob() {
                     Some(mob) => mob.mob_init_data_tracker(),
@@ -6030,19 +6019,28 @@ impl World {
                     return false;
                 }
             }
-            let mut data = chunk
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            data.retain(|entry| entry.get_uuid("UUID").is_none_or(|id| !ids.contains(&id)));
-            let pending: Vec<_> = data
+            let Ok(mut snapshot) = cached.data.lock() else {
+                return false;
+            };
+            snapshot.retain(|entry| entry.get_uuid("UUID").is_none_or(|id| !ids.contains(&id)));
+            self.index_durable_snapshot(pos, &snapshot, true);
+        }
+        true
+    }
+
+    fn index_durable_snapshot(&self, pos: Vector2<i32>, snapshot: &[NbtCompound], active: bool) {
+        if active {
+            self.level
+                .replace_active_entity_snapshot_uuids(pos, snapshot);
+            let pending: Vec<_> = snapshot
                 .iter()
-                .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
+                .filter(|record| record.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
                 .cloned()
                 .collect();
             self.level.replace_dormant_entity_uuids(pos, &pending);
+        } else {
+            self.level.replace_dormant_entity_uuids(pos, snapshot);
         }
-        true
     }
 
     /// Gets a `Player` by an entity id
@@ -11481,22 +11479,37 @@ type DurablePublications = (
     Vector2<i32>,
 );
 
-/// Check every candidate before staging any missing publication records.
-fn stage_durable_records(data: &mut Vec<NbtCompound>, records: &[&NbtCompound]) -> bool {
-    let mut missing = Vec::new();
-    for &record in records {
-        let id = record.get_uuid("UUID");
-        let mut matching = data.iter().filter(|entry| entry.get_uuid("UUID") == id);
-        if let Some(existing) = matching.next() {
-            if existing != record || matching.next().is_some() {
-                return false;
+/// Validate both images before staging any publication records.
+fn stage_durable_records(
+    saved: &mut Vec<NbtCompound>,
+    cached: &mut Vec<NbtCompound>,
+    records: &[&NbtCompound],
+) -> Option<bool> {
+    fn missing<'a>(
+        data: &[NbtCompound],
+        records: &[&'a NbtCompound],
+    ) -> Option<Vec<&'a NbtCompound>> {
+        let mut missing = Vec::new();
+        for &record in records {
+            let id = record.get_uuid("UUID");
+            let mut matching = data.iter().filter(|entry| entry.get_uuid("UUID") == id);
+            if let Some(existing) = matching.next() {
+                if existing != record || matching.next().is_some() {
+                    return None;
+                }
+            } else {
+                missing.push(record);
             }
-        } else {
-            missing.push(record);
         }
+        Some(missing)
     }
-    data.extend(missing.into_iter().cloned());
-    true
+
+    let missing_saved = missing(saved, records)?;
+    let missing_cached = missing(cached, records)?;
+    let changed = !missing_saved.is_empty();
+    saved.extend(missing_saved.into_iter().cloned());
+    cached.extend(missing_cached.into_iter().cloned());
+    Some(changed)
 }
 
 /// Root payload edits may carry an unchanged passenger tree. Transfers that
@@ -11802,15 +11815,29 @@ mod tests {
         let mut stale = second.clone();
         stale.put_bool("stale", true);
 
-        let mut disk = vec![stale.clone()];
-        assert!(!super::stage_durable_records(&mut disk, &[&first, &second]));
-        assert_eq!(disk, [stale]);
+        let mut disk = vec![second.clone()];
+        let mut cache = vec![stale.clone()];
+        let records = [&first, &second];
+        assert_eq!(
+            super::stage_durable_records(&mut disk, &mut cache, &records),
+            None
+        );
+        assert_eq!(disk, [second.clone()]);
+        assert_eq!(cache, [stale]);
 
-        disk = vec![second.clone()];
-        assert!(super::stage_durable_records(&mut disk, &[&first, &second]));
-        assert_eq!(disk, [second.clone(), first.clone()]);
-        assert!(super::stage_durable_records(&mut disk, &[&first, &second]));
+        cache = vec![second.clone()];
+        assert_eq!(
+            super::stage_durable_records(&mut disk, &mut cache, &records),
+            Some(true)
+        );
         assert_eq!(disk, [second, first]);
+        assert_eq!(cache, disk);
+
+        assert_eq!(
+            super::stage_durable_records(&mut disk, &mut cache, &records),
+            Some(false)
+        );
+        assert_eq!(cache, disk);
     }
 
     #[tokio::test]
