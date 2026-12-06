@@ -667,7 +667,8 @@ impl ArrowEntity {
         let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
             return false;
         };
-        if entity.is_removed()
+        if state.to_state().is_air()
+            || entity.is_removed()
             || entity.controlled_projectile_lease.load(Ordering::Relaxed) <= 0
             || self.flight.is_in_ground()
             || ammunition.item_count != 1
@@ -973,6 +974,69 @@ mod tests {
             Some(PotionDurationScaleImpl { scale: 0.5 }.to_dyn()),
         ));
         tipped.copy_with_count(count)
+    }
+
+    #[tokio::test]
+    async fn a_leased_arrow_embeds_with_an_exact_pickup_stack()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{ArrowPickup, Entity, EntityBase, Ordering};
+        use crate::entity::ai::test_support::world;
+        use pumpkin_data::Block;
+        use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        let support = Block::STONE.default_state.id;
+        chunk.set_block_absolute_y(1, 64, 0, support);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+
+        let contact = Vector3::new(1.0, 64.5, 0.5);
+        let arrow = ArrowEntity::new(
+            Entity::new(world.clone(), contact, &EntityType::ARROW),
+            None,
+        );
+        let pos = BlockPos::new(1, 64, 0);
+        let payload = tipped_payload(1);
+        assert!(!arrow.embed_controlled(pos, payload.clone()));
+        arrow
+            .entity
+            .controlled_projectile_lease
+            .store(3, Ordering::Relaxed);
+        arrow.entity.set_has_no_gravity(true);
+        arrow.entity.set_velocity(Vector3::new(1.0, 0.0, 0.0));
+        assert!(!arrow.embed_controlled(BlockPos::new(2, 64, 0), payload.clone()));
+        assert_eq!(arrow.pickup.load(), ArrowPickup::Disallowed);
+        assert!(arrow.embed_controlled(pos, payload.clone()));
+        assert!(!arrow.embed_controlled(pos, payload.clone()));
+        assert!(arrow.flight.is_in_ground());
+        assert_eq!(arrow.flight.last_state.load(), Some(support));
+        assert_eq!(
+            arrow
+                .entity
+                .controlled_projectile_lease
+                .load(Ordering::Relaxed),
+            -1
+        );
+        assert_eq!(arrow.entity.velocity.load(), Vector3::default());
+
+        let mut snapshot = pumpkin_nbt::compound::NbtCompound::new();
+        arrow.write_custom_nbt(&mut snapshot);
+        let restored = ArrowEntity::new(
+            Entity::new(world.clone(), contact, &EntityType::ARROW),
+            None,
+        );
+        restored.read_custom_nbt(&snapshot);
+        world.level.shutdown().await;
+        assert!(restored.flight.is_in_ground());
+        assert_eq!(restored.flight.last_state.load(), Some(support));
+        assert_eq!(restored.pickup.load(), ArrowPickup::Allowed);
+        assert!(
+            ArrowEntity::read_item_stack_nbt(&snapshot)
+                .is_some_and(|stack| stack.are_equal(&payload))
+        );
+        Ok(())
     }
 
     #[test]
