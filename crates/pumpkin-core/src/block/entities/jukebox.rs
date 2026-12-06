@@ -10,6 +10,7 @@ use pumpkin_nbt::{
     compound::NbtCompound,
     deserializer::{NbtReadHelperJava, NbtStreamReader},
 };
+use pumpkin_protocol::codec::item_stack_seralizer::item_client_nbt;
 use pumpkin_util::math::position::BlockPos;
 use rand::RngExt;
 
@@ -146,7 +147,7 @@ impl BlockEntity for JukeboxBlockEntity {
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
         if let Ok(record) = self.record_stack.try_lock()
-            && let Some(record_nbt) = record.to_nbt()
+            && let Some(record_nbt) = item_client_nbt(&record)
         {
             nbt.put("RecordItem", NbtTag::Compound(record_nbt));
         }
