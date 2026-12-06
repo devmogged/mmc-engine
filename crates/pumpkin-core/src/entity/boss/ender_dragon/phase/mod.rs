@@ -66,17 +66,44 @@ impl EnderDragonPhase {
     pub const fn is_sitting(self) -> bool {
         matches!(
             self,
-            Self::LandingApproach
-                | Self::Landing
-                | Self::SitAttacking
-                | Self::SitBreathing
-                | Self::TakingOff
+            Self::SitAttacking | Self::SitBreathing | Self::Hovering
         )
+    }
+
+    pub(super) const fn rejects_projectiles(self) -> bool {
+        matches!(self, Self::SitAttacking | Self::SitBreathing)
     }
 
     #[must_use]
     pub const fn network_id(self) -> i32 {
-        self as i32
+        match self {
+            Self::Circling => 0,
+            Self::Strafing => 1,
+            Self::LandingApproach | Self::FlyToPortal => 2,
+            Self::Landing => 3,
+            Self::TakingOff => 4,
+            Self::SitBreathing => 5,
+            Self::SitAttacking => 7,
+            Self::Charging => 8,
+            Self::Dying => 9,
+            Self::Hovering => 10,
+        }
+    }
+
+    pub(super) const fn by_network_id(id: i32) -> Option<Self> {
+        Some(match id {
+            0 => Self::Circling,
+            1 => Self::Strafing,
+            2 => Self::LandingApproach,
+            3 => Self::Landing,
+            4 => Self::TakingOff,
+            5 => Self::SitBreathing,
+            6 | 7 => Self::SitAttacking,
+            8 => Self::Charging,
+            9 => Self::Dying,
+            10 => Self::Hovering,
+            _ => return None,
+        })
     }
 }
 

@@ -40,6 +40,7 @@ impl From<&PortalSearchResult> for SourcePortalInfo {
 pub enum PortalType {
     Nether,
     End,
+    EndGateway(BlockPos),
 }
 
 impl PortalType {
@@ -49,7 +50,7 @@ impl PortalType {
         entity: &dyn crate::entity::EntityBase,
     ) -> u32 {
         match self {
-            Self::End => 0,
+            Self::End | Self::EndGateway(_) => 0,
             Self::Nether => {
                 let entity_type = entity.get_entity().entity_type;
                 let level_info = current_world.level_info.load();
@@ -77,6 +78,20 @@ impl PortalType {
         source_portal: Option<&SourcePortalInfo>,
     ) -> Option<TeleportTransition> {
         match self {
+            Self::EndGateway(entry) => {
+                let block_entity = current_level.get_block_entity(entry)?;
+                let gateway = block_entity
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::end_gateway::EndGatewayBlockEntity>(
+                )?;
+                let position = gateway.get_portal_position(&dest_world, *entry).await?;
+                Some(TeleportTransition {
+                    new_world: dest_world,
+                    position,
+                    yaw: None,
+                    pitch: None,
+                })
+            }
             Self::End => {
                 let is_end_portal = dest_world.dimension == Dimension::THE_END
                     || current_level.dimension == Dimension::THE_END;

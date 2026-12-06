@@ -1336,6 +1336,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Kills the Entity.
     fn kill(&self, caller: &dyn EntityBase) {
+        if self.get_mob().is_some_and(mob::Mob::mob_kill) {
+            return;
+        }
         if self.get_living_entity().is_some() {
             caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
         } else {
@@ -2166,8 +2169,13 @@ impl Entity {
         position: Vector3<f64>,
         entity_type: &'static EntityType,
     ) -> Self {
+        let id_count = if entity_type == &EntityType::ENDER_DRAGON {
+            1 + boss::ender_dragon::PART_COUNT as i32
+        } else {
+            1
+        };
         Self::from_uuid_with_id(
-            CURRENT_ID.fetch_add(1, Relaxed),
+            Self::reserve_ids(id_count),
             entity_uuid,
             world,
             position,
@@ -4221,6 +4229,22 @@ impl Entity {
     }
 
     pub fn try_use_portal(&self, portal_world: Arc<World>, pos: BlockPos) {
+        let portal_type = if portal_world.dimension == Dimension::THE_END
+            || self.world.load().dimension == Dimension::THE_END
+        {
+            PortalType::End
+        } else {
+            PortalType::Nether
+        };
+        self.try_use_portal_type(portal_world, pos, portal_type);
+    }
+
+    pub(crate) fn try_use_portal_type(
+        &self,
+        portal_world: Arc<World>,
+        pos: BlockPos,
+        portal_type: PortalType,
+    ) {
         let mut portal_event =
             crate::plugin::api::events::entity::entity_portal::EntityPortalEvent::new(
                 self.entity_id,
@@ -4259,15 +4283,10 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let world = self.world.load();
-        if manager.is_none() {
-            let portal_type = if portal_world.dimension == Dimension::THE_END
-                || self.world.load().dimension == Dimension::THE_END
-            {
-                PortalType::End
-            } else {
-                PortalType::Nether
-            };
-
+        if manager
+            .as_ref()
+            .is_none_or(|manager| manager.portal_type != portal_type)
+        {
             let mut new_manager = PortalProcessor::new(portal_type, pos, portal_world);
 
             let (block, state) = world.get_block_and_state(&pos);
