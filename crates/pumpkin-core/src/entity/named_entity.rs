@@ -1,0 +1,41 @@
+//! Server-side entity factories registered by an embedder.
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, RwLock},
+};
+
+use pumpkin_util::math::vector3::Vector3;
+
+use crate::{entity::EntityBase, world::World};
+
+pub type Factory = fn(&str, &Arc<World>, Vector3<f64>) -> Option<Arc<dyn EntityBase>>;
+
+static FACTORIES: LazyLock<RwLock<HashMap<String, Factory>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+pub fn register(name: &str, factory: Factory) -> bool {
+    let mut factories = FACTORIES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if factories.contains_key(name)
+        || !crate::command::argument_types::resource::register_named_entity_type(name)
+    {
+        return false;
+    }
+    factories.insert(name.to_owned(), factory);
+    true
+}
+
+#[must_use]
+pub fn create(
+    name: &str,
+    world: &Arc<World>,
+    position: Vector3<f64>,
+) -> Option<Arc<dyn EntityBase>> {
+    let factory = FACTORIES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(name)
+        .copied()?;
+    factory(name, world, position)
+}
