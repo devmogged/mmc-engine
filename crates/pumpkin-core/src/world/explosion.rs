@@ -303,7 +303,7 @@ impl<'w> ExplosionChunks<'w> {
     }
 
     /// Large explosions sample only the chunks each ray reaches.
-    fn sparse(world: &'w World) -> Self {
+    const fn sparse(world: &'w World) -> Self {
         Self {
             world,
             min_x: 0,
@@ -411,7 +411,7 @@ pub struct Explosion<'a> {
     preserve_rails: bool,
     source: Option<&'a dyn EntityBase>,
     /// The entity credited with the explosion when it isn't the source itself.
-    indirect_source: Option<Arc<dyn EntityBase>>,
+    indirect_source: Option<&Arc<dyn EntityBase>>,
     source_is_indirect: bool,
     damage_type: Option<DamageType>,
     small_particle: Particle,
@@ -879,6 +879,17 @@ impl<'a> Explosion<'a> {
             self.on_explosion_hit(entity_base.as_ref());
         }
 
+        self.damage_multipart(world, search_box, radius, calc, multipart);
+    }
+
+    fn damage_multipart(
+        &self,
+        world: &Arc<World>,
+        search_box: &BoundingBox,
+        radius: f64,
+        calc: &dyn ExplosionDamageCalculator,
+        multipart: impl IntoIterator<Item = Arc<dyn EntityBase>>,
+    ) {
         // Generic entity queries in the original multipart implementation append
         // the independently damageable parts after ordinary entities. They are
         // not pushable; forward only damage to the parent with the part multiplier.
@@ -1249,7 +1260,7 @@ impl ExplosionQueue {
         center: Vector3<f64>,
         power: f32,
         fire: bool,
-        source: Option<Arc<dyn EntityBase>>,
+        source: Option<&Arc<dyn EntityBase>>,
     ) -> bool {
         if !power.is_finite() || !(64.0..=MAX_QUEUED_POWER).contains(&power) {
             return false;
@@ -1267,7 +1278,7 @@ impl ExplosionQueue {
             power,
             interaction,
             fire,
-            source: source.as_ref().map(Arc::downgrade),
+            source: source.map(Arc::downgrade),
             phase: BlastPhase::Rays {
                 next: 0,
                 resistance: FxHashMap::default(),
@@ -1301,6 +1312,21 @@ fn rays_per_tick(power: f32) -> usize {
 }
 
 impl QueuedExplosion {
+    fn collect_entities(
+        world: &World,
+        blast: &Explosion<'_>,
+        positions: FxHashSet<BlockPos>,
+    ) -> BlastPhase {
+        let mut positions: Vec<_> = positions.into_iter().collect();
+        positions.shuffle(&mut rand::rng());
+        let bounds = blast.entity_bounds();
+        BlastPhase::Entities {
+            positions,
+            ordinary: world.get_all_at_box(&bounds).into(),
+            multipart: world.multipart_entities_at_box(&bounds).into(),
+        }
+    }
+
     /// True once all phases have completed or the native event canceled the operation.
     fn step(&mut self, world: &Arc<World>) -> bool {
         let source = self
@@ -1309,10 +1335,10 @@ impl QueuedExplosion {
             .and_then(Weak::upgrade)
             .filter(|source| Arc::ptr_eq(&source.get_entity().world.load_full(), world));
         let blast = Explosion::new(self.power, self.center, self.interaction).with_fire(self.fire);
-        let blast = source.as_deref().map_or_else(
-            || Explosion::new(self.power, self.center, self.interaction).with_fire(self.fire),
-            |source| blast.with_source(source),
-        );
+        let blast = match source.as_deref() {
+            Some(source) => blast.with_source(source),
+            None => blast,
+        };
         let blocks = ExplosionChunks::sparse(world);
         match &mut self.phase {
             BlastPhase::Rays {
@@ -1344,14 +1370,7 @@ impl QueuedExplosion {
                 }
                 *next += count;
                 if *next == RAY_COUNT {
-                    let mut positions: Vec<_> = std::mem::take(positions).into_iter().collect();
-                    positions.shuffle(&mut rand::rng());
-                    let bounds = blast.entity_bounds();
-                    self.phase = BlastPhase::Entities {
-                        positions,
-                        ordinary: world.get_all_at_box(&bounds).into(),
-                        multipart: world.multipart_entities_at_box(&bounds).into(),
-                    };
+                    self.phase = Self::collect_entities(world, &blast, std::mem::take(positions));
                 }
             }
             BlastPhase::Entities {

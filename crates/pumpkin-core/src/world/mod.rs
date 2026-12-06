@@ -5362,7 +5362,7 @@ impl World {
         position: Vector3<f64>,
         power: f32,
         fire: bool,
-        source: Option<Arc<dyn EntityBase>>,
+        source: Option<&Arc<dyn EntityBase>>,
     ) -> bool {
         self.large_explosions
             .queue(self, position, power, fire, source)
