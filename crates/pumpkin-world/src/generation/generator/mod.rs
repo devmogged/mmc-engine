@@ -185,6 +185,7 @@ pub struct VanillaGenerator {
     pub uniform_carvers: Option<&'static [&'static pumpkin_data::carver::CarverConfig]>,
     pub possible_biomes: FxHashSet<u16>,
     pub(crate) feature_order: Option<super::feature_order::FeatureOrder>,
+    pub(crate) native_surface_rules: Option<super::native_biomes::SurfaceRules>,
 }
 
 impl VanillaGenerator {
@@ -296,7 +297,8 @@ impl VanillaGenerator {
             .or_else(|| settings_name.and_then(MaterialRule::from_name))
             .unwrap_or_else(|| MaterialRule::from_dimension(&dimension));
         let biome_supplier =
-            crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension);
+            crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension)
+                .with_native(seed.0, dimension.minecraft_name);
         let random_config = GlobalRandomConfig::new(seed.0, settings.legacy_random_source);
 
         let base = runtime.map_or_else(
@@ -355,6 +357,9 @@ impl VanillaGenerator {
             );
 
         Self {
+            native_surface_rules: super::native_biomes::SurfaceRules::for_dimension(
+                dimension.minecraft_name,
+            ),
             random_config,
             base_router,
             dimension,

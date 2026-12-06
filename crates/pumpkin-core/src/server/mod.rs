@@ -395,6 +395,8 @@ impl Server {
             )
             .map_err(WorldInfoError::DeserializationError)?;
         datapack_manager.freeze_worldgen_registries();
+        // The provisional generator for a new world's spawn precedes datapack loading.
+        pumpkin_world::generation::native_biomes::enable();
         info!(
             "Enabled dimensions: {:?}",
             dimensions

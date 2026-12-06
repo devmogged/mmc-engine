@@ -1,3 +1,5 @@
+use pumpkin_data::biome::Biome;
+use pumpkin_data::structure_registry::full_id;
 use pumpkin_data::structures::StructureKeys;
 use pumpkin_data::tag::{self, RegistryKey};
 use pumpkin_data::translation;
@@ -49,9 +51,8 @@ impl ResourceOrTag {
     /// The ids of the biomes this names: the entry itself or the tag's members.
     #[must_use]
     pub fn biome_ids(&self) -> Vec<u8> {
-        use pumpkin_data::biome::Biome;
         match self {
-            Self::Resource(id) => Biome::from_name(id.path())
+            Self::Resource(id) => Biome::from_name(&id.to_string())
                 .map(|b| b.id)
                 .into_iter()
                 .collect(),
@@ -74,6 +75,12 @@ impl ResourceOrTag {
     }
 }
 
+pub fn biome_names() -> impl Iterator<Item = String> {
+    (0..Biome::registry_size())
+        .filter_map(|id| Biome::from_id(id as u8))
+        .map(|biome| full_id(biome.registry_id))
+}
+
 /// Registry-aware suggestions shared by both argument types: the known entry
 /// ids plus, when tag data exists for the registry, its `#`-prefixed tags.
 fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> Suggestions {
@@ -88,9 +95,7 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
             .filter_and_suggest_iter(structures)
             .build()
     } else if *registry == BIOME_REGISTRY {
-        let biomes = pumpkin_data::biome::Biome::ALL
-            .iter()
-            .map(|biome| format!("minecraft:{}", biome.registry_id));
+        let biomes = biome_names();
         builder
             .filter_and_suggest_tags(tags(RegistryKey::WorldgenBiome))
             .filter_and_suggest_iter(biomes)
@@ -179,10 +184,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
 
         match &value {
             ResourceOrTag::Resource(id) => {
-                if self.0 == BIOME_REGISTRY
-                    && !(id.is_vanilla()
-                        && pumpkin_data::biome::Biome::from_name(id.path()).is_some())
-                {
+                if self.0 == BIOME_REGISTRY && Biome::from_name(&id.to_string()).is_none() {
                     return Err(ERROR_UNKNOWN_RESOURCE.create_without_context(
                         TextComponent::text(id.to_string()),
                         TextComponent::text(self.0.to_string()),
