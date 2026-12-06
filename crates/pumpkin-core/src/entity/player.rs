@@ -6242,12 +6242,15 @@ impl Player {
 
     #[must_use]
     pub fn can_eat(&self, can_always_eat: bool) -> bool {
-        self.abilities
+        if can_always_eat || self.hunger_manager.level.load() < 20 {
+            return true;
+        }
+        let invulnerable = self
+            .abilities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .invulnerable
-            || can_always_eat
-            || self.hunger_manager.level.load() < 20
+            .invulnerable;
+        invulnerable || super::effect::permits_full_hunger_food_use(&self.living_entity)
     }
 
     /// Acquired before inventory and entity locks by a food checkpoint.
