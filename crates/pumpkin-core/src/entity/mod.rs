@@ -133,7 +133,7 @@ const LEASH_RESTORE_TIMEOUT: i32 = 100;
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
 
-const MAX_LOADED_MOTION: f64 = 10.0;
+pub(crate) const MAX_LOADED_MOTION: f64 = 10.0;
 const MAX_HORIZONTAL_POSITION: f64 = 3.000_051_2E7;
 const MAX_VERTICAL_POSITION: f64 = 2.0E7;
 

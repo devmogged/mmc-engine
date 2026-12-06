@@ -108,7 +108,7 @@ use pumpkin_data::{BlockDirection, BlockState, HorizontalFacingExt, translation}
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_inventory::{Clearable, Inventory};
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{CSetActorData, PropertySyncData};
 use pumpkin_protocol::bedrock::client::start_game::{CStartGame, ServerTelemetryData};
 use pumpkin_protocol::java::client::play::{
@@ -314,6 +314,7 @@ pub struct World {
     // only tries exclusive ownership, so nested vanilla callbacks never
     // wait behind a queued writer while holding a shared guard.
     block_checkpoint_gate: RwLock<()>,
+    block_entity_tick_gate: std::sync::Mutex<()>,
     multipart_entities: DashMap<i32, Weak<dyn EntityBase>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
@@ -415,6 +416,23 @@ pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
 
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
+
+/// Only lease-controlled native types with exact reloadable motion are admitted.
+#[must_use]
+pub fn is_durable_controlled_projectile(record: &NbtCompound) -> bool {
+    matches!(
+        record.get_string("id"),
+        Some("minecraft:arrow" | "minecraft:snowball" | "minecraft:fireball")
+    ) && record.get_bool("PumpkinControlledProjectile") == Some(true)
+        && record.get_bool("NoGravity") == Some(true)
+        && record.get("Passengers").is_none()
+        && record.get_list("Motion").is_some_and(|motion| {
+            motion.len() == 3
+                && motion.iter().all(|value| {
+                    matches!(value, NbtTag::Double(speed) if speed.abs() <= crate::entity::MAX_LOADED_MOTION)
+                })
+        })
+}
 type DurableEntityPending = fn(&World, Uuid) -> bool;
 static DURABLE_ENTITY_PENDING: std::sync::OnceLock<DurableEntityPending> =
     std::sync::OnceLock::new();
@@ -658,6 +676,7 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_checkpoint_gate: tokio::sync::Mutex::new(()),
             block_checkpoint_gate: RwLock::new(()),
+            block_entity_tick_gate: std::sync::Mutex::new(()),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
@@ -2534,11 +2553,17 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
+        // Hoppers may touch other block entities during their turn.
+        let block_entity_ticks = self
+            .block_entity_tick_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         block_entities.par_chunks(16).for_each(|batch| {
             for be in batch {
                 be.tick(self);
             }
         });
+        drop(block_entity_ticks);
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
         let block_entity_elapsed = t_be.elapsed();
@@ -5741,7 +5766,7 @@ impl World {
         Some(entities)
     }
 
-    /// Persist a fenced item or interaction record, acknowledge its external transaction, and
+    /// Persist a fenced item, interaction or controlled projectile record, acknowledge its transaction, and
     /// only then allow it to enter the live entity set. An unacknowledged
     /// record is preserved by chunk activation and ordinary snapshots.
     pub async fn publish_durable_entity(
@@ -5753,10 +5778,10 @@ impl World {
             return false;
         };
         if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !matches!(
+            || !(matches!(
                 record.get_string("id"),
                 Some("minecraft:item" | "minecraft:interaction")
-            )
+            ) || is_durable_controlled_projectile(record))
         {
             return false;
         }
@@ -11339,6 +11364,67 @@ mod tests {
         merge_entity_records(&mut data, true, Vec::new());
 
         assert!(data.is_empty());
+    }
+
+    #[tokio::test]
+    async fn controlled_projectiles_keep_uuid_and_motion_when_publication_retries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector3::new(8.5, 194.0, 8.5);
+        let velocity = Vector3::new(-10.0, 4.5, 0.25);
+        let chunk = world
+            .level
+            .get_entity_chunk_checked(Vector2::new(0, 0))
+            .await?;
+        chunk.live.store(true, Release);
+        let owner = Uuid::new_v4();
+        for kind in [
+            &EntityType::SNOWBALL,
+            &EntityType::FIREBALL,
+            &EntityType::ARROW,
+        ] {
+            let id = Uuid::new_v4();
+            let projectile = from_type(kind, pos, &world, id);
+            projectile
+                .get_projectile_owner()
+                .ok_or("missing owner slot")?
+                .set_uuid(Some(owner));
+            let base = projectile.get_entity();
+            base.set_velocity(velocity);
+            base.set_has_no_gravity(true);
+            base.controlled_projectile_lease.store(3, Relaxed);
+            let mut image = NbtCompound::new();
+            projectile.write_nbt(&mut image);
+            image.put_bool(super::DURABLE_ENTITY_MARKER, true);
+
+            // The first attempt writes the fenced entity file and stops before acknowledgement.
+            assert!(!world.publish_durable_entity(&image, || false).await);
+            assert!(world.get_entity_by_uuid(id).is_none());
+            assert!(world.publish_durable_entity(&image, || true).await);
+            assert!(!world.publish_durable_entity(&image, || true).await);
+            let live = world
+                .get_entity_by_uuid(id)
+                .ok_or("projectile not published")?;
+            let base = live.get_entity();
+            assert_eq!(base.entity_uuid, id);
+            assert_eq!(base.velocity.load(), velocity);
+            assert_eq!(base.pos.load(), pos);
+            assert_eq!(base.controlled_projectile_lease.load(Relaxed), 3);
+            assert!(base.has_no_gravity());
+            assert_eq!(
+                live.get_projectile_owner().and_then(|slot| slot.uuid()),
+                Some(owner)
+            );
+        }
+        server.shutdown().await;
+        Ok(())
     }
 
     #[test]
