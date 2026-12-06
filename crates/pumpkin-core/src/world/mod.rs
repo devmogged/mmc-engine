@@ -8877,6 +8877,34 @@ impl World {
             .map(|be| block_entity_nbt(be.as_ref()))
     }
 
+    pub(crate) fn piston_block_entity_image(&self, pos: &BlockPos) -> Option<NbtCompound> {
+        let mut saved = self.get_block_entity_nbt(pos)?;
+        self.copy_block_entity_metadata(pos, &mut saved);
+        Some(saved)
+    }
+
+    pub(crate) fn restore_piston_block_entity(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        saved: &NbtCompound,
+    ) -> bool {
+        let Some(entity) = self.get_block_entity(&pos) else {
+            return false;
+        };
+        if saved.get_string("id") != Some(entity.resource_location())
+            || self.load_block_entity_nbt(pos, saved).is_none()
+        {
+            return false;
+        }
+        if let Some(metadata) = saved.get_compound("PumpkinCustomData") {
+            self.custom_block_entity_data.insert(pos, metadata.clone());
+            if let Some(current) = self.get_block_entity_nbt(&pos) {
+                self.add_block_entity_nbt(pos, &current);
+            }
+        }
+        true
+    }
+
     /// Obtain the durable image of a block entity without generating a chunk.
     /// The caller must fence mutation, saving and activation for the entire
     /// cross-file transaction. Loaded chunks first publish their live records.
