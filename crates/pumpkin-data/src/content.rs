@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{self, Write},
     path::Path,
@@ -506,6 +506,7 @@ impl Registry {
                     .ok_or_else(|| invalid("unknown custom block item alias"))?,
             };
             let mut states = Vec::with_capacity(def.states.len());
+            let mut state_numbers = HashSet::with_capacity(def.states.len());
             let outputs: Vec<_> = (0..def.states.len())
                 .map(|index| comparator_output(&def.name, index))
                 .collect();
@@ -521,10 +522,7 @@ impl Registry {
                 }
                 let suffix = serde_json::to_string(&state.properties).map_err(io::Error::other)?;
                 let raw = state_ids.reserve(&format!("{}{suffix}", def.name))?;
-                if states
-                    .iter()
-                    .any(|entry: &BlockState| entry.id.as_u32() == raw)
-                {
+                if !state_numbers.insert(raw) {
                     return Err(invalid("duplicate custom block state"));
                 }
                 let mut physical = state.physical.clone();
@@ -1071,6 +1069,15 @@ pub fn state_map_color(state: BlockStateId) -> Option<u8> {
         return None;
     }
     CONTENT.get()?.state_map_colors.get(&state).copied()
+}
+
+/// Return the vanilla physical template for a registered state.
+#[must_use]
+pub fn physical_state(id: BlockStateId) -> BlockStateId {
+    if id.is_vanilla() {
+        return id;
+    }
+    state(id.as_u32()).map_or(id, |entry| entry.physical_state)
 }
 
 /// Return the registered native axe stripping target for a custom block.
