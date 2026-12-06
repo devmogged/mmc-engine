@@ -40,6 +40,44 @@ static CUSTOM_EFFECTS: OnceLock<RwLock<BTreeMap<&'static str, &'static StatusEff
     OnceLock::new();
 type CustomEffectTick = fn(&dyn EntityBase, &Effect) -> bool;
 static CUSTOM_EFFECT_TICK: OnceLock<CustomEffectTick> = OnceLock::new();
+static ALWAYS_EAT_EFFECTS: OnceLock<RwLock<Vec<&'static StatusEffect>>> = OnceLock::new();
+
+/// Let active instances of a registered custom effect satisfy the food-use check.
+pub fn enable_full_hunger_food_use(effect: &'static StatusEffect) {
+    if is_custom_effect(effect) {
+        ALWAYS_EAT_EFFECTS
+            .get_or_init(RwLock::default)
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(effect);
+    }
+}
+
+/// Whether the effect permits food use at full hunger for client projection.
+#[must_use]
+pub fn allows_full_hunger_food_use(effect: &StatusEffect) -> bool {
+    ALWAYS_EAT_EFFECTS.get().is_some_and(|effects| {
+        effects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&effect)
+    })
+}
+
+pub(crate) fn permits_full_hunger_food_use(entity: &LivingEntity) -> bool {
+    let Some(effects) = ALWAYS_EAT_EFFECTS.get() else {
+        return false;
+    };
+    let active = entity
+        .active_effects
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    effects
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|effect| active.contains_key(effect))
+}
 
 pub fn install_custom_effect_tick(hook: CustomEffectTick) -> bool {
     CUSTOM_EFFECT_TICK.set(hook).is_ok()
