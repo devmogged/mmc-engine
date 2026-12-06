@@ -21,32 +21,33 @@ impl JavaClient {
                     player_c
                         .world()
                         .clone()
-                        .respawn_player(&player_c, false)
+                        .respawn_player_with(&player_c, false, || {
+                            if hardcore {
+                                player_c.set_gamemode(GameMode::Spectator);
+                            }
+
+                            {
+                                let screen_handler = player_c
+                                    .current_screen_handler
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let mut screen_handler = screen_handler
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                screen_handler.sync_state();
+                            }
+
+                            // Restore abilities based on gamemode after respawn
+                            {
+                                let mut abilities = player_c
+                                    .abilities
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                abilities.set_for_gamemode(player_c.gamemode.load());
+                            }
+                            player_c.send_abilities_update();
+                        })
                         .await;
-                    if hardcore {
-                        player_c.set_gamemode(GameMode::Spectator);
-                    }
-
-                    {
-                        let screen_handler = player_c
-                            .current_screen_handler
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let mut screen_handler = screen_handler
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        screen_handler.sync_state();
-                    };
-
-                    // Restore abilities based on gamemode after respawn
-                    {
-                        let mut abilities = player_c
-                            .abilities
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        abilities.set_for_gamemode(player_c.gamemode.load());
-                    };
-                    player_c.send_abilities_update();
                 });
             }
             SClientCommand::REQUEST_STATS => {
