@@ -8,10 +8,10 @@ use tracing::warn;
 
 use crate::net::java::chunk_data::CChunkData;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_protocol::MultiVersionJavaPacket;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CUnloadChunk};
 use pumpkin_protocol::ser::NetworkWriteExt;
-use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
@@ -91,6 +91,7 @@ pub struct PreparedBatch {
 pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
+    logical_shapes: Arc<[Vec<u8>]>,
     pub chunk_ref: Weak<ChunkData>,
 }
 
@@ -118,6 +119,7 @@ struct AwaitingDelivery {
 #[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
+    pub(crate) waiting_for_world_change: bool,
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
@@ -143,6 +145,7 @@ impl ChunkSender {
     pub fn new() -> Self {
         Self {
             pending_chunks: FxHashSet::default(),
+            waiting_for_world_change: false,
             sent_chunks: FxHashSet::default(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
@@ -436,6 +439,9 @@ impl ChunkSender {
         epoch: u32,
         version: JavaMinecraftVersion,
     ) -> Option<PreparedBatch> {
+        if self.waiting_for_world_change {
+            return None;
+        }
         self.batch_tick += 1;
         self.release_parked();
 
@@ -488,9 +494,14 @@ impl ChunkSender {
                 {
                     return None;
                 }
-                if CChunkData(chunk)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
+                let mut logical_shapes = Vec::new();
+                if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
+                    chunk,
+                    &mut chunk_buf,
+                    CURRENT_MC_VERSION,
+                    Some(&mut logical_shapes),
+                )
+                .is_err()
                 {
                     return None;
                 }
@@ -498,6 +509,7 @@ impl ChunkSender {
                 Some(EncodedChunk {
                     position: pos,
                     payload: Bytes::from(chunk_buf),
+                    logical_shapes: logical_shapes.into(),
                     chunk_ref: Arc::downgrade(chunk),
                 })
             })
@@ -536,9 +548,14 @@ impl ChunkSender {
                 {
                     return None;
                 }
-                if CChunkData(chunk)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
+                let mut logical_shapes = Vec::new();
+                if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
+                    chunk,
+                    &mut chunk_buf,
+                    CURRENT_MC_VERSION,
+                    Some(&mut logical_shapes),
+                )
+                .is_err()
                 {
                     return None;
                 }
@@ -546,6 +563,7 @@ impl ChunkSender {
                 let encoded = EncodedChunk {
                     position: pos,
                     payload: Bytes::from(chunk_buf),
+                    logical_shapes: logical_shapes.into(),
                     chunk_ref: Arc::downgrade(chunk),
                 };
                 cache.insert(pos, encoded.clone());
@@ -608,7 +626,13 @@ impl ChunkSender {
             // A dropped packet (e.g. cancelled `PacketSentEvent`) never reached the client.
             let queued = match client {
                 ClientPlatform::Java(java_client) => {
-                    java_client.try_enqueue_packet_data(chunk.payload.clone())
+                    let queued = java_client.try_enqueue_packet_data(chunk.payload.clone());
+                    if queued && java_client.logical_shapes {
+                        for data in chunk.logical_shapes.iter() {
+                            crate::net::java::logical_shapes::send(java_client, data);
+                        }
+                    }
+                    queued
                 }
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
