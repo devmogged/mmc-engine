@@ -36,6 +36,7 @@ mod bedrock_voxel_shape;
 mod biome;
 mod bitsets;
 mod block;
+mod block_support_shapes;
 mod block_transformer;
 mod carver;
 mod cat_variant;
@@ -186,6 +187,7 @@ pub fn main() {
         (message_type::build, "message_type.rs"),
         (spawn_egg::build, "spawn_egg.rs"),
         (block::build, "block.rs"),
+        (block_support_shapes::build, "block_support_shapes.rs"),
         (item::build, "item.rs"),
         (structures::build, "structures.rs"),
         (template_pool::build, "template_pool.rs"),
