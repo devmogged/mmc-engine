@@ -454,7 +454,12 @@ impl EntityBase for FallingEntity {
                     {
                         state_id = waterlogged;
                     }
-                    if world.cancelled_by_plugin(|| {
+                    if !crate::block::registry::entity_block_placement_allowed(
+                        &world,
+                        Some(self),
+                        landing_pos,
+                        state_id,
+                    ) || world.cancelled_by_plugin(|| {
                         EntityChangeBlockEvent::new(
                             entity.entity_id,
                             landing_pos,

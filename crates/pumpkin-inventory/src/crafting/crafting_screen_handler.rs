@@ -78,6 +78,36 @@ pub fn set_crafting_finisher(finisher: CraftingFinisher) -> bool {
     CRAFTING_FINISHER.set(finisher).is_ok()
 }
 
+/// Matches a registered native serializer against the complete positioned grid.
+pub type NativeCraftingMatcher = fn(&str, &str, &dyn RecipeInputInventory) -> Option<RecipeResult>;
+
+struct NativeCraftingHooks {
+    registered: fn(&str) -> bool,
+    matcher: NativeCraftingMatcher,
+}
+
+static NATIVE_CRAFTING: OnceLock<NativeCraftingHooks> = OnceLock::new();
+
+/// Install the process-wide native serializer hooks before datapacks load.
+pub fn set_native_crafting_matcher(
+    registered: fn(&str) -> bool,
+    matcher: NativeCraftingMatcher,
+) -> bool {
+    NATIVE_CRAFTING
+        .set(NativeCraftingHooks {
+            registered,
+            matcher,
+        })
+        .is_ok()
+}
+
+#[must_use]
+pub fn native_crafting_serializer_registered(serializer: &str) -> bool {
+    NATIVE_CRAFTING
+        .get()
+        .is_some_and(|hooks| (hooks.registered)(serializer))
+}
+
 /// Apply a registered finisher to a matched smithing transform. Smithing consumes
 /// one of each input and has no per-slot remainder support.
 pub(crate) fn finish_smithing(
@@ -1207,6 +1237,10 @@ fn recipe_matches(
             output.set_data_component(color);
             Some(RecipeResult::from_stack(output, None))
         }
+        GenericRecipe::Dynamic(OwnedCraftingRecipe::Native {
+            recipe_id,
+            serializer,
+        }) => (NATIVE_CRAFTING.get()?.matcher)(serializer, recipe_id, inventory),
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
             ingredients,
             result,
@@ -1321,6 +1355,9 @@ pub fn crafting_recipe_identity(definition: GenericRecipe<'_>) -> Option<String>
             | OwnedCraftingRecipe::Shapeless { recipe_id, .. }
             | OwnedCraftingRecipe::Dye { recipe_id, .. },
         ) => recipe_id.clone(),
+        GenericRecipe::Dynamic(OwnedCraftingRecipe::Native { recipe_id, .. }) => {
+            Some(recipe_id.clone())
+        }
     }
 }
 
