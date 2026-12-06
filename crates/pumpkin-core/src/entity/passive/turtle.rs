@@ -691,6 +691,15 @@ impl TurtleLayEggGoal {
             turtle.set_laying_egg(false);
             return;
         }
+        if world
+            .set_block_state_if(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL, |state| {
+                state.to_state().is_air()
+            })
+            .is_none()
+        {
+            turtle.set_laying_egg(false);
+            return;
+        }
         let pitch = rand::random::<f32>().mul_add(0.2, 0.9);
         world.play_sound_raw(
             Sound::EntityTurtleLayEgg as u16,
@@ -699,7 +708,6 @@ impl TurtleLayEggGoal {
             LAY_EGG_SOUND_VOLUME,
             pitch,
         );
-        world.set_block_state(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL);
         let source: &dyn EntityBase = turtle;
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),

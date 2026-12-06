@@ -7721,8 +7721,18 @@ impl World {
             block_state: Some(broken_block_state),
             position: Some(position.to_f64()),
             killed_by_player: Some(cause.is_some()),
+            this_entity: cause
+                .filter(|_| mining_hook.is_some())
+                .map(|player| player.as_ref() as &dyn EntityBase),
             ..Default::default()
         };
+        let block_entity = cause
+            .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
+            .filter(|_| broken_block_state.block_entity_type != u16::MAX)
+            .and_then(|player| {
+                self.get_block_entity(position)
+                    .map(|entity| (player, entity))
+            });
         let (mined_loot, other_preimage) = if mining_hook.is_some() {
             (
                 Some(crate::block::collect_loot_with_preimage(
@@ -7759,13 +7769,6 @@ impl World {
             );
         }
 
-        let block_entity = cause
-            .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
-            .filter(|_| broken_block_state.block_entity_type != u16::MAX)
-            .and_then(|player| {
-                self.get_block_entity(position)
-                    .map(|entity| (player, entity))
-            });
         let (broken_state_id, new_state_id) = if let Some((previous, replacement)) = committed {
             (
                 self.on_block_state_set(position, previous, replacement, flags, false),

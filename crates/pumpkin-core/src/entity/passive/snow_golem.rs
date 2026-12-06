@@ -267,7 +267,14 @@ impl Mob for SnowGolemEntity {
                 ) {
                     continue;
                 }
-                world.set_block_state(&snow_pos, new_state, BlockFlags::NOTIFY_ALL);
+                if world
+                    .set_block_state_if(&snow_pos, new_state, BlockFlags::NOTIFY_ALL, |state| {
+                        state.to_state().is_air()
+                    })
+                    .is_none()
+                {
+                    continue;
+                }
                 world.emit_game_event_with_context(
                     GameEvent::BlockPlace.name(),
                     snow_pos.to_centered_f64(),

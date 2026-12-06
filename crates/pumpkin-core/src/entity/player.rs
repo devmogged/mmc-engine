@@ -2409,8 +2409,9 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
-        let contents = stack
-            .get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
+        let contents = (stack.item_count == 1)
+            .then(|| stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>())
+            .flatten()
             .map(|container| container.items.clone());
         let result = self.damage_item_stack(&mut stack, amount);
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));

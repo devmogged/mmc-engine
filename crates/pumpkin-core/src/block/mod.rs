@@ -610,10 +610,11 @@ pub fn install_block_loot_transform(transform: BlockLootTransform) -> bool {
 /// A selector and interceptor for committed player mining with a live tool.
 pub type PlayerMinedLoot =
     fn(&World, &Player, BlockPos, BlockStateId, &ItemStack, &mut [ItemStack]);
-static PLAYER_MINED_LOOT: OnceLock<(fn(&ItemStack) -> bool, PlayerMinedLoot)> = OnceLock::new();
+type PlayerMinedLootFilter = fn(&ItemStack) -> bool;
+static PLAYER_MINED_LOOT: OnceLock<(PlayerMinedLootFilter, PlayerMinedLoot)> = OnceLock::new();
 
 pub fn install_player_mined_loot(
-    accepts: fn(&ItemStack) -> bool,
+    accepts: PlayerMinedLootFilter,
     intercept: PlayerMinedLoot,
 ) -> bool {
     PLAYER_MINED_LOOT.set((accepts, intercept)).is_ok()
