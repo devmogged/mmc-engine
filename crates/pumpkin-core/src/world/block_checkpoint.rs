@@ -50,6 +50,12 @@ impl BlockCellChange {
 }
 
 impl World {
+    /// Fence the parallel block-entity tick before checkpointing a ticking
+    /// inventory. A call from inside that phase must reject instead of waiting.
+    pub fn try_block_entity_tick_checkpoint(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.block_entity_tick_gate.try_lock().ok()
+    }
+
     /// Read a bounded batch of cells while the caller pins the loaded chunk.
     /// Return None if the mutation fence is unavailable; the caller may retry
     /// after releasing the loaded-map guard. Never activate a block entity.
