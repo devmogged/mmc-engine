@@ -311,6 +311,13 @@ fn collision_search_includes_anchors_outside_the_entity_box() {
 
     let raised_boiler = BoundingBox::new(Vector3::new(-0.5, 0.0, 0.0), Vector3::new(1.5, 2.0, 1.0));
     let slab = BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.5, 1.0));
+    let mut registry = Registry::default();
+    registry.include_collision_envelope(&raised_boiler);
+    registry.extend_collision_padding(shape_padding(std::iter::once(&slab)));
+    assert_eq!(
+        registry.collision_padding,
+        [[0.5, 1.0, 0.0], [0.5, 0.0, 0.0]]
+    );
     assert_eq!(shape_padding(std::iter::once(&slab)), [[0.0; 3]; 2]);
     assert_eq!(
         shape_padding([&raised_boiler, &slab].into_iter()),
@@ -790,9 +797,28 @@ impl Registry {
         Ok(registry)
     }
 
+    /// Include the envelope of a contextual collision shape in the movement search.
+    /// Context-free queries still use the state's registered static geometry.
+    pub fn include_collision_envelope(&mut self, envelope: &BoundingBox) {
+        self.extend_collision_padding(shape_padding(std::iter::once(envelope)));
+    }
+
+    fn extend_collision_padding(&mut self, padding: [[f64; 3]; 2]) {
+        for (current, extra) in self
+            .collision_padding
+            .iter_mut()
+            .flatten()
+            .zip(padding.into_iter().flatten())
+        {
+            *current = current.max(extra);
+        }
+    }
+
     /// Publish the completed registry once, before opening the worlds.
     pub fn install(mut self) -> io::Result<()> {
-        self.collision_padding = shape_padding(self.states.values().flat_map(|entry| &entry.shape));
+        self.extend_collision_padding(shape_padding(
+            self.states.values().flat_map(|entry| &entry.shape),
+        ));
         CONTENT
             .set(self)
             .map_err(|_| invalid("custom content already installed"))
