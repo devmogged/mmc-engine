@@ -417,6 +417,7 @@ pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
 
 /// Only lease-controlled native types with exact reloadable motion are admitted.
+#[must_use]
 pub fn is_durable_controlled_projectile(record: &NbtCompound) -> bool {
     matches!(
         record.get_string("id"),
@@ -5786,18 +5787,14 @@ impl World {
         self.publish_durable_entities(&[record], acknowledge).await
     }
 
-    /// Persist a same-chunk batch in one write, acknowledge the whole batch, then admit it.
-    pub async fn publish_durable_entities(
+    fn prepare_durable_publications(
         self: &Arc<Self>,
         records: &[&NbtCompound],
-        acknowledge: impl FnOnce() -> bool + Send,
-    ) -> bool {
+    ) -> Option<DurablePublications> {
         let mut ids = std::collections::HashSet::with_capacity(records.len());
         let mut entries = Vec::with_capacity(records.len());
         for &record in records {
-            let Some(id) = record.get_uuid("UUID") else {
-                return false;
-            };
+            let id = record.get_uuid("UUID")?;
             if !ids.insert(id)
                 || record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
                 || !(matches!(
@@ -5805,23 +5802,30 @@ impl World {
                     Some("minecraft:item" | "minecraft:interaction")
                 ) || is_durable_controlled_projectile(record))
             {
-                return false;
+                return None;
             }
-            let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
-                return false;
-            };
+            let entity = load_entity_from_nbt(record, Vector3::default(), self)?;
             entries.push(entity);
         }
-        let Some(first) = entries.first() else {
-            return false;
-        };
-        let pos = first.get_entity().chunk_pos.load();
+        let pos = entries.first()?.get_entity().chunk_pos.load();
         if entries
             .iter()
             .any(|entity| entity.get_entity().chunk_pos.load() != pos)
         {
-            return false;
+            return None;
         }
+        Some((entries, ids, pos))
+    }
+
+    /// Persist a same-chunk batch in one write, acknowledge the whole batch, then admit it.
+    pub async fn publish_durable_entities(
+        self: &Arc<Self>,
+        records: &[&NbtCompound],
+        acknowledge: impl FnOnce() -> bool + Send,
+    ) -> bool {
+        let Some((entries, ids, pos)) = self.prepare_durable_publications(records) else {
+            return false;
+        };
         let _gate = self.entity_checkpoint_gate.lock().await;
         let _ticket = DurableEntityTicket::new(&self.level, pos);
         if ids.iter().any(|&id| self.get_entity_by_uuid(id).is_some()) {
@@ -11133,6 +11137,12 @@ fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
     };
     Some(Vector2::new(coord(0)?, coord(2)?))
 }
+
+type DurablePublications = (
+    Vec<Arc<dyn EntityBase>>,
+    std::collections::HashSet<Uuid>,
+    Vector2<i32>,
+);
 
 /// Check every candidate before staging any missing publication records.
 fn stage_durable_records(data: &mut Vec<NbtCompound>, records: &[&NbtCompound]) -> bool {
