@@ -5698,6 +5698,14 @@ impl Player {
     }
 
     pub(crate) fn allow_local_teleport(&self, position: Vector3<f64>) -> bool {
+        self.allow_local_teleport_from(self.get_entity().pos.load(), position)
+    }
+
+    pub(super) fn allow_local_teleport_from(
+        &self,
+        from: Vector3<f64>,
+        position: Vector3<f64>,
+    ) -> bool {
         let world = self.world();
         let Some(server) = world.server.upgrade() else {
             return false;
@@ -5707,7 +5715,7 @@ impl Player {
             .is_none_or(|player| {
                 let event = PlayerTeleportEvent {
                     player,
-                    from: self.living_entity.entity.pos.load(),
+                    from,
                     to: position,
                     cancelled: false,
                 };
@@ -5816,7 +5824,7 @@ impl Player {
         moved
     }
 
-    fn broadcast_local_teleport(
+    pub(super) fn broadcast_local_teleport(
         &self,
         world: &Arc<World>,
         position: Vector3<f64>,
@@ -5845,12 +5853,20 @@ impl Player {
 
     /// Sends the connection correction for an already accepted teleport.
     pub(crate) fn teleport_internal(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        let entity = self.get_entity();
+        entity.set_pos(position);
+        entity.set_rotation(yaw, pitch);
+        self.send_teleport_correction(position, yaw, pitch);
+    }
+
+    pub(super) fn clear_saved_vehicle(&self) {
+        self.root_vehicle_uuid.store(None);
+    }
+
+    pub(super) fn send_teleport_correction(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
         let i = self.teleport_id_count.fetch_add(1, Ordering::Relaxed);
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = i + 1;
-        self.living_entity.entity.set_pos(position);
-        let entity = &self.living_entity.entity;
-        entity.set_rotation(yaw, pitch);
         // Moves are ignored until the client confirms (teleport confirmation was added in 1.9).
         if !matches!(
             self.client.as_ref(),
@@ -6553,6 +6569,7 @@ impl Player {
         if food_event.cancelled {
             return;
         }
+        let _mutation = self.living_entity.entity.checkpoint_mutation();
         self.hunger_manager.set_level(food_event.food_level);
         self.send_health();
     }
@@ -6562,6 +6579,7 @@ impl Player {
     }
 
     pub fn set_saturation(&self, saturation: f32) {
+        let _mutation = self.living_entity.entity.checkpoint_mutation();
         self.hunger_manager.set_saturation(saturation);
         self.send_health();
     }
@@ -7183,7 +7201,15 @@ impl Player {
             };
             speed *= fatigue_speed;
         }
-        // TODO: Handle when in water
+        speed *= self
+            .living_entity
+            .get_attribute_value(&Attributes::BLOCK_BREAK_SPEED) as f32;
+        if self.living_entity.entity.is_submerged_in_water() {
+            speed *= self
+                .living_entity
+                .get_attribute_value(&Attributes::SUBMERGED_MINING_SPEED)
+                as f32;
+        }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }

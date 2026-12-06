@@ -108,13 +108,19 @@ impl HungerManager {
     }
 
     pub fn eat(&self, player: &Player, food: u8, saturation: f32) {
-        let new_level = self.level.load().saturating_add(food).min(MAX_FOOD);
-        let new_sat = (self.saturation.load() + saturation).clamp(0.0, f32::from(new_level));
+        let _mutation = player.living_entity.entity.checkpoint_mutation();
+        let (new_level, new_sat) =
+            Self::after_eating(self.level.load(), self.saturation.load(), food, saturation);
 
         self.level.store(new_level);
         self.saturation.store(new_sat);
 
         player.send_health();
+    }
+
+    pub(super) fn after_eating(level: u8, saturation: f32, food: u8, gained: f32) -> (u8, f32) {
+        let level = level.saturating_add(food).min(MAX_FOOD);
+        (level, (saturation + gained).clamp(0.0, f32::from(level)))
     }
 
     /// Add exhaustion to trigger hunger decrease

@@ -622,13 +622,33 @@ pub fn player_block_allowed(
     state: BlockStateId,
     placing: bool,
 ) -> bool {
+    global_player_block_allowed(world, player, position, state, placing)
+        && content_player_block_allowed(world, player, position, state, placing)
+}
+
+pub(crate) fn global_player_block_allowed(
+    world: &World,
+    player: &Player,
+    position: BlockPos,
+    state: BlockStateId,
+    placing: bool,
+) -> bool {
     GLOBAL_PLAYER_BLOCK_PERMISSION
         .get()
         .is_none_or(|hook| hook(world, player, position, state, placing))
-        && (state.is_vanilla()
-            || PLAYER_BLOCK_PERMISSION
-                .get()
-                .is_none_or(|hook| hook(world, player, position, state, placing)))
+}
+
+pub(crate) fn content_player_block_allowed(
+    world: &World,
+    player: &Player,
+    position: BlockPos,
+    state: BlockStateId,
+    placing: bool,
+) -> bool {
+    state.is_vanilla()
+        || PLAYER_BLOCK_PERMISSION
+            .get()
+            .is_none_or(|hook| hook(world, player, position, state, placing))
 }
 
 pub(crate) fn resync_denied_block_action(

@@ -260,6 +260,7 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     {
         cart.tick_hopper_inventory();
     }
+    crate::entity::private_container::tick(entity, server.tick_count.load(Relaxed));
 }
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
@@ -343,6 +344,7 @@ pub struct World {
     // wait behind a queued writer while holding a shared guard.
     block_checkpoint_gate: RwLock<()>,
     block_entity_tick_gate: std::sync::Mutex<()>,
+    large_explosions: explosion::ExplosionQueue,
     multipart_entities: DashMap<i32, Weak<dyn EntityBase>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
@@ -479,6 +481,59 @@ static PROTECTED_CELL: std::sync::OnceLock<(ProtectedCell, ProtectedBreak)> =
 
 pub fn install_protected_cell_hook(protected: ProtectedCell, break_cell: ProtectedBreak) -> bool {
     PROTECTED_CELL.set((protected, break_cell)).is_ok()
+}
+
+/// A registered owner may settle a completed mining attempt outside the
+/// world mutation gate, including a denial made by its own permission hook.
+pub struct PlayerBreakRequest<'a> {
+    pub world: &'a World,
+    pub player: &'a Player,
+    pub position: BlockPos,
+    pub state: BlockStateId,
+    pub allowed: bool,
+    pub drop: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayerBreakOutcome {
+    Pass,
+    Broken,
+    Denied,
+}
+
+type PlayerBreakHook = fn(&PlayerBreakRequest<'_>) -> PlayerBreakOutcome;
+type PlayerBreakFilter = fn(BlockStateId) -> bool;
+static PLAYER_BREAK_HOOK: std::sync::OnceLock<(PlayerBreakFilter, PlayerBreakHook)> =
+    std::sync::OnceLock::new();
+
+pub fn install_player_break_hook(filter: PlayerBreakFilter, hook: PlayerBreakHook) -> bool {
+    PLAYER_BREAK_HOOK.set((filter, hook)).is_ok()
+}
+
+type ProtectedBreakWithContext =
+    fn(&World, BlockPos, BlockStateId, Option<&Arc<Player>>, bool) -> bool;
+static PROTECTED_BREAK_CONTEXT: std::sync::OnceLock<ProtectedBreakWithContext> =
+    std::sync::OnceLock::new();
+
+/// Install protection for break handlers that need the caller and native drop policy.
+pub fn install_protected_break_context(hook: ProtectedBreakWithContext) -> bool {
+    PROTECTED_BREAK_CONTEXT.set(hook).is_ok()
+}
+
+fn dispatch_protected_break(
+    world: &World,
+    pos: BlockPos,
+    state: BlockStateId,
+    player: Option<&Arc<Player>>,
+    drop_items: bool,
+) -> bool {
+    if let Some(callback) = PROTECTED_BREAK_CONTEXT.get() {
+        callback(world, pos, state, player, drop_items)
+    } else {
+        PROTECTED_CELL
+            .get()
+            .is_some_and(|(_, callback)| callback(world, pos, state))
+    }
 }
 
 pub fn is_protected_cell(state: BlockStateId) -> bool {
@@ -713,6 +768,7 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             block_checkpoint_gate: RwLock::new(()),
             block_entity_tick_gate: std::sync::Mutex::new(()),
+            large_explosions: explosion::ExplosionQueue::default(),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
@@ -2359,6 +2415,7 @@ impl World {
         });
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
+        self.large_explosions.tick(self);
         self.tick_environment();
         self.tick_raids();
 
@@ -5389,7 +5446,26 @@ impl World {
         }
     }
 
+    /// Queue one large MOB blast in this world's serial tick.
+    pub fn queue_mob_explosion(
+        self: &Arc<Self>,
+        position: Vector3<f64>,
+        power: f32,
+        fire: bool,
+        source: Option<&Arc<dyn EntityBase>>,
+    ) -> bool {
+        self.large_explosions
+            .queue(self, position, power, fire, source)
+    }
+
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
+        if self.allow_explosion(explosion) {
+            let block_count = explosion.explode(self);
+            self.send_explosion(explosion, block_count);
+        }
+    }
+
+    fn allow_explosion(&self, explosion: &Explosion<'_>) -> bool {
         let position = explosion.center();
         let power = explosion.power();
         let mut event = crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
@@ -5402,11 +5478,12 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
-            return;
-        }
+        !event.cancelled
+    }
 
-        let block_count = explosion.explode(self);
+    fn send_explosion(&self, explosion: &Explosion<'_>, block_count: u32) {
+        let position = explosion.center();
+        let power = explosion.power();
         let particle = explosion.particle();
         let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
         for player in self.players.load().iter() {
@@ -5949,6 +6026,10 @@ impl World {
                 record.get_string("id"),
                 Some("minecraft:item" | "minecraft:interaction")
             ) || is_durable_controlled_projectile(record)
+                || (record.get_string("id") == Some("minecraft:splash_potion")
+                    && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
+                        record,
+                    ))
                 || crate::entity::falling::FallingEntity::is_journaled_content_record(record)
                 || (entity.get_living_entity().is_some()
                     && entity.get_player().is_none()
@@ -7951,7 +8032,7 @@ impl World {
         flags: BlockFlags,
         expected: Option<BlockStateId>,
     ) -> Option<BlockStateId> {
-        let mutation = self.block_mutation();
+        let mut mutation = self.block_mutation();
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -7968,23 +8049,47 @@ impl World {
             return None;
         }
 
-        if let Some(player) = cause
-            && !crate::block::registry::player_block_allowed(
+        let hook = (!broken_block_state.id.is_vanilla())
+            .then(|| PLAYER_BREAK_HOOK.get())
+            .flatten()
+            .filter(|(filter, _)| filter(broken_block_state.id))
+            .map(|(_, hook)| *hook);
+        if let Some(player) = cause {
+            let globally_allowed = crate::block::registry::global_player_block_allowed(
                 self,
                 player,
                 *position,
                 broken_block_state.id,
                 false,
-            )
-        {
-            drop(mutation);
-            crate::block::registry::resync_denied_block_action(
-                self,
-                player,
-                *position,
-                pumpkin_util::Hand::Right,
             );
-            return None;
+            if !globally_allowed
+                || !crate::block::registry::content_player_block_allowed(
+                    self,
+                    player,
+                    *position,
+                    broken_block_state.id,
+                    false,
+                )
+            {
+                drop(mutation);
+                if globally_allowed && let Some(hook) = hook {
+                    hook(&PlayerBreakRequest {
+                        world: self,
+                        player,
+                        position: *position,
+                        state: broken_block_state.id,
+                        allowed: false,
+                        drop: false,
+                    });
+                }
+                crate::block::registry::resync_denied_block_action(
+                    self,
+                    player,
+                    *position,
+                    pumpkin_util::Hand::Right,
+                );
+                return None;
+            }
         }
 
         let mut flags = flags;
@@ -8012,14 +8117,52 @@ impl World {
             return None;
         }
 
+        if let (Some(player), Some(hook)) = (cause, hook) {
+            // A journaled custom decision takes the world checkpoint gate.
+            let (_, fluid) = self.get_fluid_and_fluid_state(position);
+            drop(mutation);
+            match hook(&PlayerBreakRequest {
+                world: self,
+                player,
+                position: *position,
+                state: broken_block_state.id,
+                allowed: true,
+                drop: event.drop,
+            }) {
+                PlayerBreakOutcome::Broken => {
+                    self.broadcast_destroy_block_particles(
+                        position,
+                        broken_block_state.id,
+                        fluid.block_state_id,
+                        cause,
+                    );
+                    return Some(broken_block_state.id);
+                }
+                PlayerBreakOutcome::Denied => {
+                    crate::block::registry::resync_denied_block_action(
+                        self,
+                        player,
+                        *position,
+                        pumpkin_util::Hand::Right,
+                    );
+                    return None;
+                }
+                PlayerBreakOutcome::Pass => {
+                    mutation = self.block_mutation();
+                    if self.get_block_state_id_if_loaded(position) != Some(broken_block_state.id) {
+                        return None;
+                    }
+                }
+            }
+        }
+
         if is_protected_cell(broken_block_state.id) {
             // A guarded transition takes the exclusive checkpoint, never
             // enter the mod while holding the ordinary mutation read gate.
             drop(mutation);
             let (_, fluid) = self.get_fluid_and_fluid_state(position);
-            let handled = PROTECTED_CELL
-                .get()
-                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
+            let handled =
+                dispatch_protected_break(self, *position, broken_block_state.id, cause, event.drop);
             if handled {
                 self.broadcast_destroy_block_particles(
                     position,
@@ -8284,9 +8427,13 @@ impl World {
         }
 
         if is_protected_cell(broken_block_state.id) {
-            return PROTECTED_CELL
-                .get()
-                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
+            return dispatch_protected_break(
+                self,
+                *position,
+                broken_block_state.id,
+                None,
+                !flags.contains(BlockFlags::SKIP_DROPS),
+            );
         }
 
         let can_harvest = !broken_block_state.tool_required()
@@ -10232,6 +10379,28 @@ impl World {
         }
     }
 
+    /// Requeue already loaded ticking chunks for deferred block entity checks.
+    /// This does not load chunks or wake inventories on the calling thread.
+    pub fn queue_loaded_block_entity_migrations(&self, area: Option<(Vector2<i32>, u32)>) -> usize {
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut queued = 0;
+        for &pos in active.iter() {
+            if area.is_some_and(|(center, radius)| {
+                pos.x.abs_diff(center.x) > radius || pos.y.abs_diff(center.y) > radius
+            }) || !self.level.is_chunk_loaded(&pos)
+            {
+                continue;
+            }
+            self.pending_block_entity_migrations.push(pos);
+            queued += 1;
+        }
+        queued
+    }
+
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
         const MAX_MIGRATIONS_PER_CHUNK_TICK: usize = 16;
         let positions: Vec<BlockPos> = self
@@ -11609,6 +11778,17 @@ fn replace_root_record(
     if matching.next().is_some() || existing.map(|(_, record)| record) != before {
         return Err("stale or duplicate entity record".into());
     }
+    // The transaction may change a root record but does not own its riders.
+    // Keep the same serialized tree across both live apply and startup replay.
+    let before_passengers = before
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    let after_passengers = after
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    if before_passengers != after_passengers {
+        return Err("entity checkpoint cannot change the passenger tree".into());
+    }
     match (existing.map(|(index, _)| index), after) {
         (Some(index), Some(after)) => records[index] = after.clone(),
         (Some(index), None) => {
@@ -11686,6 +11866,34 @@ mod tests {
             Some(&before),
             Some(&root(&rider))
         ));
+    }
+
+    #[test]
+    fn checkpoint_can_replace_a_root_with_the_same_passenger_tree() {
+        use pumpkin_nbt::tag::NbtTag;
+
+        let id = Uuid::new_v4();
+        let mut passenger = NbtCompound::new();
+        passenger.put_uuid("UUID", Uuid::new_v4());
+        passenger.put_string("id", "minecraft:pig".into());
+        let mut before = NbtCompound::new();
+        before.put_uuid("UUID", id);
+        before.put_list("Passengers", vec![NbtTag::Compound(passenger.clone())]);
+        let mut after = before.clone();
+        after.put_int("CargoRevision", 2);
+        let mut records = vec![before.clone()];
+        assert!(super::replace_root_record(&mut records, id, Some(&before), Some(&after)).is_ok());
+        assert_eq!(records, [after.clone()]);
+
+        let mut changed = after.clone();
+        passenger.put_int("Age", 10);
+        changed.put_list("Passengers", vec![NbtTag::Compound(passenger)]);
+        assert!(
+            super::replace_root_record(&mut records, id, Some(&after), Some(&changed)).is_err()
+        );
+        assert!(super::replace_root_record(&mut records, id, Some(&after), None).is_err());
+        assert!(super::replace_root_record(&mut Vec::new(), id, None, Some(&after)).is_err());
+        assert_eq!(records, [after]);
     }
 
     #[test]
