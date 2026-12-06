@@ -3090,15 +3090,22 @@ impl LivingEntity {
             .compare_exchange(false, true, Relaxed, Relaxed)
             .is_ok()
         {
+            let killer = cause.or(source);
             if let Some(mob) = dyn_self.get_mob() {
-                mob.on_die(cause.or(source));
+                if let Some(raider) = mob.as_raider() {
+                    world
+                        .raids
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .on_raider_death(&world, raider, killer.and_then(EntityBase::get_player));
+                }
+                mob.on_die(killer);
             }
             self.movement_input.store(Vector3::default());
             self.jumping.store(false, Relaxed);
 
             // Like vanilla, stats go to the kill credit, loot and XP to the killing blow.
             let kill_credit = self.get_kill_credit();
-            let killer = cause.or(source);
 
             self.update_death_stats(&*dyn_self, kill_credit.as_deref());
 
