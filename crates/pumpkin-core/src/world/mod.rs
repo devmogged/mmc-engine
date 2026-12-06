@@ -9868,6 +9868,28 @@ impl World {
         }
     }
 
+    /// Requeue already loaded ticking chunks for deferred block entity checks.
+    /// This does not load chunks or wake inventories on the calling thread.
+    pub fn queue_loaded_block_entity_migrations(&self, area: Option<(Vector2<i32>, u32)>) -> usize {
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut queued = 0;
+        for &pos in active.iter() {
+            if area.is_some_and(|(center, radius)| {
+                pos.x.abs_diff(center.x) > radius || pos.y.abs_diff(center.y) > radius
+            }) || !self.level.is_chunk_loaded(&pos)
+            {
+                continue;
+            }
+            self.pending_block_entity_migrations.push(pos);
+            queued += 1;
+        }
+        queued
+    }
+
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
         const MAX_MIGRATIONS_PER_CHUNK_TICK: usize = 16;
         let positions: Vec<BlockPos> = self
