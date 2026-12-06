@@ -14,7 +14,10 @@ use crate::{
 };
 use pumpkin_data::{
     attributes::Attributes,
-    data_component_impl::{FoodImpl, food::ConsumableImpl},
+    data_component_impl::{
+        FoodImpl, OminousBottleAmplifierImpl,
+        food::{ConsumableImpl, ConsumeEffect},
+    },
     effect::StatusEffect,
     entity::EntityType,
     item::Item,
@@ -25,54 +28,101 @@ use pumpkin_data::{
 use pumpkin_nbt::compound::NbtCompound;
 use std::sync::{Arc, PoisonError};
 
+pub struct PotionCheckpoint {
+    before: NbtCompound,
+    after: NbtCompound,
+    shadow: LivingEntity,
+    updates: Vec<(Effect, bool)>,
+    removed: Vec<&'static StatusEffect>,
+    creative: bool,
+}
+
 impl LivingEntity {
-    /// Compute then durably settle one potion under the target's mutation fence.
-    /// Damage and plugin-intercepted effects need different transaction participants.
-    pub fn with_potion_checkpoint(
+    /// Describe use time and the exact noncreative remainder for a supported detached drink.
+    pub fn checkpointed_consumable_info(item: &ItemStack) -> Option<(u32, ItemStack)> {
+        let use_data = item.get_data_component::<ConsumableImpl>()?;
+        if item.item_count != 1
+            || item.get_data_component::<FoodImpl>().is_some()
+            || use_data
+                .effects
+                .iter()
+                .any(|effect| !matches!(effect, ConsumeEffect::ClearAllEffects))
+        {
+            return None;
+        }
+        let ticks = u32::try_from(use_data.consume_ticks()).ok()?.max(1);
+        let remainder = Self::apply_use_remainder(item, item.clone(), false, |_| {});
+        Some((ticks, remainder))
+    }
+
+    /// Run native effect vetoes before taking the journal's save and mutation locks.
+    pub fn prepare_potion_checkpoint(
         &self,
         caller: &dyn EntityBase,
         item: &ItemStack,
-        commit: impl FnOnce(&NbtCompound, &NbtCompound, bool) -> bool,
-    ) -> bool {
-        let Some(_fence) = self.entity.try_checkpoint_mutation() else {
-            return false;
-        };
+        potion_only: bool,
+    ) -> Option<PotionCheckpoint> {
+        let fence = self.entity.try_checkpoint_mutation()?;
         let player = caller.get_player();
         let creative = player.is_some_and(Player::is_creative);
-        if item.item != &Item::POTION
-            || item.item_count != 1
-            || !self.is_alive()
+        let (_, remainder) = Self::checkpointed_consumable_info(item)?;
+        let use_data = item.get_data_component::<ConsumableImpl>()?;
+        if !self.is_alive()
             || player.is_some_and(Player::is_spectator)
-            || item.get_data_component::<FoodImpl>().is_some()
-            || item
-                .get_data_component::<ConsumableImpl>()
-                .is_none_or(|item| !item.effects.is_empty())
-            || !Self::apply_use_remainder(item, item.clone(), false, |_| {})
-                .are_equal(&ItemStack::new(1, &Item::GLASS_BOTTLE))
+            || (potion_only
+                && (item.item != &Item::POTION
+                    || !use_data.effects.is_empty()
+                    || !remainder.are_equal(&ItemStack::new(1, &Item::GLASS_BOTTLE))))
         {
-            return false;
+            return None;
         }
         let world = self.entity.world.load_full();
-        let Some(server) = world.server.upgrade() else {
-            return false;
-        };
+        let server = world.server.upgrade()?;
         let plugins = &server.plugin_manager;
         let shadow = self.potion_shadow(world);
         let before = self.potion_image();
+        drop(fence);
         let mut updates = Vec::new();
+        let removed = if use_data
+            .effects
+            .iter()
+            .any(|e| matches!(e, ConsumeEffect::ClearAllEffects))
+        {
+            shadow.clear_projected_effects()
+        } else {
+            Vec::new()
+        };
+        let effects = PotionContents::read_potion_effects(item);
+        let ominous = item
+            .get_data_component::<OminousBottleAmplifierImpl>()
+            .map(|omen| {
+                (
+                    &StatusEffect::BAD_OMEN,
+                    120_000,
+                    omen.amplifier.clamp(0, 4) as u8,
+                    false,
+                    false,
+                    true,
+                )
+            });
         for (kind, duration, amplifier, ambient, show_particles, show_icon) in
-            PotionContents::read_potion_effects(item)
+            effects.into_iter().chain(ominous)
         {
             if kind == &StatusEffect::INSTANT_DAMAGE || kind == &StatusEffect::INSTANT_HEALTH {
                 let harms =
                     (kind == &StatusEffect::INSTANT_DAMAGE) != self.is_inverted_heal_and_harm();
                 let gain = (f64::from(4_i32.wrapping_shl(u32::from(amplifier))) + 0.5) as i32;
-                if harms || gain < 0 || plugins.has_handlers::<EntityRegainHealthEvent>() {
-                    return false;
+                if harms || gain < 0 {
+                    return None;
                 }
-                shadow
-                    .health
-                    .store((shadow.health.load() + gain as f32).min(shadow.get_max_health()));
+                if gain != 0 {
+                    let event = EntityRegainHealthEvent::new(self.entity.entity_id, gain as f32);
+                    if !plugins.fire_blocking(&server, event).cancelled {
+                        shadow.health.store(
+                            (shadow.health.load() + gain as f32).min(shadow.get_max_health()),
+                        );
+                    }
+                }
                 continue;
             }
             let effect = Effect {
@@ -88,7 +138,15 @@ impl LivingEntity {
                 continue;
             }
             if plugins.has_handlers::<EntityPotionEffectEvent>() {
-                return false;
+                let event = EntityPotionEffectEvent::new(
+                    self.entity.entity_id,
+                    kind.translation_key.to_string(),
+                    effect.duration,
+                    amplifier,
+                );
+                if plugins.fire_blocking(&server, event).cancelled {
+                    continue;
+                }
             }
             let merged = shadow.merge_effect(effect);
             if merged.changed {
@@ -111,11 +169,40 @@ impl LivingEntity {
                 );
             }
         }
-        let after = shadow.potion_image();
-        if !commit(&before, &after, creative) {
+        Some(PotionCheckpoint {
+            before,
+            after: shadow.potion_image(),
+            shadow,
+            updates,
+            removed,
+            creative,
+        })
+    }
+
+    /// Compare the prepared state under the mutation fence and publish after the durable decision.
+    pub fn with_potion_checkpoint(
+        &self,
+        caller: &dyn EntityBase,
+        plan: PotionCheckpoint,
+        commit: impl FnOnce(&NbtCompound, &NbtCompound, bool) -> bool,
+    ) -> bool {
+        let Some(_fence) = self.entity.try_checkpoint_mutation() else {
+            return false;
+        };
+        if !self.is_alive()
+            || caller.get_player().is_some_and(Player::is_spectator)
+            || caller.get_player().is_some_and(Player::is_creative) != plan.creative
+            || !Arc::ptr_eq(
+                &self.entity.world.load_full(),
+                &plan.shadow.entity.world.load_full(),
+            )
+            || self.entity.entity_uuid != plan.shadow.entity.entity_uuid
+            || self.potion_image() != plan.before
+            || !commit(&plan.before, &plan.after, plan.creative)
+        {
             return false;
         }
-        self.publish_potion(shadow, &updates);
+        self.publish_potion(plan.shadow, &plan.updates, &plan.removed);
         true
     }
 
@@ -177,10 +264,58 @@ impl LivingEntity {
     fn potion_image(&self) -> NbtCompound {
         let mut image = NbtCompound::new();
         self.write_living_nbt(&mut image);
+        if let Some(effects) = image.get_list("active_effects") {
+            let mut effects = effects.to_vec();
+            effects.sort_by_cached_key(|tag| {
+                tag.extract_compound()
+                    .and_then(|effect| effect.get_string("id"))
+                    .map(str::to_owned)
+            });
+            image.put_list("active_effects", effects);
+        }
         image
     }
 
-    fn publish_potion(&self, shadow: Self, updates: &[(Effect, bool)]) {
+    fn clear_projected_effects(&self) -> Vec<&'static StatusEffect> {
+        let kinds: Vec<_> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+            .map(|(kind, _)| kind)
+            .collect();
+        self.hidden_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let mut attrs = self
+            .attributes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for kind in &kinds {
+            for modifier in kind.attribute_modifiers {
+                if let Some(attribute) = attrs.get_mut(&modifier.attribute.id) {
+                    attribute.remove_modifier(modifier.id);
+                }
+            }
+        }
+        drop(attrs);
+        if kinds.contains(&&StatusEffect::ABSORPTION) {
+            self.absorption.store(0.0);
+        }
+        if kinds.contains(&&StatusEffect::HEALTH_BOOST) {
+            self.health
+                .store(self.health.load().min(self.get_max_health()));
+        }
+        kinds
+    }
+
+    fn publish_potion(
+        &self,
+        shadow: Self,
+        updates: &[(Effect, bool)],
+        removed: &[&'static StatusEffect],
+    ) {
         let health = shadow.health.load();
         let absorption = shadow.get_absorption();
         self.health.store(health);
@@ -206,8 +341,12 @@ impl LivingEntity {
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
         let mut attributes = vec![Attributes::MAX_ABSORPTION];
-        for (effect, _) in updates {
-            for modifier in effect.effect_type.attribute_modifiers {
+        for kind in removed
+            .iter()
+            .copied()
+            .chain(updates.iter().map(|(effect, _)| effect.effect_type))
+        {
+            for modifier in kind.attribute_modifiers {
                 if !attributes.iter().any(|a| a.id == modifier.attribute.id) {
                     attributes.push(modifier.attribute.clone());
                 }
@@ -228,6 +367,18 @@ impl LivingEntity {
         }
         drop(current);
         crate::entity::attributes::send_attribute_updates_for_living(self, attributes);
+        for kind in removed {
+            self.entity
+                .world
+                .load()
+                .send_remove_mob_effect(&self.entity, kind);
+            if *kind == &StatusEffect::INVISIBILITY {
+                self.entity.set_invisible(false);
+            }
+            if *kind == &StatusEffect::GLOWING {
+                self.entity.set_glowing_from_effect(false);
+            }
+        }
         for (effect, added) in updates {
             self.send_effect_update(effect, *added);
             if effect.effect_type == &StatusEffect::INVISIBILITY {
@@ -236,8 +387,17 @@ impl LivingEntity {
             if effect.effect_type == &StatusEffect::GLOWING {
                 self.entity.set_glowing_from_effect(true);
             }
+            if *added && let Some(sound) = effect.effect_type.apply_sound {
+                self.entity.world.load().play_sound_fine(
+                    sound,
+                    self.entity.entity_type.sound_source,
+                    &self.entity.pos.load(),
+                    1.0,
+                    1.0,
+                );
+            }
         }
-        if !updates.is_empty() {
+        if !updates.is_empty() || !removed.is_empty() {
             self.sync_effect_particles();
         }
     }
