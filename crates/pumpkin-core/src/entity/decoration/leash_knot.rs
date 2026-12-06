@@ -218,7 +218,7 @@ impl FenceKnot<'_> {
         else {
             return false;
         };
-        leashee.publish_leash_change(&self.entity, old);
+        leashee.publish_leash_change(&self.entity, old.as_ref());
         true
     }
 }
