@@ -8,6 +8,7 @@ use std::{
 };
 
 use futures::future::join_all;
+use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -17,7 +18,7 @@ use xxhash_rust::xxh64::xxh64;
 
 use crate::{
     chunk::{
-        ChunkReadingError, ChunkWritingError,
+        ChunkData, ChunkReadingError, ChunkWritingError,
         format::{
             anvil::{AnvilRegion, CHUNK_COUNT, SingleChunkDataSerializer},
             linear::LinearV2File,
@@ -696,10 +697,80 @@ where
     }
 }
 
+type RegionStatuses = [Option<Option<ChunkStatus>>; CHUNK_COUNT];
+
+impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
+    async fn region_chunk_statuses(
+        &self,
+        folder: &LevelFolder,
+        region: Vector2<i32>,
+    ) -> RegionStatuses {
+        let path = ChunkData::file_path(folder, &R::file_name(region));
+        let entry = self.entry(region, path);
+        let _save = entry.save_lock.lock().await;
+        if entry.open().await.is_err() {
+            return [None; CHUNK_COUNT];
+        }
+        let mut statuses = [None; CHUNK_COUNT];
+        {
+            let pending = entry
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (&index, chunk) in pending.iter() {
+                statuses[index] = Some(Some(chunk.status));
+            }
+        }
+        let reader = entry.clone();
+        run_blocking(move || {
+            let Some(state) = reader.state() else {
+                return statuses;
+            };
+            let state = state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (index, status) in statuses.iter_mut().enumerate() {
+                if status.is_some() {
+                    continue;
+                }
+                let pos = Vector2::new(
+                    region.x * 32 + (index % 32) as i32,
+                    region.y * 32 + (index / 32) as i32,
+                );
+                *status = match state.file.read_chunk_exact(index) {
+                    Ok(None) => Some(None),
+                    Ok(Some(raw)) => R::decode_chunk(raw)
+                        .ok()
+                        .and_then(|bytes| ChunkData::stored_status(&bytes, pos))
+                        .map(Some),
+                    Err(_) => None,
+                };
+            }
+            statuses
+        })
+        .await
+        .unwrap_or([None; CHUNK_COUNT])
+    }
+}
+
 pub enum LevelFileIO<D> {
     Linear(ChunkFileManager<LinearV2File, D>),
     Anvil(ChunkFileManager<AnvilRegion, D>),
     Pump(ChunkFileManager<PumpFile, D>),
+}
+
+impl LevelFileIO<ChunkData> {
+    pub(crate) async fn region_chunk_statuses(
+        &self,
+        folder: &LevelFolder,
+        region: Vector2<i32>,
+    ) -> RegionStatuses {
+        match self {
+            Self::Linear(io) => io.region_chunk_statuses(folder, region).await,
+            Self::Anvil(io) => io.region_chunk_statuses(folder, region).await,
+            Self::Pump(io) => io.region_chunk_statuses(folder, region).await,
+        }
+    }
 }
 
 impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
