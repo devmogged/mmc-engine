@@ -480,6 +480,14 @@ impl World {
             .next_f64()
     }
 
+    /// Draw a standard normal value from the same world gameplay random stream.
+    pub fn next_gameplay_gaussian(&self) -> f64 {
+        self.gameplay_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_gaussian()
+    }
+
     pub fn next_gameplay_float(&self) -> f32 {
         self.gameplay_random
             .lock()
