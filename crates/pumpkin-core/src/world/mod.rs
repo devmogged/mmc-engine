@@ -6594,8 +6594,8 @@ impl World {
             if !self.detach_player(player) {
                 return None;
             }
-            self.publish_player_departure(player);
-        }
+            self.publish_player_departure(player)
+        };
         if fire_event {
             self.announce_player_leave(player).await;
         }
@@ -11229,7 +11229,7 @@ mod tests {
         use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
         use pumpkin_data::{dimension::Dimension, entity::EntityType};
         use pumpkin_util::math::vector3::Vector3;
-        use std::sync::{Arc, atomic::Ordering::Relaxed};
+        use std::sync::Arc;
 
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -11313,14 +11313,40 @@ mod tests {
             .ok_or("transfer rejected")?;
         assert_eq!(arrival.players.len(), 2);
 
-        for entity in [
+        assert_dimension_transfer_arrival(
+            &source,
+            &destination,
             boat.as_ref(),
-            rider.as_ref(),
-            second.as_ref(),
             marker.as_ref(),
-        ] {
+            [&rider, &second],
+            end,
+        );
+        // Model the normal destination chunk delivery before pairing a rider with the boat.
+        rider
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_sent_out_of_band(Vector2::new(0, 0));
+        destination.pair_new_player_with_tracked_entities(&rider);
+        assert_packet_order()?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    fn assert_dimension_transfer_arrival(
+        source: &std::sync::Arc<super::World>,
+        destination: &std::sync::Arc<super::World>,
+        boat: &dyn crate::entity::EntityBase,
+        marker: &dyn crate::entity::EntityBase,
+        riders: [&crate::entity::player::Player; 2],
+        end: pumpkin_util::math::vector3::Vector3<f64>,
+    ) {
+        use std::{sync::Arc, sync::atomic::Ordering::Relaxed};
+
+        let [rider, second] = riders;
+        for entity in [boat, rider, second, marker] {
             let base = entity.get_entity();
-            assert!(Arc::ptr_eq(&base.world.load_full(), &destination));
+            assert!(Arc::ptr_eq(&base.world.load_full(), destination));
             assert!(source.get_entity_by_id(base.entity_id).is_none());
             assert!(destination.get_entity_by_id(base.entity_id).is_some());
             assert!(base.portal_cooldown.load(Relaxed) > 0);
@@ -11340,16 +11366,6 @@ mod tests {
         );
         assert_ne!(rider.position(), end);
         assert_eq!(rider.living_entity.health.load(), 9.0);
-        // Model the normal destination chunk delivery before pairing a rider with the boat.
-        rider
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .mark_sent_out_of_band(Vector2::new(0, 0));
-        destination.pair_new_player_with_tracked_entities(&rider);
-        assert_packet_order()?;
-        server.shutdown().await;
-        Ok(())
     }
 
     fn record_dimension_transfer_packets(

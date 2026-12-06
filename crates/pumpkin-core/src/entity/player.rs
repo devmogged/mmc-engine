@@ -5516,7 +5516,6 @@ impl Player {
         event.new_world.attach_transferred_player(self);
     }
 
-    #[expect(clippy::too_many_lines)]
     pub(crate) async fn finish_world_teleport(
         self: &Arc<Self>,
         server: &Arc<Server>,
