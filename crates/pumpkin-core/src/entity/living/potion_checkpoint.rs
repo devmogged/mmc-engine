@@ -1,4 +1,4 @@
-//! Projection of a detached vanilla potion before a cross-file commit.
+//! Projection of detached consumption before a cross-file commit.
 use super::{LivingEntity, consume_effect_probability_applies};
 use crate::{
     entity::{
@@ -9,14 +9,15 @@ use crate::{
     },
     item::potion::PotionContents,
     plugin::api::events::entity::{
-        entity_potion_effect::EntityPotionEffectEvent,
-        entity_regain_health::EntityRegainHealthEvent,
+        EntityDamageAcceptedEvent, EntityDamageEvent, EntityDamageFinalEvent,
+        EntityDamageObservedEvent,
     },
 };
 use pumpkin_data::{
     attributes::Attributes,
+    damage::DamageType,
     data_component_impl::{
-        FoodImpl, IDSet, OminousBottleAmplifierImpl, SuspiciousStewEffectsImpl,
+        FoodImpl, IDSet, IdOr, OminousBottleAmplifierImpl, SuspiciousStewEffectsImpl,
         food::{ConsumableImpl, ConsumeEffect},
     },
     effect::StatusEffect,
@@ -24,36 +25,54 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     potion::Effect,
-    tracked_data,
+    sound::Sound,
+    sound_category::SoundCategory,
+    tag, tracked_data,
 };
-use pumpkin_nbt::compound::NbtCompound;
-use std::sync::{Arc, PoisonError};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_util::math::vector3::Vector3;
+use std::sync::{Arc, PoisonError, atomic::Ordering::Relaxed};
 
-pub struct PotionCheckpoint {
+pub struct PreparedConsumption {
     before: NbtCompound,
-    after: NbtCompound,
     shadow: LivingEntity,
-    changes: Vec<EffectChange>,
     food: Option<(u8, f32)>,
-    creative: bool,
+    updates: Vec<EffectUpdate>,
+    movement: Option<Movement>,
+    sounds: Vec<(Sound, Vector3<f64>)>,
+    damage_preimage: (i32, f32),
+    hit: Option<MagicHit>,
 }
 
-enum EffectChange {
-    Applied(Effect, bool),
-    Removed(&'static StatusEffect),
+pub struct ConsumptionFeedback {
+    movement: Option<Movement>,
+    detached: Option<(Arc<dyn EntityBase>, Vec<VarInt>)>,
+    sounds: Vec<(Sound, Vector3<f64>)>,
+    hit: Option<MagicHit>,
+    effects_changed: bool,
 }
 
-impl EffectChange {
-    fn kind(&self) -> &'static StatusEffect {
-        match self {
-            Self::Applied(effect, _) => effect.effect_type,
-            Self::Removed(kind) => kind,
-        }
-    }
+struct MagicHit {
+    event: EntityDamageEvent,
+    health_damage: f32,
+    absorbed: f32,
+    full: bool,
+}
+
+enum EffectUpdate {
+    Add(Effect, bool),
+    Remove(&'static StatusEffect),
+}
+
+struct Movement {
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+    vehicle: Option<Arc<dyn EntityBase>>,
 }
 
 impl LivingEntity {
-    /// Describe use time and the exact noncreative remainder for a supported detached drink.
+    /// Describe use time and the exact noncreative remainder for a detached consumable.
     pub fn checkpointed_consumable_info(item: &ItemStack) -> Option<(u32, ItemStack)> {
         let use_data = item.get_data_component::<ConsumableImpl>()?;
         if item.item_count != 1
@@ -81,136 +100,193 @@ impl LivingEntity {
             })
     }
 
-    /// Run native effect vetoes before taking the journal's save and mutation locks.
+    /// Invoke native admission on the real entity before taking save or exclusive mutation locks.
     pub fn prepare_potion_checkpoint(
         &self,
         caller: &dyn EntityBase,
         item: &ItemStack,
-        potion_only: bool,
-    ) -> Option<PotionCheckpoint> {
-        let fence = self.entity.try_checkpoint_mutation()?;
+    ) -> Option<PreparedConsumption> {
         let player = caller.get_player();
-        let creative = player.is_some_and(Player::is_creative);
-        let (_, remainder) = Self::checkpointed_consumable_info(item)?;
-        let use_data = item.get_data_component::<ConsumableImpl>()?;
-        let nutrition = item.get_data_component::<FoodImpl>();
-        if !self.is_alive()
-            || Self::consumable_uses_world(item)
+        if item.item != &Item::POTION
+            || item.item_count != 1
+            || !self.is_alive()
             || player.is_some_and(Player::is_spectator)
-            || (potion_only
-                && (item.item != &Item::POTION
-                    || nutrition.is_some()
-                    || !use_data.effects.is_empty()
-                    || !remainder.are_equal(&ItemStack::new(1, &Item::GLASS_BOTTLE))))
+            || item.get_data_component::<FoodImpl>().is_some()
+            || item
+                .get_data_component::<ConsumableImpl>()
+                .is_none_or(|item| !item.effects.is_empty())
+            || !Self::apply_use_remainder(item, item.clone(), false, |_| {})
+                .are_equal(&ItemStack::new(1, &Item::GLASS_BOTTLE))
         {
             return None;
         }
+        self.prepare_consumption(caller, item)
+    }
+
+    /// Prepare a detached consumable whose hunger change belongs to this checkpoint.
+    pub fn prepare_checkpointed_consumable(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+    ) -> Option<PreparedConsumption> {
+        Self::checkpointed_consumable_info(item)?;
+        self.prepare_consumption_projected(caller, item, true)
+    }
+
+    pub fn prepare_consumption(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+    ) -> Option<PreparedConsumption> {
+        self.prepare_consumption_projected(caller, item, false)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "project effects in native component order"
+    )]
+    fn prepare_consumption_projected(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        journal_hunger: bool,
+    ) -> Option<PreparedConsumption> {
         let world = self.entity.world.load_full();
         let server = world.server.upgrade()?;
-        let plugins = &server.plugin_manager;
-        let shadow = self.potion_shadow(world);
-        let food = if let (Some(player), Some(nutrition)) = (player, nutrition) {
-            if !player.can_eat(nutrition.can_always_eat) {
-                return None;
+        let player = caller.get_player();
+        if !self.is_alive() || player.is_some_and(Player::is_spectator) {
+            return None;
+        }
+        let mut plan = {
+            let _fence = self.entity.try_checkpoint_mutation()?;
+            let food = if journal_hunger
+                && let (Some(player), Some(nutrition)) =
+                    (player, item.get_data_component::<FoodImpl>())
+            {
+                if !player.can_eat(nutrition.can_always_eat) {
+                    return None;
+                }
+                Some(HungerManager::after_eating(
+                    player.get_food_level(),
+                    player.get_saturation(),
+                    u8::try_from(nutrition.nutrition).ok()?,
+                    nutrition.saturation,
+                ))
+            } else {
+                None
+            };
+            PreparedConsumption {
+                before: self.potion_image(player.filter(|_| food.is_some())),
+                shadow: self.potion_shadow(world),
+                food,
+                updates: Vec::new(),
+                movement: None,
+                sounds: Vec::new(),
+                damage_preimage: (
+                    self.hurt_cooldown.load(Relaxed),
+                    self.last_damage_taken.load(),
+                ),
+                hit: None,
             }
-            Some(HungerManager::after_eating(
-                player.get_food_level(),
-                player.get_saturation(),
-                u8::try_from(nutrition.nutrition).ok()?,
-                nutrition.saturation,
-            ))
-        } else {
-            None
         };
-        let before = self.potion_image(player.filter(|_| food.is_some()));
-        drop(fence);
-        let mut changes = Vec::new();
-        for effect in use_data.effects.iter() {
+        let origin = plan.shadow.entity.pos.load();
+        let mut position = origin;
+        let consumable = item.get_data_component::<ConsumableImpl>()?;
+        for effect in consumable.effects.as_ref() {
             match effect {
-                ConsumeEffect::ApplyEffects((effects, probability))
-                    if consume_effect_probability_applies(*probability, rand::random()) =>
-                {
-                    for entry in effects.iter() {
+                ConsumeEffect::ApplyEffects((effects, chance)) => {
+                    if !consume_effect_probability_applies(*chance, rand::random()) {
+                        continue;
+                    }
+                    for effect in effects.iter() {
                         let Some(effect_type) =
-                            crate::entity::effect::resolve_status_effect(&entry.effect_id)
+                            crate::entity::effect::resolve_status_effect(&effect.effect_id)
                         else {
                             continue;
                         };
-                        let Ok(amplifier) = u8::try_from(entry.amplifier) else {
+                        let Ok(amplifier) = u8::try_from(effect.amplifier) else {
                             continue;
                         };
-                        self.project_effect(
-                            &server,
-                            &shadow,
+                        plan.add(
+                            self,
                             Effect {
                                 effect_type,
-                                duration: entry.duration,
+                                duration: effect.duration,
                                 amplifier,
-                                ambient: entry.ambient,
-                                show_particles: entry.show_particles,
-                                show_icon: entry.show_icon,
+                                ambient: effect.ambient,
+                                show_particles: effect.show_particles,
+                                show_icon: effect.show_icon,
                                 blend: false,
                             },
-                            &mut changes,
                         );
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    let kinds: Vec<_> = shadow
+                    let effects: Vec<_> = plan
+                        .shadow
                         .active_effects
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .keys()
                         .copied()
                         .collect();
-                    shadow.remove_projected_effects(kinds, &mut changes);
+                    for effect in effects {
+                        plan.remove(effect);
+                    }
                 }
-                ConsumeEffect::RemoveEffects(IDSet::IDs(kinds)) => {
-                    shadow.remove_projected_effects(kinds.iter().copied(), &mut changes);
+                ConsumeEffect::RemoveEffects(IDSet::IDs(ids)) => {
+                    for effect in ids.iter() {
+                        plan.remove(effect);
+                    }
                 }
                 ConsumeEffect::RemoveEffects(IDSet::Tag(tag)) => {
-                    let kinds = shadow.active_effects_in_tag(&server, tag);
-                    shadow.remove_projected_effects(kinds, &mut changes);
+                    for effect in plan.shadow.active_effects_in_tag(&server, tag) {
+                        plan.remove(effect);
+                    }
                 }
+                ConsumeEffect::TeleportRandomly(diameter) => {
+                    if !diameter.is_finite() || *diameter < 0.0 {
+                        return None;
+                    }
+                    let player = caller.get_player()?;
+                    let movement = plan.movement.get_or_insert_with(|| Movement {
+                        from: origin,
+                        to: origin,
+                        vehicle: self.entity.get_vehicle(),
+                    });
+                    if let Some(target) = self.find_random_teleport_target(position, *diameter)
+                        && player.allow_local_teleport_from(position, target)
+                    {
+                        position = target;
+                        movement.to = target;
+                    }
+                }
+                ConsumeEffect::PlaySound(IdOr::Id(sound)) => plan.sounds.push((*sound, position)),
                 _ => {}
             }
         }
-        let effects = PotionContents::read_potion_effects(item);
-        let ominous = item
-            .get_data_component::<OminousBottleAmplifierImpl>()
-            .map(|omen| {
-                (
-                    &StatusEffect::BAD_OMEN,
-                    120_000,
-                    omen.amplifier.clamp(0, 4) as u8,
-                    false,
-                    false,
-                    true,
-                )
-            });
         for (kind, duration, amplifier, ambient, show_particles, show_icon) in
-            effects.into_iter().chain(ominous)
+            PotionContents::read_potion_effects(item)
         {
             if kind == &StatusEffect::INSTANT_DAMAGE || kind == &StatusEffect::INSTANT_HEALTH {
                 let harms =
                     (kind == &StatusEffect::INSTANT_DAMAGE) != self.is_inverted_heal_and_harm();
-                let gain = (f64::from(4_i32.wrapping_shl(u32::from(amplifier))) + 0.5) as i32;
-                if harms || gain < 0 {
+                let base = if harms { 6_i32 } else { 4_i32 };
+                let amount = (f64::from(base.wrapping_shl(u32::from(amplifier))) + 0.5) as i32;
+                if harms {
+                    plan.harm(self, caller.get_player()?, amount as f32)?;
+                } else if amount < 0 {
                     return None;
-                }
-                if gain != 0 {
-                    let event = EntityRegainHealthEvent::new(self.entity.entity_id, gain as f32);
-                    if !plugins.fire_blocking(&server, event).cancelled {
-                        shadow.health.store(
-                            (shadow.health.load() + gain as f32).min(shadow.get_max_health()),
-                        );
-                    }
+                } else if amount != 0 && self.allows_heal(amount as f32) {
+                    let shadow = &plan.shadow;
+                    shadow
+                        .health
+                        .store((shadow.health.load() + amount as f32).min(shadow.get_max_health()));
                 }
                 continue;
             }
-            self.project_effect(
-                &server,
-                &shadow,
+            plan.add(
+                self,
                 Effect {
                     effect_type: kind,
                     duration: if duration == -1 { -1 } else { duration.max(1) },
@@ -220,15 +296,27 @@ impl LivingEntity {
                     show_icon,
                     blend: false,
                 },
-                &mut changes,
+            );
+        }
+        if let Some(ominous) = item.get_data_component::<OminousBottleAmplifierImpl>() {
+            plan.add(
+                self,
+                Effect {
+                    effect_type: &StatusEffect::BAD_OMEN,
+                    duration: 120_000,
+                    amplifier: ominous.amplifier.clamp(0, 4) as u8,
+                    ambient: false,
+                    show_particles: false,
+                    show_icon: true,
+                    blend: false,
+                },
             );
         }
         if let Some(stew) = item.get_data_component::<SuspiciousStewEffectsImpl>() {
-            for entry in stew.effects.iter() {
+            for entry in stew.effects.as_ref() {
                 if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
-                    self.project_effect(
-                        &server,
-                        &shadow,
+                    plan.add(
+                        self,
                         Effect {
                             effect_type,
                             duration: entry.duration,
@@ -238,101 +326,144 @@ impl LivingEntity {
                             show_icon: true,
                             blend: false,
                         },
-                        &mut changes,
                     );
                 }
             }
         }
-        let mut after = shadow.potion_image(None);
-        if let Some((level, saturation)) = food {
+        Some(plan)
+    }
+
+    /// Revalidate the projected preimage before settling the archive and publishing.
+    pub fn with_consumption_checkpoint(
+        &self,
+        caller: &dyn EntityBase,
+        prepared: PreparedConsumption,
+        commit: impl FnOnce(&NbtCompound, &NbtCompound, bool) -> bool,
+    ) -> Option<ConsumptionFeedback> {
+        let _fence = self.entity.try_checkpoint_mutation()?;
+        let player = caller.get_player();
+        if !self.is_alive()
+            || self.entity.is_removed()
+            || player.is_some_and(Player::is_spectator)
+            || !Arc::ptr_eq(
+                &self.entity.world.load(),
+                &prepared.shadow.entity.world.load(),
+            )
+            || self.entity.entity_uuid != prepared.shadow.entity.entity_uuid
+            || self.potion_image(player.filter(|_| prepared.food.is_some())) != prepared.before
+            || (prepared.hit.is_some()
+                && (self.hurt_cooldown.load(Relaxed) != prepared.damage_preimage.0
+                    || self.last_damage_taken.load().to_bits()
+                        != prepared.damage_preimage.1.to_bits()
+                    || self.entity.is_invulnerable_to(&DamageType::MAGIC, None)
+                    || !self.equipment_matches(&prepared.shadow)))
+        {
+            return None;
+        }
+        let creative = player.is_some_and(Player::is_creative);
+        let mut after = prepared.shadow.potion_image(None);
+        if let Some((level, saturation)) = prepared.food {
             after.put_int("foodLevel", i32::from(level));
             after.put_float("foodSaturationLevel", saturation);
         }
-        Some(PotionCheckpoint {
-            before,
-            after,
-            shadow,
-            changes,
-            food,
-            creative,
+        let vehicle_fence = if let Some(movement) = &prepared.movement {
+            movement.write(&mut after);
+            match &movement.vehicle {
+                Some(vehicle) => Some(vehicle.get_entity().try_checkpoint_mutation()?),
+                None => None,
+            }
+        } else {
+            None
+        };
+        if prepared
+            .movement
+            .as_ref()
+            .is_some_and(|movement| !movement.matches(&self.entity))
+        {
+            return None;
+        }
+        let mut before = prepared.before;
+        if let Some(movement) = &prepared.movement {
+            before.put_list("Pos", position_tag(movement.from));
+        }
+        if !commit(&before, &after, creative) {
+            return None;
+        }
+        if let (Some(player), Some((level, saturation))) = (player, prepared.food) {
+            player.hunger_manager.set_level(level);
+            player.hunger_manager.set_saturation(saturation);
+        }
+        if let Some(hit) = &prepared.hit {
+            self.last_damage_taken.store(hit.event.damage);
+            self.hurt_cooldown
+                .store(prepared.shadow.hurt_cooldown.load(Relaxed), Relaxed);
+            *self
+                .last_damage_type
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(DamageType::MAGIC);
+            self.last_damage_attacker.store(0, Relaxed);
+            self.last_damage_stamp
+                .store(self.entity.world.load().get_world_age(), Relaxed);
+        }
+        let mut detached = None;
+        if let (Some(movement), Some(player)) = (&prepared.movement, caller.get_player()) {
+            detached = movement.vehicle.as_ref().and_then(|vehicle| {
+                vehicle
+                    .get_entity()
+                    .detach_passenger_fenced(self.entity.entity_id)
+            });
+            if detached.is_some() {
+                player.clear_saved_vehicle();
+            }
+            if movement.from != movement.to {
+                self.entity.set_pos_fenced(movement.to);
+                self.entity.fall_distance.store(0.0);
+                self.reset_current_impulse_context();
+            }
+        }
+        self.publish_potion(prepared.shadow, &prepared.updates);
+        drop(vehicle_fence);
+        Some(ConsumptionFeedback {
+            movement: prepared.movement,
+            detached,
+            sounds: prepared.sounds,
+            hit: prepared.hit,
+            effects_changed: !prepared.updates.is_empty(),
         })
     }
 
-    fn project_effect(
-        &self,
-        server: &Arc<crate::server::Server>,
-        shadow: &Self,
-        effect: Effect,
-        changes: &mut Vec<EffectChange>,
-    ) {
-        if !self.can_be_affected(&effect) {
-            return;
-        }
-        let kind = effect.effect_type;
-        let amplifier = effect.amplifier;
-        let plugins = &server.plugin_manager;
-        if plugins.has_handlers::<EntityPotionEffectEvent>() {
-            let event = EntityPotionEffectEvent::new(
-                self.entity.entity_id,
-                kind.translation_key.to_string(),
-                effect.duration,
-                amplifier,
-            );
-            if plugins.fire_blocking(server, event).cancelled {
-                return;
-            }
-        }
-        let merged = shadow.merge_effect(effect);
-        if merged.changed {
-            shadow.apply_effect_modifiers(&merged.active);
-            shadow
-                .health
-                .store(shadow.health.load().min(shadow.get_max_health()));
-            shadow
-                .absorption
-                .store(shadow.get_absorption().min(shadow.get_max_absorption()));
-            changes.push(EffectChange::Applied(merged.active, merged.added));
-        }
-        if kind == &StatusEffect::ABSORPTION {
-            let granted = 4.0 * (f32::from(amplifier) + 1.0);
-            shadow.absorption.store(
-                shadow
-                    .get_absorption()
-                    .max(granted)
-                    .min(shadow.get_max_absorption()),
-            );
-        }
-    }
-
-    /// Compare the prepared state under the mutation fence and publish after the durable decision.
-    pub fn with_potion_checkpoint(
+    pub fn publish_consumption_feedback(
         &self,
         caller: &dyn EntityBase,
-        plan: PotionCheckpoint,
-        commit: impl FnOnce(&NbtCompound, &NbtCompound, bool) -> bool,
-    ) -> bool {
-        let Some(_fence) = self.entity.try_checkpoint_mutation() else {
-            return false;
-        };
-        if !self.is_alive()
-            || caller.get_player().is_some_and(Player::is_spectator)
-            || caller.get_player().is_some_and(Player::is_creative) != plan.creative
-            || !Arc::ptr_eq(
-                &self.entity.world.load_full(),
-                &plan.shadow.entity.world.load_full(),
-            )
-            || self.entity.entity_uuid != plan.shadow.entity.entity_uuid
-            || self.potion_image(caller.get_player().filter(|_| plan.food.is_some())) != plan.before
-            || !commit(&plan.before, &plan.after, plan.creative)
-        {
-            return false;
+        feedback: ConsumptionFeedback,
+    ) {
+        if let (Some(movement), Some(player)) = (feedback.movement, caller.get_player()) {
+            if let (Some(vehicle), Some(detached)) = (movement.vehicle, feedback.detached) {
+                vehicle
+                    .get_entity()
+                    .notify_detached_passenger(self.entity.entity_id, detached);
+            }
+            if movement.from != movement.to {
+                let yaw = self.entity.yaw.load();
+                let pitch = self.entity.pitch.load();
+                let world = self.entity.world.load_full();
+                player.send_teleport_correction(movement.to, yaw, pitch);
+                player.broadcast_local_teleport(&world, movement.to, yaw, pitch);
+                self.publish_consume_teleport(caller, &world, movement.from, movement.to);
+            }
         }
-        self.publish_potion(plan.shadow, &plan.changes);
-        if let (Some(player), Some((level, saturation))) = (caller.get_player(), plan.food) {
-            player.hunger_manager.level.store(level);
-            player.hunger_manager.saturation.store(saturation);
+        for (sound, position) in feedback.sounds {
+            self.entity
+                .world
+                .load()
+                .play_sound(sound, SoundCategory::Neutral, &position);
         }
-        true
+        if let (Some(hit), Some(player)) = (feedback.hit, caller.get_player()) {
+            self.notify_magic_hit(player, hit);
+        }
+        if feedback.effects_changed {
+            self.trigger_effects_changed(None);
+        }
     }
 
     /// Publish the native one-use notifications after the caller releases its checkpoint locks.
@@ -342,20 +473,6 @@ impl LivingEntity {
             player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
         }
         self.play_consume_sound(caller, item);
-        if let Some(use_data) = item.get_data_component::<ConsumableImpl>() {
-            for effect in use_data.effects.iter() {
-                if let ConsumeEffect::PlaySound(pumpkin_data::data_component_impl::IdOr::Id(
-                    sound,
-                )) = effect
-                {
-                    self.entity.world.load().play_sound(
-                        *sound,
-                        pumpkin_data::sound::SoundCategory::Neutral,
-                        &self.entity.pos.load(),
-                    );
-                }
-            }
-        }
         self.notify_consumption(caller, item);
     }
 
@@ -369,6 +486,20 @@ impl LivingEntity {
         ));
         shadow.health.store(self.health.load());
         shadow.absorption.store(self.get_absorption());
+        shadow
+            .hurt_cooldown
+            .store(self.hurt_cooldown.load(Relaxed), Relaxed);
+        shadow
+            .last_damage_taken
+            .store(self.last_damage_taken.load());
+        *shadow
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         *shadow
             .active_effects
             .lock()
@@ -423,47 +554,68 @@ impl LivingEntity {
         image
     }
 
-    fn remove_projected_effects(
-        &self,
-        kinds: impl IntoIterator<Item = &'static StatusEffect>,
-        changes: &mut Vec<EffectChange>,
-    ) {
-        let active = &mut *self
-            .active_effects
+    fn equipment_matches(&self, shadow: &Self) -> bool {
+        let live = self
+            .entity_equipment
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let hidden = &mut *self
-            .hidden_effects
+        let projected = shadow
+            .entity_equipment
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        for kind in kinds {
-            hidden.remove(kind);
-            if active.remove(kind).is_none() {
-                continue;
+        live.equipment.len() == projected.equipment.len()
+            && live.equipment.iter().all(|(slot, item)| {
+                projected
+                    .equipment
+                    .get(slot)
+                    .is_some_and(|other| item.are_equal(other))
+            })
+    }
+
+    fn notify_magic_hit(&self, player: &Player, hit: MagicHit) {
+        use crate::entity::player::statistics::CustomStatistic;
+        let world = self.entity.world.load_full();
+        if hit.full {
+            world.broadcast_damage_event(
+                &self.entity,
+                i32::from(DamageType::MAGIC.id),
+                None,
+                None,
+                None,
+            );
+            self.make_voice_sound(player, self.hurt_sound(player));
+            if !DamageType::MAGIC.has_tag(&tag::DamageType::MINECRAFT_NO_IMPACT) {
+                self.entity.mark_hurt();
             }
-            {
-                let mut attrs = self
-                    .attributes
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner);
-                for modifier in kind.attribute_modifiers {
-                    if let Some(attribute) = attrs.get_mut(&modifier.attribute.id) {
-                        attribute.remove_modifier(modifier.id);
-                    }
-                }
+            if !DamageType::MAGIC.has_tag(&tag::DamageType::MINECRAFT_NO_KNOCKBACK) {
+                self.deal_default_knockback(player, None, None, None, hit.event.damage);
             }
-            if kind == &StatusEffect::ABSORPTION {
-                self.absorption.store(0.0);
+        }
+        for (amount, statistic) in [
+            (hit.health_damage, CustomStatistic::DamageTaken),
+            (hit.absorbed, CustomStatistic::DamageAbsorbed),
+        ] {
+            if amount > 0.0 {
+                player.increment_stat(
+                    StatisticCategory::Custom,
+                    statistic as i32,
+                    (amount * 10.0).round() as i32,
+                );
             }
-            if kind == &StatusEffect::HEALTH_BOOST {
-                self.health
-                    .store(self.health.load().min(self.get_max_health()));
-            }
-            changes.push(EffectChange::Removed(kind));
+        }
+        if let Some(server) = world.server.upgrade() {
+            server.plugin_manager.fire_blocking(
+                &server,
+                EntityDamageAcceptedEvent {
+                    hit: hit.event,
+                    health_damage: hit.health_damage,
+                    absorbed_damage: hit.absorbed,
+                },
+            );
         }
     }
 
-    fn publish_potion(&self, shadow: Self, changes: &[EffectChange]) {
+    fn publish_potion(&self, shadow: Self, updates: &[EffectUpdate]) {
         let health = shadow.health.load();
         let absorption = shadow.get_absorption();
         self.health.store(health);
@@ -489,7 +641,11 @@ impl LivingEntity {
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
         let mut attributes = vec![Attributes::MAX_ABSORPTION];
-        for kind in changes.iter().map(EffectChange::kind) {
+        for update in updates {
+            let kind = match update {
+                EffectUpdate::Add(effect, _) => effect.effect_type,
+                EffectUpdate::Remove(kind) => kind,
+            };
             for modifier in kind.attribute_modifiers {
                 if !attributes.iter().any(|a| a.id == modifier.attribute.id) {
                     attributes.push(modifier.attribute.clone());
@@ -511,17 +667,16 @@ impl LivingEntity {
         }
         drop(current);
         crate::entity::attributes::send_attribute_updates_for_living(self, attributes);
-        for change in changes {
-            let adding = match change {
-                EffectChange::Removed(kind) => {
-                    self.entity
-                        .world
-                        .load()
-                        .send_remove_mob_effect(&self.entity, kind);
-                    false
-                }
-                EffectChange::Applied(effect, added) => {
+        for update in updates {
+            match update {
+                EffectUpdate::Add(effect, added) => {
                     self.send_effect_update(effect, *added);
+                    if effect.effect_type == &StatusEffect::INVISIBILITY {
+                        self.entity.set_invisible(true);
+                    }
+                    if effect.effect_type == &StatusEffect::GLOWING {
+                        self.entity.set_glowing_from_effect(true);
+                    }
                     if *added && let Some(sound) = effect.effect_type.apply_sound {
                         self.entity.world.load().play_sound_fine(
                             sound,
@@ -531,18 +686,193 @@ impl LivingEntity {
                             1.0,
                         );
                     }
-                    true
                 }
-            };
-            if change.kind() == &StatusEffect::INVISIBILITY {
-                self.entity.set_invisible(adding);
-            }
-            if change.kind() == &StatusEffect::GLOWING {
-                self.entity.set_glowing_from_effect(adding);
+                EffectUpdate::Remove(effect) => {
+                    if *effect == &StatusEffect::INVISIBILITY {
+                        self.entity.set_invisible(false);
+                    }
+                    if *effect == &StatusEffect::GLOWING {
+                        self.entity.set_glowing_from_effect(false);
+                    }
+                    self.entity
+                        .world
+                        .load()
+                        .send_remove_mob_effect(&self.entity, effect);
+                }
             }
         }
-        if !changes.is_empty() {
+        if !updates.is_empty() {
             self.sync_effect_particles();
         }
+    }
+}
+
+impl Movement {
+    fn matches(&self, entity: &Entity) -> bool {
+        entity.pos.load() == self.from
+            && self
+                .vehicle
+                .as_ref()
+                .is_none_or(|v| v.get_entity().has_passenger(entity.entity_id))
+            && entity
+                .get_vehicle()
+                .as_ref()
+                .map(|v| v.get_entity().entity_uuid)
+                == self.vehicle.as_ref().map(|v| v.get_entity().entity_uuid)
+    }
+
+    fn write(&self, nbt: &mut NbtCompound) {
+        if self.from != self.to {
+            nbt.put_list("Pos", position_tag(self.to));
+            nbt.put_double("fall_distance", 0.0);
+        }
+        if self.vehicle.is_some() {
+            nbt.put_bool("moddedmc:dismount", true);
+        }
+    }
+}
+
+fn position_tag(position: Vector3<f64>) -> Vec<NbtTag> {
+    [position.x, position.y, position.z]
+        .into_iter()
+        .map(NbtTag::Double)
+        .collect()
+}
+
+impl PreparedConsumption {
+    fn harm(&mut self, live: &LivingEntity, player: &Player, amount: f32) -> Option<()> {
+        let kind = DamageType::MAGIC;
+        if super::super::player::player_damage_vetoed(player, &kind, amount, None, None)
+            || !player.has_client_loaded()
+            || live.entity.is_invulnerable_to(&kind, None)
+            || amount == 0.0
+        {
+            return Some(());
+        }
+        if self.hit.is_some()
+            || !kind.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_ARMOR)
+            || !kind.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_SHIELD)
+            || kind.exhaustion != 0.0
+        {
+            return None;
+        }
+        let shadow = &self.shadow;
+        let server = live.entity.world.load().server.upgrade()?;
+        let plugins = &server.plugin_manager;
+        let event = EntityDamageEvent::new(live.entity_id(), kind, amount.max(0.0));
+        plugins.fire_blocking(&server, EntityDamageObservedEvent { hit: event.clone() });
+        let event = plugins.fire_blocking(&server, event);
+        if event.cancelled {
+            return Some(());
+        }
+        if !event.damage.is_finite() {
+            return None;
+        }
+        let full = self.damage_preimage.0 <= 10
+            || kind.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN);
+        let incoming = if full {
+            event.damage
+        } else {
+            event.damage - self.damage_preimage.1
+        };
+        if !full && incoming <= 0.0 {
+            return Some(());
+        }
+        let reduced = shadow.get_damage_after_magic_absorb(incoming, &kind, shadow, None);
+        let absorption = shadow.get_absorption();
+        let health = shadow.health.load();
+        let checked = plugins.fire_blocking(
+            &server,
+            EntityDamageFinalEvent {
+                hit: EntityDamageEvent::new(live.entity_id(), kind, reduced),
+                lethal: reduced >= health + absorption,
+                absorption,
+            },
+        );
+        let damage = if checked.hit.damage.is_finite() {
+            checked.hit.damage.max(0.0)
+        } else {
+            reduced
+        };
+        let health_damage = (damage - absorption).max(0.0);
+        if health_damage >= health {
+            // Death, including totem and inventory drops, requires its own participant.
+            return None;
+        }
+        let absorbed = damage - health_damage;
+        shadow.health.store(health - health_damage);
+        shadow.absorption.store((absorption - absorbed).max(0.0));
+        if full {
+            shadow.hurt_cooldown.store(20, Relaxed);
+        }
+        self.hit = Some(MagicHit {
+            event,
+            full,
+            health_damage,
+            absorbed,
+        });
+        Some(())
+    }
+
+    fn add(&mut self, live: &LivingEntity, effect: Effect) {
+        if !live.allows_effect(&effect) {
+            return;
+        }
+        let kind = effect.effect_type;
+        let amplifier = effect.amplifier;
+        let shadow = &self.shadow;
+        let merged = shadow.merge_effect(effect);
+        if merged.changed {
+            shadow.apply_effect_modifiers(&merged.active);
+            shadow
+                .health
+                .store(shadow.health.load().min(shadow.get_max_health()));
+            shadow
+                .absorption
+                .store(shadow.get_absorption().min(shadow.get_max_absorption()));
+            self.updates
+                .push(EffectUpdate::Add(merged.active, merged.added));
+        }
+        if kind == &StatusEffect::ABSORPTION {
+            let granted = 4.0 * (f32::from(amplifier) + 1.0);
+            shadow.absorption.store(
+                shadow
+                    .get_absorption()
+                    .max(granted)
+                    .min(shadow.get_max_absorption()),
+            );
+        }
+    }
+
+    fn remove(&mut self, effect: &'static StatusEffect) {
+        let shadow = &self.shadow;
+        shadow
+            .hidden_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(effect);
+        if shadow
+            .active_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(effect)
+            .is_none()
+        {
+            return;
+        }
+        for modifier in effect.attribute_modifiers {
+            shadow.update_attribute(modifier.attribute, |attr| {
+                attr.remove_modifier(&modifier.id.to_string())
+            });
+        }
+        if effect == &StatusEffect::ABSORPTION {
+            shadow.absorption.store(0.0);
+        }
+        if effect == &StatusEffect::HEALTH_BOOST {
+            shadow
+                .health
+                .store(shadow.health.load().min(shadow.get_max_health()));
+        }
+        self.updates.push(EffectUpdate::Remove(effect));
     }
 }
