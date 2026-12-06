@@ -816,6 +816,33 @@ where
 type RegionStatuses = [Option<Option<ChunkStatus>>; CHUNK_COUNT];
 
 impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
+    async fn saved_chunk_timestamp(
+        &self,
+        folder: &LevelFolder,
+        coord: Vector2<i32>,
+    ) -> Option<u64> {
+        let region = region_of(coord);
+        let index = region_chunk_index(coord);
+        let path = folder.region_folder.join(R::file_name(region));
+        let entry = self.entry(region, path);
+        let _save = entry.save_lock.lock().await;
+        if entry
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&index)
+        {
+            return None;
+        }
+        entry.open().await.ok()?;
+        let state = entry.state()?;
+        state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .file
+            .saved_timestamp(index)
+    }
+
     async fn region_chunk_statuses(
         &self,
         folder: &LevelFolder,
@@ -876,6 +903,18 @@ pub enum LevelFileIO<D> {
 }
 
 impl LevelFileIO<ChunkData> {
+    pub(crate) async fn saved_chunk_timestamp(
+        &self,
+        folder: &LevelFolder,
+        coord: Vector2<i32>,
+    ) -> Option<u64> {
+        match self {
+            Self::Linear(io) => io.saved_chunk_timestamp(folder, coord).await,
+            Self::Anvil(io) => io.saved_chunk_timestamp(folder, coord).await,
+            Self::Pump(_) => None,
+        }
+    }
+
     pub(crate) async fn region_chunk_statuses(
         &self,
         folder: &LevelFolder,

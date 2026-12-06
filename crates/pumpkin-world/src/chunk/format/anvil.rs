@@ -736,6 +736,11 @@ impl RegionFile for AnvilRegion {
         self.staged.contains_key(&index) || self.locations[index] != 0
     }
 
+    fn saved_timestamp(&self, index: usize) -> Option<u64> {
+        let timestamp = self.timestamps[index];
+        (timestamp != 0 && !self.staged.contains_key(&index)).then_some(u64::from(timestamp))
+    }
+
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         let was_staged = self.staged.remove(&index).is_some();
         let location = self.locations[index];
