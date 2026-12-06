@@ -38,6 +38,8 @@ pub struct Hooks {
     /// A player or other source is about to destroy the private cart.
     /// Providers may veto the normal destruction to settle their saved inventory.
     pub cart_break: DamageHook,
+    /// True permits the provider's private frame to remain without a backing block.
+    pub frame_self_support: fn(&dyn EntityBase, &str) -> bool,
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -102,14 +104,21 @@ pub(crate) fn frame_visible(entity: &dyn EntityBase, owner: &str, player: &Playe
 }
 
 pub(crate) fn tick(entity: &dyn EntityBase, tick: i32) {
-    const PERIOD: u32 = 20;
+    use pumpkin_data::entity::EntityType;
     let base = entity.get_entity();
-    if base.entity_type != &pumpkin_data::entity::EntityType::CHEST_MINECART
-        || !(tick as u32)
-            .wrapping_add(base.entity_id as u32)
-            .is_multiple_of(PERIOD)
-        || base.is_removed()
+    let phase = tick.wrapping_add(base.entity_id);
+    if base.is_removed() {
+        return;
+    }
+    if (base.entity_type == &EntityType::ITEM_FRAME
+        || base.entity_type == &EntityType::GLOW_ITEM_FRAME)
+        && phase.rem_euclid(100) == 0
+        && let Some(frame) = entity.cast_any().downcast_ref::<ItemFrameEntity>()
+        && let Some((owner, _)) = frame.private_source()
     {
+        frame.check_private_support(&owner);
+    }
+    if base.entity_type != &EntityType::CHEST_MINECART || phase.rem_euclid(20) != 0 {
         return;
     }
     if let (Some(hooks), Some(cart)) = (
@@ -131,4 +140,10 @@ pub(crate) fn cart_break(
     HOOKS
         .get()
         .is_some_and(|hooks| (hooks.cart_break)(entity, owner, 0.0, kind, source, cause))
+}
+
+pub(crate) fn frame_self_support(frame: &ItemFrameEntity, owner: &str) -> bool {
+    HOOKS
+        .get()
+        .is_some_and(|hooks| (hooks.frame_self_support)(frame, owner))
 }
