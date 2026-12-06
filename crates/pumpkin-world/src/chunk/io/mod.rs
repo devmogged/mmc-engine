@@ -161,6 +161,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 
     fn has_staged(&self) -> bool;
 
+    /// A deferred format-specific sync that must complete before eviction.
+    fn has_pending_sync(&self) -> bool {
+        false
+    }
+
     /// Writes the staged chunks to disk, and syncs the file when `sync` is set.
     fn flush(&mut self, sync: bool) -> std::io::Result<()>;
 }
