@@ -329,17 +329,21 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             )))
         });
         if result.is_err() {
-            let mut pending = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (index, chunk) in retry {
-                chunk.mark_dirty(true);
-                // A later save may already have queued a newer chunk at this position.
-                pending.entry(index).or_insert(chunk);
-            }
+            self.requeue_failed_batch(retry);
         }
         result
+    }
+
+    fn requeue_failed_batch(&self, chunks: FxHashMap<usize, Arc<D>>) {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (index, chunk) in chunks {
+            chunk.mark_dirty(true);
+            // A later save may already have queued a newer chunk at this position.
+            pending.entry(index).or_insert(chunk);
+        }
     }
 }
 
@@ -1109,7 +1113,10 @@ mod tests {
             .save_chunk_durable(&folder, pos, chunk.clone())
             .await
             .unwrap();
-        assert_eq!(ledger.unique_location(uuid), Some(Some(pos)));
+        assert_eq!(
+            ledger.unique_location(uuid),
+            crate::SavedEntityUuidLocation::Unique(pos)
+        );
         let external = folder.entities_folder.join("c.0.0.mcc");
         let initial_payload = std::fs::read(&external).unwrap();
 
@@ -1166,7 +1173,10 @@ mod tests {
             AnvilRegion::decode_chunk(reopened.read_chunk_exact(0).unwrap().unwrap()).unwrap();
         let restored = ChunkEntityData::from_bytes(&nbt, pos).unwrap();
         assert_eq!(*restored.data.lock().unwrap(), vec![entity]);
-        assert_eq!(ledger.unique_location(uuid), Some(Some(pos)));
+        assert_eq!(
+            ledger.unique_location(uuid),
+            crate::SavedEntityUuidLocation::Unique(pos)
+        );
     }
 
     #[tokio::test]

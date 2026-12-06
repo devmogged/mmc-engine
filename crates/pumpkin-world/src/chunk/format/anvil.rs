@@ -515,27 +515,7 @@ impl AnvilRegion {
             writes.push((offset, record));
         }
 
-        writes.sort_unstable_by_key(|(offset, _)| *offset);
-        let file = self.file()?;
-        let mut file_end = 0;
-        let mut run_start = 0;
-        let mut run: Vec<u8> = Vec::new();
-        for (offset, record) in writes {
-            let position = u64::from(offset) * SECTOR_BYTES as u64;
-            // Neighbouring records go out in one write.
-            if !run.is_empty() && run_start + run.len() as u64 != position {
-                write_all_at(file, &run, run_start)?;
-                run.clear();
-            }
-            if run.is_empty() {
-                run_start = position;
-            }
-            run.extend_from_slice(&record);
-            file_end = position + record.len() as u64;
-        }
-        if !run.is_empty() {
-            write_all_at(file, &run, run_start)?;
-        }
+        let file_end = self.write_chunk_records(writes)?;
 
         let old_locations = std::mem::replace(&mut self.locations, locations);
         let old_timestamps = std::mem::replace(&mut self.timestamps, timestamps);
@@ -572,6 +552,31 @@ impl AnvilRegion {
         self.truncate_unused_tail();
         self.staged.clear();
         Ok(())
+    }
+
+    fn write_chunk_records(&mut self, mut writes: Vec<(u32, Vec<u8>)>) -> std::io::Result<u64> {
+        writes.sort_unstable_by_key(|(offset, _)| *offset);
+        let file = self.file()?;
+        let mut file_end = 0;
+        let mut run_start = 0;
+        let mut run: Vec<u8> = Vec::new();
+        for (offset, record) in writes {
+            let position = u64::from(offset) * SECTOR_BYTES as u64;
+            // Neighbouring records go out in one write.
+            if !run.is_empty() && run_start + run.len() as u64 != position {
+                write_all_at(file, &run, run_start)?;
+                run.clear();
+            }
+            if run.is_empty() {
+                run_start = position;
+            }
+            run.extend_from_slice(&record);
+            file_end = position + record.len() as u64;
+        }
+        if !run.is_empty() {
+            write_all_at(file, &run, run_start)?;
+        }
+        Ok(file_end)
     }
 
     fn external_path(&self, index: usize) -> PathBuf {

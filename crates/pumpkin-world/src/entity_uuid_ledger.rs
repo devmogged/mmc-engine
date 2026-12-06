@@ -22,9 +22,9 @@ use crate::chunk::{
     },
 };
 
-pub(crate) type EntityUuids = FxHashSet<Uuid>;
+pub type EntityUuids = FxHashSet<Uuid>;
 
-pub(crate) fn record_uuids(records: &[NbtCompound]) -> EntityUuids {
+pub fn record_uuids(records: &[NbtCompound]) -> EntityUuids {
     let mut ids = FxHashSet::default();
     let mut pending: Vec<_> = records.iter().collect();
     while let Some(record) = pending.pop() {
@@ -130,6 +130,17 @@ fn decrement(counts: &mut FxHashMap<Uuid, usize>, id: Uuid) {
     }
 }
 
+/// The saved index's proof of a UUID's location.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SavedEntityUuidLocation {
+    /// The index is incomplete or the UUID appears in multiple chunks.
+    Unproven,
+    /// The complete index has no record of the UUID.
+    Absent,
+    /// The complete index has records in exactly one chunk.
+    Unique(Vector2<i32>),
+}
+
 pub struct EntityUuidLedger(Mutex<Ledger>);
 
 impl EntityUuidLedger {
@@ -232,18 +243,21 @@ impl EntityUuidLedger {
         Some((live(), dormant))
     }
 
-    pub(crate) fn unique_location(&self, id: Uuid) -> Option<Option<Vector2<i32>>> {
+    pub(crate) fn unique_location(&self, id: Uuid) -> SavedEntityUuidLocation {
         let ledger = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !ledger.complete {
-            return None;
+            return SavedEntityUuidLocation::Unproven;
         }
         match ledger.dormant.get(&id) {
-            None => Some(None),
-            Some(locations) if locations.len() == 1 => Some(locations.iter().next().copied()),
-            Some(_) => None,
+            None => SavedEntityUuidLocation::Absent,
+            Some(locations) if locations.len() == 1 => locations.iter().next().copied().map_or(
+                SavedEntityUuidLocation::Absent,
+                SavedEntityUuidLocation::Unique,
+            ),
+            Some(_) => SavedEntityUuidLocation::Unproven,
         }
     }
 
@@ -318,6 +332,10 @@ mod tests {
         assert!(ledger.contains_or_unknown(rider, || false));
         assert_eq!(ledger.dormant_locations(id), Some(vec![first, second]));
         assert_eq!(ledger.dormant_locations(rider), Some(vec![first]));
+        assert_eq!(
+            ledger.unique_location(id),
+            SavedEntityUuidLocation::Unproven
+        );
         ledger.replace_chunk(first, &[]);
         assert!(!ledger.contains_or_unknown(rider, || false));
         assert!(ledger.contains_or_unknown(id, || false));
@@ -338,12 +356,21 @@ mod tests {
         assert!(index.stage(pos, &[partial].into_iter().collect()));
         assert!(index.stage(pos, &[latest].into_iter().collect()));
         for id in [old, partial, latest] {
-            assert_eq!(index.unique_location(id), Some(Some(pos)));
+            assert_eq!(
+                index.unique_location(id),
+                SavedEntityUuidLocation::Unique(pos)
+            );
         }
         index.acknowledge(pos, [latest].into_iter().collect());
-        assert_eq!(index.unique_location(old), Some(None));
-        assert_eq!(index.unique_location(partial), Some(None));
-        assert_eq!(index.unique_location(latest), Some(Some(pos)));
+        assert_eq!(index.unique_location(old), SavedEntityUuidLocation::Absent);
+        assert_eq!(
+            index.unique_location(partial),
+            SavedEntityUuidLocation::Absent
+        );
+        assert_eq!(
+            index.unique_location(latest),
+            SavedEntityUuidLocation::Unique(pos)
+        );
     }
 
     #[test]
@@ -371,8 +398,13 @@ mod tests {
     #[test]
     fn incomplete_index_fails_closed() {
         let ledger = EntityUuidLedger(Mutex::new(Ledger::default()));
-        assert!(ledger.contains_or_unknown(Uuid::new_v4(), || false));
-        assert_eq!(ledger.dormant_locations(Uuid::new_v4()), None);
+        let id = Uuid::new_v4();
+        assert!(ledger.contains_or_unknown(id, || false));
+        assert_eq!(ledger.dormant_locations(id), None);
+        assert_eq!(
+            ledger.unique_location(id),
+            SavedEntityUuidLocation::Unproven
+        );
     }
 
     #[test]

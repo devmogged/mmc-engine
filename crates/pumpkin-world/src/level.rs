@@ -1,5 +1,5 @@
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, IOLock, LevelChannel};
-use crate::entity_uuid_ledger::{EntityUuidLedger, record_uuids};
+use crate::entity_uuid_ledger::{EntityUuidLedger, SavedEntityUuidLocation, record_uuids};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
 use crate::world_info::data_files::read_world_gen_settings;
@@ -1469,7 +1469,7 @@ impl Level {
         &self,
         _gate: &MutexGuard<'_, ()>,
         id: uuid::Uuid,
-    ) -> Option<Option<Vector2<i32>>> {
+    ) -> SavedEntityUuidLocation {
         self.saved_entity_uuids.unique_location(id)
     }
 
