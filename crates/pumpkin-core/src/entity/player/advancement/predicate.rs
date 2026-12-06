@@ -788,20 +788,36 @@ impl EntityPredicate {
     /// `origin`.
     #[must_use]
     pub fn matches_entity(&self, entity: &dyn EntityBase, origin: Vector3<f64>) -> bool {
+        self.matches_entity_with_type_and_age(
+            entity,
+            origin,
+            entity.get_entity().entity_type.resource_name,
+            None,
+        )
+    }
+
+    fn matches_entity_with_type_and_age(
+        &self,
+        entity: &dyn EntityBase,
+        origin: Vector3<f64>,
+        entity_type: &str,
+        is_baby: Option<bool>,
+    ) -> bool {
         let base = entity.get_entity();
         if !self
             .all_of
             .iter()
-            .all(|term| term.matches_entity(entity, origin))
-            || self
-                .any_of
-                .as_ref()
-                .is_some_and(|terms| !terms.iter().any(|term| term.matches_entity(entity, origin)))
+            .all(|term| term.matches_entity_with_type_and_age(entity, origin, entity_type, is_baby))
+            || self.any_of.as_ref().is_some_and(|terms| {
+                !terms.iter().any(|term| {
+                    term.matches_entity_with_type_and_age(entity, origin, entity_type, is_baby)
+                })
+            })
         {
             return false;
         }
         if let Some(types) = &self.entity_type
-            && !types.matches(RegistryKey::EntityType, base.entity_type.resource_name)
+            && !types.matches(RegistryKey::EntityType, entity_type)
         {
             return false;
         }
@@ -819,7 +835,7 @@ impl EntityPredicate {
         }
         let living = entity.get_living_entity();
         if let Some(expected_baby) = self.is_baby
-            && living.map(LivingEntity::is_baby) != Some(expected_baby)
+            && is_baby.or_else(|| living.map(LivingEntity::is_baby)) != Some(expected_baby)
         {
             return false;
         }
@@ -1395,6 +1411,40 @@ impl BredAnimalsPredicate {
         self.child
             .as_ref()
             .is_none_or(|p| child.is_some_and(|kind| p.matches(kind, None, Some(true))))
+            && (matches_parents(parent, partner) || matches_parents(partner, parent))
+    }
+
+    /// Evaluate the supported entity predicates against the actual breeding participants.
+    #[must_use]
+    pub fn matches_entities(
+        &self,
+        parent: &dyn EntityBase,
+        partner: &dyn EntityBase,
+        child: Option<&dyn EntityBase>,
+        origin: Vector3<f64>,
+    ) -> bool {
+        let matches = |predicate: &EntityPredicate, entity: &dyn EntityBase, baby| {
+            let kind = crate::entity::ai::goal::breed::embedded_kind(entity);
+            predicate.matches_entity_with_type_and_age(
+                entity,
+                origin,
+                kind.as_deref()
+                    .unwrap_or(entity.get_entity().entity_type.resource_name),
+                Some(baby),
+            )
+        };
+        let matches_parents = |first, second| {
+            self.parent
+                .as_ref()
+                .is_none_or(|p| matches(p, first, false))
+                && self
+                    .partner
+                    .as_ref()
+                    .is_none_or(|p| matches(p, second, false))
+        };
+        self.child
+            .as_ref()
+            .is_none_or(|p| child.is_some_and(|child| matches(p, child, true)))
             && (matches_parents(parent, partner) || matches_parents(partner, parent))
     }
 
@@ -2585,6 +2635,39 @@ mod tests {
         assert!(matches_id("stone", "minecraft:stone"));
         assert!(matches_id("minecraft:stone", "minecraft:stone"));
         assert!(!matches_id("minecraft:stone", "minecraft:dirt"));
+    }
+
+    #[tokio::test]
+    async fn breeding_uses_live_positions_and_accepts_both_parent_orders()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, r#type::from_type};
+        use pumpkin_data::entity::EntityType;
+        use uuid::Uuid;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let origin = Vector3::new(0.0, 64.0, 0.0);
+        let create = |kind, x, y| from_type(kind, Vector3::new(x, y, 0.0), &world, Uuid::new_v4());
+        let cow = create(&EntityType::COW, 3.0, 68.0);
+        let pig = create(&EntityType::PIG, 2.0, 64.0);
+        let calf = create(&EntityType::COW, 0.0, 64.0);
+        let criteria = BredAnimalsPredicate::from_value(&json!({
+            "parent": {"type": "minecraft:cow", "distance": {"horizontal": {"max": 3}, "absolute": {"min": 5}}},
+            "partner": {"type": "minecraft:pig", "flags": {"is_baby": false}},
+            "child": {"type": "minecraft:cow", "flags": {"is_baby": true}}
+        }));
+        assert!(criteria.matches_entities(cow.as_ref(), pig.as_ref(), Some(calf.as_ref()), origin));
+        assert!(criteria.matches_entities(pig.as_ref(), cow.as_ref(), Some(calf.as_ref()), origin));
+        assert!(!criteria.matches_entities(cow.as_ref(), pig.as_ref(), None, origin));
+        cow.get_entity().set_pos(Vector3::new(4.0, 68.0, 0.0));
+        assert!(!criteria.matches_entities(
+            cow.as_ref(),
+            pig.as_ref(),
+            Some(calf.as_ref()),
+            origin
+        ));
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[test]
