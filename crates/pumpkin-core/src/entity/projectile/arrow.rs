@@ -837,6 +837,7 @@ impl ArrowEntity {
     }
 
     /// Effects for a target the arrow hurt: the tipped potion, or glowing from a spectral arrow.
+    /// A controlled flight caller must first accept the target and its damage outcome.
     pub fn do_post_hurt_effects(&self, living: &LivingEntity, target: &dyn EntityBase) {
         let item_stack = self
             .item_stack

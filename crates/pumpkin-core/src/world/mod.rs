@@ -11470,6 +11470,45 @@ impl Drop for DurableEntityTicket<'_> {
 
 /// Live snapshots replace old records except for fenced publications.
 /// Dormant records remain authoritative and are only replaced by UUID.
+/// A root/seat checkpoint can change the custom data of one direct passenger.
+/// Each full record must otherwise match, including the root and rider identities.
+fn checkpoint_preserves_passengers(
+    before: Option<&NbtCompound>,
+    after: Option<&NbtCompound>,
+) -> bool {
+    use pumpkin_nbt::tag::NbtTag;
+
+    fn passengers(record: &NbtCompound) -> Option<&[NbtTag]> {
+        record.get_list("Passengers")
+    }
+    if before.and_then(passengers).is_none_or(<[_]>::is_empty)
+        && after.and_then(passengers).is_none_or(<[_]>::is_empty)
+    {
+        return true;
+    }
+    let (Some(before), Some(after)) = (before, after) else {
+        return false;
+    };
+    let (Some([NbtTag::Compound(old_rider)]), Some([NbtTag::Compound(new_rider)])) =
+        (passengers(before), passengers(after))
+    else {
+        return false;
+    };
+    let same_except = |a: &NbtCompound, b: &NbtCompound, excluded: &[&str]| {
+        let matches = |record: &NbtCompound, other: &NbtCompound| {
+            record.child_tags.iter().all(|(key, value)| {
+                excluded.contains(&key.as_ref()) || other.get(key) == Some(value)
+            })
+        };
+        matches(a, b) && matches(b, a)
+    };
+    old_rider.get_uuid("UUID").is_some()
+        && passengers(old_rider).is_none_or(<[_]>::is_empty)
+        && passengers(new_rider).is_none_or(<[_]>::is_empty)
+        && same_except(before, after, &["data", "Passengers"])
+        && same_except(old_rider, new_rider, &["data"])
+}
+
 fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
     let pos = record.get_list("Pos")?;
     if pos.len() != 3 {
@@ -11613,6 +11652,38 @@ mod tests {
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
     use uuid::Uuid;
+
+    #[test]
+    fn mounted_checkpoint_allows_only_custom_data_edits() {
+        use pumpkin_nbt::tag::NbtTag;
+
+        fn root(rider: &NbtCompound) -> NbtCompound {
+            let mut root = NbtCompound::new();
+            root.put(
+                "Passengers",
+                NbtTag::List(vec![NbtTag::Compound(rider.clone())]),
+            );
+            root
+        }
+
+        let mut rider = NbtCompound::new();
+        rider.put_uuid("UUID", Uuid::new_v4());
+        let before = root(&rider);
+        let mut payload = NbtCompound::new();
+        payload.put_int("count", 2);
+        rider.put_compound("data", payload);
+        let after = root(&rider);
+        assert!(super::checkpoint_preserves_passengers(
+            Some(&before),
+            Some(&after)
+        ));
+        assert!(!super::checkpoint_preserves_passengers(Some(&before), None));
+        rider.put_uuid("UUID", Uuid::new_v4());
+        assert!(!super::checkpoint_preserves_passengers(
+            Some(&before),
+            Some(&root(&rider))
+        ));
+    }
 
     #[test]
     fn deferred_chest_saved_nbt_is_not_its_network_projection() {
