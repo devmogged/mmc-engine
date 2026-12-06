@@ -11173,6 +11173,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::too_many_lines)] // The process-wide hooks share one fixture.
     async fn world_lifecycle_observes_native_sleep_and_raids()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{
@@ -11203,7 +11204,6 @@ mod tests {
         fn check_mob_sleep(world: &std::sync::Arc<super::World>, bed: BlockPos) {
             use crate::entity::{Entity, passive::villager::VillagerEntity};
             use pumpkin_data::{
-                HorizontalFacingExt,
                 block_properties::{BedPart, WhiteBedLikeProperties},
                 entity::EntityType,
             };
