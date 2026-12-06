@@ -1175,6 +1175,11 @@ mod tests {
         stone_floor(&world);
         let hit = spawn_panda(&world, 0.5, 0.5);
         let pricked = spawn_panda(&world, 6.5, 0.5);
+        // An unrelated random wander can start after the panic releases movement.
+        pricked
+            .mob_entity
+            .goals_selector
+            .remove_goal::<WanderAroundGoal>(pricked.as_ref());
         hit.damage(hit.as_ref(), 1.0, DamageType::MOB_ATTACK);
         pricked.damage(pricked.as_ref(), 1.0, DamageType::CACTUS);
 
