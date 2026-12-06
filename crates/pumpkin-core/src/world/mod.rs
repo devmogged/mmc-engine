@@ -624,8 +624,7 @@ impl World {
             .level_folder
             .root_folder
             .join("pumpkin_custom_data.nbt");
-        let custom_data = if custom_data_path.exists()
-            && let Ok(bytes) = std::fs::read(&custom_data_path)
+        let custom_data = if let Ok(bytes) = std::fs::read(&custom_data_path)
             && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
                 &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
                     bytes,
