@@ -249,10 +249,11 @@ impl RootEntityCheckpoint<'_, '_> {
         {
             return Err("changed checkpoint root type".into());
         }
-        {
+        let replacement = {
             let mut data = self.saved.data.lock().map_err(|error| error.to_string())?;
-            replace_root_record(&mut data, self.id, before, after)?;
-        }
+            replace_root_record(&mut data, self.id, before, after)
+        };
+        replacement?;
         self.reconcile_cache(after)?;
         if before != after {
             self.world
