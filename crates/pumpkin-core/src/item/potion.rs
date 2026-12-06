@@ -1,5 +1,13 @@
 use crate::entity::living::{EffectSource, LivingEntity};
-use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::{effect::StatusEffect, potion::Effect};
+use std::{collections::HashMap, sync::OnceLock};
+
+static NAMED_EFFECTS: OnceLock<HashMap<String, Effect>> = OnceLock::new();
+
+/// Install the effects carried by namespaced PotionContents custom names.
+pub fn install_named_effects(effects: HashMap<String, Effect>) -> bool {
+    NAMED_EFFECTS.set(effects).is_ok()
+}
 use pumpkin_data::item_stack::ItemStack;
 
 /// Utilities for reading potion contents from an `ItemStack` and applying effects.
@@ -108,6 +116,21 @@ impl PotionContents {
                 try_push_potion!(pumpkin_data::potion::Potion::WEAKNESS);
                 try_push_potion!(pumpkin_data::potion::Potion::WEAVING);
                 try_push_potion!(pumpkin_data::potion::Potion::WIND_CHARGED);
+            }
+
+            if let Some(effect) = pc
+                .custom_name
+                .as_ref()
+                .and_then(|name| NAMED_EFFECTS.get()?.get(name))
+            {
+                out.push((
+                    effect.effect_type,
+                    effect.duration,
+                    effect.amplifier,
+                    effect.ambient,
+                    effect.show_particles,
+                    effect.show_icon,
+                ));
             }
 
             // Custom effects appended

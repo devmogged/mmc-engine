@@ -12,7 +12,9 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Potion;
 use pumpkin_data::potion_brewing::BREWING_RECIPES;
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_inventory::{Inventory, sync_read_items_from_nbt, sync_write_items_to_nbt};
+use pumpkin_inventory::{
+    Inventory, brewing::registered, sync_read_items_from_nbt, sync_write_items_to_nbt,
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_util::math::position::BlockPos;
@@ -142,6 +144,10 @@ impl BrewingStandBlockEntity {
                 }
             }
 
+            if registered::result(slot, ingredient_id).is_some() {
+                return true;
+            }
+
             // 2. Check dynamic brewing recipes from loaded datapacks
             if let Some(server) = world.server.upgrade() {
                 let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
@@ -198,8 +204,11 @@ impl BrewingStandBlockEntity {
                 return;
             };
 
-            for slot_idx in 0..3usize {
-                let slot = &mut items[slot_idx];
+            // Plugins can change the inventory during BrewEvent. Recheck the live reagent.
+            if items[3].is_empty() || items[3].get_item().id != ingredient_id {
+                return;
+            }
+            for slot in items.iter_mut().take(3) {
                 if slot.is_empty() {
                     continue;
                 }
@@ -236,6 +245,12 @@ impl BrewingStandBlockEntity {
                 }
 
                 if item_brewed {
+                    continue;
+                }
+
+                if let Some(output) = registered::result(slot, ingredient_id) {
+                    *slot = output.clone();
+                    ingredient_used = true;
                     continue;
                 }
 
@@ -565,13 +580,12 @@ impl pumpkin_inventory::Inventory for BrewingStandBlockEntity {
                     ) || BREWING_RECIPES
                         .iter()
                         .any(|r| r.from_item().id == stack.get_item().id)
+                        || registered::is_input(stack)
                         || self.is_dynamic_potion_input(stack))
             }
             // Slot 3: brewing reagent.
             3 => {
-                BREWING_RECIPES
-                    .iter()
-                    .any(|r| r.ingredient().id == stack.get_item().id)
+                pumpkin_inventory::brewing::brewing_screen_handler::is_ingredient(stack.get_item())
                     || self.is_dynamic_reagent(stack)
             }
             // Slot 4: fuel (`minecraft:brewing_fuel` data component, 26.3+).
@@ -674,11 +688,7 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         // Recompute last_potion_count so visuals are correct after load
         let mut current: [bool; 3] = [false; 3];
         for (i, slot) in items.iter().take(3).enumerate() {
-            current[i] = !slot.is_empty()
-                && (slot
-                    .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
-                    .is_some()
-                    || slot.get_item().id == pumpkin_data::item::Item::GLASS_BOTTLE.id);
+            current[i] = !slot.is_empty();
         }
 
         if let Some(item) = ingredient_item {
@@ -871,8 +881,7 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         let mut current: [bool; 3] = [false; 3];
         if let Ok(items_guard) = self.items.try_read() {
             for (i, slot) in items_guard.iter().take(3).enumerate() {
-                // Consider a potion slot "present" when it has an item and a PotionContents component or is a glass bottle
-                current[i] = !slot.is_empty() && (slot.get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>().is_some() || slot.get_item().id == Item::GLASS_BOTTLE.id);
+                current[i] = !slot.is_empty();
             }
         }
 
