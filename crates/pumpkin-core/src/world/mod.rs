@@ -5409,6 +5409,7 @@ impl World {
 
                         // Detach from the old world before publishing into the new one, so no
                         // observer sees the player in a world whose chunk manager doesn't match.
+                        player.suspend_chunk_batches();
                         self.remove_player(player, false).await;
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
@@ -5551,6 +5552,9 @@ impl World {
 
         player.request_teleport(position, yaw, pitch);
 
+        if target_world.uuid != self.uuid {
+            player.resume_chunk_batches();
+        }
         target_world.refresh_java_player_for_bedrock(player).await;
     }
 

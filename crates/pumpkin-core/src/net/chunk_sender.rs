@@ -118,6 +118,7 @@ struct AwaitingDelivery {
 #[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
+    pub(crate) waiting_for_world_change: bool,
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
@@ -143,6 +144,7 @@ impl ChunkSender {
     pub fn new() -> Self {
         Self {
             pending_chunks: FxHashSet::default(),
+            waiting_for_world_change: false,
             sent_chunks: FxHashSet::default(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
@@ -436,6 +438,9 @@ impl ChunkSender {
         epoch: u32,
         version: JavaMinecraftVersion,
     ) -> Option<PreparedBatch> {
+        if self.waiting_for_world_change {
+            return None;
+        }
         self.batch_tick += 1;
         self.release_parked();
 
