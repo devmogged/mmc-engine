@@ -120,6 +120,71 @@ pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
     DEATH_TICK_HOOK.set(hook).is_ok()
 }
 
+/// Presentation of native mob loot released after the death animation.
+#[derive(Clone, Copy)]
+pub struct DeathDropOptions {
+    pub no_gravity: bool,
+    pub glowing: bool,
+    pub unlimited_lifetime: bool,
+    pub pickup_delay: u8,
+    pub experience_override: Option<u16>,
+}
+
+struct DelayedDeathLoot {
+    options: DeathDropOptions,
+    items: Vec<ItemStack>,
+    experience: u32,
+    position: Option<Vector3<f64>>,
+}
+
+impl DelayedDeathLoot {
+    fn write(&self, duration: u8) -> NbtCompound {
+        let mut tag = NbtCompound::new();
+        tag.put_bool("NoGravity", self.options.no_gravity);
+        tag.put_bool("Glowing", self.options.glowing);
+        tag.put_bool("UnlimitedLifetime", self.options.unlimited_lifetime);
+        tag.put_short("PickupDelay", i16::from(self.options.pickup_delay));
+        tag.put_short("Duration", i16::from(duration));
+        tag.put_long("Experience", i64::from(self.experience));
+        tag.put_list(
+            "Items",
+            self.items
+                .iter()
+                .filter_map(ItemStack::to_nbt)
+                .map(NbtTag::Compound)
+                .collect(),
+        );
+        tag
+    }
+
+    fn read(tag: &NbtCompound) -> Self {
+        Self {
+            options: DeathDropOptions {
+                no_gravity: tag.get_bool("NoGravity").unwrap_or_default(),
+                glowing: tag.get_bool("Glowing").unwrap_or_default(),
+                unlimited_lifetime: tag.get_bool("UnlimitedLifetime").unwrap_or_default(),
+                experience_override: None,
+                pickup_delay: tag
+                    .get_short("PickupDelay")
+                    .and_then(|delay| u8::try_from(delay).ok())
+                    .unwrap_or(super::item::ItemEntity::DEFAULT_PICKUP_DELAY),
+            },
+            items: tag
+                .get_list("Items")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(NbtTag::extract_compound)
+                .filter_map(ItemStack::read_item_stack)
+                .collect(),
+            experience: tag
+                .get_long("Experience")
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or_default(),
+            position: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
     uuid: Uuid,
@@ -158,6 +223,7 @@ pub struct LivingEntity {
     pub active_hand: std::sync::Mutex<Option<Hand>>,
     pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
     pub death_time: AtomicU8,
+    delayed_death_loot: std::sync::Mutex<Option<DelayedDeathLoot>>,
     /// Number of ticks before a dead non-player entity is removed.
     pub death_animation_ticks: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
@@ -555,6 +621,7 @@ impl LivingEntity {
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
+            delayed_death_loot: std::sync::Mutex::new(None),
             death_animation_ticks: AtomicU8::new(20),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -3087,6 +3154,63 @@ impl LivingEntity {
         }
     }
 
+    /// Select delayed publication from the initial native death callback.
+    pub fn defer_death_loot(&self, options: DeathDropOptions) -> bool {
+        if self.health.load() > 0.0 || self.death_time.load(Relaxed) != 0 {
+            return false;
+        }
+        let mut loot = self
+            .delayed_death_loot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loot.is_some() {
+            return false;
+        }
+        *loot = Some(DelayedDeathLoot {
+            options,
+            items: Vec::new(),
+            experience: 0,
+            position: None,
+        });
+        true
+    }
+
+    /// Set the publication position from the final death tick when items are pending.
+    pub fn move_delayed_death_items(&self, position: Vector3<f64>) -> bool {
+        let mut loot = self
+            .delayed_death_loot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.death_time.load(Relaxed) < self.death_animation_ticks.load(Relaxed) {
+            return false;
+        }
+        let Some(loot) = loot.as_mut().filter(|loot| !loot.items.is_empty()) else {
+            return false;
+        };
+        loot.position = Some(position);
+        true
+    }
+
+    fn publish_delayed_death_loot(&self) {
+        let Some(loot) = self
+            .delayed_death_loot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
+            return;
+        };
+        let world = self.entity.world.load_full();
+        let position = self.entity.pos.load();
+        if loot.experience > 0 {
+            ExperienceOrbEntity::spawn(&world, position, loot.experience);
+        }
+        let drop_position = loot.position.unwrap_or(position);
+        for item in loot.items {
+            world.spawn_delayed_death_item(drop_position, item, loot.options);
+        }
+    }
+
     /// Marks the entity as dead exactly once and runs the server-side death
     /// flow: stop movement input, attribute the kill, drop loot, broadcast the
     /// `Death` (3) entity event, and hand out XP. Safe to call on every lethal
@@ -3194,20 +3318,43 @@ impl LivingEntity {
                 mob.pre_drop_death_loot();
             }
 
+            let mut delayed = self
+                .delayed_death_loot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let drop_is_delayed = delayed.is_some();
+            let experience_override = delayed
+                .as_ref()
+                .and_then(|loot| loot.options.experience_override);
+            let mut drop_stack = |stack| {
+                if let Some(delayed) = &mut delayed {
+                    delayed.items.push(stack);
+                } else {
+                    world.drop_stack(&self.entity.block_pos.load(), stack);
+                }
+            };
+
             let should_drop_loot = perished && dyn_self.should_drop_loot();
             if should_drop_loot {
-                self.drop_loot(&*dyn_self, &params);
+                self.drop_loot(&*dyn_self, &params, &mut drop_stack);
             }
 
             // Award experience
+            let mut delayed_experience = 0;
             if perished
                 && params.killed_by_player.unwrap_or(false)
                 && world.level_info.load().game_rules.mob_drops
                 && dyn_self.should_drop_experience()
             {
-                let amount = dyn_self.get_experience_reward(killer);
+                let amount = experience_override
+                    .map_or_else(|| dyn_self.get_experience_reward(killer), u32::from);
                 if amount > 0 {
-                    ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
+                    if drop_is_delayed {
+                        delayed_experience = amount;
+                    } else {
+                        ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
+                    }
                 }
             }
             self.entity.pose.store(EntityPose::Dying);
@@ -3217,7 +3364,15 @@ impl LivingEntity {
                     cause.and_then(EntityBase::get_player).is_some(),
                     looting_level,
                     crate::world::loot::looting_bonus(&params),
+                    &mut drop_stack,
                 );
+            }
+            if let Some(mut delayed) = delayed {
+                delayed.experience = delayed_experience;
+                *self
+                    .delayed_death_loot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(delayed);
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
@@ -3247,10 +3402,13 @@ impl LivingEntity {
         }
     }
 
-    fn drop_equipment(&self, caused_by_player: bool, looting_level: u32, native_looting: u32) {
-        let world = self.entity.world.load();
-        let block_pos = self.entity.block_pos.load();
-
+    fn drop_equipment(
+        &self,
+        caused_by_player: bool,
+        looting_level: u32,
+        native_looting: u32,
+        mut drop_stack: impl FnMut(ItemStack),
+    ) {
         let drop_chances = self
             .equipment_drop_chances
             .lock()
@@ -3325,7 +3483,7 @@ impl LivingEntity {
                 let outer = rng.random_range(0..=inner);
                 item.set_damage((max_damage - outer).max(0));
             }
-            world.drop_stack(&block_pos, item);
+            drop_stack(item);
         }
     }
 
@@ -3454,7 +3612,12 @@ impl LivingEntity {
         }
     }
 
-    fn drop_loot(&self, dyn_self: &dyn EntityBase, params: &LootContextParameters) {
+    fn drop_loot(
+        &self,
+        dyn_self: &dyn EntityBase,
+        params: &LootContextParameters,
+        mut drop_stack: impl FnMut(ItemStack),
+    ) {
         let mob = dyn_self
             .get_mob()
             .map(crate::entity::mob::Mob::get_mob_entity);
@@ -3488,9 +3651,8 @@ impl LivingEntity {
                 .map(|mob| mob.death_loot_table_seed.load(Relaxed))
                 .filter(|seed| *seed != 0)
                 .unwrap_or_else(rand::random);
-            let pos = self.entity.block_pos.load();
             for stack in crate::world::loot::generate_loot_from_handle(&loot_table, seed, params) {
-                world.drop_stack(&pos, stack);
+                drop_stack(stack);
             }
         }
     }
@@ -4111,6 +4273,10 @@ impl LivingEntity {
         self.reset_current_impulse_context();
         self.death_time.store(0, Relaxed);
         self.death_animation_ticks.store(20, Relaxed);
+        self.delayed_death_loot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.entity.extinguish();
         self.entity.fire_ticks.store(0, Relaxed);
 
@@ -4174,6 +4340,18 @@ impl LivingEntity {
         }
         nbt.put("Health", NbtTag::Float(self.health.load()));
         nbt.put_short("DeathTime", i16::from(self.death_time.load(Relaxed)));
+        if self.health.load() <= 0.0
+            && let Some(loot) = self
+                .delayed_death_loot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            nbt.put_compound(
+                "moddedmc:delayed_death_loot",
+                loot.write(self.death_animation_ticks.load(Relaxed)),
+            );
+        }
         nbt.put("AbsorptionAmount", NbtTag::Float(self.absorption.load()));
         nbt.put_list("attributes", pack_attributes(self));
         {
@@ -4337,6 +4515,21 @@ impl LivingEntity {
         );
         if let Some(death_time) = nbt.get_short("DeathTime") {
             self.death_time.store(death_time as u8, Relaxed);
+        }
+        if self.health.load() <= 0.0
+            && let Some(loot) = nbt.get_compound("moddedmc:delayed_death_loot")
+        {
+            let duration = loot
+                .get_short("Duration")
+                .and_then(|n| u8::try_from(n).ok())
+                .unwrap_or(20);
+            self.death_animation_ticks.store(duration.max(1), Relaxed);
+            self.dead.store(true, Relaxed);
+            *self
+                .delayed_death_loot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(DelayedDeathLoot::read(loot));
         }
         self.entity
             .fall_flying
@@ -5418,6 +5611,7 @@ impl EntityBase for LivingEntity {
             if time >= self.death_animation_ticks.load(Relaxed)
                 && !self.entity.removed.swap(true, Ordering::Relaxed)
             {
+                self.publish_delayed_death_loot();
                 self.entity.world.load().send_entity_status(
                     &self.entity,
                     EntityStatus::Poof,
@@ -6228,6 +6422,31 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn delayed_death_loot_preserves_stacks_and_options_on_reload() {
+        use super::{DeathDropOptions, DelayedDeathLoot, ItemStack};
+
+        let pending = DelayedDeathLoot {
+            options: DeathDropOptions {
+                no_gravity: true,
+                glowing: true,
+                unlimited_lifetime: true,
+                pickup_delay: 10,
+                experience_override: None,
+            },
+            experience: 19,
+            items: vec![ItemStack::new(3, &pumpkin_data::item::Item::DIAMOND)],
+            position: None,
+        };
+        let encoded = pending.write(80);
+        let restored = DelayedDeathLoot::read(&encoded);
+        assert_eq!(restored.write(80), encoded);
+        assert_eq!(restored.items.len(), 1);
+        assert_eq!(restored.items[0].item_count, 3);
+        assert_eq!(restored.experience, 19);
+        assert_eq!(encoded.get_short("Duration"), Some(80));
+    }
+
     use super::*;
 
     // ── bypasses_armor_durability ─────────────────────────────────────
