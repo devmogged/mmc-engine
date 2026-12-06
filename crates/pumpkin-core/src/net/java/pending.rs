@@ -94,6 +94,7 @@ pub struct PendingConnection {
     pub(super) pending_pack: Option<uuid::Uuid>,
     pub(super) waiting_for_extension: bool,
     extension_answered: bool,
+    pub(super) logical_shapes: bool,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -146,6 +147,7 @@ impl PendingConnection {
             pending_pack: None,
             waiting_for_extension: false,
             extension_answered: false,
+            logical_shapes: false,
             verify_token: None,
             vine_challenge: None,
             velocity_message_id: None,
@@ -636,6 +638,8 @@ impl PendingConnection {
                     && message.channel == extension.channel
                 {
                     if let Some(answer) = (extension.answer)(message.data) {
+                        self.logical_shapes =
+                            super::logical_shapes::negotiated(extension.channel, &answer);
                         self.send_packet_now(&CPluginMessage::new(extension.channel, &answer))
                             .await;
                         self.extension_answered = true;

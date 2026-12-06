@@ -3795,25 +3795,32 @@ impl Player {
             }
         }
 
-        let world = self.world();
-        let player_chunk = self.get_entity().chunk_pos.load();
-        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),
             ClientPlatform::Bedrock(_) => JavaMinecraftVersion::V_1_20_2,
             ClientPlatform::SimulatedPlayer(_) => JavaMinecraftVersion::Unknown,
         };
 
-        let view_distance = self.watched_section.load().view_distance;
         let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             None
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
-                sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
+                let world = self.world();
+                let player_chunk = self.get_entity().chunk_pos.load();
+                let view_distance = self.watched_section.load().view_distance;
+                let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                let batch = sender.prepare_batch(
+                    &world.level,
+                    player_chunk,
+                    view_distance,
+                    epoch,
+                    version,
+                )?;
+                Some((world, batch))
             })
         };
 
-        if let Some(batch) = prepared_batch {
+        if let Some((world, batch)) = prepared_batch {
             match self.client.as_ref() {
                 ClientPlatform::Java(_) => {
                     let mut batch = batch;
@@ -3827,10 +3834,10 @@ impl Player {
                         &batch,
                         &world.encoded_chunk_cache,
                     );
-                    let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let sent = self.chunk_sender.try_lock().map_or_else(
                         |_| Vec::new(),
                         |mut sender| {
+                            let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
@@ -3838,10 +3845,13 @@ impl Player {
                     self.pair_entities_in_chunks(&world, &sent);
                 }
                 ClientPlatform::Bedrock(bedrock) => {
-                    let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                    let chunks = self.chunk_sender.try_lock().map_or_else(
-                        |_| Vec::new(),
-                        |mut sender| sender.commit_bedrock_batch(&batch, current_epoch),
+                    let (current_epoch, chunks) = self.chunk_sender.try_lock().map_or_else(
+                        |_| (0, Vec::new()),
+                        |mut sender| {
+                            let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                            let chunks = sender.commit_bedrock_batch(&batch, current_epoch);
+                            (current_epoch, chunks)
+                        },
                     );
                     if !chunks.is_empty() {
                         let bedrock = bedrock.clone();
@@ -5404,13 +5414,29 @@ impl Player {
     pub(crate) fn attach_to_world(self: &Arc<Self>, event: &PlayerChangeWorldEvent) {
         self.reset_mining();
         self.set_client_loaded(false);
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        self.suspend_chunk_batches();
         let entity = self.get_entity();
         entity.set_world(event.new_world.clone());
         entity.set_pos(event.position);
         entity.set_rotation(event.yaw, event.pitch);
         entity.last_pos.store(event.position);
         event.new_world.attach_transferred_player(self);
+    }
+
+    pub(crate) fn suspend_chunk_batches(&self) {
+        let mut sender = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sender.waiting_for_world_change = true;
+        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn resume_chunk_batches(&self) {
+        self.chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waiting_for_world_change = false;
     }
 
     #[expect(clippy::too_many_lines)]
@@ -5526,6 +5552,8 @@ impl Player {
             self.request_teleport(position, yaw, pitch);
         }
 
+        // The client switches its section layout on respawn, before the new world's batches.
+        self.resume_chunk_batches();
         drop(transfer);
         let changed_world_event =
             crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
@@ -7051,8 +7079,8 @@ impl Player {
         self.record_drop_stats(&item_stack);
         let item_entity = Arc::new(self.prepare_drop_entity(Uuid::new_v4(), item_stack));
         let id = item_entity.get_entity().entity_id;
-        let world = self.world();
-        (world.spawn_entity(item_entity) && world.get_entity_by_id(id).is_some()).then_some(id)
+        // The recipe observer resolves this candidate after the screen lock is released.
+        self.world().spawn_entity(item_entity).then_some(id)
     }
 
     fn record_drop_stats(&self, item_stack: &ItemStack) {

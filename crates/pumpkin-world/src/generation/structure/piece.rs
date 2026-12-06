@@ -67,4 +67,5 @@ pub enum StructurePieceType {
     Shipwreck,
     NetherFossil,
     Jigsaw,
+    Native,
 }

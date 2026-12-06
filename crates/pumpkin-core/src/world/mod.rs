@@ -23,6 +23,7 @@ use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
 mod block_checkpoint;
+mod block_support;
 pub mod brightness;
 mod passenger_checkpoint;
 pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
@@ -2747,6 +2748,24 @@ impl World {
                 }
             }
 
+            // The vanilla update is queued first, followed by the logical identity.
+            // Send zero for vanilla replacements, including the same wire carrier.
+            let mut logical_payload = None;
+            for player in self.players.load().iter() {
+                if player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+                    && let ClientPlatform::Java(client) = player.client.as_ref()
+                    && client.logical_shapes
+                {
+                    let data = logical_payload.get_or_insert_with(|| {
+                        crate::net::java::logical_shapes::delta(chunk_section, &updates)
+                    });
+                    crate::net::java::logical_shapes::send(client, data);
+                }
+            }
+
             let mut bedrock_water_packets = Vec::new();
             for (block_pos, block_state_id) in &updates {
                 let water_state = bedrock_water_state(*block_state_id);
@@ -5411,6 +5430,7 @@ impl World {
 
                         // Detach from the old world before publishing into the new one, so no
                         // observer sees the player in a world whose chunk manager doesn't match.
+                        player.suspend_chunk_batches();
                         self.remove_player(player, false).await;
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
@@ -5553,6 +5573,9 @@ impl World {
 
         player.request_teleport(position, yaw, pitch);
 
+        if target_world.uuid != self.uuid {
+            player.resume_chunk_batches();
+        }
         target_world.refresh_java_player_for_bedrock(player).await;
     }
 
@@ -8776,6 +8799,34 @@ impl World {
     pub fn get_block_entity_nbt(&self, block_pos: &BlockPos) -> Option<NbtCompound> {
         self.get_block_entity(block_pos)
             .map(|be| block_entity_nbt(be.as_ref()))
+    }
+
+    pub(crate) fn piston_block_entity_image(&self, pos: &BlockPos) -> Option<NbtCompound> {
+        let mut saved = self.get_block_entity_nbt(pos)?;
+        self.copy_block_entity_metadata(pos, &mut saved);
+        Some(saved)
+    }
+
+    pub(crate) fn restore_piston_block_entity(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        saved: &NbtCompound,
+    ) -> bool {
+        let Some(entity) = self.get_block_entity(&pos) else {
+            return false;
+        };
+        if saved.get_string("id") != Some(entity.resource_location())
+            || self.load_block_entity_nbt(pos, saved).is_none()
+        {
+            return false;
+        }
+        if let Some(metadata) = saved.get_compound("PumpkinCustomData") {
+            self.custom_block_entity_data.insert(pos, metadata.clone());
+            if let Some(current) = self.get_block_entity_nbt(&pos) {
+                self.add_block_entity_nbt(pos, &current);
+            }
+        }
+        true
     }
 
     /// Obtain the durable image of a block entity without generating a chunk.

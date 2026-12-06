@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
@@ -7,7 +7,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 use pumpkin_world::block::BlockStateCodec;
 
-use crate::world::{BlockFlags, World};
+use crate::world::{BlockFlags, World, loot::LootContextParameters};
 
 use super::BlockEntity;
 
@@ -19,6 +19,8 @@ pub struct PistonBlockEntity {
     pub last_progress: AtomicCell<f32>,
     pub extending: bool,
     pub source: bool,
+    pub(crate) carried_entity: Option<NbtCompound>,
+    pub(crate) payload_claimed: AtomicBool,
 }
 
 impl PistonBlockEntity {
@@ -49,6 +51,44 @@ impl PistonBlockEntity {
             f64::from(off.y) * scale,
             f64::from(off.z) * scale,
         )
+    }
+
+    /// `MovingPistonBlock`'s context-free collision (and support) shape.
+    pub fn support_shape(&self) -> Vec<BoundingBox> {
+        use pumpkin_data::block_properties::{
+            PistonHeadLikeProperties, StickyPistonLikeProperties,
+        };
+
+        let mut boxes = Vec::new();
+        let progress = self.current_progress.load();
+        let moved_block = self.pushed_block_state.id.to_block();
+        if !self.extending
+            && self.source
+            && (moved_block == &Block::PISTON || moved_block == &Block::STICKY_PISTON)
+        {
+            let mut base = StickyPistonLikeProperties::from_state_id(self.pushed_block_state.id);
+            base.extended = true;
+            boxes.extend(
+                base.to_state_id(moved_block)
+                    .to_state()
+                    .get_block_collision_shapes_at(&self.position),
+            );
+        }
+        let moved = if self.source {
+            let mut head = PistonHeadLikeProperties::default(&Block::PISTON_HEAD);
+            head.facing = self.facing.to_facing();
+            head.short = self.extending != (1.0 - progress < 0.25);
+            head.to_state_id(&Block::PISTON_HEAD).to_state()
+        } else {
+            self.pushed_block_state
+        };
+        let offset = Self::dir_vec(self.facing, f64::from(self.amount_extended(progress)));
+        boxes.extend(
+            moved
+                .get_block_collision_shapes_at(&self.position)
+                .map(|b| b.shift(offset)),
+        );
+        boxes
     }
 
     /// Ports vanilla `PistonBlockEntity.pushEntities`: pushes entities whose
@@ -191,16 +231,101 @@ impl PistonBlockEntity {
         )
     }
 
-    fn write_movement_nbt(&self, nbt: &mut NbtCompound, state: BlockStateId) {
-        nbt.put_compound(BLOCK_STATE, BlockStateCodec::state_to_nbt(state));
+    fn write_movement_nbt(&self, nbt: &mut NbtCompound, state: NbtCompound) {
+        nbt.put_compound(BLOCK_STATE, state);
         nbt.put_int(FACING, i32::from(self.facing.to_index()));
         nbt.put_float(LAST_PROGRESS, self.last_progress.load());
         nbt.put_bool(EXTENDING, self.extending);
         nbt.put_bool(SOURCE, self.source);
     }
 
+    fn finish_carried_entity(&self, world: &Arc<World>) -> bool {
+        let Some(payload) = &self.carried_entity else {
+            return false;
+        };
+        if self.payload_claimed.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        let pos = self.position;
+        let moving = world
+            .get_block_state_id_if_loaded(&pos)
+            .filter(|state| state.to_block() == &Block::MOVING_PISTON && self.owns_cell(world));
+        if let Some(moving) = moving {
+            let state = world.update_from_neighbor_shapes(self.pushed_block_state.id, &pos);
+            if world
+                .set_block_state_if(
+                    &pos,
+                    state,
+                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::MOVED,
+                    |current| current == moving,
+                )
+                .is_some()
+            {
+                let restored = state.to_block() == self.pushed_block_state.id.to_block()
+                    && world.restore_piston_block_entity(pos, payload);
+                world.update_neighbors(&pos, None);
+                if restored {
+                    return true;
+                }
+            } else if self.owns_cell(world) {
+                self.payload_claimed.store(false, Ordering::Release);
+                return true;
+            }
+        }
+        self.drop_carried_entity(world, payload);
+        true
+    }
+
+    fn owns_cell(&self, world: &World) -> bool {
+        world
+            .get_block_entity(&self.position)
+            .is_some_and(|current| {
+                current
+                    .as_any()
+                    .downcast_ref::<Self>()
+                    .is_some_and(|piston| std::ptr::eq(piston, self))
+            })
+    }
+
+    fn drop_carried_entity(&self, world: &Arc<World>, payload: &NbtCompound) {
+        let pos = self.position;
+        let block = self.pushed_block_state.id.to_block();
+        let expected = super::create_block_entity_for_state(self.pushed_block_state.id, pos);
+        let entity = expected
+            .filter(|entity| payload.get_string("id") == Some(entity.resource_location()))
+            .and_then(|_| {
+                let mut saved = payload.clone();
+                saved.put_int("x", pos.0.x);
+                saved.put_int("y", pos.0.y);
+                saved.put_int("z", pos.0.z);
+                super::block_entity_from_nbt(&saved)
+            });
+        if world.level_info.load().game_rules.block_drops {
+            let params = LootContextParameters {
+                world: Some(world),
+                block_state: Some(self.pushed_block_state),
+                position: Some(pos.to_centered_f64()),
+                ..Default::default()
+            };
+            for mut stack in crate::block::collect_loot(world, block, &pos, &params) {
+                if let Some(entity) = &entity
+                    && Block::from_item_id(stack.item.id) == Some(block)
+                {
+                    entity.collect_item_components(&mut stack);
+                }
+                world.drop_stack(&pos, stack);
+            }
+        }
+        if let Some(entity) = entity {
+            entity.on_block_replaced(world, &pos);
+        }
+    }
+
     pub fn finish(&self, world: &Arc<World>) {
         if self.last_progress.load() < 1.0 {
+            if self.finish_carried_entity(world) {
+                return;
+            }
             let pos = self.position;
             world.remove_block_entity(&pos);
             if world.get_block(&pos) == &Block::MOVING_PISTON {
@@ -221,6 +346,7 @@ const FACING: &str = "facing";
 const LAST_PROGRESS: &str = "progress";
 const EXTENDING: &str = "extending";
 const SOURCE: &str = "source";
+const CARRIED_ENTITY: &str = "moddedmc_carried_entity";
 
 impl BlockEntity for PistonBlockEntity {
     fn resource_location(&self) -> &'static str {
@@ -235,6 +361,9 @@ impl BlockEntity for PistonBlockEntity {
         let current_progress = self.current_progress.load();
         self.last_progress.store(current_progress);
         if current_progress >= 1.0 {
+            if self.finish_carried_entity(world) {
+                return;
+            }
             let pos = self.position;
             world.remove_block_entity(&pos);
             if world.get_block(&pos) == &Block::MOVING_PISTON {
@@ -278,6 +407,11 @@ impl BlockEntity for PistonBlockEntity {
         let last_progress = nbt.get_float(LAST_PROGRESS).unwrap_or(0.0);
         let extending = nbt.get_bool(EXTENDING).unwrap_or(false);
         let source = nbt.get_bool(SOURCE).unwrap_or(false);
+        let carried_entity = if source {
+            None
+        } else {
+            nbt.get_compound(CARRIED_ENTITY).cloned()
+        };
         Self {
             pushed_block_state,
             position,
@@ -286,16 +420,39 @@ impl BlockEntity for PistonBlockEntity {
             last_progress: last_progress.into(),
             extending,
             source,
+            carried_entity,
+            payload_claimed: AtomicBool::new(false),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_movement_nbt(nbt, self.pushed_block_state.id);
+        self.write_movement_nbt(
+            nbt,
+            BlockStateCodec::state_to_nbt(self.pushed_block_state.id),
+        );
+        if let Some(carried_entity) = &self.carried_entity {
+            nbt.put_compound(CARRIED_ENTITY, carried_entity.clone());
+        }
+    }
+
+    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
+        if let Some(payload) = &self.carried_entity
+            && !self.payload_claimed.swap(true, Ordering::AcqRel)
+        {
+            self.drop_carried_entity(world, payload);
+        }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+        let mut state = BlockStateCodec::state_to_nbt(self.pushed_block_state.id.vanilla_view());
+        // Java 26.3 decodes the update with StateHolder.CODEC.
+        for (saved, wire) in [("Name", "id"), ("Properties", "properties")] {
+            if let Some(tag) = state.child_tags.remove(saved) {
+                state.put(wire, tag);
+            }
+        }
         let mut nbt = NbtCompound::new();
-        self.write_movement_nbt(&mut nbt, self.pushed_block_state.id.vanilla_view());
+        self.write_movement_nbt(&mut nbt, state);
         Some(nbt)
     }
 
@@ -314,7 +471,7 @@ mod tests {
         properties.put_string("axis", "x".into());
         let mut state = NbtCompound::new();
         state.put_string("Name", "minecraft:oak_log".into());
-        state.put_compound("Properties", properties);
+        state.put_compound("Properties", properties.clone());
 
         let mut nbt = NbtCompound::new();
         nbt.put_compound("blockState", state.clone());
@@ -334,7 +491,31 @@ mod tests {
         let mut saved = NbtCompound::new();
         piston.write_nbt(&mut saved);
         assert_eq!(saved.get_compound("blockState"), Some(&state));
+        let mut wire_state = NbtCompound::new();
+        wire_state.put_string("id", "minecraft:oak_log".into());
+        wire_state.put_compound("properties", properties);
+        saved.put_compound("blockState", wire_state);
         assert_eq!(piston.chunk_data_nbt(), Some(saved));
+    }
+
+    #[test]
+    fn moving_piston_saves_container_payload_without_sending_it_to_clients() {
+        let mut chest = NbtCompound::new();
+        chest.put_string("id", "minecraft:chest".into());
+        chest.put_string("CustomName", "Carried supplies".into());
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound(
+            BLOCK_STATE,
+            BlockStateCodec::state_to_nbt(Block::CHEST.default_state.id),
+        );
+        nbt.put_compound(CARRIED_ENTITY, chest.clone());
+        let piston = PistonBlockEntity::from_nbt(&nbt, BlockPos::new(5, 60, 7));
+
+        let mut saved = NbtCompound::new();
+        piston.write_nbt(&mut saved);
+        assert_eq!(saved.get_compound(CARRIED_ENTITY), Some(&chest));
+        let network = piston.chunk_data_nbt();
+        assert!(network.is_some_and(|tag| tag.get_compound(CARRIED_ENTITY).is_none()));
     }
 
     #[test]
