@@ -115,6 +115,7 @@ pub struct DeathDropOptions {
     pub glowing: bool,
     pub unlimited_lifetime: bool,
     pub pickup_delay: u8,
+    pub experience_override: Option<u16>,
 }
 
 struct DelayedDeathLoot {
@@ -150,6 +151,7 @@ impl DelayedDeathLoot {
                 no_gravity: tag.get_bool("NoGravity").unwrap_or_default(),
                 glowing: tag.get_bool("Glowing").unwrap_or_default(),
                 unlimited_lifetime: tag.get_bool("UnlimitedLifetime").unwrap_or_default(),
+                experience_override: None,
                 pickup_delay: tag
                     .get_short("PickupDelay")
                     .and_then(|delay| u8::try_from(delay).ok())
@@ -3305,6 +3307,9 @@ impl LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             let drop_is_delayed = delayed.is_some();
+            let experience_override = delayed
+                .as_ref()
+                .and_then(|loot| loot.options.experience_override);
             let mut drop_stack = |stack| {
                 if let Some(delayed) = &mut delayed {
                     delayed.items.push(stack);
@@ -3325,7 +3330,8 @@ impl LivingEntity {
                 && world.level_info.load().game_rules.mob_drops
                 && dyn_self.should_drop_experience()
             {
-                let amount = dyn_self.get_experience_reward(killer);
+                let amount = experience_override
+                    .map_or_else(|| dyn_self.get_experience_reward(killer), u32::from);
                 if amount > 0 {
                     if drop_is_delayed {
                         delayed_experience = amount;
@@ -6371,6 +6377,7 @@ mod tests {
                 glowing: true,
                 unlimited_lifetime: true,
                 pickup_delay: 10,
+                experience_override: None,
             },
             experience: 19,
             items: vec![ItemStack::new(3, &pumpkin_data::item::Item::DIAMOND)],
