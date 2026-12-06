@@ -272,12 +272,7 @@ pub fn populated(
     let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
         return false;
     };
-    let block = state.to_block();
-    if !(block == &Block::BARREL
-        || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
-        || (ChestLikeProperties::handles_block_id(block.id)
-            && ChestLikeProperties::from_state_id(state).r#type == ChestType::Single))
-    {
+    if !populated_family(state) {
         return false;
     }
     let Some(previous) = world.get_block_entity(&pos) else {
@@ -286,15 +281,11 @@ pub fn populated(
     let Some(native) = native_source(previous.as_ref()) else {
         return false;
     };
-    if !matches!(&native.items, NativeSlots::Inventory(_)) {
+    let NativeSlots::Inventory(items) = &native.items else {
         return false;
-    }
+    };
     let snapshot = super::block_entity_nbt(previous.as_ref());
-    if snapshot.get("LootTable").is_some()
-        || !snapshot
-            .get_list("Items")
-            .is_some_and(|items| !items.is_empty())
-    {
+    if !has_populated_slots(&snapshot) {
         return false;
     }
     let Some((destination, mut data)) = propose(state, &snapshot) else {
@@ -335,6 +326,14 @@ pub fn populated(
                 || Arc::strong_count(&previous) != 2
                 || world.custom_block_entity_data.contains_key(&pos)
                 || super::block_entity_nbt(previous.as_ref()) != snapshot
+            {
+                return false;
+            }
+            let Ok(slots) = items.read() else {
+                return false;
+            };
+            if snapshot.get_list("Items").map_or(0, <[_]>::len)
+                != slots.iter().filter(|stack| !stack.is_empty()).count()
             {
                 return false;
             }
@@ -383,16 +382,63 @@ pub fn populated(
     committed
 }
 
+fn populated_family(state: BlockStateId) -> bool {
+    let block = state.to_block();
+    block == &Block::BARREL
+        || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+        || (ChestLikeProperties::handles_block_id(block.id)
+            && ChestLikeProperties::from_state_id(state).r#type == ChestType::Single)
+}
+
+fn has_populated_slots(snapshot: &NbtCompound) -> bool {
+    snapshot.get("LootTable").is_none()
+        && snapshot
+            .get_list("Items")
+            .is_some_and(|items| !items.is_empty())
+}
+
+/// The index of saved candidates is advisory. The actual replacement still
+/// checks the loaded inventory and source state under the normal fence.
+pub fn saved_populated_positions(
+    chunk: &pumpkin_world::chunk::ChunkData,
+    bounds: Option<(BlockPos, BlockPos)>,
+) -> Vec<BlockPos> {
+    if chunk.status != pumpkin_data::chunk::ChunkStatus::Full {
+        return Vec::new();
+    }
+    let pending = chunk
+        .pending_block_entities
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pending
+        .iter()
+        .filter_map(|(&pos, record)| {
+            if !within_bounds(bounds, pos) || !has_populated_slots(record) {
+                return None;
+            }
+            let relative = pos.chunk_relative_position();
+            let state = chunk.section.get_block_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+            )?;
+            populated_family(state).then_some(pos)
+        })
+        .collect()
+}
+
+fn within_bounds(bounds: Option<(BlockPos, BlockPos)>, pos: BlockPos) -> bool {
+    bounds.is_none_or(|(lo, hi)| {
+        (lo.0.x..=hi.0.x).contains(&pos.0.x)
+            && (lo.0.y..=hi.0.y).contains(&pos.0.y)
+            && (lo.0.z..=hi.0.z).contains(&pos.0.z)
+    })
+}
+
 /// Snapshot block-entity positions in loaded chunks without activating the
 /// entities. The conversion itself rechecks each position after the scan.
 pub fn loaded_positions(world: &World, bounds: Option<(BlockPos, BlockPos)>) -> Vec<BlockPos> {
-    let in_bounds = |pos: BlockPos| {
-        bounds.is_none_or(|(lo, hi)| {
-            (lo.0.x..=hi.0.x).contains(&pos.0.x)
-                && (lo.0.y..=hi.0.y).contains(&pos.0.y)
-                && (lo.0.z..=hi.0.z).contains(&pos.0.z)
-        })
-    };
+    let in_bounds = |pos| within_bounds(bounds, pos);
     let mut positions = Vec::new();
     // Release loaded-map guards before taking any world block-entity locks.
     let keys: Vec<_> = world

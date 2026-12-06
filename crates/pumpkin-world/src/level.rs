@@ -882,6 +882,13 @@ impl Level {
         f(&chunk)
     }
 
+    /// Snapshot the existing saved and staged chunk coordinates in this dimension.
+    pub async fn saved_chunk_positions(&self) -> Result<Vec<Vector2<i32>>, ChunkReadingError> {
+        self.chunk_saver
+            .generated_positions(&self.level_folder)
+            .await
+    }
+
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
     pub async fn is_chunk_generated(&self, pos: Vector2<i32>) -> bool {
         if self.is_chunk_loaded(&pos) {

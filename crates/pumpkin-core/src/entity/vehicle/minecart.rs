@@ -486,7 +486,13 @@ impl AbstractMinecart {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        self.private_source().is_none_or(|(owner, _, _)| {
+        if !self
+            .container()
+            .is_some_and(|container| container.is_private())
+        {
+            return true;
+        }
+        self.private_source().is_some_and(|(owner, _, _)| {
             crate::entity::private_container::cart_break(self, &owner, damage_type, source, cause)
         })
     }
