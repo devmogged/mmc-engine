@@ -70,6 +70,12 @@ pub mod vault;
 pub use furnace_like_block_entity::ExperienceContainer;
 pub use pumpkin_inventory::PropertyDelegate;
 
+pub(crate) fn write_checkpoint_items(items: &[ItemStack], nbt: &mut NbtCompound) {
+    // Ordinary block-entity saves include the Items key even when empty.
+    nbt.put_list("Items", Vec::new());
+    pumpkin_inventory::sync_write_items_to_nbt(items, nbt);
+}
+
 //TODO: We need a mark_dirty for chests
 pub trait BlockEntity: Any + Send + Sync {
     fn write_nbt(&self, nbt: &mut NbtCompound);
@@ -99,13 +105,29 @@ pub trait BlockEntity: Any + Send + Sync {
     }
 
     fn write_internal(&self, nbt: &mut NbtCompound) {
+        self.write_identity(nbt);
+        self.write_nbt(nbt);
+    }
+
+    fn write_identity(&self, nbt: &mut NbtCompound) {
         nbt.put_string("id", self.resource_location().to_string());
         let position = self.get_position();
         nbt.put_int("x", position.0.x);
         nbt.put_int("y", position.0.y);
         nbt.put_int("z", position.0.z);
-        self.write_nbt(nbt);
     }
+
+    /// Stage and persist a ticking inventory's complete saved images under
+    /// its inventory lock. The caller must hold the world tick and cell fences.
+    /// Neither callback may reenter inventory or world gameplay code.
+    fn try_inventory_checkpoint(
+        &self,
+        _edit: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
+        _persist: &mut dyn FnMut(&NbtCompound, &NbtCompound) -> bool,
+    ) -> bool {
+        false
+    }
+
     fn get_id(&self) -> u32 {
         let name = self
             .resource_location()

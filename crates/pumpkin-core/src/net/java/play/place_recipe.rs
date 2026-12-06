@@ -173,11 +173,23 @@ impl JavaClient {
                 return;
             }
             let dynamic_id = target_id - crafting_display_count - cooking_display_count;
-            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes.get(dynamic_id) else {
+            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes
+                .iter()
+                .filter(|recipe| {
+                    !matches!(
+                        recipe,
+                        DynamicRecipe::Crafting(
+                            pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Native { .. }
+                        )
+                    )
+                })
+                .nth(dynamic_id)
+            else {
                 return;
             };
 
             match crafting {
+                pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Native { .. } => return,
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped {
                     pattern,
                     key,

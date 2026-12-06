@@ -92,7 +92,7 @@ impl Raids {
                 raid.group_to_leader_map.insert(wave, uuid);
             }
         } else {
-            assignment.store(None);
+            let _ = assignment.compare_exchange(Some(id), None);
         }
     }
 }

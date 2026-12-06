@@ -30,6 +30,10 @@ pub struct OwnedRecipeResult {
 
 #[derive(Clone, Debug)]
 pub enum OwnedCraftingRecipe {
+    Native {
+        recipe_id: String,
+        serializer: String,
+    },
     Dye {
         recipe_id: Option<String>,
         category: RecipeCategoryTypes,
@@ -63,7 +67,7 @@ impl OwnedCraftingRecipe {
     pub fn exclusions(&self) -> &[String] {
         match self {
             Self::Shaped { exclusions, .. } | Self::Shapeless { exclusions, .. } => exclusions,
-            Self::Dye { .. } => &[],
+            Self::Dye { .. } | Self::Native { .. } => &[],
         }
     }
 }
@@ -149,6 +153,7 @@ impl DynamicRecipe {
                 | OwnedCraftingRecipe::Shapeless { recipe_id, .. }
                 | OwnedCraftingRecipe::Dye { recipe_id, .. },
             ) => recipe_id.as_deref(),
+            Self::Crafting(OwnedCraftingRecipe::Native { recipe_id, .. }) => Some(recipe_id),
             Self::Cooking(
                 OwnedCookingRecipeType::Blasting(r)
                 | OwnedCookingRecipeType::Smelting(r)

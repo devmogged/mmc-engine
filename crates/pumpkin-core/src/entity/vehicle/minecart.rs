@@ -430,10 +430,18 @@ impl AbstractMinecart {
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::Furnace(minecart) => minecart.tick(entity),
-            MinecartKind::Hopper(minecart) => minecart.tick(entity),
             MinecartKind::Spawner(minecart) => minecart.tick(entity),
             MinecartKind::Tnt(minecart) => minecart.tick(self),
-            MinecartKind::Rideable(_) | MinecartKind::Chest(_) | MinecartKind::CommandBlock(_) => {}
+            MinecartKind::Rideable(_)
+            | MinecartKind::Chest(_)
+            | MinecartKind::CommandBlock(_)
+            | MinecartKind::Hopper(_) => {}
+        }
+    }
+
+    pub(crate) fn tick_hopper_inventory(&self) {
+        if let MinecartKind::Hopper(hopper) = &self.kind {
+            hopper.tick(self);
         }
     }
 

@@ -138,6 +138,10 @@ pub struct ItemRegistry {
 }
 
 impl ItemRegistry {
+    pub(crate) fn dispenser_transaction(item: u16) -> Option<super::DispenserTransaction> {
+        CONTENT_BEHAVIOUR.get()?.dispenser_transaction(item)
+    }
+
     pub(crate) fn dispenser_behaviour(item: u16) -> Option<super::DispenserBehaviour> {
         CONTENT_BEHAVIOUR.get()?.dispenser_behaviour(item)
     }
@@ -411,6 +415,23 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) -> BlockActionResult {
+        self.use_on_block_with_hand(
+            stack, player, location, face, cursor_pos, block, server, None,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub fn use_on_block_with_hand(
+        &self,
+        stack: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        hand_slot: Option<(Hand, usize)>,
+    ) -> BlockActionResult {
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
             .as_ref()
@@ -422,9 +443,18 @@ impl ItemRegistry {
         }
 
         let content_behaviour = CONTENT_BEHAVIOUR.get();
+        let use_content = |behaviour: &dyn ItemBehaviour, stack: &mut ItemStack| {
+            if let Some(hand_slot) = hand_slot {
+                behaviour.use_on_block_in_hand(
+                    stack, player, location, face, cursor_pos, block, server, hand_slot,
+                )
+            } else {
+                behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            }
+        };
         let intercepted = if stack.item.id < Item::VANILLA_COUNT {
             content_behaviour.map_or(BlockActionResult::Pass, |behaviour| {
-                behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+                use_content(behaviour.as_ref(), stack)
             })
         } else {
             BlockActionResult::Pass
@@ -443,7 +473,7 @@ impl ItemRegistry {
         } else if let Some(behaviour) =
             content_behaviour.filter(|_| stack.item.id >= Item::VANILLA_COUNT)
         {
-            behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            use_content(behaviour.as_ref(), stack)
         } else {
             BlockActionResult::Pass
         };

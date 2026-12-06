@@ -39,6 +39,8 @@ pub struct PlayerInventory {
     /// The currently selected hotbar slot index (0-8).
     selected_slot: AtomicU8,
     selection_gate: Mutex<()>,
+    crafting_recipe_preference: Mutex<Option<String>>,
+    smithing_recipe_preference: Mutex<Option<String>>,
     /// The entity equipment storage for armor and off-hand items.
     ///
     /// This is separate from the main inventory and is rendered on the player model.
@@ -68,8 +70,43 @@ impl PlayerInventory {
             equipment_slots,
             selected_slot: AtomicU8::new(0),
             selection_gate: Mutex::new(()),
+            crafting_recipe_preference: Mutex::new(None),
+            smithing_recipe_preference: Mutex::new(None),
             entity_equipment,
         }
+    }
+
+    /// Stable recipe ID shared by this player's crafting menus when selection is enabled.
+    #[must_use]
+    pub fn crafting_recipe_preference(&self) -> Option<String> {
+        self.crafting_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_crafting_recipe_preference(&self, recipe: Option<String>) {
+        *self
+            .crafting_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            recipe.filter(|id| !id.is_empty() && id.len() <= 256);
+    }
+
+    #[must_use]
+    pub fn smithing_recipe_preference(&self) -> Option<String> {
+        self.smithing_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_smithing_recipe_preference(&self, recipe: Option<String>) {
+        *self
+            .smithing_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            recipe.filter(|id| !id.is_empty() && id.len() <= 256);
     }
 
     /// Fast non-blocking count of an item across all main inventory slots.
@@ -450,18 +487,38 @@ impl PlayerInventory {
 
     /// Sets the item in the specified slot (synchronously).
     pub fn set_slot(&self, slot: usize, stack: ItemStack) {
+        self.set_slot_if(slot, stack, |_| true);
+    }
+
+    /// Compare and replace the slot while holding its inventory lock.
+    pub fn set_slot_if(
+        &self,
+        slot: usize,
+        stack: ItemStack,
+        matches: impl FnOnce(&ItemStack) -> bool,
+    ) -> bool {
         if slot < Self::MAIN_SIZE {
             let mut inv = self
                 .main_inventory
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !matches(&inv[slot]) {
+                return false;
+            }
             inv[slot] = stack;
         } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
-            self.entity_equipment
+            let mut equipment = self
+                .entity_equipment
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .put(slot_type, stack);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !matches(&equipment.get(slot_type)) {
+                return false;
+            }
+            equipment.put(slot_type, stack);
+        } else {
+            return false;
         }
+        true
     }
 
     /// Gives a stack to the player or drops it if inventory is full.
@@ -774,6 +831,24 @@ mod tests {
 
         let leftover_second = inv.add_stack_to_slot(feet_slot, boots);
         assert_eq!(leftover_second, 1);
+    }
+
+    #[test]
+    fn guarded_slot_replacement_rejects_a_stale_preimage() {
+        let inv = create_test_inventory();
+        for slot in [0, PlayerInventory::OFF_HAND_SLOT] {
+            let old = ItemStack::new(1, &Item::IRON_PICKAXE);
+            inv.set_slot(slot, old.clone());
+            inv.set_slot(slot, ItemStack::new(1, &Item::DIAMOND_PICKAXE));
+            assert!(!inv.set_slot_if(slot, ItemStack::EMPTY.clone(), |live| live.uid == old.uid));
+            let live = inv.get_slot(slot);
+            assert_eq!(live.item.id, Item::DIAMOND_PICKAXE.id);
+            assert!(
+                inv.set_slot_if(slot, ItemStack::EMPTY.clone(), |current| current.uid
+                    == live.uid)
+            );
+            assert!(inv.get_slot(slot).is_empty());
+        }
     }
 
     #[test]

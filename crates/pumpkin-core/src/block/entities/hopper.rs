@@ -2,7 +2,9 @@ use crate::block::blocks::chests::chest_container;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::block::entities::BlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
-use crate::block::{BlockBehaviour, ItemInputArgs, ItemOutputArgs, ItemOutputCandidatesArgs};
+use crate::block::{
+    BlockBehaviour, HopperTransferArgs, ItemInputArgs, ItemOutputArgs, ItemOutputCandidatesArgs,
+};
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInventorySearchEvent;
@@ -75,6 +77,39 @@ impl PushTarget<'_> {
         }
     }
 
+    /// Some(false) means the registered journal rejected the move; the caller leaves both slots alone.
+    pub(crate) fn journaled_insert(
+        &self,
+        source: BlockPos,
+        slot: usize,
+        item: &ItemStack,
+        face: BlockDirection,
+    ) -> Option<bool> {
+        let Self::Content {
+            world,
+            position,
+            state,
+            behaviour,
+        } = self
+        else {
+            return None;
+        };
+        behaviour.has_hopper_transfer(state.to_block()).then(|| {
+            behaviour.transfer_hopper(HopperTransferArgs {
+                world,
+                hopper: source,
+                hopper_entity: None,
+                hopper_slot: slot,
+                expected: item,
+                item: &item.copy_with_count(1),
+                position: *position,
+                state: *state,
+                face,
+                output_slot: None,
+            })
+        })
+    }
+
     pub(crate) fn insert_one(
         &self,
         source: &dyn Inventory,
@@ -138,6 +173,43 @@ impl BlockEntity for HopperBlockEntity {
         );
         self.write_inventory_nbt(nbt, true);
         self.metadata.write_nbt(nbt);
+    }
+
+    fn try_inventory_checkpoint(
+        &self,
+        edit: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
+        persist: &mut dyn FnMut(&NbtCompound, &NbtCompound) -> bool,
+    ) -> bool {
+        let Ok(mut stacks) = self.items.try_write() else {
+            return false;
+        };
+        let mut next = stacks.clone();
+        if !edit(&*stacks, &mut next) {
+            return false;
+        }
+        let cooldown = self.cooldown_time.load(Ordering::Relaxed);
+        let next_cooldown = if cooldown <= Self::MOVE_ITEM_SPEED
+            && stacks.iter().all(ItemStack::is_empty)
+            && next.iter().any(|stack| !stack.is_empty())
+        {
+            Self::MOVE_ITEM_SPEED
+        } else {
+            cooldown
+        };
+        let mut before = NbtCompound::new();
+        self.write_identity(&mut before);
+        before.put_int("TransferCooldown", cooldown);
+        self.metadata.write_nbt(&mut before);
+        super::write_checkpoint_items(&*stacks, &mut before);
+        let mut after = before.clone();
+        after.put_int("TransferCooldown", next_cooldown);
+        super::write_checkpoint_items(&next, &mut after);
+        if !persist(&before, &after) {
+            return false;
+        }
+        *stacks = next;
+        self.cooldown_time.store(next_cooldown, Ordering::Relaxed);
+        true
     }
 
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
@@ -528,6 +600,7 @@ impl HopperBlockEntity {
         destination: BlockPos,
         block: &Block,
         state: BlockStateId,
+        hopper_entity: Option<&dyn crate::entity::EntityBase>,
     ) -> Option<bool> {
         if block.id.as_u16() < BlockId::COUNT {
             return None;
@@ -543,6 +616,11 @@ impl HopperBlockEntity {
             state,
             face: BlockDirection::Down,
         });
+        let journaled = if hopper_entity.is_some() {
+            behaviour.has_hopper_entity_transfer(block)
+        } else {
+            behaviour.has_hopper_transfer(block)
+        };
         let count = candidates.as_ref().map_or(slots as usize, Vec::len);
         for index in 0..count {
             let slot = candidates
@@ -568,13 +646,34 @@ impl HopperBlockEntity {
                 continue;
             }
             // A hopper slot must fit the exact candidate before the source is mutated.
-            let fits = (0..into.size()).any(|slot| {
+            let mut available = (0..into.size()).filter_map(|slot| {
                 let dst = into.get_stack(slot);
-                Self::can_place_item_in_container(into, &item, slot, None)
+                (Self::can_place_item_in_container(into, &item, slot, None)
                     && (dst.is_empty()
                         || (dst.are_items_and_components_equal(&item)
-                            && dst.item_count < item.get_max_stack_size()))
+                            && dst.item_count < item.get_max_stack_size())))
+                .then_some((slot, dst))
             });
+            if journaled {
+                if available.any(|(hopper_slot, expected)| {
+                    behaviour.transfer_hopper(HopperTransferArgs {
+                        world,
+                        hopper: destination,
+                        hopper_entity,
+                        hopper_slot,
+                        expected: &expected,
+                        item: &item,
+                        position: pos,
+                        state,
+                        face: BlockDirection::Down,
+                        output_slot: Some(slot),
+                    })
+                }) {
+                    return Some(true);
+                }
+                continue;
+            }
+            let fits = available.next().is_some();
             if !fits {
                 continue;
             }
@@ -601,7 +700,7 @@ impl HopperBlockEntity {
 
         let (block, state) = world.get_block_and_state(pos_up);
         if let Some(pulled) =
-            Self::pull_content(self, world, *pos_up, self.position, block, state.id)
+            Self::pull_content(self, world, *pos_up, self.position, block, state.id, None)
         {
             return pulled;
         }
@@ -800,6 +899,14 @@ impl HopperBlockEntity {
             }) {
                 continue;
             }
+            if let Some(committed) =
+                target.journaled_insert(self.position, slot, &item, opposite_dir)
+            {
+                if committed {
+                    return true;
+                }
+                continue;
+            }
             // Vanilla `ejectItems`: remove the item before offering it to the target, restore it on failure.
             let Some(one_item) = Self::take_one(self, slot, &item) else {
                 continue;
@@ -881,6 +988,10 @@ impl HopperBlockEntity {
 
     /// Vanilla `tryMoveInItem` into this hopper while it was empty, from a source that isn't a hopper.
     pub fn set_cooldown_after_outside_insert(&self) {
+        let _items = self
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.set_cooldown_after_insert(None);
     }
 

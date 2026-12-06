@@ -123,7 +123,24 @@ pub trait Raider: PatrollingMonster {
     }
 
     fn has_active_raid(&self) -> bool {
-        self.get_raider_data().raid_id.load().is_some()
+        if self.raid_id().is_none() {
+            return false;
+        }
+        let world = self.get_entity().world.load();
+        world.raids.try_lock().is_ok_and(|raids| {
+            raids
+                .raid_for(self)
+                .is_some_and(crate::world::raid::Raid::is_active)
+        })
+    }
+
+    /// The saved assignment may still be waiting for the next raid tick to attach it.
+    fn raid_id(&self) -> Option<i32> {
+        self.get_raider_data().raid_id.load()
+    }
+
+    fn is_living_raid_member(&self) -> bool {
+        self.get_mob_entity().living_entity.is_alive() && self.has_active_raid()
     }
 
     fn is_captain(&self) -> bool {
@@ -139,7 +156,7 @@ pub trait Raider: PatrollingMonster {
         let data = self.get_raider_data();
         nbt.put_int("Wave", data.wave.load(Ordering::Relaxed));
         nbt.put_bool("CanJoinRaid", data.can_join_raid.load(Ordering::Relaxed));
-        if let Some(raid_id) = data.raid_id.load() {
+        if let Some(raid_id) = self.raid_id() {
             nbt.put_int("RaidId", raid_id);
         }
     }
@@ -153,9 +170,7 @@ pub trait Raider: PatrollingMonster {
         if let Some(can_join) = nbt.get_bool("CanJoinRaid") {
             data.can_join_raid.store(can_join, Ordering::Relaxed);
         }
-        if let Some(raid_id) = nbt.get_int("RaidId") {
-            data.raid_id.store(Some(raid_id));
-        }
+        data.raid_id.store(nbt.get_int("RaidId"));
     }
 }
 
@@ -178,14 +193,9 @@ impl Goal for HoldGroundAttackGoal {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        if raider.has_active_raid() || !raider.is_patrolling() {
+        if raider.raid_id().is_some() || !raider.is_patrolling() {
             return false;
         }
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_some()
-    }
-
-    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
         let target = mob.get_mob_entity().get_target().clone();
         target.is_some()
     }
@@ -311,15 +321,7 @@ impl Goal for RaiderCelebrationGoal {
             return false;
         };
         let target = mob.get_mob_entity().get_target().clone();
-        target.is_none() && raider.is_celebrating()
-    }
-
-    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        let Some(raider) = mob.as_raider() else {
-            return false;
-        };
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_none() && raider.is_celebrating()
+        target.is_none() && raider.is_celebrating() && raider.is_living_raid_member()
     }
 
     fn start(&mut self, mob: &dyn Mob) {
@@ -370,7 +372,7 @@ impl Goal for RaiderMoveThroughVillageGoal {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        if !raider.has_active_raid() {
+        if !raider.is_living_raid_member() {
             return false;
         }
         let target = mob.get_mob_entity().get_target().clone();
@@ -382,6 +384,9 @@ impl Goal for RaiderMoveThroughVillageGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
+        if !mob.as_raider().is_some_and(Raider::is_living_raid_member) {
+            return;
+        }
         let entity = mob.get_entity();
         let pos = entity.pos.load();
         let steered = mob.get_mob_entity().steered();

@@ -114,7 +114,8 @@ impl PlayerScreenHandler {
             result_slot: None,
         };
 
-        let result = player_screen_handler.add_recipe_slots(crafting_inventory, provider);
+        let result =
+            player_screen_handler.add_recipe_slots(crafting_inventory, provider, player_inventory);
         player_screen_handler.result_slot = Some(result);
 
         // Add armor slots (head, chest, legs, feet)

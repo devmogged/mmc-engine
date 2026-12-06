@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -28,6 +28,38 @@ pub enum RaidStatus {
     Victory,
     Loss,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RaidPhase {
+    Started,
+    Wave,
+    Ended(RaidStatus),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaidEvent {
+    pub id: i32,
+    pub center: BlockPos,
+    pub waves_spawned: i32,
+    pub phase: RaidPhase,
+}
+
+pub type RaidObserver = fn(&World, RaidEvent);
+static RAID_OBSERVER: OnceLock<RaidObserver> = OnceLock::new();
+
+pub fn install_raid_observer(observer: RaidObserver) -> bool {
+    RAID_OBSERVER.set(observer).is_ok()
+}
+
+// The manager is temporarily removed during its tick. Dispatch only after it is restored
+// and unlocked so callbacks can query it.
+pub(super) fn dispatch_events(world: &World) {
+    if let Some(observer) = RAID_OBSERVER.get() {
+        while let Some(event) = world.raid_events.pop() {
+            observer(world, event);
+        }
+    }
 }
 
 impl RaidStatus {
@@ -248,8 +280,7 @@ impl Raid {
     }
 
     pub fn stop(&mut self, world: &World) {
-        self.active = false;
-        self.status = RaidStatus::Stopped;
+        self.mark_stopped(world);
         for &uuid in self.group_raider_map.values().flatten() {
             if let Some(entity) = world.get_entity_by_uuid(uuid) {
                 Self::clear_raider_assignment(self.id, entity.as_ref());
@@ -258,6 +289,29 @@ impl Raid {
         self.group_raider_map.clear();
         self.group_to_leader_map.clear();
         self.remove_all_players(world);
+    }
+
+    pub(crate) fn mark_stopped(&mut self, world: &World) {
+        self.active = false;
+        self.finish(world, RaidStatus::Stopped);
+    }
+
+    fn finish(&mut self, world: &World, status: RaidStatus) {
+        let previous = std::mem::replace(&mut self.status, status);
+        if previous == RaidStatus::Ongoing {
+            self.emit(world, RaidPhase::Ended(status));
+        }
+    }
+
+    fn emit(&self, world: &World, phase: RaidPhase) {
+        if RAID_OBSERVER.get().is_some() {
+            world.raid_events.push(RaidEvent {
+                id: self.id,
+                center: self.center,
+                waves_spawned: self.groups_spawned,
+                phase,
+            });
+        }
     }
 
     pub fn remove_all_players(&mut self, world: &World) {
@@ -369,12 +423,11 @@ impl Raid {
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
                     }
-                    raider.set_wave(group_number);
                     raider.set_can_join_raid(true);
                     raider.apply_raid_buffs(group_number, false);
                 }
 
-                self.join_raid(group_number, uuid, &entity_base);
+                self.join_raid(group_number, entity_base.as_ref());
                 world.spawn_entity_non_save(entity_base.clone());
 
                 if *raider_type.entity_type() == EntityType::RAVAGER {
@@ -396,11 +449,10 @@ impl Raid {
                         if let Some(mob) = rider_base.get_mob()
                             && let Some(raider) = mob.as_raider()
                         {
-                            raider.set_wave(group_number);
                             raider.set_can_join_raid(true);
                             raider.apply_raid_buffs(group_number, false);
                         }
-                        self.join_raid(group_number, rider_uuid, &rider_base);
+                        self.join_raid(group_number, rider_base.as_ref());
                         world.spawn_entity_non_save(rider_base);
                     }
                 }
@@ -409,16 +461,25 @@ impl Raid {
 
         self.wave_spawn_pos = None;
         self.groups_spawned += 1;
+        self.emit(world, RaidPhase::Wave);
         self.update_bossbar(world);
     }
 
-    pub fn join_raid(&mut self, wave: i32, uuid: Uuid, entity_base: &Arc<dyn EntityBase>) {
-        if let Some(raider) = entity_base.get_mob().and_then(|mob| mob.as_raider()) {
-            raider.set_wave(wave);
-            raider.get_raider_data().raid_id.store(Some(self.id));
+    pub fn join_raid(&mut self, wave: i32, entity: &dyn EntityBase) {
+        let Some(raider) = entity.get_mob().and_then(|mob| mob.as_raider()) else {
+            return;
+        };
+        let living = &raider.get_mob_entity().living_entity;
+        if !living.is_alive() {
+            return;
         }
-        if self.group_raider_map.entry(wave).or_default().insert(uuid)
-            && let Some(living) = entity_base.get_living_entity()
+        raider.set_wave(wave);
+        raider.get_raider_data().raid_id.store(Some(self.id));
+        if self
+            .group_raider_map
+            .entry(wave)
+            .or_default()
+            .insert(living.entity.entity_uuid)
         {
             self.total_health += living.health.load();
         }
@@ -518,9 +579,10 @@ impl Raid {
                             wave_dead.push(raider_uuid);
                         }
                     }
-                    None => {
+                    None if !world.entity_uuid_present_or_unknown(raider_uuid) => {
                         wave_dead.push(raider_uuid);
                     }
+                    None => {}
                 }
             }
 
@@ -643,7 +705,7 @@ impl Raid {
                 if self.post_raid_ticks < 40 {
                     self.post_raid_ticks += 1;
                 } else {
-                    self.status = RaidStatus::Victory;
+                    self.finish(world, RaidStatus::Victory);
                     let effect = Effect {
                         effect_type: &StatusEffect::HERO_OF_THE_VILLAGE,
                         duration: 48000,
@@ -700,6 +762,24 @@ pub struct Raids {
 }
 
 impl Raids {
+    /// An assignment becomes visible once its native wave has registered the UUID.
+    #[must_use]
+    pub fn raid_for(&self, raider: &(impl Raider + ?Sized)) -> Option<&Raid> {
+        self.get(raider.raid_id()?).filter(|raid| {
+            !raid.is_stopped()
+                && raid
+                    .group_raider_map
+                    .get(&raider.get_wave())
+                    .is_some_and(|members| members.contains(&raider.get_entity().entity_uuid))
+        })
+    }
+
+    #[must_use]
+    pub fn active_raid_for(&self, raider: &dyn Raider) -> Option<&Raid> {
+        self.raid_for(raider)
+            .filter(|raid| raid.is_active() && raider.get_mob_entity().living_entity.is_alive())
+    }
+
     #[must_use]
     pub fn get(&self, raid_id: i32) -> Option<&Raid> {
         self.raid_map.get(&raid_id)
@@ -809,6 +889,9 @@ impl Raids {
         let raid = self.raid_map.get_mut(&id)?;
         let triggered = (!raid.is_started() || raid.raid_omen_level < Raid::MAX_RAID_OMEN_LEVEL)
             && raid.absorb_raid_omen(omen_amplifier);
+        if existing_id.is_none() {
+            raid.emit(world, RaidPhase::Started);
+        }
         Some((id, triggered))
     }
 
@@ -818,11 +901,8 @@ impl Raids {
         let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {
-            if !raids_enabled {
-                raid.stop(world);
-            }
             // Like vanilla, a raid that stops during its tick is removed on the next one.
-            if raid.is_stopped() {
+            if !raids_enabled || raid.is_stopped() {
                 stopped_ids.push(id);
             } else {
                 raid.tick(world);
@@ -831,7 +911,7 @@ impl Raids {
 
         for id in stopped_ids {
             if let Some(mut raid) = self.raid_map.remove(&id) {
-                raid.remove_all_players(world);
+                raid.stop(world);
             }
         }
     }

@@ -224,7 +224,8 @@ impl Goal for RangedCrossbowAttackGoal {
                         destination: target_pos,
                         speed: move_speed,
                     });
-                self.update_path_delay = 20 + rand::random_range(0..20);
+                self.update_path_delay =
+                    20 + mob.get_entity().next_combat_int(21).unwrap_or_default();
             }
         } else {
             self.update_path_delay = 0;
@@ -278,7 +279,8 @@ impl Goal for RangedCrossbowAttackGoal {
                 if self.charge_ticks >= Self::CHARGE_DURATION {
                     mob.get_mob_entity().living_entity.clear_active_hand();
                     self.state = CrossbowState::Charged;
-                    self.attack_delay = 20 + rand::random_range(0..20);
+                    self.attack_delay =
+                        20 + mob.get_entity().next_combat_int(20).unwrap_or_default();
                     if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
                         crossbow_mob.set_charging_crossbow(false);
                     }

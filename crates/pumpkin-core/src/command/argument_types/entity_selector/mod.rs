@@ -381,6 +381,10 @@ pub enum EntitySelectorPredicate {
     Distance(DoubleBounds, Vector3<f64>),
     /// A predicate to check the entity type. This check can also be inverted.
     EntityType(&'static EntityType, bool),
+    NamedType(
+        &'static crate::command::argument_types::resource::NamedEntityType,
+        bool,
+    ),
     /// A predicate to check the entity's name (custom or profile name).
     Name(String, bool),
     /// A predicate to check the entity's scoreboard tags.
@@ -505,8 +509,13 @@ impl EntitySelectorPredicate {
                 bounds.matches_square(entity.get_entity().pos.load().squared_distance_to_vec(pos))
             }
             Self::EntityType(expected_type, invert) => {
-                let actual_type = entity.get_entity().entity_type;
-                (actual_type.id == expected_type.id) ^ invert
+                (entity.get_entity().entity_type.id == expected_type.id
+                    && (expected_type.id != EntityType::INTERACTION.id
+                        || entity.named_entity_type().is_none()))
+                    ^ invert
+            }
+            Self::NamedType(kind, invert) => {
+                (entity.named_entity_type() == Some(kind.0.as_str())) ^ invert
             }
             Self::Name(expected_name, invert) => {
                 let actual_name = entity_actual_name(entity);

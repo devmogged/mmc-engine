@@ -17,6 +17,26 @@ pub fn find_safe_dismount_location(
     pos: &BlockPos,
     check_dangerous: bool,
 ) -> Option<Vector3<f64>> {
+    let position = safe_floor(entity_type, world, pos, check_dangerous)?;
+    let dimensions = EntityDimensions::new(
+        entity_type.dimension[0],
+        entity_type.dimension[1],
+        entity_type.eye_height,
+    );
+    let aabb = BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions);
+    if !can_dismount_to(world, &aabb) {
+        return None;
+    }
+
+    valid_spawn_cells(entity_type, world, pos).then_some(position)
+}
+
+fn safe_floor(
+    entity_type: &'static EntityType,
+    world: &World,
+    pos: &BlockPos,
+    check_dangerous: bool,
+) -> Option<Vector3<f64>> {
     if check_dangerous && is_block_dangerous(entity_type, world.get_block_state(pos)) {
         return None;
     }
@@ -33,32 +53,37 @@ pub fn find_safe_dismount_location(
         return None;
     }
 
-    let position = Vector3::new(
+    Some(Vector3::new(
         f64::from(pos.0.x) + 0.5,
         f64::from(pos.0.y) + floor_height,
         f64::from(pos.0.z) + 0.5,
-    );
-    let dimensions = EntityDimensions::new(
-        entity_type.dimension[0],
-        entity_type.dimension[1],
-        entity_type.eye_height,
-    );
-    let aabb = BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions);
-    if !can_dismount_to(world, &aabb) {
+    ))
+}
+
+fn valid_spawn_cells(entity_type: &EntityType, world: &World, pos: &BlockPos) -> bool {
+    if entity_type != &EntityType::PLAYER {
+        return true;
+    }
+    let invalid = |pos: &BlockPos| {
+        Block::from_state_id(world.get_block_state(pos).id)
+            .has_tag(&BlockTag::MINECRAFT_INVALID_SPAWN_INSIDE)
+    };
+    !invalid(pos) && !invalid(&pos.up())
+}
+
+/// A configured floor candidate, using the rider's dimensions for each allowed pose.
+pub(super) fn configured_floor_dismount(
+    world: &World,
+    passenger: &dyn EntityBase,
+    pos: &BlockPos,
+) -> Option<Vector3<f64>> {
+    if !world.is_loaded(pos) {
         return None;
     }
-
-    if entity_type == &EntityType::PLAYER {
-        let invalid = |pos: &BlockPos| {
-            Block::from_state_id(world.get_block_state(pos).id)
-                .has_tag(&BlockTag::MINECRAFT_INVALID_SPAWN_INSIDE)
-        };
-        if invalid(pos) || invalid(&pos.up()) {
-            return None;
-        }
-    }
-
-    Some(position)
+    let entity_type = passenger.get_entity().entity_type;
+    let location = safe_floor(entity_type, world, pos, true)?;
+    (valid_spawn_cells(entity_type, world, pos) && dismount_pose_fits(world, passenger, location))
+        .then_some(location)
 }
 
 #[must_use]
@@ -172,7 +197,11 @@ fn take_pose(passenger: &dyn EntityBase, pose: EntityPose) -> bool {
 }
 
 /// The first dismount pose of `passenger` that fits at `location`, which it then takes.
-fn dismount_pose_fits(world: &World, passenger: &dyn EntityBase, location: Vector3<f64>) -> bool {
+pub(super) fn dismount_pose_fits(
+    world: &World,
+    passenger: &dyn EntityBase,
+    location: Vector3<f64>,
+) -> bool {
     dismount_poses(passenger).iter().any(|&pose| {
         passenger_fits(world, passenger, pose_box(passenger, pose, location))
             && take_pose(passenger, pose)
@@ -520,6 +549,30 @@ mod tests {
     use crate::entity::ai::test_support::world;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn exact_dismount_selects_crouch_under_a_low_ceiling()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(5, 65, 6, Block::STONE.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let (player, _peer) = java_sound_recipient(&server, &world, "Dismount")?;
+        let location = Vector3::new(5.5, 63.5, 6.5);
+        // A 1.5-block gap from the requested feet level to the ceiling.
+        assert!(dismount_pose_fits(&world, player.as_ref(), location));
+        assert_eq!(player.get_entity().pose.load(), EntityPose::Crouching);
+
+        let crawl = Vector3::new(5.5, 64.25, 6.5);
+        assert!(dismount_pose_fits(&world, player.as_ref(), crawl));
+        assert_eq!(player.get_entity().pose.load(), EntityPose::Swimming);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn seat_floor_search_keeps_the_station_column() -> Result<(), Box<dyn std::error::Error>>

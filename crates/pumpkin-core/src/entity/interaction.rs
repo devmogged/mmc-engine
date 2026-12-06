@@ -47,6 +47,7 @@ pub struct InteractionEntity {
     pub attack: Mutex<Option<PlayerAction>>,
     pub interaction: Mutex<Option<PlayerAction>>,
     behavior: OnceLock<Arc<dyn InteractionBehavior>>,
+    named_entity_type: OnceLock<String>,
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
     passenger_limit: AtomicUsize,
@@ -123,6 +124,7 @@ impl InteractionEntity {
             attack: Mutex::new(None),
             interaction: Mutex::new(None),
             behavior: OnceLock::new(),
+            named_entity_type: OnceLock::new(),
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
             passenger_limit: AtomicUsize::new(0),
@@ -155,6 +157,10 @@ impl InteractionEntity {
     /// Configure the number of riders for a native vehicle. Zero restores vanilla admission.
     pub fn set_passenger_limit(&self, limit: usize) {
         self.passenger_limit.store(limit, Ordering::Relaxed);
+    }
+
+    pub fn set_named_entity_type(&self, kind: String) {
+        let _ = self.named_entity_type.set(kind);
     }
 
     pub fn attach(&self, behavior: Arc<dyn InteractionBehavior>) {
@@ -280,6 +286,10 @@ impl EntityBase for InteractionEntity {
         self.behavior
             .get()
             .and_then(|behavior| behavior.passenger_seats(self, passenger))
+    }
+
+    fn named_entity_type(&self) -> Option<&str> {
+        self.named_entity_type.get().map(String::as_str)
     }
 
     fn max_passengers(&self) -> usize {
@@ -524,6 +534,12 @@ pub fn tick_behavior(entity: &dyn EntityBase) {
     if let Some(carrier) = as_interaction(entity)
         && carrier.behavior.get().is_some()
     {
+        // Damage callbacks may re-enter the carrier. Run native environmental
+        // checks on the serial world thread before taking its behavior lock.
+        if carrier.can_be_hit_by_projectile() {
+            carrier.entity.base_tick(entity);
+            carrier.entity.tick_block_collisions(entity);
+        }
         carrier.run((), |behavior| behavior.tick(carrier));
     }
 }

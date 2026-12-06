@@ -21,7 +21,7 @@ pub mod cylindrical_chunk_iterator;
 pub mod data;
 pub mod dimension;
 mod entity_uuid_ledger;
-pub use entity_uuid_ledger::UnloadingUuids;
+pub use entity_uuid_ledger::{SavedEntityUuidLocation, UnloadingUuids};
 pub mod generation;
 pub mod level;
 pub mod lighting;

@@ -34,29 +34,17 @@ impl PathfindToRaidGoal {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        if !raider.has_active_raid() {
+        if raider.raid_id().is_none() {
             return false;
         }
-        let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
-            return false;
-        };
-
-        let pos = mob.get_entity().block_pos.load();
-        let world = mob.get_entity().world.load();
-        {
-            let raids = world
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(raid) = raids.get(raid_id) else {
-                return false;
-            };
-            if raid.is_over() {
-                return false;
-            }
-        }
-
-        !world.is_village(&pos)
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        let ongoing = world.raids.try_lock().is_ok_and(|raids| {
+            raids
+                .active_raid_for(raider)
+                .is_some_and(|raid| !raid.is_over())
+        });
+        ongoing && !world.is_village(&entity.block_pos.load())
     }
 }
 
@@ -81,50 +69,45 @@ impl Goal for PathfindToRaidGoal {
             return;
         };
 
-        let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
-            return;
-        };
-
         let entity = mob.get_entity();
         let world = entity.world.load();
         let current_age = entity.tick_count.load(std::sync::atomic::Ordering::Relaxed);
-
-        let raid_center = {
-            let raids = world
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(raid) = raids.get(raid_id) else {
-                return;
-            };
-            if raid.is_over() {
-                return;
-            }
-            raid.center
+        let recruit = current_age
+            >= self
+                .recruitment_tick
+                .load(std::sync::atomic::Ordering::Relaxed);
+        let nearby = if recruit {
+            let bb = entity.bounding_box.load().expand(16.0, 16.0, 16.0);
+            world.get_entities_at_box(&bb)
+        } else {
+            Vec::new()
         };
 
-        // Periodic recruitment of nearby raiders
-        let next_recruit = self
-            .recruitment_tick
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if current_age >= next_recruit {
-            self.recruitment_tick
-                .store(current_age + 20, std::sync::atomic::Ordering::Relaxed);
-
-            let bb = entity.bounding_box.load().expand(16.0, 16.0, 16.0);
-            let nearby = world.get_entities_at_box(&bb);
-
-            for cand in nearby {
-                if cand.get_entity().entity_id != entity.entity_id
-                    && let Some(cand_mob) = cand.get_mob()
-                    && let Some(cand_raider) = cand_mob.as_raider()
-                    && !cand_raider.has_active_raid()
-                    && cand_raider.can_join_raid()
+        let raid_center = {
+            let Ok(mut raids) = world.raids.try_lock() else {
+                return;
+            };
+            let Some(raid) = raids.active_raid_for(raider).filter(|raid| !raid.is_over()) else {
+                return;
+            };
+            let (raid_id, center) = (raid.id, raid.center);
+            for candidate in nearby {
+                if candidate.get_entity().entity_id != entity.entity_id
+                    && let Some(candidate_raider) =
+                        candidate.get_mob().and_then(|mob| mob.as_raider())
+                    && candidate_raider.can_join_raid()
+                    && candidate_raider.raid_id().is_none()
+                    && let Some(raid) = raids.get_mut(raid_id)
                 {
-                    cand_raider.get_raider_data().raid_id.store(Some(raid_id));
+                    raid.join_raid(raid.groups_spawned, candidate.as_ref());
                 }
             }
-        }
+            if recruit {
+                self.recruitment_tick
+                    .store(current_age + 20, std::sync::atomic::Ordering::Relaxed);
+            }
+            center
+        };
 
         // Pathfind towards raid center if idle
         let is_idle = mob.is_navigator_idle();

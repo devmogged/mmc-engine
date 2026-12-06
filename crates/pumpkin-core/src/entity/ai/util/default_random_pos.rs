@@ -36,6 +36,19 @@ pub(crate) fn with_seeded_away_rng<T>(seed: u64, test: impl FnOnce() -> T) -> T 
 
 #[must_use]
 pub fn get_pos(mob: &dyn Mob, horizontal_dist: i32, vertical_dist: i32) -> Option<Vector3<f64>> {
+    get_pos_with_score(mob, horizontal_dist, vertical_dist, |pos| {
+        f64::from(mob.get_walk_target_value(pos))
+    })
+}
+
+/// Sample the same native destinations with a caller-supplied walking preference.
+#[must_use]
+pub fn get_pos_with_score(
+    mob: &dyn Mob,
+    horizontal_dist: i32,
+    vertical_dist: i32,
+    score: impl Fn(&BlockPos) -> f64,
+) -> Option<Vector3<f64>> {
     let restrict = goal_utils::mob_restricted(mob, f64::from(horizontal_dist));
     let world = mob.get_entity().world.load_full();
     let mut context = new_context(mob, &world);
@@ -55,7 +68,7 @@ pub fn get_pos(mob: &dyn Mob, horizontal_dist: i32, vertical_dist: i32) -> Optio
                 &mut rng,
             )
         },
-        |pos| f64::from(mob.get_walk_target_value(pos)),
+        score,
     )
 }
 
