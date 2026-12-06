@@ -5,7 +5,8 @@ use crate::block::entities::{
     PropertyDelegate, furnace::FurnaceBlockEntity, furnace_like_block_entity::ExperienceContainer,
 };
 use pumpkin_data::{
-    BlockStateId, block_properties::FurnaceLikeProperties, screen::WindowType, translation,
+    Block, BlockStateId, block_properties::FurnaceLikeProperties, content, screen::WindowType,
+    translation,
 };
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::{
@@ -70,6 +71,15 @@ impl ScreenHandlerFactory for FurnaceScreenFactory {
             translation::bedrock::CONTAINER_FURNACE
         )
     }
+}
+
+/// Whether a registered block uses the native furnace inventory and smelting tick.
+#[must_use]
+pub fn is_registered_furnace(block: &Block) -> bool {
+    content::state(block.default_state.id.as_u32()).is_some_and(|state| {
+        state.entity == Some("minecraft:furnace")
+            && state.physical_state.to_block() == &Block::FURNACE
+    })
 }
 
 #[pumpkin_block("minecraft:furnace")]

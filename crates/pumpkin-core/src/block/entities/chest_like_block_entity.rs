@@ -434,11 +434,13 @@ macro_rules! impl_chest_helper_methods {
                 let (block, state) = world.get_block_and_state(&self.position);
                 // `ChestLikeProperties` also covers the copper chest variants, which this entity
                 // does not represent, so compare against the exact block this entity belongs to.
-                if block.id != $block.id {
+                if block != &$block
+                    && $crate::block::blocks::chests::registered_chest_template(block)
+                        != Some(&$block)
+                {
                     return;
                 }
-                let properties =
-                    pumpkin_data::block_properties::ChestLikeProperties::from_state_id(state.id);
+                let properties = $crate::block::blocks::chests::chest_properties(state.id);
                 let position = match properties.r#type {
                     pumpkin_data::block_properties::ChestType::Left => return,
                     pumpkin_data::block_properties::ChestType::Single => {
