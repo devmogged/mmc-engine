@@ -285,7 +285,7 @@ impl LivingEntity {
         }
         let creative = caller.get_player().is_some_and(Player::is_creative);
         let mut after = prepared.shadow.potion_image();
-        let _vehicle_fence = if let Some(movement) = &prepared.movement {
+        let vehicle_fence = if let Some(movement) = &prepared.movement {
             movement.write(&mut after);
             match &movement.vehicle {
                 Some(vehicle) => Some(vehicle.get_entity().try_checkpoint_mutation()?),
@@ -337,7 +337,7 @@ impl LivingEntity {
             }
         }
         self.publish_potion(prepared.shadow, &prepared.updates);
-        drop(_vehicle_fence);
+        drop(vehicle_fence);
         Some(ConsumptionFeedback {
             movement: prepared.movement,
             detached,
