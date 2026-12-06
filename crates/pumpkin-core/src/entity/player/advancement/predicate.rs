@@ -1453,19 +1453,10 @@ impl BredAnimalsPredicate {
         let Value::Object(map) = val else {
             return Self::default();
         };
-        let parent = map
-            .get("parent")
-            .map(|p| EntityPredicate::from_value(p.get("predicate").unwrap_or(p)));
-        let partner = map
-            .get("partner")
-            .map(|p| EntityPredicate::from_value(p.get("predicate").unwrap_or(p)));
-        let child = map
-            .get("child")
-            .map(|p| EntityPredicate::from_value(p.get("predicate").unwrap_or(p)));
         Self {
-            parent,
-            partner,
-            child,
+            parent: map.get("parent").map(parse_entity_pred),
+            partner: map.get("partner").map(parse_entity_pred),
+            child: map.get("child").map(parse_entity_pred),
         }
     }
 }
@@ -2652,7 +2643,11 @@ mod tests {
         let pig = create(&EntityType::PIG, 2.0, 64.0);
         let calf = create(&EntityType::COW, 0.0, 64.0);
         let criteria = BredAnimalsPredicate::from_value(&json!({
-            "parent": {"type": "minecraft:cow", "distance": {"horizontal": {"max": 3}, "absolute": {"min": 5}}},
+            "parent": [
+                {"condition": "minecraft:entity_properties", "entity": "this", "predicate": {"type": "minecraft:cow"}},
+                {"condition": "minecraft:entity_properties", "entity": "this",
+                    "predicate": {"distance": {"horizontal": {"max": 3}, "absolute": {"min": 5}}}}
+            ],
             "partner": {"type": "minecraft:pig", "flags": {"is_baby": false}},
             "child": {"type": "minecraft:cow", "flags": {"is_baby": true}}
         }));

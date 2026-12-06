@@ -1596,7 +1596,7 @@ fn valid_spawn_cell(state: &'static BlockState, placement_type: Option<&EntityTy
     let block = Block::from_state_id(state.id);
     if is_signal_source(block.id)
         || state.is_liquid()
-        || (!state.id.is_vanilla()
+        || ((placement_type.is_none() || !state.id.is_vanilla())
             && !pumpkin_data::fluid::Fluid::fluid_state_of(state.id)
                 .1
                 .is_empty)
@@ -1783,6 +1783,18 @@ mod tests {
         assert!(!valid_spawn_floor(Block::ICE.default_state, None));
         assert!(!valid_spawn_floor(Block::MAGMA_BLOCK.default_state, None));
         assert!(!valid_spawn_cell(Block::FIRE.default_state, None));
+    }
+
+    #[test]
+    fn custom_ground_mob_rejects_waterlogged_vanilla_cells() {
+        use pumpkin_data::block_properties::OakFenceLikeProperties;
+
+        let dry = Block::OAK_FENCE.default_state;
+        let mut props = OakFenceLikeProperties::from_state_id(dry.id);
+        props.waterlogged = true;
+        let wet = props.to_state_id(&Block::OAK_FENCE).to_state();
+        assert!(valid_spawn_cell(dry, None));
+        assert!(!valid_spawn_cell(wet, None));
     }
 
     #[test]
