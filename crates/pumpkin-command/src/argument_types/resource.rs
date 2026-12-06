@@ -6,6 +6,7 @@ use crate::errors::error_types::{CommandErrorType, DISPATCHER_PARSE_EXCEPTION};
 use crate::node::attached::AttachedNode;
 use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::translation;
 use pumpkin_protocol::java::client::play::SuggestionProviders;
@@ -14,7 +15,7 @@ use pumpkin_util::text::TextComponent;
 use std::any::Any;
 use std::collections::HashMap;
 use std::iter::Iterator;
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, OnceLock, RwLock};
 
 pub static ENTITY_TYPE_REGISTRY: &Identifier = &Identifier::vanilla_static("entity_type");
 pub static ENCHANTMENT_REGISTRY: &Identifier = &Identifier::vanilla_static("enchantment");
@@ -129,10 +130,26 @@ pub static ENCHANTMENT_ARGUMENT: ResourceArgument =
             .map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
+struct CustomMobEffects {
+    resolve: fn(&str) -> Option<&'static StatusEffect>,
+    names: fn() -> Vec<String>,
+}
+
+static CUSTOM_MOB_EFFECTS: OnceLock<CustomMobEffects> = OnceLock::new();
+
+/// Connect the command argument to the server's native status effects.
+pub fn install_custom_mob_effects(
+    resolve: fn(&str) -> Option<&'static StatusEffect>,
+    names: fn() -> Vec<String>,
+) {
+    let _ = CUSTOM_MOB_EFFECTS.set(CustomMobEffects { resolve, names });
+}
+
 pub static MOB_EFFECT_ARGUMENT: ResourceArgument =
     ResourceArgument(MOB_EFFECT_REGISTRY, &|id: Identifier| {
-        pumpkin_data::effect::StatusEffect::from_name(id.path())
-            .or_else(|| pumpkin_data::effect::StatusEffect::from_minecraft_name(&id.to_string()))
+        let name = id.to_string();
+        StatusEffect::from_minecraft_name(&name)
+            .or_else(|| (CUSTOM_MOB_EFFECTS.get()?.resolve)(&name))
             .map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
@@ -263,7 +280,12 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
             ]
             .iter()
             .map(|e| e.minecraft_name.to_string());
-            suggestions_builder.filter_and_suggest_iter(effects).build()
+            let custom = CUSTOM_MOB_EFFECTS
+                .get()
+                .map_or_else(Vec::new, |effects| (effects.names)());
+            suggestions_builder
+                .filter_and_suggest_iter(effects.chain(custom))
+                .build()
         } else if self.0 == DAMAGE_TYPE_REGISTRY {
             let types = DAMAGE_TYPES
                 .iter()
@@ -287,7 +309,13 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
     }
 
     fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
-        (self.0 == ENTITY_TYPE_REGISTRY).then_some(SuggestionProviders::SummonableEntities)
+        if self.0 == ENTITY_TYPE_REGISTRY {
+            Some(SuggestionProviders::SummonableEntities)
+        } else if self.0 == MOB_EFFECT_REGISTRY && CUSTOM_MOB_EFFECTS.get().is_some() {
+            Some(SuggestionProviders::AskServer)
+        } else {
+            None
+        }
     }
 }
 

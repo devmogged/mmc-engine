@@ -41,6 +41,9 @@ impl JigsawProjection {
 static DYNAMIC_POOLS: std::sync::LazyLock<dashmap::DashMap<String, Arc<TemplatePool>>> =
     std::sync::LazyLock::new(dashmap::DashMap::new);
 
+/// A predicate evaluated before each placement of the selected piece.
+pub type PiecePlacement = Arc<dyn Fn(BlockPos) -> bool + Send + Sync>;
+
 /// A native mod's additional legacy template for an existing jigsaw pool.
 pub struct PoolAddition {
     pub pool: String,
@@ -48,6 +51,8 @@ pub struct PoolAddition {
     pub weight: u32,
     /// Use preferred templates at the first connector to this pool in a structure.
     pub prefer_once: bool,
+    /// Invoked on generation workers and again for each intersecting chunk.
+    pub placement: Option<PiecePlacement>,
 }
 
 static POOL_ADDITIONS: OnceLock<BTreeMap<String, Vec<PoolAddition>>> = OnceLock::new();
@@ -101,6 +106,7 @@ pub fn register_dynamic_template_pool_json(
                     weight: weighted.weight,
                     projection,
                     kind,
+                    placement: None,
                 })
             })
         })
@@ -139,6 +145,7 @@ pub struct PoolElement {
     pub weight: u32,
     pub projection: JigsawProjection,
     pub kind: PoolElementKind,
+    placement: Option<PiecePlacement>,
 }
 
 pub enum PoolElementKind {
@@ -584,6 +591,7 @@ impl TemplatePool {
         for addition in additions {
             let entry = Arc::new(PoolElement {
                 weight: addition.weight,
+                placement: addition.placement.clone(),
                 projection: JigsawProjection::Rigid,
                 kind: PoolElementKind::Single {
                     template: addition.template.clone(),
@@ -666,6 +674,7 @@ impl TemplatePool {
                     weight: e.weight,
                     projection,
                     kind,
+                    placement: None,
                 })
             })
             .collect();
@@ -954,8 +963,10 @@ impl StructurePieceBase for PoolElementStructurePiece {
         _seed: i64,
         chunk_box: &pumpkin_util::math::block_box::BlockBox,
     ) {
-        let origin =
-            pumpkin_util::math::vector3::Vector3::new(self.pos.0.x, self.pos.0.y, self.pos.0.z);
+        if !self.allows_placement() {
+            return;
+        }
+        let origin = self.pos.0;
 
         self.element
             .for_each_template(|_name, processor_list, legacy, template| {
@@ -1010,7 +1021,10 @@ pub fn place_pool_element_templates(
     chunk_box: Option<&BlockBox>,
     keep_jigsaws: bool,
 ) {
-    let origin = Vector3::new(piece.pos.0.x, piece.pos.0.y, piece.pos.0.z);
+    if !piece.allows_placement() {
+        return;
+    }
+    let origin = piece.pos.0;
 
     piece
         .element
@@ -1041,6 +1055,13 @@ pub fn place_pool_element_templates(
 }
 
 impl PoolElementStructurePiece {
+    fn allows_placement(&self) -> bool {
+        self.element
+            .placement
+            .as_ref()
+            .is_none_or(|place| place(self.pos))
+    }
+
     pub fn add_junction(&mut self, junction: JigsawJunction) {
         self.junctions.push(junction);
     }

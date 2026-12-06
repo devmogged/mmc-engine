@@ -624,8 +624,7 @@ impl World {
             .level_folder
             .root_folder
             .join("pumpkin_custom_data.nbt");
-        let custom_data = if custom_data_path.exists()
-            && let Ok(bytes) = std::fs::read(&custom_data_path)
+        let custom_data = if let Ok(bytes) = std::fs::read(&custom_data_path)
             && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
                 &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
                     bytes,
@@ -1131,25 +1130,31 @@ impl World {
 
     #[must_use]
     pub fn is_in_spawn_protection(&self, player: &Player, position: &BlockPos) -> bool {
-        if player.permission_lvl.load() == pumpkin_util::permission::PermissionLvl::Four {
+        if self.dimension != Dimension::OVERWORLD {
             return false;
         }
 
         let Some(server) = self.server.upgrade() else {
             return false;
         };
-
         let radius = server.basic_config.spawn_protection;
         if radius == 0 {
             return false;
         }
 
-        let radius = i32::try_from(radius).unwrap_or(i32::MAX);
         let spawn = self.get_spawn_location().0;
-        let dx = (spawn.0.x - position.0.x).abs();
-        let dz = (spawn.0.z - position.0.z).abs();
+        let dx = spawn.0.x.abs_diff(position.0.x);
+        let dz = spawn.0.z.abs_diff(position.0.z);
+        if dx.max(dz) > radius {
+            return false;
+        }
 
-        dx <= radius && dz <= radius
+        let operators = server
+            .data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !operators.ops.is_empty() && operators.get_entry(&player.gameprofile.id).is_none()
     }
 
     pub async fn shutdown(&self) {
