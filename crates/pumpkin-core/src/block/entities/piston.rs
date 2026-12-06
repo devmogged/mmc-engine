@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::{Block, BlockDirection, BlockState};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use pumpkin_world::block::BlockStateCodec;
 
 use crate::world::{BlockFlags, World};
 
@@ -190,6 +191,14 @@ impl PistonBlockEntity {
         )
     }
 
+    fn write_movement_nbt(&self, nbt: &mut NbtCompound, state: BlockStateId) {
+        nbt.put_compound(BLOCK_STATE, BlockStateCodec::state_to_nbt(state));
+        nbt.put_int(FACING, i32::from(self.facing.to_index()));
+        nbt.put_float(LAST_PROGRESS, self.last_progress.load());
+        nbt.put_bool(EXTENDING, self.extending);
+        nbt.put_bool(SOURCE, self.source);
+    }
+
     pub fn finish(&self, world: &Arc<World>) {
         if self.last_progress.load() < 1.0 {
             let pos = self.position;
@@ -207,6 +216,7 @@ impl PistonBlockEntity {
     }
 }
 
+const BLOCK_STATE: &str = "blockState";
 const FACING: &str = "facing";
 const LAST_PROGRESS: &str = "progress";
 const EXTENDING: &str = "extending";
@@ -256,16 +266,22 @@ impl BlockEntity for PistonBlockEntity {
     where
         Self: Sized,
     {
-        // TODO
-        let pushed_block_state = Block::AIR.default_state;
-        let facing = nbt.get_byte(FACING).unwrap_or(0);
+        let pushed_block_state = nbt
+            .get_compound(BLOCK_STATE)
+            .and_then(BlockStateCodec::state_from_nbt)
+            .map_or(Block::AIR.default_state, BlockStateId::to_state);
+        let facing = nbt
+            .get_numeric_int(FACING)
+            .and_then(|index| u8::try_from(index).ok())
+            .and_then(BlockDirection::from_index)
+            .unwrap_or(BlockDirection::Down);
         let last_progress = nbt.get_float(LAST_PROGRESS).unwrap_or(0.0);
         let extending = nbt.get_bool(EXTENDING).unwrap_or(false);
         let source = nbt.get_bool(SOURCE).unwrap_or(false);
         Self {
             pushed_block_state,
             position,
-            facing: BlockDirection::from_index(facing as u8).unwrap_or(BlockDirection::Down),
+            facing,
             current_progress: last_progress.into(),
             last_progress: last_progress.into(),
             extending,
@@ -274,25 +290,59 @@ impl BlockEntity for PistonBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        // TODO: pushed_block_state
-        nbt.put_byte(FACING, self.facing.to_index() as i8);
-        nbt.put_float(LAST_PROGRESS, self.last_progress.load());
-        nbt.put_bool(EXTENDING, self.extending);
-        nbt.put_bool(SOURCE, self.source);
+        self.write_movement_nbt(nbt, self.pushed_block_state.id);
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        // TODO: pushed_block_state
-        nbt.put_byte(FACING, self.facing.to_index() as i8);
-        nbt.put_float(LAST_PROGRESS, self.last_progress.load());
-        nbt.put_bool(EXTENDING, self.extending);
-        nbt.put_bool(SOURCE, self.source);
-        // TODO: duplicated code because of async :c
+        self.write_movement_nbt(&mut nbt, self.pushed_block_state.id.vanilla_view());
         Some(nbt)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_piston_round_trips_a_non_default_vanilla_state() {
+        let mut properties = NbtCompound::new();
+        properties.put_string("axis", "x".into());
+        let mut state = NbtCompound::new();
+        state.put_string("Name", "minecraft:oak_log".into());
+        state.put_compound("Properties", properties);
+
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("blockState", state.clone());
+        nbt.put_int("facing", 5);
+        nbt.put_float("progress", 0.5);
+        nbt.put_bool("extending", true);
+        nbt.put_bool("source", false);
+
+        let piston = PistonBlockEntity::from_nbt(&nbt, BlockPos::new(5, 60, 7));
+        assert_eq!(piston.facing, BlockDirection::East);
+        assert!(piston.extending);
+        assert_eq!(piston.current_progress.load(), 0.5);
+        assert_ne!(
+            piston.pushed_block_state.id,
+            Block::OAK_LOG.default_state.id
+        );
+        let mut saved = NbtCompound::new();
+        piston.write_nbt(&mut saved);
+        assert_eq!(saved.get_compound("blockState"), Some(&state));
+        assert_eq!(piston.chunk_data_nbt(), Some(saved));
+    }
+
+    #[test]
+    fn moving_piston_accepts_legacy_byte_facing_without_a_saved_state() {
+        let mut nbt = NbtCompound::new();
+        nbt.put_byte("facing", 2);
+        let piston = PistonBlockEntity::from_nbt(&nbt, BlockPos::new(5, 60, 7));
+        assert_eq!(piston.facing, BlockDirection::North);
+        assert!(piston.pushed_block_state.is_air());
     }
 }
