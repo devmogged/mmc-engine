@@ -72,7 +72,7 @@ fn deserialize_locate_offset<'de, D: serde::Deserializer<'de>>(
 /// Deserialized exclusion zone configuration.
 #[derive(Deserialize)]
 pub struct ExclusionZoneStruct {
-    pub other_set: String,
+    pub other_set: HolderSetJson,
     pub chunk_count: i32,
 }
 
@@ -332,10 +332,10 @@ mod tokens {
             };
 
             let exclusion_zone = if let Some(ez) = &self.exclusion_zone {
-                let other_set = &ez.other_set;
+                let other_sets = ez.other_set.entries();
                 let chunk_count = ez.chunk_count;
                 quote!(Some(ExclusionZone {
-                    other_set: #other_set,
+                    other_sets: &[#(#other_sets),*],
                     chunk_count: #chunk_count,
                 }))
             } else {
@@ -1306,7 +1306,13 @@ mod runtime {
                     frequency: placement.frequency,
                     salt: placement.salt,
                     exclusion_zone: placement.exclusion_zone.map(|zone| ExclusionZone {
-                        other_set: leak(zone.other_set),
+                        other_sets: leak_slice(
+                            zone.other_set
+                                .entries()
+                                .into_iter()
+                                .map(|name| leak(name.to_owned()))
+                                .collect(),
+                        ),
                         chunk_count: zone.chunk_count,
                     }),
                     placement_type: placement_type(placement.r#type)?,
