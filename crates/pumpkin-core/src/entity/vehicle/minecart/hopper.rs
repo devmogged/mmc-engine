@@ -53,6 +53,7 @@ impl HopperMinecart {
             BlockPos::floored(pos.x, pos.y, pos.z),
             block,
             state.id,
+            false,
         ) {
             if pulled {
                 return;

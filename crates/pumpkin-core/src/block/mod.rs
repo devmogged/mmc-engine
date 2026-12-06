@@ -99,7 +99,29 @@ pub struct ItemOutputCandidatesArgs<'a> {
     pub face: BlockDirection,
 }
 
+/// One exact slot transfer between a native hopper and a content block.
+pub struct HopperTransferArgs<'a> {
+    pub world: &'a World,
+    pub hopper: BlockPos,
+    pub hopper_slot: usize,
+    pub expected: &'a ItemStack,
+    pub item: &'a ItemStack,
+    pub position: BlockPos,
+    pub state: BlockStateId,
+    pub face: BlockDirection,
+    /// The content output slot for pulls. None denotes a push from the hopper.
+    pub output_slot: Option<u32>,
+}
+
 pub trait BlockBehaviour: Send + Sync {
+    fn has_hopper_transfer(&self, _block: &Block) -> bool {
+        false
+    }
+
+    fn transfer_hopper(&self, _args: HopperTransferArgs<'_>) -> bool {
+        false
+    }
+
     /// Override the stack requested by pick-block. None uses normal block item
     /// resolution; an empty stack explicitly suppresses the pick.
     fn clone_item(
