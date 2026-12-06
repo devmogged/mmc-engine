@@ -1,6 +1,9 @@
 //! Native callbacks for multi-noise biome selection.
 
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use pumpkin_data::{
     BlockStateId,
@@ -10,6 +13,12 @@ use pumpkin_data::{
 use super::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
 static SELECTORS: OnceLock<Vec<Selector>> = OnceLock::new();
+static BIOME_REGISTRY_READY: AtomicBool = AtomicBool::new(false);
+
+/// Enable native biome rules once the server has installed the worldgen registry.
+pub fn enable() {
+    BIOME_REGISTRY_READY.store(true, Ordering::Release);
+}
 
 pub struct Selector {
     pub id: String,
@@ -110,6 +119,9 @@ pub(crate) struct Selection {
 
 impl Selection {
     pub(crate) fn for_dimension(seed: u64, dimension: &'static str) -> Option<Self> {
+        if !BIOME_REGISTRY_READY.load(Ordering::Acquire) {
+            return None;
+        }
         let selectors = SELECTORS.get()?;
         selectors
             .iter()
@@ -209,6 +221,9 @@ pub(crate) struct SurfaceRules {
 
 impl SurfaceRules {
     pub(crate) fn for_dimension(dimension: &'static str) -> Option<Self> {
+        if !BIOME_REGISTRY_READY.load(Ordering::Acquire) {
+            return None;
+        }
         let rules = SURFACES
             .get()?
             .iter()
