@@ -225,10 +225,10 @@ impl ActiveTargetGoal {
         self.target = target.map(Arc::downgrade);
     }
 
-    fn target_reason(&self, target: &dyn EntityBase) -> TargetReason {
+    fn target_reason(&self, target: Option<&dyn EntityBase>) -> TargetReason {
         if self.condition == TargetCondition::Untamed {
             TargetReason::RandomTarget
-        } else if target.get_player().is_some() {
+        } else if target.is_some_and(|target| target.get_player().is_some()) {
             TargetReason::ClosestPlayer
         } else {
             TargetReason::ClosestEntity
@@ -238,7 +238,7 @@ impl ActiveTargetGoal {
     fn allows_candidate(&self, mob: &dyn Mob, target: &dyn EntityBase) -> bool {
         self.candidate_filter
             .as_ref()
-            .is_none_or(|filter| filter(mob, target, self.target_reason(target)))
+            .is_none_or(|filter| filter(mob, target, self.target_reason(Some(target))))
     }
 
     /// Vanilla's targeting conditions plus the per-mob filters, cheap ones before the sight test.
@@ -339,11 +339,7 @@ impl Goal for ActiveTargetGoal {
 
     fn start(&mut self, mob: &dyn Mob) {
         let target = self.target.as_ref().and_then(Weak::upgrade);
-        let reason = target
-            .as_deref()
-            .map_or(TargetReason::ClosestEntity, |target| {
-                self.target_reason(target)
-            });
+        let reason = self.target_reason(target.as_deref());
         self.track_target_goal.start_targeting(mob, target, reason);
         self.track_target_goal.start(mob);
     }
