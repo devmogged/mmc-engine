@@ -76,6 +76,7 @@ use arc_swap::ArcSwap;
 use pending::PendingConnection;
 
 use crate::entity::player::Player;
+use crate::item::registry::PreUseRayResult;
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
     ClientPlatform, GameProfile, MAX_PENDING_BYTES, PacketRateLimiter, PlayerConfig,
@@ -180,6 +181,8 @@ impl PreUseGesture {
     const MAIN: u8 = 2;
     const OFF: u8 = 4;
     const HANDLED: u8 = 8;
+    const MAIN_SKIP_FENCE_LEASH: u8 = 16;
+    const OFF_SKIP_FENCE_LEASH: u8 = 32;
 
     fn set(&self, active: bool) {
         self.0
@@ -199,47 +202,93 @@ impl PreUseGesture {
         self.0.load(Ordering::Relaxed) & Self::HANDLED != 0
     }
 
-    fn offer(&self, hand: pumpkin_util::Hand, invoke: impl FnOnce() -> Option<bool>) -> bool {
+    fn offer(
+        &self,
+        hand: pumpkin_util::Hand,
+        invoke: impl FnOnce() -> Option<PreUseRayResult>,
+    ) -> PreUseRayResult {
         let state = self.0.load(Ordering::Relaxed);
         if state & Self::HANDLED != 0 {
-            return true;
+            return PreUseRayResult::Handled;
         }
-        let bit = match hand {
-            pumpkin_util::Hand::Right => Self::MAIN,
-            pumpkin_util::Hand::Left => Self::OFF,
+        let (offered, skip_leash) = match hand {
+            pumpkin_util::Hand::Right => (Self::MAIN, Self::MAIN_SKIP_FENCE_LEASH),
+            pumpkin_util::Hand::Left => (Self::OFF, Self::OFF_SKIP_FENCE_LEASH),
         };
-        if state & bit != 0 {
-            return false;
+        if state & skip_leash != 0 {
+            return PreUseRayResult::SkipFenceLeash;
         }
-        let Some(handled) = invoke() else {
-            return false;
+        if state & offered != 0 {
+            return PreUseRayResult::Pass;
+        }
+        let Some(result) = invoke() else {
+            return PreUseRayResult::Pass;
         };
         if state & Self::ACTIVE != 0 {
-            self.0.store(
-                state | bit | if handled { Self::HANDLED } else { 0 },
-                Ordering::Relaxed,
-            );
+            let flag = match result {
+                PreUseRayResult::Pass => 0,
+                PreUseRayResult::SkipFenceLeash => skip_leash,
+                PreUseRayResult::Handled => Self::HANDLED,
+            };
+            self.0.store(state | offered | flag, Ordering::Relaxed);
         }
-        handled
+        result
     }
 }
 
 #[cfg(test)]
 #[test]
 fn pre_use_gesture_offers_each_hand_once_and_suppresses_fallback_after_handling() {
+    use PreUseRayResult::{Handled, Pass};
     use pumpkin_util::Hand;
+
     let gesture = PreUseGesture::default();
-    assert!(gesture.offer(Hand::Right, || Some(true)));
-    assert!(!gesture.offer(Hand::Right, || Some(false)));
+    assert_eq!(gesture.offer(Hand::Right, || Some(Handled)), Handled);
+    assert_eq!(gesture.offer(Hand::Right, || Some(Pass)), Pass);
     gesture.set(true);
-    assert!(!gesture.offer(Hand::Right, || None));
-    assert!(!gesture.offer(Hand::Right, || Some(false)));
-    assert!(!gesture.offer(Hand::Right, || panic!("duplicate main-hand offer")));
-    assert!(gesture.offer(Hand::Left, || Some(true)));
-    assert!(gesture.offer(Hand::Right, || panic!("handled gesture fell through")));
-    assert!(gesture.offer(Hand::Left, || panic!("handled gesture fell through")));
+    assert_eq!(gesture.offer(Hand::Right, || None), Pass);
+    assert_eq!(gesture.offer(Hand::Right, || Some(Pass)), Pass);
+    assert_eq!(
+        gesture.offer(Hand::Right, || panic!("duplicate main-hand offer")),
+        Pass
+    );
+    assert_eq!(gesture.offer(Hand::Left, || Some(Handled)), Handled);
+    for hand in [Hand::Right, Hand::Left] {
+        assert_eq!(
+            gesture.offer(hand, || panic!("handled gesture fell through")),
+            Handled
+        );
+    }
     gesture.set(false);
-    assert!(!gesture.offer(Hand::Left, || Some(false)));
+    assert_eq!(gesture.offer(Hand::Left, || Some(Pass)), Pass);
+}
+
+#[cfg(test)]
+#[test]
+fn idle_fence_ray_skips_native_leash_use_but_leaves_the_other_hand_available() {
+    use PreUseRayResult::{Handled, Pass, SkipFenceLeash};
+    use pumpkin_util::Hand;
+
+    let gesture = PreUseGesture::default();
+    gesture.set(true);
+    assert_eq!(
+        gesture.offer(Hand::Right, || Some(SkipFenceLeash)),
+        SkipFenceLeash
+    );
+    assert_eq!(
+        gesture.offer(Hand::Right, || panic!("duplicate fence offer")),
+        SkipFenceLeash
+    );
+    assert!(!gesture.handled());
+    assert_eq!(gesture.offer(Hand::Left, || Some(Pass)), Pass);
+
+    gesture.set(true);
+    assert_eq!(gesture.offer(Hand::Right, || Some(Handled)), Handled);
+    assert!(gesture.handled());
+    assert_eq!(
+        gesture.offer(Hand::Left, || panic!("claimed rope must stop off-hand use")),
+        Handled
+    );
 }
 
 impl JavaClient {

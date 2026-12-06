@@ -80,14 +80,21 @@ impl CommandExecutor for SetBoolExecutor {
         let key = TextComponent::text(self.0.to_string());
         let arg_value = BoolArgumentType::get(context, "value")?;
 
-        let current_info = context.server().level_info.load();
-        let mut new_info = (**current_info).clone();
+        if self.0 == GameRule::ImmediateRespawn {
+            context
+                .source
+                .world()
+                .set_game_rule(&self.0, GameRuleValue::Bool(arg_value));
+        } else {
+            let current_info = context.server().level_info.load();
+            let mut new_info = (**current_info).clone();
 
-        if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
-            *raw_value = arg_value;
+            if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
+                *raw_value = arg_value;
+            }
+
+            context.server().level_info.store(Arc::new(new_info));
         }
-
-        context.server().level_info.store(Arc::new(new_info));
 
         if self.0 == GameRule::SpectatorsGenerateChunks {
             let server = context.server();

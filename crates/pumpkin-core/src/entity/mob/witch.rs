@@ -23,7 +23,7 @@ use crate::entity::{
     },
     mob::{
         Mob, MobEntity, RangedAttackMob,
-        patrol::{PatrolData, PatrollingMonster},
+        patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster},
         raider::{
             PathfindToRaidGoal, Raider, RaiderCelebrationGoal, RaiderData,
             RaiderMoveThroughVillageGoal, is_raider,
@@ -95,6 +95,7 @@ impl WitchEntity {
             goal_selector.add_goal(3, Box::new(RaiderMoveThroughVillageGoal::new(1.05)));
             goal_selector.add_goal(3, Box::new(PathfindToRaidGoal::default()));
             goal_selector.add_goal(4, Box::new(RaiderCelebrationGoal));
+            goal_selector.add_goal(4, Box::new(LongDistancePatrolGoal::new(0.7, 0.595)));
             goal_selector.add_goal(4, Box::new(WanderAroundGoal::new(1.0)));
             goal_selector.add_goal(
                 5,
@@ -324,5 +325,49 @@ impl Raider for WitchEntity {
 
     fn get_celebrate_sound(&self) -> Sound {
         Sound::EntityWitchCelebrate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+
+    use super::*;
+    use crate::entity::ai::{goal::goal_selector::GoalSelector, test_support::world};
+
+    #[tokio::test]
+    async fn configured_witch_starts_native_patrol_navigation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let witch = WitchEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::WITCH,
+        ));
+        let mob = &witch.mob_entity;
+        let goals = &mob.goals_selector;
+        // Suppress random wandering so any navigation request comes from the patrol.
+        mob.living_entity
+            .no_action_time
+            .store(100, Ordering::Relaxed);
+        GoalSelector::tick(goals, witch.as_ref());
+        let idle_without_patrol = witch.is_navigator_idle();
+
+        witch.set_patrol_target(BlockPos::new(16, 64, 0));
+        GoalSelector::tick(goals, witch.as_ref());
+        let is_patrolling = goals.is_running::<LongDistancePatrolGoal>();
+        let (is_idle, speed) = {
+            let steered = mob.steered();
+            let navigation = steered.navigator();
+            (navigation.is_idle(), navigation.get_speed_modifier())
+        };
+        world.level.shutdown().await;
+
+        assert!(idle_without_patrol);
+        assert!(is_patrolling);
+        assert!(!is_idle);
+        assert_eq!(speed, 0.7);
+        Ok(())
     }
 }

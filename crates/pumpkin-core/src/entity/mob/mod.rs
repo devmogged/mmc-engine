@@ -242,6 +242,8 @@ pub struct MobEntity {
     pub breeder: AtomicCell<Option<Uuid>>,
     pub persistence_required: AtomicBool,
     pub death_loot_table: std::sync::Mutex<Option<String>>,
+    /// Transient tables queued for independent rolls after the base death table.
+    pub extra_death_loot_tables: std::sync::Mutex<Vec<String>>,
     pub death_loot_table_seed: AtomicI64,
     pub ambient_sound_time: AtomicI32,
     pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
@@ -485,6 +487,7 @@ impl MobEntity {
             breeder: AtomicCell::new(None),
             persistence_required: AtomicBool::new(false),
             death_loot_table: std::sync::Mutex::new(None),
+            extra_death_loot_tables: std::sync::Mutex::new(Vec::new()),
             death_loot_table_seed: AtomicI64::new(0),
             ambient_sound_time: AtomicI32::new(0),
             pending_riders: std::sync::Mutex::new(Vec::new()),
@@ -1804,6 +1807,7 @@ impl MobEntity {
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
         if has_target_veto_hook()
+            || living.health.load() <= 0.0
             || self.carrier_behavior_disabled(
                 carrier_behavior::TICK
                     | carrier_behavior::TRAVEL

@@ -19,7 +19,7 @@ use pumpkin_world::chunk::CHUNK_WIDTH;
 use crate::block::blocks::redstone::SIGNAL_MAX;
 use crate::entity::vehicle::minecart::AbstractMinecart;
 use crate::entity::velocity_transfer::PUSH_STRENGTH;
-use crate::entity::{DelayedLeash, EntityBase, tnt::TNTEntity};
+use crate::entity::{EntityBase, tnt::TNTEntity};
 use crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent;
 use crate::plugin::api::events::entity::{
     entity_breed::EntityBreedEvent, entity_mount::EntityMountEvent,
@@ -401,17 +401,13 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
         .iter()
         .map(|passenger| passenger.get_entity().entity_id)
         .collect();
-    for other in [base.get_vehicle(), base.get_leash_holder()]
-        .into_iter()
-        .flatten()
-    {
-        links.push(other.get_entity().entity_id);
-    }
-    if let Some(DelayedLeash::Entity(uuid)) = *base
-        .delayed_leash
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-    {
+    links.extend(
+        base.get_vehicle()
+            .map(|vehicle| vehicle.get_entity().entity_id),
+    );
+    let (holder, pending_holder) = base.leash_tick_links();
+    links.extend(holder);
+    if let Some(uuid) = pending_holder {
         let world = base.world.load();
         links.extend(
             world

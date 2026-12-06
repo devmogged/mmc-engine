@@ -2255,6 +2255,16 @@ impl PluginManager {
             .is_some_and(|handlers| !handlers.is_empty())
     }
 
+    /// Whether a loaded plugin can observe or change this event. The server's
+    /// own unowned handlers are considered part of the native operation.
+    #[must_use]
+    pub fn has_plugin_handlers<E: Payload + 'static>(&self) -> bool {
+        self.handlers
+            .load()
+            .get(E::get_name_static())
+            .is_some_and(|handlers| handlers.iter().any(|handler| handler.source().is_some()))
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "Only the typed dispatch wrapper takes the payload, after handlers finish."
