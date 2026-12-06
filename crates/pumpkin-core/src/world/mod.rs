@@ -23,6 +23,7 @@ use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
 mod block_checkpoint;
+mod block_support;
 pub mod brightness;
 pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
 pub mod chunker;
