@@ -411,7 +411,7 @@ pub struct Explosion<'a> {
     preserve_rails: bool,
     source: Option<&'a dyn EntityBase>,
     /// The entity credited with the explosion when it isn't the source itself.
-    indirect_source: Option<&Arc<dyn EntityBase>>,
+    indirect_source: Option<Arc<dyn EntityBase>>,
     source_is_indirect: bool,
     damage_type: Option<DamageType>,
     small_particle: Particle,
