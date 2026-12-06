@@ -18,7 +18,8 @@ impl FeatureOrder {
         source: Option<&BiomeSource>,
         possible_biomes: &FxHashSet<u16>,
     ) -> Option<Self> {
-        let mut biomes = match supplier {
+        let mut native = supplier.native_candidates().peekable();
+        let mut biomes = match supplier.base() {
             ActiveBiomeSupplier::DirectMultiNoise(_) => {
                 let Some(BiomeSource::WithBiomes { biomes, .. }) = source else {
                     return None;
@@ -35,15 +36,31 @@ impl FeatureOrder {
             ActiveBiomeSupplier::Checkerboard { biomes, .. } => biomes.to_vec(),
             ActiveBiomeSupplier::Fixed(supplier) => vec![supplier.biome],
             ActiveBiomeSupplier::End(_) => overridden_biomes(END_BIOMES)?,
-            ActiveBiomeSupplier::MultiNoise(_) => {
+            base @ ActiveBiomeSupplier::MultiNoise(_) => {
+                let base_biomes;
+                let possible_biomes = if native.peek().is_some() {
+                    base_biomes = base.possible_biomes();
+                    &base_biomes
+                } else {
+                    possible_biomes
+                };
                 let stock = if possible_biomes.contains(&u16::from(Biome::NETHER_WASTES.id)) {
                     NETHER_BIOMES
                 } else {
                     OVERWORLD_BIOMES
                 };
-                overridden_biomes(stock)?
+                if native.peek().is_some() {
+                    stock
+                        .iter()
+                        .filter_map(|biome| Biome::from_id(biome.id))
+                        .collect()
+                } else {
+                    overridden_biomes(stock)?
+                }
             }
+            ActiveBiomeSupplier::NativeMultiNoise(_) => return None,
         };
+        biomes.extend(native);
         let mut biome_ids = HashSet::with_capacity(biomes.len());
         biomes.retain(|biome| biome_ids.insert(biome.id));
         let per_step = sort_features_per_step(&biomes).unwrap_or_else(|feature| {

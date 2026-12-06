@@ -23,6 +23,7 @@ use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
 mod block_checkpoint;
+mod block_support;
 pub mod brightness;
 pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
 pub mod chunker;
@@ -175,7 +176,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, xoroshiro128::Xoroshiro},
+    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -318,6 +319,7 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     // Serialize durable entity publication with activation and chunk snapshots.
     entity_checkpoint_gate: tokio::sync::Mutex<()>,
+    gameplay_random: std::sync::Mutex<LegacyRand>,
     // Ordinary block mutations take shared ownership. The journal adapter
     // only tries exclusive ownership, so nested vanilla callbacks never
     // wait behind a queued writer while holding a shared guard.
@@ -353,6 +355,8 @@ pub struct World {
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
+    raid_snapshot_gate: std::sync::Mutex<()>,
+    loaded_raid_members: crossbeam::queue::SegQueue<Weak<dyn EntityBase>>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -469,6 +473,30 @@ pub fn install_structure_entity_loader(loader: StructureEntityLoader) -> bool {
 }
 
 impl World {
+    /// Java-compatible gameplay random stream, seeded once per world.
+    pub fn next_gameplay_int(&self, bound: i32) -> Option<i32> {
+        (bound > 0).then(|| {
+            self.gameplay_random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_bounded_i32(bound)
+        })
+    }
+
+    pub fn next_gameplay_double(&self) -> f64 {
+        self.gameplay_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_f64()
+    }
+
+    pub fn next_gameplay_float(&self) -> f32 {
+        self.gameplay_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_f32()
+    }
+
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
         | PlayerInfoFlags::UPDATE_LISTED.bits()
         | PlayerInfoFlags::UPDATE_GAME_MODE.bits()
@@ -607,8 +635,7 @@ impl World {
             .level_folder
             .root_folder
             .join("pumpkin_custom_data.nbt");
-        let custom_data = if custom_data_path.exists()
-            && let Ok(bytes) = std::fs::read(&custom_data_path)
+        let custom_data = if let Ok(bytes) = std::fs::read(&custom_data_path)
             && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
                 &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
                     bytes,
@@ -631,8 +658,10 @@ impl World {
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
         let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
+        let raids = raid::Raids::read(&level.level_folder.dim_folder);
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
+            gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
             level,
             level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
@@ -665,7 +694,9 @@ impl World {
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
-            raids: std::sync::Mutex::new(raid::Raids::default()),
+            raids: std::sync::Mutex::new(raids),
+            raid_snapshot_gate: std::sync::Mutex::default(),
+            loaded_raid_members: crossbeam::queue::SegQueue::new(),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -1112,25 +1143,31 @@ impl World {
 
     #[must_use]
     pub fn is_in_spawn_protection(&self, player: &Player, position: &BlockPos) -> bool {
-        if player.permission_lvl.load() == pumpkin_util::permission::PermissionLvl::Four {
+        if self.dimension != Dimension::OVERWORLD {
             return false;
         }
 
         let Some(server) = self.server.upgrade() else {
             return false;
         };
-
         let radius = server.basic_config.spawn_protection;
         if radius == 0 {
             return false;
         }
 
-        let radius = i32::try_from(radius).unwrap_or(i32::MAX);
         let spawn = self.get_spawn_location().0;
-        let dx = (spawn.0.x - position.0.x).abs();
-        let dz = (spawn.0.z - position.0.z).abs();
+        let dx = spawn.0.x.abs_diff(position.0.x);
+        let dz = spawn.0.z.abs_diff(position.0.z);
+        if dx.max(dz) > radius {
+            return false;
+        }
 
-        dx <= radius && dz <= radius
+        let operators = server
+            .data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !operators.ops.is_empty() && operators.get_entry(&player.gameprofile.id).is_none()
     }
 
     pub async fn shutdown(&self) {
@@ -1140,6 +1177,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
+            self.save_raids().await;
         };
 
         let chunks: Vec<Vector2<i32>> = self
@@ -2188,6 +2226,38 @@ impl World {
         self.play_sound_expect(player, sound, category, &new_vec);
     }
 
+    fn tick_raids(self: &Arc<Self>) {
+        // Save must see the manager before or after a tick, including wave changes.
+        let _snapshot = self
+            .raid_snapshot_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut raids = {
+            let mut guard = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        while let Some(member) = self.loaded_raid_members.pop() {
+            if let Some(entity) = member.upgrade() {
+                raids.restore_raider(entity.as_ref());
+            }
+        }
+        raids.tick(self);
+        {
+            let mut guard = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, raid) in guard.raid_map.drain() {
+                raids.raid_map.insert(id, raid);
+            }
+            raids.next_id = raids.next_id.max(guard.next_id);
+            *guard = raids;
+        };
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) -> Vec<(BlockPos, BlockStateId)> {
         let start = std::time::Instant::now();
@@ -2205,25 +2275,7 @@ impl World {
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
         self.tick_environment();
-        let mut raids = {
-            let mut guard = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        raids.tick(self);
-        {
-            let mut guard = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (id, raid) in guard.raid_map.drain() {
-                raids.raid_map.insert(id, raid);
-            }
-            raids.next_id = raids.next_id.max(guard.next_id);
-            *guard = raids;
-        };
+        self.tick_raids();
 
         let t_chunks = std::time::Instant::now();
         let content_random_ticks = self.tick_chunks();
@@ -2702,6 +2754,24 @@ impl World {
                             ),
                         );
                     }
+                }
+            }
+
+            // The vanilla update is queued first, followed by the logical identity.
+            // Send zero for vanilla replacements, including the same wire carrier.
+            let mut logical_payload = None;
+            for player in self.players.load().iter() {
+                if player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+                    && let ClientPlatform::Java(client) = player.client.as_ref()
+                    && client.logical_shapes
+                {
+                    let data = logical_payload.get_or_insert_with(|| {
+                        crate::net::java::logical_shapes::delta(chunk_section, &updates)
+                    });
+                    crate::net::java::logical_shapes::send(client, data);
                 }
             }
 
@@ -5378,6 +5448,7 @@ impl World {
                         }
                         // Detach from the old world before publishing into the new one, so no
                         // observer sees the player in a world whose chunk manager doesn't match.
+                        player.suspend_chunk_batches();
                         self.publish_player_departure(player);
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
@@ -5516,6 +5587,9 @@ impl World {
 
         player.request_teleport(position, yaw, pitch);
 
+        if target_world.uuid != self.uuid {
+            player.resume_chunk_batches();
+        }
         target_world.refresh_java_player_for_bedrock(player).await;
     }
 
@@ -5663,7 +5737,14 @@ impl World {
                 if !durable {
                     entity.get_entity().velocity.store(Vector3::default());
                 }
-                self.add_entity_silent(entity.clone());
+                if self.add_entity_silent(entity.clone())
+                    && entity
+                        .get_mob()
+                        .and_then(|mob| mob.as_raider())
+                        .is_some_and(crate::entity::mob::raider::Raider::has_active_raid)
+                {
+                    self.loaded_raid_members.push(Arc::downgrade(&entity));
+                }
                 entities.push(entity);
             }
         }
@@ -7092,6 +7173,7 @@ impl World {
         if !same_world {
             for player in &players {
                 destination.add_arriving_player(player);
+                player.resume_chunk_batches();
             }
             for (entity, _) in &nodes {
                 if entity.get_player().is_none() {
@@ -8919,6 +9001,34 @@ impl World {
             .map(|be| block_entity_nbt(be.as_ref()))
     }
 
+    pub(crate) fn piston_block_entity_image(&self, pos: &BlockPos) -> Option<NbtCompound> {
+        let mut saved = self.get_block_entity_nbt(pos)?;
+        self.copy_block_entity_metadata(pos, &mut saved);
+        Some(saved)
+    }
+
+    pub(crate) fn restore_piston_block_entity(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        saved: &NbtCompound,
+    ) -> bool {
+        let Some(entity) = self.get_block_entity(&pos) else {
+            return false;
+        };
+        if saved.get_string("id") != Some(entity.resource_location())
+            || self.load_block_entity_nbt(pos, saved).is_none()
+        {
+            return false;
+        }
+        if let Some(metadata) = saved.get_compound("PumpkinCustomData") {
+            self.custom_block_entity_data.insert(pos, metadata.clone());
+            if let Some(current) = self.get_block_entity_nbt(&pos) {
+                self.add_block_entity_nbt(pos, &current);
+            }
+        }
+        true
+    }
+
     /// Obtain the durable image of a block entity without generating a chunk.
     /// The caller must fence mutation, saving and activation for the entire
     /// cross-file transaction. Loaded chunks first publish their live records.
@@ -10429,6 +10539,27 @@ impl World {
         }
     }
 
+    async fn save_raids(&self) {
+        let data = {
+            let _snapshot = self
+                .raid_snapshot_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_nbt()
+        };
+        if let Some(data) = data {
+            let folder = self.level.level_folder.dim_folder.clone();
+            match tokio::task::spawn_blocking(move || raid::storage::write(&folder, data)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!("Failed to save raids: {error}"),
+                Err(error) => warn!("Failed to save raids: {error}"),
+            }
+        }
+    }
+
     pub async fn save(&self) {
         self.save_forced_chunks().await;
         {
@@ -10436,6 +10567,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
+            self.save_raids().await;
         };
 
         let chunks: Vec<Vector2<i32>> = self

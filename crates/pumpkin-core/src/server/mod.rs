@@ -395,6 +395,8 @@ impl Server {
             )
             .map_err(WorldInfoError::DeserializationError)?;
         datapack_manager.freeze_worldgen_registries();
+        // The provisional generator for a new world's spawn precedes datapack loading.
+        pumpkin_world::generation::native_biomes::enable();
         info!(
             "Enabled dimensions: {:?}",
             dimensions
@@ -644,6 +646,44 @@ impl Server {
         settle_hand: impl FnOnce(&Player) -> bool + Send + 'static,
         complete: impl FnOnce(bool) + Send + 'static,
     ) {
+        let GuardedDimensionTeleport {
+            expected_points,
+            cost,
+            ..
+        } = request;
+        self.request_guarded_dimension_teleport_with(
+            player,
+            request,
+            validate,
+            move |player, _, _, publish| {
+                let commit = || {
+                    if !settle_hand(player) {
+                        return false;
+                    }
+                    publish();
+                    true
+                };
+                if cost == 0 {
+                    commit()
+                } else {
+                    player.compare_experience_balance_with(expected_points, -cost, commit)
+                }
+            },
+            complete,
+        );
+    }
+
+    /// Run a settlement under the guarded player transfer fence before world publication.
+    /// The settlement owns resource accounting and may persist the accepted player image.
+    /// Call the supplied publisher exactly once after settlement accepts. A rejected settlement must leave it unused.
+    pub fn request_guarded_dimension_teleport_with(
+        self: &Arc<Self>,
+        player: Arc<Player>,
+        request: GuardedDimensionTeleport,
+        validate: impl FnOnce(&Player, &World, &World) -> bool + Send + 'static,
+        settle: impl FnOnce(&Player, &World, &World, &mut dyn FnMut()) -> bool + Send + 'static,
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) {
         use crate::plugin::api::events::player::player_change_world::PlayerChangeWorldEvent;
         use pumpkin_util::math::vector2::Vector2;
 
@@ -715,31 +755,29 @@ impl Server {
                 if !guarded_transfer_available(&player, &source, &destination) {
                     return;
                 }
-                let commit = || {
-                    if !settle_hand(&player) {
-                        return false;
+                let mut moved = false;
+                let accepted = settle(&player, &source, &destination, &mut || {
+                    if moved {
+                        return;
                     }
                     // All removal paths for this player hold the same transfer lock.
                     source.detach_player(&player);
                     player.get_entity().reset_portal_cooldown();
                     player.attach_to_world(&event);
-                    true
-                };
-                let moved = if cost == 0 {
-                    commit()
-                } else {
-                    player.compare_experience_balance_with(expected_points, -cost, commit)
-                };
-                if moved {
-                    completion.report(true);
-                    let sync = queued.clone();
-                    queued.spawn_task(async move {
-                        let _ticket = ticket;
-                        player
-                            .finish_world_teleport(&sync, event, transfer, true)
-                            .await;
-                    });
+                    moved = true;
+                });
+                debug_assert_eq!(accepted, moved);
+                if !moved {
+                    return;
                 }
+                completion.report(true);
+                let sync = queued.clone();
+                queued.spawn_task(async move {
+                    let _ticket = ticket;
+                    player
+                        .finish_world_teleport(&sync, event, transfer, true)
+                        .await;
+                });
             }));
         });
     }

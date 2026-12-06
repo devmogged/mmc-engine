@@ -36,6 +36,7 @@ use crate::{
 };
 
 pub(crate) mod height_sampler;
+pub mod native;
 pub mod piece;
 pub mod placement;
 pub mod replacement;
@@ -66,23 +67,28 @@ pub fn generate_command_structure(
     let seed = generator.seed() as i64;
     let chunk_x = pos.0.x >> 4;
     let chunk_z = pos.0.z >> 4;
-    generate_structure_position(
-        key,
-        structure,
-        StructureGeneratorContext {
-            seed,
-            chunk_x,
-            chunk_z,
-            random: create_chunk_random(seed, chunk_x, chunk_z),
-            sea_level: settings.sea_level,
-            min_y: (shape.min_y as i32).max(dimension.min_y),
-            height: shape.height.min(dimension.height as u16),
-            height_sampler: height_sampler
-                .as_mut()
-                .map(|sampler| sampler as &mut dyn structures::HeightSampler),
-            structure_key: Some(*key),
-        },
-    )
+    let context = StructureGeneratorContext {
+        seed,
+        chunk_x,
+        chunk_z,
+        random: create_chunk_random(seed, chunk_x, chunk_z),
+        sea_level: settings.sea_level,
+        min_y: (shape.min_y as i32).max(dimension.min_y),
+        height: shape.height.min(dimension.height as u16),
+        height_sampler: height_sampler
+            .as_mut()
+            .map(|sampler| sampler as &mut dyn structures::HeightSampler),
+        structure_key: Some(*key),
+    };
+    if let Some(handler) = native::get(*key)
+        && let WorldGenerator::Noise(noise) = generator
+    {
+        let mut sampler = MultiNoiseSampler::generate(&noise.base_router.multi_noise);
+        return native::find_start(handler, context, &mut |[x, y, z]| {
+            Some(noise.biome_supplier.biome(x, y, z, &mut sampler))
+        });
+    }
+    generate_structure_position(key, structure, context)
 }
 
 /// Creates a structure position by dispatching to the appropriate generator.
@@ -326,6 +332,19 @@ pub fn lazily_generate_structure(
     multi_noise_sampler: &mut MultiNoiseSampler,
 ) -> Option<StructurePosition> {
     let biomes = structure_biome_ids(*key, structure)?;
+    if let Some(handler) = native::get(*key) {
+        let position = native::find_start(handler, context, &mut |[x, y, z]| {
+            Some(biome_supplier.biome(x, y, z, multi_noise_sampler))
+        })?;
+        let [x, y, z] = [
+            position.start_pos.0.x,
+            position.start_pos.0.y,
+            position.start_pos.0.z,
+        ]
+        .map(biome_coords::from_block);
+        let biome = biome_supplier.biome(x, y, z, multi_noise_sampler);
+        return biomes.contains(&u16::from(biome.id)).then_some(position);
+    }
     if *key == StructureKeys::Monument {
         let center_x = crate::generation::positions::chunk_pos::get_center_x(context.chunk_x);
         let center_z = crate::generation::positions::chunk_pos::get_center_z(context.chunk_z);

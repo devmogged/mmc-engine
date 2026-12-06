@@ -719,14 +719,13 @@ pub fn should_generate_structure(
         placement.salt,
         placement.frequency.unwrap_or(1.0),
     ) && !placement.exclusion_zone.as_ref().is_some_and(|zone| {
-        let set_name = zone
-            .other_set
-            .strip_prefix("minecraft:")
-            .unwrap_or(zone.other_set);
-        StructureSet::get(set_name).is_some_and(|set| {
-            (chunk_x - zone.chunk_count..=chunk_x + zone.chunk_count).any(|x| {
-                (chunk_z - zone.chunk_count..=chunk_z + zone.chunk_count).any(|z| {
-                    should_generate_structure(&set.placement, calculator, x, z, global_cache)
+        zone.other_sets.iter().any(|name| {
+            let name = name.strip_prefix("minecraft:").unwrap_or(name);
+            StructureSet::get(name).is_some_and(|set| {
+                (chunk_x - zone.chunk_count..=chunk_x + zone.chunk_count).any(|x| {
+                    (chunk_z - zone.chunk_count..=chunk_z + zone.chunk_count).any(|z| {
+                        should_generate_structure(&set.placement, calculator, x, z, global_cache)
+                    })
                 })
             })
         })
@@ -853,7 +852,8 @@ fn is_start_chunk_random_spread(
 #[cfg(test)]
 mod tests {
     use pumpkin_data::structures::{
-        RandomSpreadStructurePlacement, StructurePlacementCalculator, StructureSet,
+        ExclusionZone, RandomSpreadStructurePlacement, StructurePlacement,
+        StructurePlacementCalculator, StructurePlacementType, StructureSet,
     };
     use pumpkin_util::random::{
         RandomGenerator, RandomImpl, get_region_seed, legacy_rand::LegacyRand,
@@ -974,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn pillager_outposts_respect_the_village_exclusion_zone() {
+    fn pillager_outposts_respect_the_village_exclusion_zone() -> Result<(), &'static str> {
         let seed = 0;
         let calculator = StructurePlacementCalculator::new(seed);
         let cache = GlobalStructureCache::new();
@@ -1017,5 +1017,32 @@ mod tests {
             excluded.1,
             &cache,
         ));
+        let placement = &outposts.placement;
+        let StructurePlacementType::RandomSpread(spread) = &placement.placement_type else {
+            return Err("pillager outposts must use random spread");
+        };
+        let multiple_sets = StructurePlacement {
+            locate_offset: placement.locate_offset,
+            frequency_reduction_method: placement.frequency_reduction_method,
+            frequency: placement.frequency,
+            salt: placement.salt,
+            exclusion_zone: Some(ExclusionZone {
+                other_sets: &["test:absent", "minecraft:villages"],
+                chunk_count: 10,
+            }),
+            placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
+                spacing: spread.spacing,
+                separation: spread.separation,
+                spread_type: spread.spread_type,
+            }),
+        };
+        assert!(!should_generate_structure(
+            &multiple_sets,
+            &calculator,
+            excluded.0,
+            excluded.1,
+            &cache,
+        ));
+        Ok(())
     }
 }

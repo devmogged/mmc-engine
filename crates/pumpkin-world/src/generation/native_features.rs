@@ -1,5 +1,7 @@
 //! Startup-registered, chunk-clipped native decoration callbacks. These run
 //! alongside vanilla decoration, never against a live world or a completed chunk.
+pub mod configured;
+
 use std::sync::OnceLock;
 
 use pumpkin_data::{BlockStateId, chunk::Biome};
@@ -120,6 +122,31 @@ impl Region<'_> {
             .map(|chunk| chunk.top_block_wg_height_exclusive(x, z))
     }
 
+    /// Frozen post-carver ocean-floor height (exclusive) for available columns.
+    #[must_use]
+    pub fn ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
+        self.sample_chunk(x, z)
+            .map(|chunk| chunk.ocean_floor_wg_height_exclusive(x, z))
+    }
+
+    /// Live motion-blocking height in an already available generation column.
+    #[must_use]
+    pub fn motion_blocking_height(&self, x: i32, z: i32) -> Option<i32> {
+        self.read(Vector3::new(
+            x,
+            i32::from(self.cache.get_center_chunk().bottom_y()),
+            z,
+        ))?;
+        Some(self.cache.top_motion_blocking_block_height_exclusive(x, z))
+    }
+
+    /// Terrain-generation biome at an available block position.
+    #[must_use]
+    pub fn biome_at(&self, pos: Vector3<i32>) -> Option<&'static Biome> {
+        self.read(pos)?;
+        Some(self.cache.get_biome_for_terrain_gen(pos.x, pos.y, pos.z))
+    }
+
     /// Exact state comparison, including native runtime IDs. Native content
     /// entities are initialized with default NBT; vanilla entities are protected.
     pub fn replace(&mut self, pos: Vector3<i32>, expected: u32, next: u32) -> bool {
@@ -137,37 +164,48 @@ impl Region<'_> {
         ) else {
             return false;
         };
-        if old == new || self.read(pos) != Some(old) {
+        if self.read(pos) != Some(old) {
             return false;
         }
-        let old_entity = pumpkin_data::content::state(expected).and_then(|entry| entry.entity);
-        let new_entity = pumpkin_data::content::state(next).and_then(|entry| entry.entity);
-        if (old.to_state().has_block_entity() && old_entity.is_none())
-            || (new.to_state().has_block_entity() && new_entity.is_none())
-        {
-            return false;
-        }
-        let chunk = self.cache.get_center_chunk_mut();
-        if old_entity.is_some() && old_entity != new_entity {
-            chunk.pending_block_entities.retain(|nbt| {
-                nbt.get_int("x") != Some(pos.x)
-                    || nbt.get_int("y") != Some(pos.y)
-                    || nbt.get_int("z") != Some(pos.z)
-            });
-        }
-        if let Some(id) = new_entity
-            && old_entity != new_entity
-        {
-            let mut nbt = NbtCompound::new();
-            nbt.put_string("id", id.to_owned());
-            nbt.put_int("x", pos.x);
-            nbt.put_int("y", pos.y);
-            nbt.put_int("z", pos.z);
-            chunk.add_block_entity(nbt);
-        }
-        chunk.set_generation_block_state(&pos, new.to_state());
-        true
+        replace_native_state(self.cache.get_center_chunk_mut(), &pos, old, new)
     }
+}
+
+pub(crate) fn replace_native_state(
+    chunk: &mut crate::ProtoChunk,
+    pos: &Vector3<i32>,
+    old: BlockStateId,
+    new: BlockStateId,
+) -> bool {
+    if old == new {
+        return false;
+    }
+    let old_entity = pumpkin_data::content::state(old.as_u32()).and_then(|entry| entry.entity);
+    let new_entity = pumpkin_data::content::state(new.as_u32()).and_then(|entry| entry.entity);
+    if (old.to_state().has_block_entity() && old_entity.is_none())
+        || (new.to_state().has_block_entity() && new_entity.is_none())
+    {
+        return false;
+    }
+    if old_entity.is_some() && old_entity != new_entity {
+        chunk.pending_block_entities.retain(|nbt| {
+            nbt.get_int("x") != Some(pos.x)
+                || nbt.get_int("y") != Some(pos.y)
+                || nbt.get_int("z") != Some(pos.z)
+        });
+    }
+    if let Some(id) = new_entity
+        && old_entity != new_entity
+    {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", id.to_owned());
+        nbt.put_int("x", pos.x);
+        nbt.put_int("y", pos.y);
+        nbt.put_int("z", pos.z);
+        chunk.add_block_entity(nbt);
+    }
+    chunk.set_generation_block_state(pos, new.to_state());
+    true
 }
 
 /// Stable independent random stream; adding or reordering features never shifts
@@ -353,7 +391,8 @@ mod tests {
                     .read(Vector3::new(start, placement.source.top_y, 8))
                     .is_none()
             );
-            assert_eq!(region.surface_height(start, 8), Some(11));
+            assert_eq!(region.surface_height(start, 8), Some(12));
+            assert_eq!(region.ocean_floor_height(start, 8), Some(11));
             for x in start..start + 16 {
                 let pos = Vector3::new(x, 10, 8);
                 assert!(!region.replace(pos, u32::MAX, self.next.as_u32()));
@@ -415,6 +454,7 @@ mod tests {
         let mut chunk = ProtoChunk::new(cx, 0, world);
         for x in (cx << 4)..(cx << 4) + 16 {
             chunk.set_block_state(x, 10, 8, Block::STONE.default_state);
+            chunk.set_block_state(x, 11, 8, Block::WATER.default_state);
         }
         chunk.prime_heightmaps();
         chunk.snapshot_wg_heightmaps();
@@ -515,6 +555,7 @@ mod tests {
                 Block::STONE.default_state.id
             );
         }
-        assert_eq!(chunk.top_block_wg_height_exclusive(0, 8), 11);
+        assert_eq!(chunk.top_block_wg_height_exclusive(0, 8), 12);
+        assert_eq!(chunk.ocean_floor_wg_height_exclusive(0, 8), 11);
     }
 }
