@@ -4163,16 +4163,18 @@ impl Entity {
             return false;
         }
         if should_sound {
-            if let Some(step) = self
+            let play_additional_step_sound = if let Some(step) = self
                 .mob_sounds
                 .get()
-                .and_then(|sounds| sounds.step.as_ref())
+                .and_then(|sounds| sounds.select_step(self))
             {
                 step.play(self, caller.sound_source(), 0.15, 1.0);
+                !matches!(step, sound_overrides::SoundOverride::Silent)
             } else {
                 caller.play_step_sound(pos, state);
-            }
-            if self.should_play_amethyst_step_sound(state) {
+                true
+            };
+            if play_additional_step_sound && self.should_play_amethyst_step_sound(state) {
                 self.play_amethyst_step_sound(caller);
             }
         }
@@ -6507,10 +6509,18 @@ impl Entity {
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
             let world = self.world.load_full();
-            let block = world.get_block(&self.get_pos_with_y_offset(0.2).0);
+            let position = self.get_pos_with_y_offset(0.2).0;
+            let (block, state) = world.get_block_and_state(&position);
             world
                 .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+                .on_landed_upon(crate::block::OnLandedUponArgs {
+                    world: &world,
+                    block,
+                    position,
+                    state_id: state.id,
+                    fall_distance,
+                    entity: caller,
+                });
         }
     }
 

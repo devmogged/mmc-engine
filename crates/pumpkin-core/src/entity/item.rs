@@ -197,6 +197,10 @@ const MERGE_DISTANCE: f64 = 0.5;
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
 
+    pub fn set_unlimited_lifetime(&self) {
+        self.item_age.store(INFINITE_LIFETIME, Relaxed);
+    }
+
     /// Only newly created, collectible drops may be replaced before publication.
     pub fn eligible_for_spawn_replacement(&self) -> bool {
         replaceable_spawn(self.item_age.load(Relaxed), self.pickup_delay.load(Relaxed))

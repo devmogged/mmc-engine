@@ -2989,10 +2989,18 @@ impl LivingEntity {
                 return;
             }
             let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_pos_with_y_offset(0.2).0);
+            let position = self.entity.get_pos_with_y_offset(0.2).0;
+            let (block, state) = world.get_block_and_state(&position);
             world
                 .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+                .on_landed_upon(crate::block::OnLandedUponArgs {
+                    world: &world,
+                    block,
+                    position,
+                    state_id: state.id,
+                    fall_distance,
+                    entity: caller,
+                });
         } else if height_difference < 0.0 {
             let new_fall_distance = if !self.should_prevent_fall_damage()
                 && !self.should_prevent_fall_damage_in_area()
@@ -3636,7 +3644,8 @@ impl LivingEntity {
                 );
 
                 let resource_name = self.entity.entity_type.resource_name;
-                let criterion_key = format!("minecraft:{resource_name}");
+                let criterion_key =
+                    crate::entity::player::advancement::trigger::criterion_entity_type(dyn_self);
                 killer_player.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilledEntity {
                         entity_type_resource: criterion_key,
@@ -5004,6 +5013,8 @@ impl LivingEntity {
                             damage: f64::from(pre_block_amount),
                             direct_entity_type: source
                                 .map(|s| s.get_entity().entity_type.resource_name.to_string()),
+                            target_type: crate::entity::player::advancement::trigger::criterion_entity_type(caller),
+                            target_is_baby: self.entity.age.load(Ordering::Relaxed) < 0,
                         },
                     );
                 }
@@ -5193,6 +5204,10 @@ impl LivingEntity {
                     damage: f64::from(amount),
                     direct_entity_type: source
                         .map(|s| s.get_entity().entity_type.resource_name.to_string()),
+                    target_type: crate::entity::player::advancement::trigger::criterion_entity_type(
+                        caller,
+                    ),
+                    target_is_baby: self.entity.age.load(Ordering::Relaxed) < 0,
                 },
             );
         }

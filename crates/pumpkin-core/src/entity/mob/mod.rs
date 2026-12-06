@@ -2864,10 +2864,16 @@ pub trait Mob: EntityBase + Send + Sync {
             self.reset_ambient_sound_time();
             let living = &mob.living_entity;
             if let Some((ambient, volume)) = living.entity.mob_sounds.get().and_then(|sounds| {
-                sounds
-                    .ambient
-                    .as_ref()
-                    .map(|ambient| (ambient, sounds.voice_volume))
+                let ambient = if let Some(alternate) = &sounds.alternate
+                    && (alternate.name_matches(&living.entity)
+                        || (alternate.ambient_frequency != 0
+                            && self.get_random().random_range(0..alternate.ambient_frequency) == 0))
+                {
+                    Some(&alternate.ambient)
+                } else {
+                    sounds.ambient.as_ref()
+                };
+                ambient.map(|ambient| (ambient, sounds.voice_volume))
             }) {
                 ambient.play(
                     &living.entity,

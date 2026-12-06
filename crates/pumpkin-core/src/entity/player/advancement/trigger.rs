@@ -40,6 +40,15 @@ fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
     })
 }
 
+pub(crate) fn criterion_entity_type(entity: &dyn crate::entity::EntityBase) -> String {
+    crate::entity::ai::goal::breed::embedded_kind(entity).unwrap_or_else(|| {
+        format!(
+            "minecraft:{}",
+            entity.get_entity().entity_type.resource_name
+        )
+    })
+}
+
 #[derive(Debug, Clone)]
 pub enum AdvancementTrigger {
     InventoryChanged,
@@ -81,6 +90,8 @@ pub enum AdvancementTrigger {
         is_mace_smash: bool,
         damage: f64,
         direct_entity_type: Option<String>,
+        target_type: String,
+        target_is_baby: bool,
     },
     Bullseye,
     CuredZombieVillager,
@@ -529,13 +540,16 @@ impl Player {
 
             AdvancementTrigger::DealtOverkillDamage => {
                 self.trigger_criterion_event("minecraft:player_hurt_entity", |cond| match cond {
-                    CriterionConditions::PlayerHurtEntity(pred) => pred.matches_with_context(
-                        false,
-                        false,
-                        true,
-                        Some(100.0),
-                        Some("minecraft:player"),
-                    ),
+                    CriterionConditions::PlayerHurtEntity(pred) => {
+                        pred.target.is_none()
+                            && pred.matches_with_context(
+                                false,
+                                false,
+                                true,
+                                Some(100.0),
+                                Some("minecraft:player"),
+                            )
+                    }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });
@@ -547,15 +561,21 @@ impl Player {
                 is_mace_smash,
                 damage,
                 direct_entity_type,
+                target_type,
+                target_is_baby,
             } => {
                 self.trigger_criterion_event("minecraft:player_hurt_entity", |cond| match cond {
-                    CriterionConditions::PlayerHurtEntity(pred) => pred.matches_with_context(
-                        is_blocked,
-                        is_projectile,
-                        is_mace_smash,
-                        Some(damage),
-                        direct_entity_type.as_deref(),
-                    ),
+                    CriterionConditions::PlayerHurtEntity(pred) => {
+                        pred.target.as_ref().is_none_or(|target| {
+                            target.matches(&target_type, None, Some(target_is_baby))
+                        }) && pred.matches_with_context(
+                            is_blocked,
+                            is_projectile,
+                            is_mace_smash,
+                            Some(damage),
+                            direct_entity_type.as_deref(),
+                        )
+                    }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });

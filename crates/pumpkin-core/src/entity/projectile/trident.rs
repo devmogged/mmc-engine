@@ -159,6 +159,12 @@ impl TridentEntity {
             .copy_with_count(1)
     }
 
+    pub fn set_pierce_level(&self, level: u8) {
+        self.pierce_level.store(level, Ordering::Relaxed);
+        self.entity
+            .set_synced_data(tracked_data::trident::PIERCE_LEVEL, level);
+    }
+
     /// Applies projectile-spawned enchantment effects matching vanilla `Projectile::applyOnProjectileSpawned`.
     pub fn apply_on_projectile_spawned(&self, pickup_item_stack: &ItemStack) {
         super::apply_on_projectile_spawned(self.get_entity(), pickup_item_stack, None, None);

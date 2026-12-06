@@ -1108,6 +1108,7 @@ pub struct DamagePredicate {
     pub direct_entity: Option<String>,
     pub dealt: Option<FloatBounds>,
     pub taken: Option<FloatBounds>,
+    pub target: Option<EntityPredicate>,
 }
 
 impl DamagePredicate {
@@ -1228,6 +1229,7 @@ impl DamagePredicate {
             direct_entity,
             dealt,
             taken,
+            target: map.get("entity").map(parse_entity_pred),
         }
     }
 }
@@ -1765,6 +1767,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 deflector: d.is_projectile,
                 is_mace_smash: d.is_mace_smash,
                 direct_entity: d.direct_entity.map(ToString::to_string),
+                target: None,
                 dealt: d.dealt_min.map(|min| FloatBounds {
                     min: Some(min),
                     max: None,
@@ -1779,6 +1782,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 deflector: d.is_projectile,
                 is_mace_smash: d.is_mace_smash,
                 direct_entity: d.direct_entity.map(ToString::to_string),
+                target: None,
                 dealt: d.dealt_min.map(|min| FloatBounds {
                     min: Some(min),
                     max: None,

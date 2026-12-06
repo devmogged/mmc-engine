@@ -42,9 +42,56 @@ pub struct MobSoundOverrides {
     pub step: Option<SoundOverride>,
     pub blocking_hurt: Option<SoundOverride>,
     pub voice_volume: f32,
+    pub alternate: Option<AlternateMobSounds>,
+}
+
+pub struct AlternateMobSounds {
+    pub name_contains: String,
+    pub always: bool,
+    pub ambient_frequency: u32,
+    pub ambient: SoundOverride,
+    pub step: SoundOverride,
+}
+
+impl AlternateMobSounds {
+    pub fn name_matches(&self, entity: &Entity) -> bool {
+        if self.always {
+            return true;
+        }
+        !self.name_contains.is_empty()
+            && entity
+                .custom_name
+                .load()
+                .as_ref()
+                .as_ref()
+                .is_some_and(|name| {
+                    let name = name.clone().get_text();
+                    let mut chars = name.chars();
+                    let mut plain = String::with_capacity(name.len());
+                    while let Some(c) = chars.next() {
+                        if c == '\u{a7}' {
+                            chars.next();
+                        } else {
+                            plain.extend(c.to_lowercase());
+                        }
+                    }
+                    plain.contains(&self.name_contains)
+                })
+    }
 }
 
 impl MobSoundOverrides {
+    #[must_use]
+    pub fn select_step(&self, entity: &Entity) -> Option<&SoundOverride> {
+        if let Some(alternate) = &self.alternate
+            && alternate.name_matches(entity)
+        {
+            return Some(&alternate.step);
+        }
+        self.step.as_ref()
+    }
+
+
     #[must_use]
     pub fn hurt_sound(&self, blocking: impl FnOnce() -> bool) -> Option<&SoundOverride> {
         if let Some(hurt) = &self.blocking_hurt
@@ -82,6 +129,7 @@ mod tests {
             step: None,
             blocking_hurt: Some(SoundOverride::Silent),
             voice_volume: 0.4,
+            alternate: None,
         };
         assert_eq!(sounds.hurt_sound(|| true), Some(&SoundOverride::Silent));
         assert_eq!(sounds.hurt_sound(|| false), sounds.hurt.as_ref());

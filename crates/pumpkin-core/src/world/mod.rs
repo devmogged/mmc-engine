@@ -8341,6 +8341,7 @@ impl World {
                 true,
                 &params,
                 other_preimage,
+                cause.map(AsRef::as_ref),
             );
         }
 
@@ -8365,6 +8366,7 @@ impl World {
             drop(mutation);
             if !drops.is_empty() {
                 hook(self, player, *position, broken_state_id, tool, &mut drops);
+                let drops = crate::entity::player::mining_overflow::capture(player, tool, drops);
                 for stack in drops {
                     self.drop_stack(position, stack);
                 }
