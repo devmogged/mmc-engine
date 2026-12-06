@@ -1291,7 +1291,8 @@ impl ProtoChunk {
             crate::biome::ActiveBiomeSupplier::MultiNoise(multi) => {
                 self.populate_biome_volume(&multi, multi_noise_sampler, true);
             }
-            supplier @ crate::biome::ActiveBiomeSupplier::DirectMultiNoise(_) => {
+            supplier @ (crate::biome::ActiveBiomeSupplier::DirectMultiNoise(_)
+            | crate::biome::ActiveBiomeSupplier::NativeMultiNoise(_)) => {
                 self.populate_biome_volume(&supplier, multi_noise_sampler, true);
             }
             supplier @ crate::biome::ActiveBiomeSupplier::Checkerboard { .. } => {
@@ -1614,6 +1615,46 @@ impl ProtoChunk {
                         &mut context,
                         surface_height_estimate_sampler,
                     );
+
+                    if let Some(rules) = &generator.native_surface_rules
+                        && state_id == generator.default_block.id
+                        && new_state.is_none_or(|state| state.id.to_block_id() != Block::BEDROCK.id)
+                    {
+                        let biome = context.get_biome(self);
+                        if rules.replaces_biome(biome) {
+                            let preliminary_surface = estimate_surface_height(
+                                &mut context,
+                                surface_height_estimate_sampler,
+                            );
+                            let sample = super::native_biomes::SurfaceSample {
+                                seed: context.world_seed,
+                                dimension: generator.dimension.minecraft_name,
+                                biome,
+                                position: [x, y, z],
+                                original: new_state.map_or(state_id, |state| state.id),
+                                minimum_y: i32::from(context.min_y),
+                                maximum_y_exclusive: i32::from(context.min_y)
+                                    + i32::from(context.height),
+                                sea_level: context.sea_level,
+                                stone_depth_above,
+                                stone_depth_below,
+                                surface_depth: context.run_depth,
+                                fluid_height: (fluid_height != i32::MIN).then_some(fluid_height),
+                                preliminary_surface,
+                            };
+                            if let Some(replacement) = rules.replace(sample)
+                                && (replacement == state_id
+                                    || super::native_features::replace_native_state(
+                                        self,
+                                        &pos,
+                                        state_id,
+                                        replacement,
+                                    ))
+                            {
+                                continue;
+                            }
+                        }
+                    }
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);

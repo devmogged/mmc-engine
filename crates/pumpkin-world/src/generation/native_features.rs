@@ -137,37 +137,48 @@ impl Region<'_> {
         ) else {
             return false;
         };
-        if old == new || self.read(pos) != Some(old) {
+        if self.read(pos) != Some(old) {
             return false;
         }
-        let old_entity = pumpkin_data::content::state(expected).and_then(|entry| entry.entity);
-        let new_entity = pumpkin_data::content::state(next).and_then(|entry| entry.entity);
-        if (old.to_state().has_block_entity() && old_entity.is_none())
-            || (new.to_state().has_block_entity() && new_entity.is_none())
-        {
-            return false;
-        }
-        let chunk = self.cache.get_center_chunk_mut();
-        if old_entity.is_some() && old_entity != new_entity {
-            chunk.pending_block_entities.retain(|nbt| {
-                nbt.get_int("x") != Some(pos.x)
-                    || nbt.get_int("y") != Some(pos.y)
-                    || nbt.get_int("z") != Some(pos.z)
-            });
-        }
-        if let Some(id) = new_entity
-            && old_entity != new_entity
-        {
-            let mut nbt = NbtCompound::new();
-            nbt.put_string("id", id.to_owned());
-            nbt.put_int("x", pos.x);
-            nbt.put_int("y", pos.y);
-            nbt.put_int("z", pos.z);
-            chunk.add_block_entity(nbt);
-        }
-        chunk.set_generation_block_state(&pos, new.to_state());
-        true
+        replace_native_state(self.cache.get_center_chunk_mut(), &pos, old, new)
     }
+}
+
+pub(crate) fn replace_native_state(
+    chunk: &mut crate::ProtoChunk,
+    pos: &Vector3<i32>,
+    old: BlockStateId,
+    new: BlockStateId,
+) -> bool {
+    if old == new {
+        return false;
+    }
+    let old_entity = pumpkin_data::content::state(old.as_u32()).and_then(|entry| entry.entity);
+    let new_entity = pumpkin_data::content::state(new.as_u32()).and_then(|entry| entry.entity);
+    if (old.to_state().has_block_entity() && old_entity.is_none())
+        || (new.to_state().has_block_entity() && new_entity.is_none())
+    {
+        return false;
+    }
+    if old_entity.is_some() && old_entity != new_entity {
+        chunk.pending_block_entities.retain(|nbt| {
+            nbt.get_int("x") != Some(pos.x)
+                || nbt.get_int("y") != Some(pos.y)
+                || nbt.get_int("z") != Some(pos.z)
+        });
+    }
+    if let Some(id) = new_entity
+        && old_entity != new_entity
+    {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", id.to_owned());
+        nbt.put_int("x", pos.x);
+        nbt.put_int("y", pos.y);
+        nbt.put_int("z", pos.z);
+        chunk.add_block_entity(nbt);
+    }
+    chunk.set_generation_block_state(pos, new.to_state());
+    true
 }
 
 /// Stable independent random stream; adding or reordering features never shifts
