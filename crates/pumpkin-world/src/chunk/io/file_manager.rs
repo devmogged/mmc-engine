@@ -1129,12 +1129,13 @@ mod tests {
             .unwrap();
         let rewritten_payload = std::fs::read(&external).unwrap();
         assert_ne!(rewritten_payload, initial_payload);
-        {
+        let (has_staged, uuids_synced) = {
             let regions = manager.regions.lock().unwrap();
             let state = regions[&pos].state().unwrap().read().unwrap();
-            assert!(!state.file.has_staged());
-            assert!(state.unsynced_uuids.is_empty());
-        }
+            (state.file.has_staged(), state.unsynced_uuids.is_empty())
+        };
+        assert!(!has_staged);
+        assert!(uuids_synced);
 
         // Make the rewritten region the oldest eviction candidate without sleeping.
         let overfill = || {

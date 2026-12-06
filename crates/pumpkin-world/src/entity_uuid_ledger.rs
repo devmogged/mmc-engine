@@ -352,16 +352,16 @@ mod tests {
         let old = Uuid::from_u128(1);
         let partial = Uuid::from_u128(2);
         let latest = Uuid::from_u128(3);
-        index.acknowledge(pos, [old].into_iter().collect());
-        assert!(index.stage(pos, &[partial].into_iter().collect()));
-        assert!(index.stage(pos, &[latest].into_iter().collect()));
+        index.acknowledge(pos, std::iter::once(old).collect());
+        assert!(index.stage(pos, &std::iter::once(partial).collect()));
+        assert!(index.stage(pos, &std::iter::once(latest).collect()));
         for id in [old, partial, latest] {
             assert_eq!(
                 index.unique_location(id),
                 SavedEntityUuidLocation::Unique(pos)
             );
         }
-        index.acknowledge(pos, [latest].into_iter().collect());
+        index.acknowledge(pos, std::iter::once(latest).collect());
         assert_eq!(index.unique_location(old), SavedEntityUuidLocation::Absent);
         assert_eq!(
             index.unique_location(partial),
