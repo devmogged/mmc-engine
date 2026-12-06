@@ -47,6 +47,7 @@ pub struct InteractionEntity {
     pub attack: Mutex<Option<PlayerAction>>,
     pub interaction: Mutex<Option<PlayerAction>>,
     behavior: OnceLock<Arc<dyn InteractionBehavior>>,
+    named_entity_type: OnceLock<String>,
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
     passenger_limit: AtomicUsize,
@@ -114,6 +115,7 @@ impl InteractionEntity {
             attack: Mutex::new(None),
             interaction: Mutex::new(None),
             behavior: OnceLock::new(),
+            named_entity_type: OnceLock::new(),
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
             passenger_limit: AtomicUsize::new(0),
@@ -146,6 +148,10 @@ impl InteractionEntity {
     /// Configure the number of riders for a native vehicle. Zero restores vanilla admission.
     pub fn set_passenger_limit(&self, limit: usize) {
         self.passenger_limit.store(limit, Ordering::Relaxed);
+    }
+
+    pub fn set_named_entity_type(&self, kind: String) {
+        let _ = self.named_entity_type.set(kind);
     }
 
     pub fn attach(&self, behavior: Arc<dyn InteractionBehavior>) {
@@ -267,6 +273,10 @@ impl InteractionEntity {
 }
 
 impl EntityBase for InteractionEntity {
+    fn named_entity_type(&self) -> Option<&str> {
+        self.named_entity_type.get().map(String::as_str)
+    }
+
     fn max_passengers(&self) -> usize {
         self.passenger_limit.load(Ordering::Relaxed).max(1)
     }

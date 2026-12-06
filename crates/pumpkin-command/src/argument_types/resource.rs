@@ -92,6 +92,7 @@ static ERROR_NOT_SUMMONABLE_ENTITY: CommandErrorType<1> = CommandErrorType::new(
 );
 
 /// A server-side entity factory that uses an existing client carrier type.
+#[derive(Debug)]
 pub struct NamedEntityType(pub String);
 
 static NAMED_ENTITY_TYPES: LazyLock<RwLock<HashMap<String, &'static NamedEntityType>>> =
@@ -111,16 +112,21 @@ pub fn register_named_entity_type(name: &str) -> bool {
     true
 }
 
+pub fn named_entity_type(name: &str) -> Option<&'static NamedEntityType> {
+    NAMED_ENTITY_TYPES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(name)
+        .copied()
+}
+
 pub static ENTITY_TYPE_ARGUMENT: ResourceArgument =
     ResourceArgument(ENTITY_TYPE_REGISTRY, &|id: Identifier| {
         if id.namespace() == "minecraft" {
             EntityType::from_name(id.path()).map(|value| value as &'static (dyn Any + Send + Sync))
         } else {
-            NAMED_ENTITY_TYPES
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&id.to_string())
-                .map(|value| *value as &'static (dyn Any + Send + Sync))
+            named_entity_type(&id.to_string())
+                .map(|value| value as &'static (dyn Any + Send + Sync))
         }
     });
 

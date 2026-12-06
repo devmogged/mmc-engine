@@ -53,14 +53,20 @@ impl CommandExecutor for SummonExecutor {
         }
 
         let world = context.source.world();
+        let nbt = if self.has_nbt {
+            Some(NbtCompoundArgumentType::get(context, "nbt")?)
+        } else {
+            None
+        };
         if let Some(kind) = ResourceArgument::get_named_entity_type(context, "entity") {
-            if self.has_nbt {
-                return Err(DISPATCHER_PARSE_EXCEPTION.create_without_context(
-                    TextComponent::text("Named entity factories do not accept raw NBT"),
-                ));
+            if nbt
+                .and_then(|tag| tag.get_uuid("UUID"))
+                .is_some_and(|uuid| world.get_entity_by_uuid(uuid).is_some())
+            {
+                return Err(ERROR_DUPLICATE_UUID.create_without_context());
             }
             let entity =
-                crate::entity::named_entity::create(&kind.0, world, pos).ok_or_else(|| {
+                crate::entity::named_entity::create(&kind.0, world, pos, nbt).ok_or_else(|| {
                     DISPATCHER_PARSE_EXCEPTION.create_without_context(TextComponent::text(
                         "Named entity factory rejected spawn",
                     ))
@@ -83,12 +89,6 @@ impl CommandExecutor for SummonExecutor {
         if difficulty == Difficulty::Peaceful && !entity_type.category.is_friendly {
             return Err(ERROR_FAILED_PEACEFUL.create_without_context());
         }
-
-        let nbt = if self.has_nbt {
-            Some(NbtCompoundArgumentType::get(context, "nbt")?)
-        } else {
-            None
-        };
 
         let entity = nbt.map_or_else(
             || from_type(entity_type, pos, world, Uuid::new_v4()),
@@ -185,7 +185,7 @@ mod tests {
         let mut dispatcher = CommandDispatcher::new();
         register(&mut dispatcher, &PermissionRegistry::default());
         let source = Arc::new(CommandSource::dummy());
-        let input = "summon test:summon_projectile ~ ~ ~";
+        let input = "summon test:summon_projectile ~ ~ ~ {Tags:[\"probe\"]}";
         let result = dispatcher.parse_input(input, &source);
         assert!(result.errors.is_empty());
         let context = result.context.build(input);
