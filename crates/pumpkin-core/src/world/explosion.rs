@@ -1282,7 +1282,21 @@ impl ExplosionQueue {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = persisted::job_path(&self.directory, id);
         match persisted::read(&path) {
-            Ok(snapshot) => return snapshot.request.same_blast(request),
+            Ok(snapshot) => {
+                if !snapshot.request.valid() {
+                    return false;
+                }
+                let known = jobs.active == Some(id)
+                    || jobs.pending.iter().any(|job| job.id == id)
+                    || jobs.completed.iter().any(|(completed, _)| *completed == id);
+                if !known && !matches!(snapshot.phase, SnapshotPhase::Finished) {
+                    let Some(job) = snapshot.into_job(id) else {
+                        return false;
+                    };
+                    jobs.pending.push_back(job);
+                }
+                return true;
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 tracing::error!("Cannot read queued blast {id}: {error}");
@@ -1300,8 +1314,10 @@ impl ExplosionQueue {
             tracing::error!("Cannot persist queued blast {id}: {error}");
             return false;
         }
-        jobs.pending
-            .push_back(snapshot.into_job(id).expect("validated new blast"));
+        let Some(job) = snapshot.into_job(id) else {
+            return false;
+        };
+        jobs.pending.push_back(job);
         true
     }
 

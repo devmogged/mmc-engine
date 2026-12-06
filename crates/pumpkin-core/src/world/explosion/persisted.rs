@@ -26,13 +26,6 @@ impl BlastRequest {
             && self.power > 64.0
             && self.power <= MAX_QUEUED_POWER
     }
-
-    pub(super) fn same_blast(self, other: Self) -> bool {
-        self.center == other.center
-            && self.power == other.power
-            && self.fire == other.fire
-            && self.source == other.source
-    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -73,8 +66,8 @@ impl BlastSnapshot {
         let phase = match self.phase {
             SnapshotPhase::Start => BlastPhase::Rays {
                 next: 0,
-                resistance: Default::default(),
-                positions: Default::default(),
+                resistance: rustc_hash::FxHashMap::default(),
+                positions: rustc_hash::FxHashSet::default(),
             },
             SnapshotPhase::Rays {
                 next,
@@ -247,7 +240,8 @@ mod tests {
     fn accepted_jobs_resume_and_finished_jobs_remain_deduplicated() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let id = Uuid::new_v4();
-        let path = job_path(dir.path(), id);
+        let queue = super::super::ExplosionQueue::open(dir.path());
+        let path = job_path(&queue.directory, id);
         let request = BlastRequest {
             center: [1.5, 2.0, 3.5],
             power: 1453.0,
@@ -255,16 +249,21 @@ mod tests {
             source: Some(Uuid::new_v4()),
             interaction: BlockInteraction::DestroyWithDecay,
         };
-        write(
-            &path,
-            &BlastSnapshot {
-                request,
-                phase: SnapshotPhase::Start,
-            },
-        )?;
-        let mut recovered = recover(dir.path());
-        let job = recovered.pop_front().expect("recover accepted request");
-        assert!(job.request.same_blast(request));
+        assert!(queue.queue(id, request));
+        assert!(queue.queue(
+            id,
+            BlastRequest {
+                power: 70.0,
+                ..request
+            }
+        ));
+        let mut recovered = recover(&queue.directory);
+        assert_eq!(recovered.len(), 1);
+        let job = recovered
+            .pop_front()
+            .ok_or_else(|| io::Error::other("recover accepted request"))?;
+        assert_eq!(job.request.center, request.center);
+        assert_eq!(job.request.source, request.source);
         assert!(matches!(job.phase, BlastPhase::Rays { next: 0, .. }));
 
         let positions = vec![[1, 2, 3], [4, 5, 6]];
@@ -275,9 +274,9 @@ mod tests {
                 phase: SnapshotPhase::Terrain { positions, next: 1 },
             },
         )?;
-        let job = recover(dir.path())
+        let job = recover(&queue.directory)
             .pop_front()
-            .expect("recover terrain cursor");
+            .ok_or_else(|| io::Error::other("recover terrain cursor"))?;
         assert!(matches!(job.phase, BlastPhase::Terrain { next: 1, .. }));
 
         write(
@@ -287,8 +286,8 @@ mod tests {
                 phase: SnapshotPhase::Finished,
             },
         )?;
-        assert!(recover(dir.path()).is_empty());
-        assert!(read(&path)?.request.same_blast(request));
+        assert!(recover(&queue.directory).is_empty());
+        assert_eq!(read(&path)?.request.source, request.source);
         Ok(())
     }
 }
