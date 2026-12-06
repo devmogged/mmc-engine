@@ -37,7 +37,7 @@ impl super::Phase for ChargingPhase {
         };
 
         if pos.distance_squared(target_pos) < 25.0 {
-            dragon.set_phase(EnderDragonPhase::Hovering);
+            dragon.set_phase(EnderDragonPhase::Circling);
             return;
         }
 

@@ -17,6 +17,7 @@ pub struct EndGatewayBlockEntity {
     pub teleport_cooldown: Mutex<i32>,
     pub exact_teleport: Mutex<bool>,
     pub exit_portal: Mutex<Option<BlockPos>>,
+    destination_load: tokio::sync::Mutex<()>,
 }
 
 impl BlockEntity for EndGatewayBlockEntity {
@@ -54,6 +55,7 @@ impl BlockEntity for EndGatewayBlockEntity {
             teleport_cooldown: Mutex::new(0),
             exact_teleport: Mutex::new(exact_teleport),
             exit_portal: Mutex::new(exit_portal),
+            destination_load: tokio::sync::Mutex::const_new(()),
         }
     }
 
@@ -158,6 +160,7 @@ impl EndGatewayBlockEntity {
             teleport_cooldown: Mutex::new(0),
             exact_teleport: Mutex::new(false),
             exit_portal: Mutex::new(None),
+            destination_load: tokio::sync::Mutex::const_new(()),
         }
     }
 
@@ -222,17 +225,26 @@ impl EndGatewayBlockEntity {
     }
 
     #[must_use]
-    pub fn get_portal_position(
+    pub async fn get_portal_position(
         &self,
         current_level: &Arc<World>,
         portal_entry_pos: BlockPos,
     ) -> Option<Vector3<f64>> {
+        let _load = self.destination_load.lock().await;
         let exit_portal_opt = self.exit_portal.lock().ok().and_then(|opt| *opt);
         if exit_portal_opt.is_none()
             && current_level.dimension == pumpkin_data::dimension::Dimension::THE_END
         {
             let exit_portal_pos =
-                Self::find_or_create_valid_teleport_pos(current_level, portal_entry_pos);
+                Self::find_or_create_valid_teleport_pos(current_level, portal_entry_pos).await;
+            let block_entity = current_level.get_block_entity(&portal_entry_pos)?;
+            if !block_entity
+                .as_any()
+                .downcast_ref::<Self>()
+                .is_some_and(|current| std::ptr::eq(current, self))
+            {
+                return None;
+            }
             let exit_portal_pos = BlockPos::new(
                 exit_portal_pos.0.x,
                 exit_portal_pos.0.y + Self::GATEWAY_HEIGHT_ABOVE_SURFACE,
@@ -242,10 +254,13 @@ impl EndGatewayBlockEntity {
             Self::spawn_gateway_portal(current_level, exit_portal_pos, portal_entry_pos);
             let exact = self.exact_teleport.lock().is_ok_and(|g| *g);
             self.set_exit_position(exit_portal_pos, exact);
+            current_level.update_block_entity(&block_entity);
         }
 
         let exit_portal = self.exit_portal.lock().ok().and_then(|opt| *opt)?;
         let exact = self.exact_teleport.lock().is_ok_and(|g| *g);
+        let search_radius = if exact { 0 } else { 5 };
+        Self::load_chunks_around(current_level, exit_portal, search_radius).await;
         let pos = if exact {
             exit_portal
         } else {
@@ -269,39 +284,48 @@ impl EndGatewayBlockEntity {
         BlockPos::new(tallest.0.x, tallest.0.y + 1, tallest.0.z)
     }
 
-    fn find_or_create_valid_teleport_pos(
+    async fn find_or_create_valid_teleport_pos(
         level: &Arc<World>,
         end_gateway_pos: BlockPos,
     ) -> BlockPos {
-        let exit_portal_xz = Self::find_exit_portal_xz_pos_tentative(level, end_gateway_pos);
+        let exit_portal_xz = Self::find_exit_portal_xz_pos_tentative(level, end_gateway_pos).await;
         let chunk_x = (exit_portal_xz.x / 16.0).floor() as i32;
         let chunk_z = (exit_portal_xz.z / 16.0).floor() as i32;
 
         let exit_portal_pos = Self::find_valid_spawn_in_chunk(level, chunk_x, chunk_z);
-        let exit_portal_pos = exit_portal_pos.map_or_else(
-            || {
-                let new_exit_portal_pos = BlockPos::new(
-                    (exit_portal_xz.x + 0.5).floor() as i32,
-                    75,
-                    (exit_portal_xz.z + 0.5).floor() as i32,
-                );
-                tracing::debug!(
-                    "Failed to find a suitable block to teleport to, spawning an island on {:?}",
-                    new_exit_portal_pos
-                );
-                Self::spawn_end_island(level, new_exit_portal_pos);
-                new_exit_portal_pos
-            },
-            |pos| {
-                tracing::debug!("Found suitable block to teleport to: {:?}", pos);
-                pos
-            },
-        );
+        let exit_portal_pos = if let Some(pos) = exit_portal_pos {
+            pos
+        } else {
+            let pos = BlockPos::new(
+                (exit_portal_xz.x + 0.5).floor() as i32,
+                75,
+                (exit_portal_xz.z + 0.5).floor() as i32,
+            );
+            Self::load_chunks_around(level, pos, 8).await;
+            Self::spawn_end_island(level, pos);
+            pos
+        };
 
+        Self::load_chunks_around(level, exit_portal_pos, 17).await;
         Self::find_tallest_block(level, exit_portal_pos, 16, true)
     }
 
-    fn find_exit_portal_xz_pos_tentative(level: &World, end_gateway_pos: BlockPos) -> Vector3<f64> {
+    async fn load_chunks_around(level: &World, pos: BlockPos, radius: i32) {
+        let corner = pos.0;
+        for x in ((corner.x - radius) >> 4)..=((corner.x + radius) >> 4) {
+            for z in ((corner.z - radius) >> 4)..=((corner.z + radius) >> 4) {
+                level
+                    .level
+                    .get_or_fetch_chunk(Vector2::new(x, z), |_| ())
+                    .await;
+            }
+        }
+    }
+
+    async fn find_exit_portal_xz_pos_tentative(
+        level: &World,
+        end_gateway_pos: BlockPos,
+    ) -> Vector3<f64> {
         let mut dir = Vector3::new(end_gateway_pos.0.x as f64, 0.0, end_gateway_pos.0.z as f64);
         let len = dir.x.hypot(dir.z);
         if len > 0.0 {
@@ -314,14 +338,14 @@ impl EndGatewayBlockEntity {
         let mut exit_portal_xz = Vector3::new(dir.x * 1024.0, 0.0, dir.z * 1024.0);
 
         let mut chunk_limit = 16;
-        while !Self::is_chunk_empty(level, exit_portal_xz) && chunk_limit > 0 {
+        while !Self::is_chunk_empty(level, exit_portal_xz).await && chunk_limit > 0 {
             chunk_limit -= 1;
             exit_portal_xz.x -= dir.x * 16.0;
             exit_portal_xz.z -= dir.z * 16.0;
         }
 
         let mut forward_limit = 16;
-        while Self::is_chunk_empty(level, exit_portal_xz) && forward_limit > 0 {
+        while Self::is_chunk_empty(level, exit_portal_xz).await && forward_limit > 0 {
             forward_limit -= 1;
             exit_portal_xz.x += dir.x * 16.0;
             exit_portal_xz.z += dir.z * 16.0;
@@ -330,13 +354,13 @@ impl EndGatewayBlockEntity {
         exit_portal_xz
     }
 
-    fn is_chunk_empty(level: &World, xz_pos: Vector3<f64>) -> bool {
+    async fn is_chunk_empty(level: &World, xz_pos: Vector3<f64>) -> bool {
         let chunk_x = (xz_pos.x / 16.0).floor() as i32;
         let chunk_z = (xz_pos.z / 16.0).floor() as i32;
         let chunk_pos = Vector2::new(chunk_x, chunk_z);
         level
             .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
+            .get_or_fetch_chunk(chunk_pos, |chunk| {
                 let sections = chunk
                     .section
                     .block_sections
@@ -349,7 +373,7 @@ impl EndGatewayBlockEntity {
                     pumpkin_world::chunk::palette::BlockPalette::Heterogeneous(_) => false,
                 })
             })
-            .unwrap_or(true)
+            .await
     }
 
     fn find_tallest_block(
@@ -467,11 +491,8 @@ impl EndGatewayBlockEntity {
                             BlockFlags::NOTIFY_LISTENERS,
                         );
                         let return_gateway = Arc::new(Self {
-                            position: target,
-                            age: Mutex::new(0),
-                            teleport_cooldown: Mutex::new(0),
-                            exact_teleport: Mutex::new(false),
                             exit_portal: Mutex::new(Some(exit_pos)),
+                            ..Self::new(target)
                         });
                         world.add_block_entity(return_gateway);
                     } else if same_y {

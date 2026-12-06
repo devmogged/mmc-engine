@@ -344,6 +344,8 @@ pub struct World {
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
+    raid_snapshot_gate: std::sync::Mutex<()>,
+    loaded_raid_members: crossbeam::queue::SegQueue<Weak<dyn EntityBase>>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -584,6 +586,17 @@ impl World {
             )
     }
 
+    fn level_time_from_save(data: &LevelData, dimension: &Dimension) -> LevelTime {
+        let day_time = if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name {
+            data.day_time
+        } else {
+            0
+        };
+        let mut time = LevelTime::new();
+        time.load_from(day_time, data.game_time);
+        time
+    }
+
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
     pub(crate) fn load_before_activation(
@@ -634,6 +647,8 @@ impl World {
             .into_iter()
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
+        let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
+        let raids = raid::Raids::read(&level.level_folder.dim_folder);
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
@@ -655,7 +670,7 @@ impl World {
                 5,
                 300,
             )),
-            level_time: std::sync::Mutex::new(LevelTime::new()),
+            level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             block_registry,
@@ -669,7 +684,9 @@ impl World {
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
-            raids: std::sync::Mutex::new(raid::Raids::default()),
+            raids: std::sync::Mutex::new(raids),
+            raid_snapshot_gate: std::sync::Mutex::default(),
+            loaded_raid_members: crossbeam::queue::SegQueue::new(),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -801,6 +818,20 @@ impl World {
                 .keys()
                 .copied(),
         );
+        if let Some(center) = self.dragon_fight.as_ref().and_then(|fight| {
+            fight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active_arena_center()
+        }) {
+            forced_chunks.extend(
+                pumpkin_data::chunk_view_lut::get_chebyshev_square(
+                    dragon_fight::ARENA_TICKET_LEVEL,
+                )
+                .iter()
+                .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
+            );
+        }
         let mut tracker = self
             .active_chunk_tracker
             .lock()
@@ -945,7 +976,13 @@ impl World {
                             .game_test_forced_chunks
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(&pos);
+                            .contains_key(&pos)
+                        || world.dragon_fight.as_ref().is_some_and(|fight| {
+                            fight
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .keeps_chunk_active(pos)
+                        });
                     if still_forced {
                         world.activate_entity_chunk(&chunk).await;
                     }
@@ -1096,25 +1133,31 @@ impl World {
 
     #[must_use]
     pub fn is_in_spawn_protection(&self, player: &Player, position: &BlockPos) -> bool {
-        if player.permission_lvl.load() == pumpkin_util::permission::PermissionLvl::Four {
+        if self.dimension != Dimension::OVERWORLD {
             return false;
         }
 
         let Some(server) = self.server.upgrade() else {
             return false;
         };
-
         let radius = server.basic_config.spawn_protection;
         if radius == 0 {
             return false;
         }
 
-        let radius = i32::try_from(radius).unwrap_or(i32::MAX);
         let spawn = self.get_spawn_location().0;
-        let dx = (spawn.0.x - position.0.x).abs();
-        let dz = (spawn.0.z - position.0.z).abs();
+        let dx = spawn.0.x.abs_diff(position.0.x);
+        let dz = spawn.0.z.abs_diff(position.0.z);
+        if dx.max(dz) > radius {
+            return false;
+        }
 
-        dx <= radius && dz <= radius
+        let operators = server
+            .data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !operators.ops.is_empty() && operators.get_entry(&player.gameprofile.id).is_none()
     }
 
     pub async fn shutdown(&self) {
@@ -1124,6 +1167,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
+            self.save_raids().await;
         };
 
         let chunks: Vec<Vector2<i32>> = self
@@ -2172,6 +2216,38 @@ impl World {
         self.play_sound_expect(player, sound, category, &new_vec);
     }
 
+    fn tick_raids(self: &Arc<Self>) {
+        // Save must see the manager before or after a tick, including wave changes.
+        let _snapshot = self
+            .raid_snapshot_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut raids = {
+            let mut guard = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        while let Some(member) = self.loaded_raid_members.pop() {
+            if let Some(entity) = member.upgrade() {
+                raids.restore_raider(entity.as_ref());
+            }
+        }
+        raids.tick(self);
+        {
+            let mut guard = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, raid) in guard.raid_map.drain() {
+                raids.raid_map.insert(id, raid);
+            }
+            raids.next_id = raids.next_id.max(guard.next_id);
+            *guard = raids;
+        };
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) -> Vec<(BlockPos, BlockStateId)> {
         let start = std::time::Instant::now();
@@ -2189,25 +2265,7 @@ impl World {
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
         self.tick_environment();
-        let mut raids = {
-            let mut guard = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        raids.tick(self);
-        {
-            let mut guard = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (id, raid) in guard.raid_map.drain() {
-                raids.raid_map.insert(id, raid);
-            }
-            raids.next_id = raids.next_id.max(guard.next_id);
-            *guard = raids;
-        };
+        self.tick_raids();
 
         let t_chunks = std::time::Instant::now();
         let content_random_ticks = self.tick_chunks();
@@ -5642,7 +5700,14 @@ impl World {
                 if !durable {
                     entity.get_entity().velocity.store(Vector3::default());
                 }
-                self.add_entity_silent(entity.clone());
+                if self.add_entity_silent(entity.clone())
+                    && entity
+                        .get_mob()
+                        .and_then(|mob| mob.as_raider())
+                        .is_some_and(crate::entity::mob::raider::Raider::has_active_raid)
+                {
+                    self.loaded_raid_members.push(Arc::downgrade(&entity));
+                }
                 entities.push(entity);
             }
         }
@@ -5792,6 +5857,28 @@ impl World {
         {
             entity_islands::check_reached(id);
             return Some(player as Arc<dyn EntityBase>);
+        }
+        None
+    }
+
+    /// The Java client assigns the dragon's parts the IDs immediately after the parent.
+    pub(crate) fn get_dragon_part_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
+        use crate::entity::boss::ender_dragon::{EnderDragonEntity, PART_COUNT};
+
+        let entities = self.entities.load_full();
+        for offset in 1..=PART_COUNT {
+            let Some(parent) = self
+                .entity_index
+                .by_id(&entities, id.wrapping_sub(offset as i32))
+            else {
+                continue;
+            };
+            if !parent.get_entity().is_removed()
+                && let Some(dragon) = parent.cast_any().downcast_ref::<EnderDragonEntity>()
+            {
+                entity_islands::check_reached(parent.get_entity().entity_id);
+                return Some(dragon.parts[offset - 1].clone());
+            }
         }
         None
     }
@@ -6580,71 +6667,90 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player: Option<Arc<Player>> = None;
-
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            // Find the player before we filter them out
-            let pos = new_list
-                .iter()
-                .position(|p| p.gameprofile.id == player.gameprofile.id);
-            if let Some(pos) = pos {
-                removed_player = Some(new_list.remove(pos));
+        {
+            let _transfer = player.dimension_transfer.lock().await;
+            if !self.detach_player(player) {
+                return None;
             }
-            new_list
+        }
+        self.publish_player_departure(player, fire_event).await;
+        Some(player.clone())
+    }
+
+    pub(crate) fn detach_player(&self, player: &Arc<Player>) -> bool {
+        let mut removed = false;
+        self.players.rcu(|current| {
+            let mut next = (**current).clone();
+            removed = next
+                .iter()
+                .position(|entry| Arc::ptr_eq(entry, player))
+                .is_some_and(|index| {
+                    next.remove(index);
+                    true
+                });
+            next
         });
-        if let Some(ref player) = removed_player {
-            self.entity_tracker
-                .remove_entity(player.as_ref() as &dyn EntityBase, self);
-            let uuid = player.gameprofile.id;
-            let entity_id = player.entity_id();
+        removed
+    }
 
-            let bedrock_remove_player = CPlayerList {
-                action: CPlayerList::ACTION_REMOVE,
-                entries: vec![PlayerListEntry {
-                    uuid,
-                    entity_unique_id: VarLong(entity_id as i64),
-                    username: player.gameprofile.name.clone(),
-                    xuid: String::new(),
-                    platform_chat_id: String::new(),
-                    build_platform: BuildPlatform::Unknown,
-                    skin: Skin::steve(),
-                    is_teacher: false,
-                    is_host: false,
-                    is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
-                    player_color: [0, 0, 0, 0],
-                }],
-            };
+    pub(crate) fn attach_transferred_player(&self, player: &Arc<Player>) {
+        self.players.rcu(|current| {
+            let mut next = (**current).clone();
+            next.push(player.clone());
+            next
+        });
+    }
 
-            self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
+    pub(crate) async fn publish_player_departure(&self, player: &Arc<Player>, fire_event: bool) {
+        self.entity_tracker
+            .remove_entity(player.as_ref() as &dyn EntityBase, self);
+        let uuid = player.gameprofile.id;
+        let entity_id = player.entity_id();
 
-            self.broadcast_editioned(
-                &CRemoveEntities::new(&[entity_id.into()]),
-                &CRemoveActor::new(VarLong(entity_id as i64)),
-            );
+        let bedrock_remove_player = CPlayerList {
+            action: CPlayerList::ACTION_REMOVE,
+            entries: vec![PlayerListEntry {
+                uuid,
+                entity_unique_id: VarLong(entity_id as i64),
+                username: player.gameprofile.name.clone(),
+                xuid: String::new(),
+                platform_chat_id: String::new(),
+                build_platform: BuildPlatform::Unknown,
+                skin: Skin::steve(),
+                is_teacher: false,
+                is_host: false,
+                is_sub_client: player.client.bedrock().is_some_and(|c| c.is_sub_client()),
+                player_color: [0, 0, 0, 0],
+            }],
+        };
 
-            if fire_event {
-                let msg_comp = TextComponent::translate_cross(
-                    translation::java::MULTIPLAYER_PLAYER_LEFT,
-                    translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
-                    [TextComponent::text(player.gameprofile.name.clone())],
-                )
-                .color_named(NamedColor::Yellow);
-                let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
+        self.broadcast_editioned(&CRemovePlayerInfo::new(&[uuid]), &bedrock_remove_player);
 
-                if let Some(server) = self.server.upgrade() {
-                    event = server.plugin_manager.fire(&server, event).await;
+        self.broadcast_editioned(
+            &CRemoveEntities::new(&[entity_id.into()]),
+            &CRemoveActor::new(VarLong(entity_id as i64)),
+        );
 
-                    if !event.cancelled {
-                        for player in self.players.load().iter() {
-                            player.send_system_message(&event.leave_message);
-                        }
-                        info!("{}", event.leave_message.to_pretty_console());
+        if fire_event {
+            let msg_comp = TextComponent::translate_cross(
+                translation::java::MULTIPLAYER_PLAYER_LEFT,
+                translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
+                [TextComponent::text(player.gameprofile.name.clone())],
+            )
+            .color_named(NamedColor::Yellow);
+            let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
+
+            if let Some(server) = self.server.upgrade() {
+                event = server.plugin_manager.fire(&server, event).await;
+
+                if !event.cancelled {
+                    for player in self.players.load().iter() {
+                        player.send_system_message(&event.leave_message);
                     }
+                    info!("{}", event.leave_message.to_pretty_console());
                 }
             }
         }
-        removed_player
     }
 
     #[expect(clippy::needless_pass_by_value)]
@@ -6658,6 +6764,10 @@ impl World {
             new_entities.push(entity.clone());
             new_entities
         });
+        if entity.get_entity().entity_type == &EntityType::ENDER_DRAGON {
+            self.multipart_entities
+                .insert(entity.get_entity().entity_id, Arc::downgrade(&entity));
+        }
         self.record_tick_spawn(entity.get_entity().entity_id);
         self.add_pending_riders(&entity);
         if let Some(hook) = ENTITY_ADDED.get() {
@@ -6832,6 +6942,10 @@ impl World {
         });
         if !inserted {
             return false;
+        }
+        if base_entity.entity_type == &EntityType::ENDER_DRAGON {
+            self.multipart_entities
+                .insert(base_entity.entity_id, Arc::downgrade(&entity));
         }
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
@@ -10275,6 +10389,27 @@ impl World {
         }
     }
 
+    async fn save_raids(&self) {
+        let data = {
+            let _snapshot = self
+                .raid_snapshot_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_nbt()
+        };
+        if let Some(data) = data {
+            let folder = self.level.level_folder.dim_folder.clone();
+            match tokio::task::spawn_blocking(move || raid::storage::write(&folder, data)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!("Failed to save raids: {error}"),
+                Err(error) => warn!("Failed to save raids: {error}"),
+            }
+        }
+    }
+
     pub async fn save(&self) {
         self.save_forced_chunks().await;
         {
@@ -10282,6 +10417,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
+            self.save_raids().await;
         };
 
         let chunks: Vec<Vector2<i32>> = self
