@@ -98,6 +98,7 @@ impl PushTarget<'_> {
             behaviour.transfer_hopper(HopperTransferArgs {
                 world,
                 hopper: source,
+                hopper_entity: None,
                 hopper_slot: slot,
                 expected: item,
                 item: &item.copy_with_count(1),
@@ -562,7 +563,7 @@ impl HopperBlockEntity {
         destination: BlockPos,
         block: &Block,
         state: BlockStateId,
-        native_hopper: bool,
+        hopper_entity: Option<&dyn crate::entity::EntityBase>,
     ) -> Option<bool> {
         if block.id.as_u16() < BlockId::COUNT {
             return None;
@@ -578,7 +579,11 @@ impl HopperBlockEntity {
             state,
             face: BlockDirection::Down,
         });
-        let journaled = native_hopper && behaviour.has_hopper_transfer(block);
+        let journaled = if hopper_entity.is_some() {
+            behaviour.has_hopper_entity_transfer(block)
+        } else {
+            behaviour.has_hopper_transfer(block)
+        };
         let count = candidates.as_ref().map_or(slots as usize, Vec::len);
         for index in 0..count {
             let slot = candidates
@@ -617,6 +622,7 @@ impl HopperBlockEntity {
                     behaviour.transfer_hopper(HopperTransferArgs {
                         world,
                         hopper: destination,
+                        hopper_entity,
                         hopper_slot,
                         expected: &expected,
                         item: &item,
@@ -657,7 +663,7 @@ impl HopperBlockEntity {
 
         let (block, state) = world.get_block_and_state(pos_up);
         if let Some(pulled) =
-            Self::pull_content(self, world, *pos_up, self.position, block, state.id, true)
+            Self::pull_content(self, world, *pos_up, self.position, block, state.id, None)
         {
             return pulled;
         }

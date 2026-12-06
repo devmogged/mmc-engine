@@ -103,6 +103,8 @@ pub struct ItemOutputCandidatesArgs<'a> {
 pub struct HopperTransferArgs<'a> {
     pub world: &'a World,
     pub hopper: BlockPos,
+    /// The live destination for a native hopper minecart pull.
+    pub hopper_entity: Option<&'a dyn EntityBase>,
     pub hopper_slot: usize,
     pub expected: &'a ItemStack,
     pub item: &'a ItemStack,
@@ -115,6 +117,10 @@ pub struct HopperTransferArgs<'a> {
 
 pub trait BlockBehaviour: Send + Sync {
     fn has_hopper_transfer(&self, _block: &Block) -> bool {
+        false
+    }
+
+    fn has_hopper_entity_transfer(&self, _block: &Block) -> bool {
         false
     }
 
