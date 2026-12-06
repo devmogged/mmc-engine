@@ -110,6 +110,7 @@ pub struct FallingEntity {
     entity: Entity,
     block_state_id: AtomicCell<BlockStateId>,
     time: AtomicI32,
+    falls_upward: AtomicBool,
     /// Vanilla `FallingBlockEntity.dropItem`.
     drop_item: AtomicBool,
     /// Vanilla `FallingBlockEntity.cancelDrop`: land as nothing, neither block nor item.
@@ -127,6 +128,7 @@ impl FallingEntity {
             entity,
             block_state_id: AtomicCell::new(block_state_id),
             time: AtomicI32::new(0),
+            falls_upward: AtomicBool::new(false),
             drop_item: AtomicBool::new(true),
             cancel_drop: AtomicBool::new(false),
             block_data: Mutex::new(None),
@@ -148,7 +150,7 @@ impl FallingEntity {
     ) -> Option<Arc<Self>> {
         // Scaffolding can supply a recomputed falling state.
         let observed = world.get_block_state_id(&position);
-        Self::replace_spawn_if(world, position, block_state, observed)
+        Self::replace_spawn_if(world, position, block_state, observed, false)
     }
 
     /// Transition an exact loaded, unsupported block into a native falling entity.
@@ -159,6 +161,24 @@ impl FallingEntity {
         position: BlockPos,
         expected: BlockStateId,
     ) -> Option<Arc<Self>> {
+        Self::fall_exact_in_direction(world, position, expected, false)
+    }
+
+    /// Transition an exact block toward the ceiling using native falling-block collision.
+    pub fn fall_exact_upward(
+        world: &Arc<World>,
+        position: BlockPos,
+        expected: BlockStateId,
+    ) -> Option<Arc<Self>> {
+        Self::fall_exact_in_direction(world, position, expected, true)
+    }
+
+    fn fall_exact_in_direction(
+        world: &Arc<World>,
+        position: BlockPos,
+        expected: BlockStateId,
+        falls_upward: bool,
+    ) -> Option<Arc<Self>> {
         let state = expected.to_state();
         if state.is_air()
             || (state.is_liquid() && !state.is_waterlogged())
@@ -167,11 +187,16 @@ impl FallingEntity {
         {
             return None;
         }
-        let below = world.get_block_state_id_if_loaded(&position.down())?;
-        if !FallingBlock::can_fall_through(below.to_state(), below.to_block()) {
+        let neighbor = if falls_upward {
+            position.up()
+        } else {
+            position.down()
+        };
+        let adjacent = world.get_block_state_id_if_loaded(&neighbor)?;
+        if !FallingBlock::can_fall_through(adjacent.to_state(), adjacent.to_block()) {
             return None;
         }
-        Self::replace_spawn_if(world, position, expected, expected)
+        Self::replace_spawn_if(world, position, expected, expected, falls_upward)
     }
 
     fn replace_spawn_if(
@@ -179,6 +204,7 @@ impl FallingEntity {
         position: BlockPos,
         block_state: BlockStateId,
         observed: BlockStateId,
+        falls_upward: bool,
     ) -> Option<Arc<Self>> {
         let (falling, leftover) = Self::prepare_transition(world, position, block_state)?;
 
@@ -198,6 +224,7 @@ impl FallingEntity {
         world.set_block_state_if(&position, leftover, BlockFlags::NOTIFY_ALL, |current| {
             current == observed
         })?;
+        falling.falls_upward.store(falls_upward, Ordering::Relaxed);
         let falling = Arc::new(falling);
         world.spawn_entity_non_save(falling.clone());
         Some(falling)
@@ -401,29 +428,54 @@ impl EntityBase for FallingEntity {
         }
         // `Time` comes from NBT; wraps like vanilla's `time++` instead of overflowing.
         let time = self.time.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let falls_upward = self.falls_upward.load(Ordering::Relaxed);
         let mut velo = entity.velocity.load();
-        velo.y -= self.get_gravity();
+        velo.y += if falls_upward {
+            self.get_gravity()
+        } else {
+            -self.get_gravity()
+        };
 
         entity.velocity.store(velo);
 
         // TODO: vanilla treats concrete powder in water as still falling (`isStuckInWater`, plus a source-fluid clip above speed 1).
         entity.move_entity(caller, velo);
         entity.tick_block_collisions(caller);
-        if entity.on_ground.load(Ordering::Relaxed) {
-            entity
-                .velocity
-                .store(entity.velocity.load().multiply(0.7, -0.5, 0.7));
-            let world = entity.world.load();
-            let landing_pos = self.entity.block_pos.load();
+        let world = entity.world.load();
+        let landing_pos = entity.block_pos.load();
+        let support_pos = if falls_upward {
+            landing_pos.up()
+        } else {
+            landing_pos.down()
+        };
+        let reached_support = if falls_upward {
+            world
+                .get_block_state_id_if_loaded(&support_pos)
+                .is_some_and(|state| {
+                    state
+                        .to_state()
+                        .get_block_collision_shapes()
+                        .next()
+                        .is_some()
+                })
+        } else {
+            entity.on_ground.load(Ordering::Relaxed)
+        };
+        if reached_support {
+            entity.velocity.store(entity.velocity.load().multiply(
+                0.7,
+                if falls_upward { 0.5 } else { -0.5 },
+                0.7,
+            ));
             let (current_block, current_state) = world.get_block_and_state(&landing_pos);
             // Vanilla waits until a piston has finished moving a block through the landing cell.
-            if current_block != &Block::MOVING_PISTON {
+            if falls_upward || current_block != &Block::MOVING_PISTON {
                 let mut state_id = self.block_state_id.load();
                 let block = Block::from_state_id(state_id);
-                let (below_block, below_state) = world.get_block_and_state(&landing_pos.down());
+                let (support_block, support_state) = world.get_block_and_state(&support_pos);
                 let may_replace = can_replace_with_other_block(current_block, current_state);
                 let would_continue_falling =
-                    FallingBlock::can_fall_through(below_state, below_block);
+                    FallingBlock::can_fall_through(support_state, support_block);
                 let would_survive = world.block_registry.can_place_at(
                     None,
                     Some(&**world),
@@ -496,9 +548,8 @@ impl EntityBase for FallingEntity {
                 self.entity.remove();
             }
         } else {
-            let pos = entity.block_pos.load();
-            let world = entity.world.load();
-            let out_of_world = pos.0.y <= world.get_bottom_y() || pos.0.y > world.get_top_y();
+            let out_of_world =
+                landing_pos.0.y <= world.get_bottom_y() || landing_pos.0.y > world.get_top_y();
             if (time > TIME_OUT_OF_WORLD && out_of_world) || time > TIME_MAX {
                 self.drop_as_item();
                 self.entity.remove();
@@ -516,6 +567,9 @@ impl EntityBase for FallingEntity {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_compound("BlockState", state_to_nbt(self.block_state_id.load()));
         nbt.put_int("Time", self.time.load(Ordering::Relaxed));
+        if self.falls_upward.load(Ordering::Relaxed) {
+            nbt.put_float("fallDirection", 1.0);
+        }
         nbt.put_bool("DropItem", self.drop_item.load(Ordering::Relaxed));
         nbt.put_bool("CancelDrop", self.cancel_drop.load(Ordering::Relaxed));
         if self.journaled_content.load(Ordering::Relaxed) {
@@ -534,6 +588,11 @@ impl EntityBase for FallingEntity {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         let state_id = state_from_nbt(nbt);
         self.block_state_id.store(state_id);
+        self.falls_upward.store(
+            nbt.get_float("fallDirection")
+                .is_some_and(|direction| direction > 0.0),
+            Ordering::Relaxed,
+        );
         self.journaled_content.store(
             nbt.get_bool("PumpkinJournaledContent").unwrap_or(false),
             Ordering::Relaxed,
