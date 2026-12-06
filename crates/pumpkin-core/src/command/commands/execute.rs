@@ -940,6 +940,20 @@ fn execute_unless_stopwatch_modifier(
 fn execute_summon_modifier(
     context: &CommandContext,
 ) -> crate::command::node::RedirectModifierResult {
+    if let Some(kind) = ResourceArgument::get_named_entity_type(context, "entity") {
+        let world = context.source.world();
+        let Some(entity) =
+            crate::entity::named_entity::create(&kind.0, world, context.source.position)
+        else {
+            return Ok(vec![]);
+        };
+        if !world.spawn_entity(entity.clone()) {
+            return Ok(vec![]);
+        }
+        let mut source = context.source.as_ref().clone();
+        source.entity = Some(entity);
+        return Ok(vec![Arc::new(source)]);
+    }
     let entity_type = ResourceArgument::get_summonable_entity_type(context, "entity")?;
     let entity = from_type(
         entity_type,

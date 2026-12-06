@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::item::registry::{PreUseRayResult, pre_use_ray};
 use pumpkin_util::version::JavaMinecraftVersion;
 
 impl JavaClient {
@@ -78,8 +79,8 @@ impl JavaClient {
             event;
             'after: {
                 if self.pre_use_gesture.offer(hand, || {
-                    crate::item::registry::pre_use_ray(player, hand, use_yaw, use_pitch, None)
-                }) {
+                    pre_use_ray(player, hand, use_yaw, use_pitch, None)
+                }) == PreUseRayResult::Handled {
                     player.resync_predicted_hand(hand);
                     return;
                 }

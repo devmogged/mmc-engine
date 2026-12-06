@@ -305,18 +305,22 @@ fn valid_entity(state: BlockStateId, pos: BlockPos, entity: Option<&NbtCompound>
 }
 
 impl BlockCellCheckpoint<'_> {
+    pub(crate) fn state(&self) -> Option<BlockStateId> {
+        let (_, relative) = self.position.chunk_and_chunk_relative_position();
+        self.chunk.section.get_block_absolute_y(
+            relative.x as usize,
+            relative.y,
+            relative.z as usize,
+        )
+    }
+
     /// Read a live record and its matching chunk record. Only explicitly
     /// replayable vanilla entities are admitted; lazy records and external
     /// plugin data are still rejected.
     #[must_use]
     pub fn snapshot(&self) -> Option<BlockCellSnapshot> {
-        let (_, relative) = self.position.chunk_and_chunk_relative_position();
         let records = self.chunk.pending_block_entities.lock().ok()?;
-        let state = self.chunk.section.get_block_absolute_y(
-            relative.x as usize,
-            relative.y,
-            relative.z as usize,
-        )?;
+        let state = self.state()?;
         if self
             .world
             .custom_block_entity_data
