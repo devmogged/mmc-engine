@@ -429,7 +429,16 @@ impl Registry {
             {
                 return Err(invalid("invalid custom block definition"));
             }
-            let entity = if let Some(name) = &def.entity {
+            let sign = match def.entity.as_deref() {
+                Some("minecraft:sign") => Some(("minecraft:sign", &Block::SPRUCE_SIGN)),
+                Some("minecraft:hanging_sign") => {
+                    Some(("minecraft:hanging_sign", &Block::SPRUCE_HANGING_SIGN))
+                }
+                _ => None,
+            };
+            let entity = if let Some((name, _)) = sign {
+                Some(name)
+            } else if let Some(name) = &def.entity {
                 if !custom_name(name) {
                     return Err(invalid("invalid custom block entity name"));
                 }
@@ -511,7 +520,12 @@ impl Registry {
                 if output.is_some() {
                     physical.state_flags |= HAS_ANALOG_OUTPUT_SIGNAL;
                 }
-                physical.block_entity_type = if entity.is_some() {
+                physical.block_entity_type = if let Some((_, template)) = sign {
+                    if physical.block_entity_type != template.default_state.block_entity_type {
+                        return Err(invalid("sign entity does not match the physical state"));
+                    }
+                    template.default_state.block_entity_type
+                } else if entity.is_some() {
                     CUSTOM_ENTITY_TYPE
                 } else {
                     u16::MAX

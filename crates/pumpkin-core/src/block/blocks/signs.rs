@@ -170,26 +170,30 @@ impl SignBlock {
     }
 
     /// Determines the block variant and placement properties for a sign.
-    fn determine_placement(args: &OnPlaceArgs, support: &SupportInfo) -> Option<SignPlacement> {
-        let is_hanging = args.block.name.contains("hanging");
+    fn determine_placement(
+        args: &OnPlaceArgs,
+        support: &SupportInfo,
+        wall: BlockId,
+    ) -> Option<SignPlacement> {
+        let is_hanging = is_hanging_sign(args.block);
         let is_sneaking = args.player.get_entity().is_sneaking();
 
         // Select block variant
         let block_id = if is_hanging {
-            Self::select_hanging_variant(args, support)?
+            Self::select_hanging_variant(args, support, wall)?
         } else {
-            Self::select_standing_variant(args, support)
+            Self::select_standing_variant(args, support, wall)
         };
 
-        let actual_block = Block::from_id(block_id);
-        let is_wall_hanging = is_hanging && actual_block.name.contains("wall_hanging");
+        let is_wall = block_id != args.block.id;
+        let is_wall_hanging = is_hanging && is_wall;
 
         // Calculate orientation
         let (facing, rotation, attached) = if is_wall_hanging {
             Self::calculate_wall_hanging_orientation(args, support, is_sneaking)
         } else if is_hanging {
             Self::calculate_ceiling_orientation(args, is_sneaking)
-        } else if actual_block.name.contains("wall") {
+        } else if is_wall {
             Self::calculate_wall_orientation(args)
         } else {
             Self::calculate_standing_orientation(args)
@@ -205,13 +209,17 @@ impl SignBlock {
     }
 
     /// Selects the appropriate hanging sign variant.
-    fn select_hanging_variant(args: &OnPlaceArgs, support: &SupportInfo) -> Option<BlockId> {
+    fn select_hanging_variant(
+        args: &OnPlaceArgs,
+        support: &SupportInfo,
+        wall: BlockId,
+    ) -> Option<BlockId> {
         if args.direction == BlockDirection::Down && support.above_is_valid {
             Some(args.block.id) // Ceiling hanging
         } else if (args.direction.is_horizontal() || args.direction == BlockDirection::Up)
             && support.side_direction.is_some()
         {
-            Some(get_sign_variant(args.block, true)) // Wall-hanging with post
+            Some(wall) // Wall-hanging with post
         } else if support.above_is_valid {
             Some(args.block.id)
         } else {
@@ -220,9 +228,13 @@ impl SignBlock {
     }
 
     /// Selects the appropriate standing sign variant.
-    fn select_standing_variant(args: &OnPlaceArgs, support: &SupportInfo) -> BlockId {
+    const fn select_standing_variant(
+        args: &OnPlaceArgs,
+        support: &SupportInfo,
+        wall: BlockId,
+    ) -> BlockId {
         if args.direction.is_horizontal() && support.side_direction.is_some() {
-            get_sign_variant(args.block, false) // Wall sign
+            wall // Wall sign
         } else {
             args.block.id // Standing sign
         }
@@ -320,23 +332,26 @@ impl SignBlock {
             block.with_property(id, value).unwrap_or(id)
         })
     }
+
+    /// Place a registered sign pair with the supplied wall variant.
+    #[must_use]
+    pub fn place_with_wall(args: &OnPlaceArgs<'_>, wall: BlockId) -> BlockStateId {
+        let support = Self::detect_support(args.world, args.position, is_hanging_sign(args.block));
+        let Some(placement) = Self::determine_placement(args, &support, wall) else {
+            return BlockStateId::AIR;
+        };
+        Self::apply_placement_properties(Block::from_id(placement.block_id), &placement)
+    }
 }
 
 impl BlockBehaviour for SignBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        let is_hanging = args.block.name.contains("hanging");
-        let support = Self::detect_support(args.world, args.position, is_hanging);
-
-        let Some(placement) = Self::determine_placement(&args, &support) else {
-            return BlockStateId::AIR; // Invalid placement
-        };
-
-        let actual_block = Block::from_id(placement.block_id);
-        Self::apply_placement_properties(actual_block, &placement)
+        let wall = get_sign_variant(args.block, is_hanging_sign(args.block));
+        Self::place_with_wall(&args, wall)
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        if args.block.name.contains("hanging") {
+        if is_hanging_sign(args.block) {
             args.world
                 .add_block_entity(Arc::new(HangingSignBlockEntity::empty(*args.position)));
         } else {
@@ -367,8 +382,8 @@ impl BlockBehaviour for SignBlock {
     }
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        let is_hanging = args.block.name.contains("hanging");
-        let is_wall_sign = args.block.name.contains("wall");
+        let is_hanging = is_hanging_sign(args.block);
+        let is_wall_sign = is_wall_sign(args.block);
 
         if args.player.is_none() {
             let support_dir = if is_wall_sign {
@@ -471,8 +486,8 @@ impl BlockBehaviour for SignBlock {
             );
         }
 
-        let is_hanging = args.block.name.contains("hanging");
-        let is_wall_sign = args.block.name.contains("wall");
+        let is_hanging = is_hanging_sign(args.block);
+        let is_wall_sign = is_wall_sign(args.block);
 
         // Determine the expected support direction
         let support_dir = if is_wall_sign {
@@ -552,7 +567,7 @@ impl BlockBehaviour for SignBlock {
         );
 
         if sign_entity.is_waxed() {
-            let is_hanging = args.block.name.contains("hanging");
+            let is_hanging = is_hanging_sign(args.block);
             let sound = if is_hanging {
                 pumpkin_data::sound::Sound::BlockHangingSignWaxedInteractFail
             } else {
@@ -853,6 +868,15 @@ fn get_wall_support_direction(block: &Block, state_id: BlockStateId) -> Option<B
             _ => None,
         })
     })
+}
+
+fn is_hanging_sign(block: &Block) -> bool {
+    block.default_state.block_entity_type
+        == Block::SPRUCE_HANGING_SIGN.default_state.block_entity_type
+}
+
+fn is_wall_sign(block: &Block) -> bool {
+    get_wall_support_direction(block, block.default_state.id).is_some()
 }
 
 /// Helper to convert a regular sign to its wall variant.
