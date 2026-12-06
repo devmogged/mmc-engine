@@ -7108,34 +7108,33 @@ impl World {
         if base_entity.is_removed() || !condition() {
             return false;
         }
-        {
-            // Share swap_leash's lock through the removal claim. The condition can
-            // scan other leashes, and cleanup can reenter entity code.
-            let _leash = base_entity
-                .leashed_to
-                .try_lock()
-                .unwrap_or_else(|error| match error {
-                    std::sync::TryLockError::Poisoned(error) => error.into_inner(),
-                    std::sync::TryLockError::WouldBlock => {
-                        #[cfg(test)]
-                        if let Some(contended) = DISCARD_LEASH_CONTENTION.take() {
-                            let _ = contended.send(());
-                        }
-                        base_entity
-                            .leashed_to
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        // Share swap_leash's lock through the removal claim. The condition can
+        // scan other leashes, and cleanup can reenter entity code.
+        let leash = base_entity
+            .leashed_to
+            .try_lock()
+            .unwrap_or_else(|error| match error {
+                std::sync::TryLockError::Poisoned(error) => error.into_inner(),
+                std::sync::TryLockError::WouldBlock => {
+                    #[cfg(test)]
+                    if let Some(contended) = DISCARD_LEASH_CONTENTION.take() {
+                        let _ = contended.send(());
                     }
-                });
-            if base_entity
-                .removal_reason
-                .compare_exchange(None, Some(RemovalReason::Discarded))
-                .is_err()
-            {
-                return false;
-            }
-            base_entity.removed.store(true, Ordering::Release);
+                    base_entity
+                        .leashed_to
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                }
+            });
+        if base_entity
+            .removal_reason
+            .compare_exchange(None, Some(RemovalReason::Discarded))
+            .is_err()
+        {
+            return false;
         }
+        base_entity.removed.store(true, Ordering::Release);
+        drop(leash);
         on_claim();
         self.multipart_entities.remove(&base_entity.entity_id);
 
