@@ -467,16 +467,14 @@ macro_rules! impl_inventory_for_cooking {
             /// Vanilla `AbstractFurnaceBlockEntity.setItem`: a different input item restarts cooking.
             fn on_stack_set(&self, slot: usize, is_same_item: bool, stack: &ItemStack) {
                 if slot == 0 && !is_same_item {
-                    if let Some(recipe) = pumpkin_data::recipes::get_cooking_recipe_with_ingredient(
-                        stack.item,
-                        $recipe_kind,
-                    ) {
-                        self.set_cooking_total_time(recipe.cookingtime as u16);
-                    } else {
-                        self.set_cooking_total_time(0);
-                    }
+                    self.set_cooking_total_time(Self::input_cooking_time(stack));
                     self.set_cooking_time_spent(0);
                 }
+            }
+
+            fn input_cooking_time(stack: &ItemStack) -> u16 {
+                pumpkin_data::recipes::get_cooking_recipe_with_ingredient(stack.item, $recipe_kind)
+                    .map_or(0, |recipe| recipe.cookingtime as u16)
             }
         }
     };
@@ -485,6 +483,26 @@ macro_rules! impl_inventory_for_cooking {
 #[macro_export]
 macro_rules! impl_block_entity_for_cooking {
     ($struct_name:ty,$recipe_kind:expr) => {
+        impl $struct_name {
+            fn write_cooking_nbt(
+                &self,
+                nbt: &mut pumpkin_nbt::compound::NbtCompound,
+                recipes: &std::collections::HashMap<String, u32>,
+            ) {
+                nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
+                nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
+                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
+                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                if !recipes.is_empty() {
+                    let mut used = pumpkin_nbt::compound::NbtCompound::new();
+                    for (recipe_id, count) in recipes {
+                        used.put_int(recipe_id.as_str(), *count as i32);
+                    }
+                    nbt.put_compound("RecipesUsed", used);
+                }
+            }
+        }
+
         impl $crate::block::entities::BlockEntity for $struct_name {
             #[expect(clippy::too_many_lines)]
             fn tick(
@@ -718,34 +736,60 @@ macro_rules! impl_block_entity_for_cooking {
             }
 
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-                nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
-                nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
-
-                // Save RecipesUsed in vanilla format (map of recipe ID -> craft count)
                 {
                     let recipes = self
                         .recipes_used
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !recipes.is_empty() {
-                        let mut recipes_compound = pumpkin_nbt::compound::NbtCompound::new();
-                        for (recipe_id, count) in recipes.iter() {
-                            recipes_compound.put(
-                                recipe_id.as_str(),
-                                pumpkin_nbt::tag::NbtTag::Int(*count as i32),
-                            );
-                        }
-                        nbt.put(
-                            "RecipesUsed",
-                            pumpkin_nbt::tag::NbtTag::Compound(recipes_compound),
-                        );
-                    }
+                    self.write_cooking_nbt(nbt, &recipes);
                 }
-
                 self.write_inventory_nbt(nbt, true);
                 self.metadata.write_nbt(nbt);
+            }
+
+            fn try_inventory_checkpoint(
+                &self,
+                edit: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
+                persist: &mut dyn FnMut(
+                    &pumpkin_nbt::compound::NbtCompound,
+                    &pumpkin_nbt::compound::NbtCompound,
+                ) -> bool,
+            ) -> bool {
+                let Ok(mut stacks) = self.items.try_write() else {
+                    return false;
+                };
+                let mut next = stacks.clone();
+                if !edit(&*stacks, &mut next) {
+                    return false;
+                }
+                let Ok(recipes) = self.recipes_used.try_lock() else {
+                    return false;
+                };
+                let mut before = pumpkin_nbt::compound::NbtCompound::new();
+                self.write_identity(&mut before);
+                self.write_cooking_nbt(&mut before, &recipes);
+                self.metadata.write_nbt(&mut before);
+                $crate::block::entities::write_checkpoint_items(&*stacks, &mut before);
+
+                let change_input = !(stacks[0].is_empty() && next[0].is_empty())
+                    && (next[0].is_empty()
+                        || !stacks[0].are_items_and_components_equal(&next[0]));
+                let cooking_time = change_input.then(|| Self::input_cooking_time(&next[0]));
+                let mut after = before.clone();
+                $crate::block::entities::write_checkpoint_items(&next, &mut after);
+                if let Some(time) = cooking_time {
+                    after.put_short("cooking_total_time", time as i16);
+                    after.put_short("cooking_time_spent", 0);
+                }
+                if !persist(&before, &after) {
+                    return false;
+                }
+                *stacks = next;
+                if let Some(time) = cooking_time {
+                    self.set_cooking_total_time(time);
+                    self.set_cooking_time_spent(0);
+                }
+                true
             }
 
             fn apply_item_components(&self, stack: &ItemStack) {

@@ -84,8 +84,20 @@ impl Goal for PlaceBlockGoal {
             return;
         }
 
-        world.set_block_state(&target_pos, carried, BlockFlags::NOTIFY_ALL);
         let source: &dyn EntityBase = enderman.as_ref();
+        if !crate::block::registry::entity_block_placement_allowed(
+            &world,
+            Some(source),
+            target_pos,
+            carried,
+        ) || world
+            .set_block_state_if(&target_pos, carried, BlockFlags::NOTIFY_ALL, |state| {
+                state == target_state_id
+            })
+            .is_none()
+        {
+            return;
+        }
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
             target_pos.to_f64(),

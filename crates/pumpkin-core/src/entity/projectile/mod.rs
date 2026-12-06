@@ -700,12 +700,21 @@ pub fn controlled_block_impact(projectile: &dyn EntityBase, hit: &ProjectileHit)
     else {
         return;
     };
+    controlled_block_impact_at(projectile, pos, hit_pos);
+}
+
+/// Dispatch block-specific projectile effects for a confirmed deferred contact.
+pub fn controlled_block_impact_at(
+    projectile: &dyn EntityBase,
+    pos: &BlockPos,
+    hit_pos: &Vector3<f64>,
+) -> bool {
     let world = projectile.get_entity().world.load();
     let Some(server) = world.server.upgrade() else {
-        return;
+        return false;
     };
     if !world.is_loaded(pos) {
-        return;
+        return false;
     }
     let (block, state) = world.get_block_and_state(pos);
     world
@@ -718,6 +727,7 @@ pub fn controlled_block_impact(projectile: &dyn EntityBase, hit: &ProjectileHit)
             source_entity: Some(projectile),
         },
     );
+    true
 }
 
 /// Every entity and player whose box touches `search_box`.

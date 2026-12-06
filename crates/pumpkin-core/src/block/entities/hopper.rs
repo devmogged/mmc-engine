@@ -140,6 +140,43 @@ impl BlockEntity for HopperBlockEntity {
         self.metadata.write_nbt(nbt);
     }
 
+    fn try_inventory_checkpoint(
+        &self,
+        edit: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
+        persist: &mut dyn FnMut(&NbtCompound, &NbtCompound) -> bool,
+    ) -> bool {
+        let Ok(mut stacks) = self.items.try_write() else {
+            return false;
+        };
+        let mut next = stacks.clone();
+        if !edit(&*stacks, &mut next) {
+            return false;
+        }
+        let cooldown = self.cooldown_time.load(Ordering::Relaxed);
+        let next_cooldown = if cooldown <= Self::MOVE_ITEM_SPEED
+            && stacks.iter().all(ItemStack::is_empty)
+            && next.iter().any(|stack| !stack.is_empty())
+        {
+            Self::MOVE_ITEM_SPEED
+        } else {
+            cooldown
+        };
+        let mut before = NbtCompound::new();
+        self.write_identity(&mut before);
+        before.put_int("TransferCooldown", cooldown);
+        self.metadata.write_nbt(&mut before);
+        super::write_checkpoint_items(&*stacks, &mut before);
+        let mut after = before.clone();
+        after.put_int("TransferCooldown", next_cooldown);
+        super::write_checkpoint_items(&next, &mut after);
+        if !persist(&before, &after) {
+            return false;
+        }
+        *stacks = next;
+        self.cooldown_time.store(next_cooldown, Ordering::Relaxed);
+        true
+    }
+
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized,
@@ -881,6 +918,10 @@ impl HopperBlockEntity {
 
     /// Vanilla `tryMoveInItem` into this hopper while it was empty, from a source that isn't a hopper.
     pub fn set_cooldown_after_outside_insert(&self) {
+        let _items = self
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.set_cooldown_after_insert(None);
     }
 

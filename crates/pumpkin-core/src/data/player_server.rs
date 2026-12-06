@@ -28,6 +28,9 @@ pub fn install_menu_recovery(hook: RecoveryHook) -> bool {
     RECOVERY.set(hook).is_ok()
 }
 
+/// One native food effect record, saved with the player's effect state.
+pub const PENDING_FOOD_EFFECTS: &str = "moddedmc:pending_food_effects";
+
 /// Helper for managing player data in the server context.
 ///
 /// This struct provides server-wide access to the `PlayerDataStorage` and
@@ -81,7 +84,14 @@ impl ServerPlayerData {
     fn snapshot(&self, player: &Player, cursor: &ItemStack) -> (u64, NbtCompound) {
         let order = self.storage.reserve_snapshot();
         let mut nbt = NbtCompound::new();
+        let pending = player
+            .pending_food_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         player.write_nbt(&mut nbt);
+        if let Some(stack) = pending.as_ref().and_then(ItemStack::to_nbt) {
+            nbt.put_compound(PENDING_FOOD_EFFECTS, stack);
+        }
         let (revision, proof) = player.menu_checkpoint.load();
         if revision > 0 {
             nbt.put_long("moddedmc:menu_checkpoint", revision);

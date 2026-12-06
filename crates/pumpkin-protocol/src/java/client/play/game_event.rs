@@ -57,3 +57,22 @@ impl ClientPacket for CGameEvent {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::java::packet_encoder::serialize_packet;
+
+    #[test]
+    fn v26_3_immediate_respawn_event_wire_format() {
+        let version = JavaMinecraftVersion::V_26_3;
+        for (value, expected) in [
+            (0.0, [0x27, 11, 0, 0, 0, 0]),
+            (1.0, [0x27, 11, 0x3f, 0x80, 0, 0]),
+        ] {
+            let packet = CGameEvent::new(GameEvent::EnabledRespawnScreen, value);
+            let data = serialize_packet(&packet, &version).unwrap();
+            assert_eq!(data.as_ref(), expected.as_slice());
+        }
+    }
+}
