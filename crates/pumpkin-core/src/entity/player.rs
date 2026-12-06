@@ -769,6 +769,7 @@ pub struct Player {
     pub pending_riding_jump: AtomicCell<Option<(i32, i32, i32)>>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
+    /// Serializes removal and world membership changes for this connection.
     pub(crate) dimension_transfer: Arc<tokio::sync::Mutex<()>>,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
@@ -1623,6 +1624,7 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
+        let transfer = self.dimension_transfer.lock().await;
         if !self
             .current_screen_handler
             .lock()
@@ -1648,14 +1650,14 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
-        let (world, detached) = {
-            let _transfer = self.dimension_transfer.lock().await;
-            let world = self.world();
-            let detached = world.detach_player(self);
-            (world, detached)
-        };
+        let world = self.world();
+        let detached = world.detach_player(self);
         if detached {
-            world.publish_player_departure(self, true).await;
+            world.publish_player_departure(self);
+        }
+        drop(transfer);
+        if detached {
+            world.announce_player_leave(self).await;
         }
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -5360,6 +5362,128 @@ impl Player {
         ));
     }
 
+    fn trigger_entered_dimension(&self, new_world: &World) {
+        if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
+            self.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                    dimension: "the_nether".to_string(),
+                },
+            );
+        } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
+            self.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                    dimension: "the_end".to_string(),
+                },
+            );
+        }
+    }
+
+    fn dimension_respawn_packet(&self, new_world: &World) -> CRespawn {
+        let last_death_location = self
+            .last_death_location
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        CRespawn::new(
+            PlayerSpawnData::new(
+                new_world.dimension.clone(),
+                biome::hash_seed(new_world.level.seed.0), // seed
+                self.gamemode.load() as u8,
+                self.previous_gamemode
+                    .load()
+                    .unwrap_or(self.gamemode.load()) as i8,
+                false,
+                new_world.is_flat(),
+                last_death_location,
+                VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                new_world.sea_level.into(),
+            )
+            .with_dimension_type_id(VarInt(new_world.level.dimension_type_id)),
+            CRespawn::KEEP_ALL_DATA,
+        )
+    }
+
+    fn bedrock_dimension_packet(
+        new_world: &World,
+        position: Vector3<f64>,
+    ) -> pumpkin_protocol::bedrock::client::CChangeDimension {
+        let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
+            0
+        } else if new_world.dimension == Dimension::THE_NETHER {
+            1
+        } else if new_world.dimension == Dimension::THE_END {
+            2
+        } else {
+            0
+        };
+        let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
+        pumpkin_protocol::bedrock::client::CChangeDimension {
+            dimension_id: bedrock_dimension.into(),
+            position: pos_f32,
+            respawn: false,
+            loading_screen_id: None,
+        }
+    }
+
+    /// Forget source-world watches before changing the chunk sender's world.
+    pub(crate) fn depart_dimension_transfer(
+        &self,
+        source: &World,
+        destination: &Arc<World>,
+    ) -> Vec<Vector2<i32>> {
+        self.suspend_chunk_batches();
+        self.reset_mining();
+        let needs_close = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_id()
+            != 0;
+        if needs_close {
+            self.close_handled_screen();
+        }
+        let watched = self
+            .watched_section
+            .swap(Cylindrical::new(Vector2::new(0, 0), NonZero::<u8>::MIN));
+        let unwatched = source
+            .level
+            .mark_chunks_as_not_watched(watched.all_chunks_within());
+        self.change_world_chunks(&source.level, destination);
+        unwatched
+    }
+
+    /// Queue the client dimension reset before the destination tracker can spawn the tree.
+    pub(crate) fn queue_dimension_change(&self, destination: &World) {
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&self.dimension_respawn_packet(destination));
+            }
+            ClientPlatform::Bedrock(client) => {
+                let packet = Self::bedrock_dimension_packet(destination, self.position());
+                if let Ok(bytes) = client.serialize_packet(&packet) {
+                    client.try_enqueue_packet(bytes);
+                }
+                self.bedrock_spawned.store(false, Ordering::Relaxed);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+        self.send_difficulty_update();
+        self.send_permission_lvl_update();
+    }
+
+    pub(crate) fn sync_dimension_change(self: &Arc<Self>, destination: &World) {
+        self.send_abilities_update();
+        self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
+            self.get_inventory().get_selected_slot() as i8,
+        ));
+        self.on_screen_handler_opened(&self.player_screen_handler);
+        self.send_health();
+        destination.send_arrival_world_info(self);
+        self.trigger_entered_dimension(destination);
+    }
+
     /// Teleports the player to a different world or dimension with an optional position, yaw, and pitch.
     pub async fn teleport_world(
         self: &Arc<Self>,
@@ -5439,7 +5563,6 @@ impl Player {
             .waiting_for_world_change = false;
     }
 
-    #[expect(clippy::too_many_lines)]
     pub(crate) async fn finish_world_teleport(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -5455,70 +5578,22 @@ impl Player {
             pitch,
             ..
         } = event;
-        current_world.publish_player_departure(self, false).await;
+        current_world.publish_player_departure(self);
         self.unload_watched_chunks(&current_world).await;
 
         self.change_world_chunks(&current_world.level, &new_world);
 
-        if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                    dimension: "the_nether".to_string(),
-                },
-            );
-        } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                    dimension: "the_end".to_string(),
-                },
-            );
-        }
+        self.trigger_entered_dimension(&new_world);
 
-        let last_death_location = self
-            .last_death_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
-                let packet = CRespawn::new(
-                    PlayerSpawnData::new(
-                        new_world.dimension.clone(),
-                        biome::hash_seed(new_world.level.seed.0), // seed
-                        self.gamemode.load() as u8,
-                        self.previous_gamemode
-                            .load()
-                            .unwrap_or(self.gamemode.load()) as i8,
-                        false,
-                        new_world.is_flat(),
-                        last_death_location,
-                        VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                        new_world.sea_level.into(),
-                    )
-                    .with_dimension_type_id(VarInt(new_world.level.dimension_type_id)),
-                    CRespawn::KEEP_ALL_DATA,
-                );
+                let packet = self.dimension_respawn_packet(&new_world);
                 if let Ok(data) = java.serialize_packet(&packet) {
                     java.send_packet_now(data).await;
                 }
             }
             ClientPlatform::Bedrock(bedrock) => {
-                let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
-                    0
-                } else if new_world.dimension == Dimension::THE_NETHER {
-                    1
-                } else if new_world.dimension == Dimension::THE_END {
-                    2
-                } else {
-                    0
-                };
-                let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
-                    dimension_id: bedrock_dimension.into(),
-                    position: pos_f32,
-                    respawn: false,
-                    loading_screen_id: None,
-                };
+                let change_dim_packet = Self::bedrock_dimension_packet(&new_world, position);
                 if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
                     bedrock.enqueue_packet(data).await;
                 }
