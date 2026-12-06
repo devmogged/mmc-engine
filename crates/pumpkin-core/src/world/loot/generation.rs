@@ -261,6 +261,9 @@ pub(super) fn generate(
             count -= split;
         }
     }
+    if let (Some(key), Some(transform)) = (key, super::LOOT_RESULT_TRANSFORM.get()) {
+        transform(key, &mut result, &mut generator.rng);
+    }
     result
 }
 
