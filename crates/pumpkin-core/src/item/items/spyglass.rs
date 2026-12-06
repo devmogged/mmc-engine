@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use crate::entity::player::Player;
+use crate::entity::player::{Player, advancement::trigger::criterion_entity_type};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use pumpkin_data::item::Item;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -38,7 +38,7 @@ impl ItemBehaviour for SpyglassItem {
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
         let looking_at = player
             .get_target_entity(&player.world(), 128.0)
-            .map(|e| format!("minecraft:{}", e.get_entity().entity_type.resource_name));
+            .map(|entity| criterion_entity_type(entity.as_ref()));
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::UsingItem {
                 item_id: "minecraft:spyglass".to_string(),
