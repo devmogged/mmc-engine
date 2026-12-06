@@ -584,6 +584,17 @@ impl World {
             )
     }
 
+    fn level_time_from_save(data: &LevelData, dimension: &Dimension) -> LevelTime {
+        let day_time = if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name {
+            data.day_time
+        } else {
+            0
+        };
+        let mut time = LevelTime::new();
+        time.load_from(day_time, data.game_time);
+        time
+    }
+
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
     pub(crate) fn load_before_activation(
@@ -634,6 +645,7 @@ impl World {
             .into_iter()
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
+        let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
@@ -655,7 +667,7 @@ impl World {
                 5,
                 300,
             )),
-            level_time: std::sync::Mutex::new(LevelTime::new()),
+            level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             block_registry,
