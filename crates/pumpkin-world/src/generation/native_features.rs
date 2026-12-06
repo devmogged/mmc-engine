@@ -1,5 +1,7 @@
 //! Startup-registered, chunk-clipped native decoration callbacks. These run
 //! alongside vanilla decoration, never against a live world or a completed chunk.
+pub mod configured;
+
 use std::sync::OnceLock;
 
 use pumpkin_data::{BlockStateId, chunk::Biome};
@@ -125,6 +127,24 @@ impl Region<'_> {
     pub fn ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
         self.sample_chunk(x, z)
             .map(|chunk| chunk.ocean_floor_wg_height_exclusive(x, z))
+    }
+
+    /// Live motion-blocking height in an already available generation column.
+    #[must_use]
+    pub fn motion_blocking_height(&self, x: i32, z: i32) -> Option<i32> {
+        self.read(Vector3::new(
+            x,
+            i32::from(self.cache.get_center_chunk().bottom_y()),
+            z,
+        ))?;
+        Some(self.cache.top_motion_blocking_block_height_exclusive(x, z))
+    }
+
+    /// Terrain-generation biome at an available block position.
+    #[must_use]
+    pub fn biome_at(&self, pos: Vector3<i32>) -> Option<&'static Biome> {
+        self.read(pos)?;
+        Some(self.cache.get_biome_for_terrain_gen(pos.x, pos.y, pos.z))
     }
 
     /// Exact state comparison, including native runtime IDs. Native content

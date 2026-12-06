@@ -5582,11 +5582,56 @@ impl Player {
         cost: i32,
         validate: impl FnOnce() -> bool,
     ) -> bool {
-        if cost < 0
-            || expected_points < cost
-            || ![position.x, position.y, position.z]
-                .into_iter()
-                .all(|coord| coord.is_finite() && coord.abs() < 30_000_000.0)
+        if cost < 0 || expected_points < cost {
+            return false;
+        }
+        self.teleport_local_impl(position, yaw, pitch, |_, can_move, publish| {
+            let commit = || {
+                if !can_move() || !validate() {
+                    return false;
+                }
+                publish();
+                true
+            };
+            if cost == 0 {
+                commit()
+            } else {
+                self.compare_experience_balance_with(expected_points, -cost, commit)
+            }
+        })
+    }
+
+    /// Run a settlement under the player transfer fence before a same-world teleport.
+    /// The settlement publishes once after it commits and never publishes on rejection.
+    pub fn teleport_local_with(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+        validate: impl FnOnce(&World) -> bool,
+        settle: impl FnOnce(&World, &mut dyn FnMut()) -> bool,
+    ) -> bool {
+        self.teleport_local_impl(position, yaw, pitch, |world, can_move, publish| {
+            if !validate(world) {
+                return false;
+            }
+            let Ok(_transfer) = self.dimension_transfer.try_lock() else {
+                return false;
+            };
+            can_move() && settle(world, publish)
+        })
+    }
+
+    fn teleport_local_impl(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+        settle: impl FnOnce(&World, &dyn Fn() -> bool, &mut dyn FnMut()) -> bool,
+    ) -> bool {
+        if ![position.x, position.y, position.z]
+            .into_iter()
+            .all(|coord| coord.is_finite() && coord.abs() < 30_000_000.0)
             || !yaw.is_finite()
             || !pitch.is_finite()
         {
@@ -5609,18 +5654,14 @@ impl Player {
         if !can_move() || !self.allow_local_teleport(position) {
             return false;
         }
-        let commit = || {
-            if !can_move() || !validate() {
-                return false;
+        let mut moved = false;
+        let committed = settle(&world, &can_move, &mut || {
+            if !moved {
+                self.teleport_internal(position, yaw, pitch);
+                moved = true;
             }
-            self.teleport_internal(position, yaw, pitch);
-            true
-        };
-        let moved = if cost == 0 {
-            commit()
-        } else {
-            self.compare_experience_balance_with(expected_points, -cost, commit)
-        };
+        });
+        debug_assert_eq!(committed, moved);
         if moved {
             self.broadcast_local_teleport(&world, position, yaw, pitch);
         }
@@ -7454,6 +7495,18 @@ impl Player {
             self.experience_level.load(Ordering::Relaxed),
             self.experience_points.load(Ordering::Relaxed),
         )
+    }
+
+    /// Validate a saved XP balance while the caller settles a player checkpoint.
+    pub fn with_experience_balance(&self, expected: i32, commit: impl FnOnce() -> bool) -> bool {
+        let Ok(_guard) = self.experience_mutation.try_lock() else {
+            return false;
+        };
+        experience::checked_balance(
+            self.experience_level.load(Ordering::Relaxed),
+            self.experience_points.load(Ordering::Relaxed),
+        ) == Some(expected)
+            && commit()
     }
 
     /// Exact, live point exchange. No Mending, creative exemption or plugin-adjusted
