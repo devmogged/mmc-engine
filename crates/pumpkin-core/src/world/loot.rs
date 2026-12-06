@@ -63,6 +63,14 @@ pub fn install_loot_append_table_hook(hook: LootAppendTableHook) -> bool {
     LOOT_APPEND_TABLES.set(hook).is_ok()
 }
 
+type LootResultTransform = fn(&str, &mut Vec<ItemStack>, &mut Xoroshiro);
+static LOOT_RESULT_TRANSFORM: std::sync::OnceLock<LootResultTransform> = std::sync::OnceLock::new();
+
+/// Transform a completed named loot roll before its items leave the generator.
+pub fn install_loot_result_transform(hook: LootResultTransform) -> bool {
+    LOOT_RESULT_TRANSFORM.set(hook).is_ok()
+}
+
 type PoolEntries = std::collections::HashMap<String, Vec<(u32, DynamicLootEntry)>>;
 static LOOT_POOL_ENTRIES: std::sync::OnceLock<std::sync::RwLock<PoolEntries>> =
     std::sync::OnceLock::new();
