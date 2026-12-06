@@ -648,8 +648,8 @@ impl World {
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
         let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
-        let raids = raid::Raids::read(&level.level_folder.dim_folder);
         let world = Arc::new(Self {
+            raids: std::sync::Mutex::new(raid::Raids::read(&level.level_folder.dim_folder)),
             uuid: Uuid::new_v4(),
             gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
             level,
@@ -684,7 +684,6 @@ impl World {
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
-            raids: std::sync::Mutex::new(raids),
             raid_snapshot_gate: std::sync::Mutex::default(),
             loaded_raid_members: crossbeam::queue::SegQueue::new(),
             dragon_fight,
@@ -2505,6 +2504,13 @@ impl World {
         // Native interaction callbacks may touch any entity or block. Run them in entity
         // order on the world thread after the independent islands have joined.
         for (entity, _) in &tickable {
+            if entity.get_entity().entity_type == &EntityType::FALLING_BLOCK
+                && let Some(falling) = entity
+                    .cast_any()
+                    .downcast_ref::<crate::entity::falling::FallingEntity>()
+            {
+                falling.finish_content_landing();
+            }
             crate::entity::interaction::tick_behavior(entity.as_ref());
         }
         let entity_elapsed = t_entities.elapsed();
@@ -5802,10 +5808,10 @@ impl World {
             return false;
         };
         if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !matches!(
+            || !(matches!(
                 record.get_string("id"),
                 Some("minecraft:item" | "minecraft:interaction")
-            )
+            ) || crate::entity::falling::FallingEntity::is_journaled_content_record(record))
         {
             return false;
         }
