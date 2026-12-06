@@ -15,11 +15,14 @@ use pumpkin_data::{
 
 use crate::{
     player::player_inventory::PlayerInventory,
-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
+    screen_handler::{
+        InventoryPlayer, MenuAction, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack,
+    },
     slot::{NormalSlot, Slot},
 };
 
 type MerchantValidityCheck = Box<dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync>;
+pub type ManagedOfferAction = Arc<dyn Fn(&dyn InventoryPlayer, Option<usize>) + Send + Sync>;
 
 pub struct MerchantScreenHandler {
     pub inventory: Arc<dyn Inventory>,
@@ -32,6 +35,8 @@ pub struct MerchantScreenHandler {
     pub on_close: Option<Box<dyn Fn() + Send + Sync>>,
     pub validity_check: Option<MerchantValidityCheck>,
     result_taken: Arc<AtomicBool>,
+    managed_offer: Option<ManagedOfferAction>,
+    pending_trade: Option<MenuAction>,
 }
 
 impl MerchantScreenHandler {
@@ -55,6 +60,8 @@ impl MerchantScreenHandler {
             on_close: None,
             validity_check: None,
             result_taken: result_taken.clone(),
+            managed_offer: None,
+            pending_trade: None,
         };
 
         handler.inventory.on_open();
@@ -74,8 +81,40 @@ impl MerchantScreenHandler {
         handler
     }
 
+    /// Project offers whose settlement is owned by an external transaction.
+    /// Projected payment and result items cannot move through the normal handlers.
+    pub fn manage_offers(&mut self, action: ManagedOfferAction) {
+        self.managed_offer = Some(action);
+        self.update_result_slot();
+    }
+
+    pub fn managed_cycle_action(&self) -> Option<MenuAction> {
+        let cycle = self.managed_offer.clone()?;
+        Some(Arc::new(move |player| cycle(player, None)))
+    }
+
+    pub fn replace_managed_offers(
+        &mut self,
+        offers: Vec<pumpkin_protocol::java::client::play::MerchantOffer>,
+    ) {
+        self.offers = offers;
+        if self.selected_offer >= self.offers.len() {
+            self.selected_offer = 0;
+        }
+        self.update_result_slot();
+        self.send_content_updates();
+    }
+
     pub fn set_selected_offer(&mut self, index: usize) {
+        if index >= self.offers.len() {
+            return;
+        }
         self.selected_offer = index;
+        if self.managed_offer.is_some() {
+            self.update_result_slot();
+            self.send_content_updates();
+            return;
+        }
         self.try_move_items(index);
         self.update_result_slot();
         self.notify_trade_updated();
@@ -229,7 +268,7 @@ impl MerchantScreenHandler {
     /// sending Java's slot-click action, so the caller has already validated
     /// that the result can be inserted into its destination.
     pub fn complete_bedrock_trade(&mut self, player: &dyn InventoryPlayer) -> bool {
-        if !self.complete_trade(player) {
+        if self.managed_offer.is_some() || !self.complete_trade(player) {
             return false;
         }
         self.update_result_slot();
@@ -298,6 +337,25 @@ impl MerchantScreenHandler {
     }
 
     pub fn update_result_slot(&mut self) {
+        if self.managed_offer.is_some() {
+            let selected = self.offers.get(self.selected_offer);
+            for (slot, stack) in [
+                selected.map(Self::adjusted_cost_a),
+                selected
+                    .and_then(|offer| offer.cost_b.as_ref())
+                    .map(|stack| stack.0.as_ref().clone()),
+                selected
+                    .filter(|offer| !offer.is_out_of_stock())
+                    .map(|offer| offer.output.0.as_ref().clone()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                self.inventory
+                    .set_stack(slot, stack.unwrap_or_else(|| ItemStack::EMPTY.clone()));
+            }
+            return;
+        }
         let input_a = self.inventory.get_stack(0);
         let input_b = self.inventory.get_stack(1);
         self.active_offer = self.find_active_offer(&input_a, &input_b);
@@ -349,6 +407,10 @@ impl ScreenHandler for MerchantScreenHandler {
         }
         self.default_on_closed(player);
         self.inventory.on_close();
+        if self.managed_offer.is_some() {
+            self.inventory.clear();
+            return;
+        }
         // Vanilla drops items from merchant container on close
         for i in 0..2 {
             // Drop inputs only, output is virtual/ghost in some sense or just cleared
@@ -430,6 +492,25 @@ impl ScreenHandler for MerchantScreenHandler {
         action_type: pumpkin_protocol::java::server::play::SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if let Some(action) = &self.managed_offer {
+            use pumpkin_protocol::java::server::play::SlotActionType;
+            if slot_index == 2
+                && button == 0
+                && matches!(
+                    action_type,
+                    SlotActionType::Pickup | SlotActionType::QuickMove
+                )
+                && self
+                    .offers
+                    .get(self.selected_offer)
+                    .is_some_and(|offer| !offer.is_out_of_stock())
+            {
+                let action = Arc::clone(action);
+                let index = self.selected_offer;
+                self.pending_trade = Some(Arc::new(move |player| action(player, Some(index))));
+            }
+            return;
+        }
         if slot_index == 2 {
             self.update_result_slot();
         }
@@ -441,6 +522,10 @@ impl ScreenHandler for MerchantScreenHandler {
         self.update_result_slot();
         self.notify_trade_updated();
         self.send_content_updates();
+    }
+
+    fn take_slot_action(&mut self) -> Option<MenuAction> {
+        self.pending_trade.take()
     }
 }
 

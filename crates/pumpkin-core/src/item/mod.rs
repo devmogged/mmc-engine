@@ -39,7 +39,20 @@ pub enum ContentItemUse {
     Tick,
 }
 
+/// Journal-aware custom dispense receives the exact selected slot and stack.
+pub type DispenserTransaction = fn(
+    &Arc<crate::world::World>,
+    &BlockPos,
+    pumpkin_data::block_properties::Facing,
+    usize,
+    &ItemStack,
+) -> bool;
+
 pub trait ItemBehaviour: Send + Sync {
+    fn dispenser_transaction(&self, _item: u16) -> Option<DispenserTransaction> {
+        None
+    }
+
     fn dispenser_behaviour(&self, _item: u16) -> Option<DispenserBehaviour> {
         None
     }

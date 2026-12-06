@@ -243,13 +243,23 @@ fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Opti
 
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     let base = entity.get_entity();
-    let _mutation = base.checkpoint_mutation();
+    let mutation = base.checkpoint_mutation();
     base.tick_count.fetch_add(1, Relaxed);
     // Vanilla `rideTick`: a rider starts its tick without motion.
     if base.has_vehicle() {
         base.velocity.store(Vector3::default());
     }
     entity.tick(entity, server);
+    drop(mutation);
+    // A journaled suction transfer needs an exclusive fence on the live cart.
+    if base.entity_type.id == EntityType::HOPPER_MINECART.id
+        && !base.is_removed()
+        && let Some(cart) = entity
+            .cast_any()
+            .downcast_ref::<crate::entity::vehicle::minecart::AbstractMinecart>()
+    {
+        cart.tick_hopper_inventory();
+    }
 }
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {

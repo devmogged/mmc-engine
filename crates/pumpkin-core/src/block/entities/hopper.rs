@@ -2,7 +2,9 @@ use crate::block::blocks::chests::chest_container;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::block::entities::BlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
-use crate::block::{BlockBehaviour, ItemInputArgs, ItemOutputArgs, ItemOutputCandidatesArgs};
+use crate::block::{
+    BlockBehaviour, HopperTransferArgs, ItemInputArgs, ItemOutputArgs, ItemOutputCandidatesArgs,
+};
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInventorySearchEvent;
@@ -73,6 +75,39 @@ impl PushTarget<'_> {
                 }) == 1
             }
         }
+    }
+
+    /// Some(false) means the registered journal rejected the move; the caller leaves both slots alone.
+    pub(crate) fn journaled_insert(
+        &self,
+        source: BlockPos,
+        slot: usize,
+        item: &ItemStack,
+        face: BlockDirection,
+    ) -> Option<bool> {
+        let Self::Content {
+            world,
+            position,
+            state,
+            behaviour,
+        } = self
+        else {
+            return None;
+        };
+        behaviour.has_hopper_transfer(state.to_block()).then(|| {
+            behaviour.transfer_hopper(HopperTransferArgs {
+                world,
+                hopper: source,
+                hopper_entity: None,
+                hopper_slot: slot,
+                expected: item,
+                item: &item.copy_with_count(1),
+                position: *position,
+                state: *state,
+                face,
+                output_slot: None,
+            })
+        })
     }
 
     pub(crate) fn insert_one(
@@ -565,6 +600,7 @@ impl HopperBlockEntity {
         destination: BlockPos,
         block: &Block,
         state: BlockStateId,
+        hopper_entity: Option<&dyn crate::entity::EntityBase>,
     ) -> Option<bool> {
         if block.id.as_u16() < BlockId::COUNT {
             return None;
@@ -580,6 +616,11 @@ impl HopperBlockEntity {
             state,
             face: BlockDirection::Down,
         });
+        let journaled = if hopper_entity.is_some() {
+            behaviour.has_hopper_entity_transfer(block)
+        } else {
+            behaviour.has_hopper_transfer(block)
+        };
         let count = candidates.as_ref().map_or(slots as usize, Vec::len);
         for index in 0..count {
             let slot = candidates
@@ -605,13 +646,34 @@ impl HopperBlockEntity {
                 continue;
             }
             // A hopper slot must fit the exact candidate before the source is mutated.
-            let fits = (0..into.size()).any(|slot| {
+            let mut available = (0..into.size()).filter_map(|slot| {
                 let dst = into.get_stack(slot);
-                Self::can_place_item_in_container(into, &item, slot, None)
+                (Self::can_place_item_in_container(into, &item, slot, None)
                     && (dst.is_empty()
                         || (dst.are_items_and_components_equal(&item)
-                            && dst.item_count < item.get_max_stack_size()))
+                            && dst.item_count < item.get_max_stack_size())))
+                .then_some((slot, dst))
             });
+            if journaled {
+                if available.any(|(hopper_slot, expected)| {
+                    behaviour.transfer_hopper(HopperTransferArgs {
+                        world,
+                        hopper: destination,
+                        hopper_entity,
+                        hopper_slot,
+                        expected: &expected,
+                        item: &item,
+                        position: pos,
+                        state,
+                        face: BlockDirection::Down,
+                        output_slot: Some(slot),
+                    })
+                }) {
+                    return Some(true);
+                }
+                continue;
+            }
+            let fits = available.next().is_some();
             if !fits {
                 continue;
             }
@@ -638,7 +700,7 @@ impl HopperBlockEntity {
 
         let (block, state) = world.get_block_and_state(pos_up);
         if let Some(pulled) =
-            Self::pull_content(self, world, *pos_up, self.position, block, state.id)
+            Self::pull_content(self, world, *pos_up, self.position, block, state.id, None)
         {
             return pulled;
         }
@@ -835,6 +897,14 @@ impl HopperBlockEntity {
                     1,
                 )
             }) {
+                continue;
+            }
+            if let Some(committed) =
+                target.journaled_insert(self.position, slot, &item, opposite_dir)
+            {
+                if committed {
+                    return true;
+                }
                 continue;
             }
             // Vanilla `ejectItems`: remove the item before offering it to the target, restore it on failure.
