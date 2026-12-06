@@ -4617,8 +4617,7 @@ impl LivingEntity {
             *self
                 .delayed_death_loot
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(DelayedDeathLoot::read(loot));
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loot);
         }
         self.entity
             .fall_flying
