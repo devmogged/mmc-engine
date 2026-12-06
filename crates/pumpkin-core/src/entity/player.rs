@@ -6553,6 +6553,7 @@ impl Player {
         if food_event.cancelled {
             return;
         }
+        let _mutation = self.living_entity.entity.checkpoint_mutation();
         self.hunger_manager.set_level(food_event.food_level);
         self.send_health();
     }
@@ -6562,6 +6563,7 @@ impl Player {
     }
 
     pub fn set_saturation(&self, saturation: f32) {
+        let _mutation = self.living_entity.entity.checkpoint_mutation();
         self.hunger_manager.set_saturation(saturation);
         self.send_health();
     }
@@ -7183,7 +7185,15 @@ impl Player {
             };
             speed *= fatigue_speed;
         }
-        // TODO: Handle when in water
+        speed *= self
+            .living_entity
+            .get_attribute_value(&Attributes::BLOCK_BREAK_SPEED) as f32;
+        if self.living_entity.entity.is_submerged_in_water() {
+            speed *= self
+                .living_entity
+                .get_attribute_value(&Attributes::SUBMERGED_MINING_SPEED)
+                as f32;
+        }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }

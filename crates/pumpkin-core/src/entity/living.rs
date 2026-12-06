@@ -124,6 +124,14 @@ pub fn install_armor_wear_hook(hook: ArmorWearHook) -> bool {
 type DeathTickHook = fn(&dyn EntityBase, u8);
 static DEATH_TICK_HOOK: std::sync::OnceLock<DeathTickHook> = std::sync::OnceLock::new();
 
+type EquipmentDropPolicy = fn(&ItemStack, bool, u32) -> Option<f32>;
+static EQUIPMENT_DROP_POLICY: std::sync::OnceLock<EquipmentDropPolicy> = std::sync::OnceLock::new();
+
+/// A content item can override the default equipment drop chance and preserve its full stack.
+pub fn install_equipment_drop_policy(hook: EquipmentDropPolicy) -> bool {
+    EQUIPMENT_DROP_POLICY.set(hook).is_ok()
+}
+
 /// Observe the native death animation counter before entity removal.
 pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
     DEATH_TICK_HOOK.set(hook).is_ok()
@@ -3371,6 +3379,7 @@ impl LivingEntity {
             if should_drop_loot && self.entity.entity_type != &EntityType::PLAYER {
                 self.drop_equipment(
                     cause.and_then(EntityBase::get_player).is_some(),
+                    killer.is_some_and(|base| base.get_player().is_some()),
                     looting_level,
                     crate::world::loot::looting_bonus(&params),
                     &mut drop_stack,
@@ -3414,10 +3423,12 @@ impl LivingEntity {
     fn drop_equipment(
         &self,
         caused_by_player: bool,
+        player_kill: bool,
         looting_level: u32,
         native_looting: u32,
         mut drop_stack: impl FnMut(ItemStack),
     ) {
+        let total_looting = looting_level.saturating_add(native_looting);
         let drop_chances = self
             .equipment_drop_chances
             .lock()
@@ -3442,19 +3453,19 @@ impl LivingEntity {
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let decision = EQUIPMENT_DROP_HOOK.get().and_then(|hook| {
-                let stack = equipment
-                    .equipment
-                    .get(slot)
-                    .filter(|stack| !stack.is_empty())?;
-                hook(
-                    stack,
-                    slot,
-                    caused_by_player,
-                    looting_level,
-                    &mut rand::random,
-                )
-            });
+            let Some(stack) = equipment.equipment.get(slot).filter(|stack| !stack.is_empty()) else {
+                continue;
+            };
+            let decision = EQUIPMENT_DROP_HOOK
+                .get()
+                .and_then(|hook| hook(stack, slot, caused_by_player, looting_level, &mut rand::random))
+                .or_else(|| {
+                    if stack.item.id < pumpkin_data::item::Item::VANILLA_COUNT {
+                        return None;
+                    }
+                    EQUIPMENT_DROP_POLICY.get()?(stack, player_kill, total_looting)
+                        .map(|chance| rand::random::<f32>() < chance.clamp(0.0, 1.0))
+                });
             let preserved = if let Some(drop) = decision {
                 if !drop {
                     continue;
@@ -3467,7 +3478,7 @@ impl LivingEntity {
                 // A chance above 1.0 marks a guaranteed, undamaged drop.
                 let preserved = chance > 1.0;
                 // Vanilla approximation of EnchantmentHelper.processEquipmentDropChance.
-                let chance = chance + looting_level.saturating_add(native_looting) as f32 * 0.01;
+                let chance = chance + total_looting as f32 * 0.01;
                 if !preserved && rand::random::<f32>() >= chance.min(1.0) {
                     continue;
                 }
@@ -6036,13 +6047,20 @@ impl LivingEntity {
                 ConsumeEffect::ClearAllEffects => {
                     self.reset_effects_and_attributes();
                 }
-                ConsumeEffect::RemoveEffects(idset) => {
-                    if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {
+                ConsumeEffect::RemoveEffects(idset) => match idset {
+                    pumpkin_data::data_component_impl::IDSet::IDs(ids) => {
                         for effect_type in ids.iter() {
                             self.remove_effect(effect_type);
                         }
                     }
-                }
+                    pumpkin_data::data_component_impl::IDSet::Tag(tag) => {
+                        if let Some(server) = self.entity.world.load().server.upgrade() {
+                            for effect_type in self.active_effects_in_tag(&server, tag) {
+                                self.remove_effect(effect_type);
+                            }
+                        }
+                    }
+                },
                 ConsumeEffect::TeleportRandomly(diameter) => {
                     // Java Edition dismounts the consumer before random teleport attempts.
                     if let Some(vehicle) = caller.get_entity().get_vehicle() {
@@ -6093,6 +6111,24 @@ impl LivingEntity {
                 }
             }
         }
+    }
+
+    fn active_effects_in_tag(&self, server: &Server, tag: &str) -> Vec<&'static StatusEffect> {
+        let active: Vec<_> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+        active
+            .into_iter()
+            .filter(|effect| {
+                server
+                    .datapack_manager
+                    .status_effect_tag_contains(tag, effect)
+            })
+            .collect()
     }
 
     /// Teleports to the first standable block at or below the target, when the spot is free.

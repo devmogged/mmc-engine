@@ -509,6 +509,32 @@ pub fn install_player_break_hook(filter: PlayerBreakFilter, hook: PlayerBreakHoo
     PLAYER_BREAK_HOOK.set((filter, hook)).is_ok()
 }
 
+type ProtectedBreakWithContext =
+    fn(&World, BlockPos, BlockStateId, Option<&Arc<Player>>, bool) -> bool;
+static PROTECTED_BREAK_CONTEXT: std::sync::OnceLock<ProtectedBreakWithContext> =
+    std::sync::OnceLock::new();
+
+/// Install protection for break handlers that need the caller and native drop policy.
+pub fn install_protected_break_context(hook: ProtectedBreakWithContext) -> bool {
+    PROTECTED_BREAK_CONTEXT.set(hook).is_ok()
+}
+
+fn dispatch_protected_break(
+    world: &World,
+    pos: BlockPos,
+    state: BlockStateId,
+    player: Option<&Arc<Player>>,
+    drop_items: bool,
+) -> bool {
+    if let Some(callback) = PROTECTED_BREAK_CONTEXT.get() {
+        callback(world, pos, state, player, drop_items)
+    } else {
+        PROTECTED_CELL
+            .get()
+            .is_some_and(|(_, callback)| callback(world, pos, state))
+    }
+}
+
 pub fn is_protected_cell(state: BlockStateId) -> bool {
     PROTECTED_CELL
         .get()
@@ -5977,6 +6003,10 @@ impl World {
                 record.get_string("id"),
                 Some("minecraft:item" | "minecraft:interaction")
             ) || is_durable_controlled_projectile(record)
+                || (record.get_string("id") == Some("minecraft:splash_potion")
+                    && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
+                        record,
+                    ))
                 || crate::entity::falling::FallingEntity::is_journaled_content_record(record)
                 || (entity.get_living_entity().is_some()
                     && entity.get_player().is_none()
@@ -8108,9 +8138,8 @@ impl World {
             // enter the mod while holding the ordinary mutation read gate.
             drop(mutation);
             let (_, fluid) = self.get_fluid_and_fluid_state(position);
-            let handled = PROTECTED_CELL
-                .get()
-                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
+            let handled =
+                dispatch_protected_break(self, *position, broken_block_state.id, cause, event.drop);
             if handled {
                 self.broadcast_destroy_block_particles(
                     position,
@@ -8375,9 +8404,13 @@ impl World {
         }
 
         if is_protected_cell(broken_block_state.id) {
-            return PROTECTED_CELL
-                .get()
-                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
+            return dispatch_protected_break(
+                self,
+                *position,
+                broken_block_state.id,
+                None,
+                !flags.contains(BlockFlags::SKIP_DROPS),
+            );
         }
 
         let can_harvest = !broken_block_state.tool_required()
