@@ -27,6 +27,39 @@ pub struct FurnaceLikeScreenHandler {
     pub behaviour: ScreenHandlerBehaviour,
 }
 
+struct FurnaceDisplayProperties(Arc<dyn PropertyDelegate>);
+
+impl PropertyDelegate for FurnaceDisplayProperties {
+    fn get_property(&self, index: i32) -> i32 {
+        let value = self.0.get_property(index);
+        let limit = i32::from(i16::MAX);
+        match index {
+            // The flame uses remaining / total, and any positive remaining time is lit.
+            0 => display_fuel_remaining(value, self.0.get_property(1)),
+            1 => value.min(limit),
+            _ => value,
+        }
+    }
+
+    fn set_property(&self, index: i32, value: i32) {
+        self.0.set_property(index, value);
+    }
+
+    fn get_properties_size(&self) -> i32 {
+        self.0.get_properties_size()
+    }
+}
+
+fn display_fuel_remaining(remaining: i32, total: i32) -> i32 {
+    let limit = i32::from(i16::MAX);
+    if remaining > 0 && total > limit {
+        let scaled = (i64::from(remaining.min(total)) * i64::from(limit)) / i64::from(total);
+        (scaled as i32).max(1)
+    } else {
+        remaining.min(limit)
+    }
+}
+
 impl FurnaceLikeScreenHandler {
     pub const INGREDIENT_SLOT: usize = 0;
     pub const FUEL_SLOT: usize = 1;
@@ -68,8 +101,11 @@ impl FurnaceLikeScreenHandler {
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(window_type)),
         };
 
+        // Vanilla's container packets carry signed shorts, even for long fuels.
+        let display: Arc<dyn PropertyDelegate> =
+            Arc::new(FurnaceDisplayProperties(property_delegate.clone()));
         for i in 0..4 {
-            handler.add_property(ScreenProperty::new(property_delegate.clone(), i));
+            handler.add_property(ScreenProperty::new(display.clone(), i));
         }
 
         handler.add_listener(Arc::new(FurnaceLikeScreenListener));
@@ -220,3 +256,48 @@ impl ScreenHandler for FurnaceLikeScreenHandler {
 pub type FurnaceScreenHandler = FurnaceLikeScreenHandler;
 pub type SmokerScreenHandler = FurnaceLikeScreenHandler;
 pub type BlastFurnaceScreenHandler = FurnaceLikeScreenHandler;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fuel([i32; 4]);
+
+    impl PropertyDelegate for Fuel {
+        fn get_property(&self, index: i32) -> i32 {
+            self.0[index as usize]
+        }
+
+        fn set_property(&self, _: i32, _: i32) {}
+
+        fn get_properties_size(&self) -> i32 {
+            4
+        }
+    }
+
+    #[test]
+    fn long_fuel_stays_lit_and_preserves_the_progress_fraction() {
+        let limit = i32::from(i16::MAX);
+        for duration in [32_768, 57_600, i32::from(u16::MAX)] {
+            for (remaining, expected) in
+                [(duration, limit), (duration / 2, limit / 2), (1, 1), (0, 0)]
+            {
+                let fuel = Arc::new(Fuel([remaining, duration, 83, 200]));
+                let display = FurnaceDisplayProperties(fuel.clone());
+                assert_eq!(display.get_property(0), expected);
+                assert_eq!(display.get_property(1), limit);
+                assert_eq!(display.get_property(2), 83);
+                assert_eq!(display.get_property(3), 200);
+                assert_eq!(fuel.get_property(0), remaining);
+                assert_eq!(fuel.get_property(1), duration);
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_fuel_keeps_its_exact_ticks() {
+        assert_eq!(display_fuel_remaining(3_200, 3_200), 3_200);
+        assert_eq!(display_fuel_remaining(1_600, 3_200), 1_600);
+        assert_eq!(display_fuel_remaining(0, 0), 0);
+    }
+}
