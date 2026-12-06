@@ -480,8 +480,52 @@ impl AbstractMinecart {
         self.vehicle.entity.remove();
     }
 
+    fn private_break(
+        &self,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.private_source().is_none_or(|(owner, _, _)| {
+            crate::entity::private_container::cart_break(self, &owner, damage_type, source, cause)
+        })
+    }
+
+    /// Exact native source represented in the persistent chest cart.
+    pub fn private_source_matches_record(&self, record: &NbtCompound) -> bool {
+        self.private_source().is_some_and(|(owner, table, seed)| {
+            record.get_string("PumpkinPrivateContainerOwner") == Some(owner.as_str())
+                && record.get_string("LootTable") == Some(table.as_str())
+                && record.get_long("LootTableSeed").unwrap_or(0) == seed
+        })
+    }
+
+    /// Clear a reserved source in its exact saved image for journaled vanilla replacement.
+    pub fn empty_replacement_record(&self, record: &NbtCompound) -> Option<NbtCompound> {
+        if !self.private_source_matches_record(record) || record.get("Items").is_some() {
+            return None;
+        }
+        let mut after = record.clone();
+        for key in ["PumpkinPrivateContainerOwner", "LootTable", "LootTableSeed"] {
+            after.child_tags.remove(key);
+        }
+        Some(after)
+    }
+
+    /// Publish the empty saved inventory while the caller holds the entity mutation fence.
+    pub fn publish_empty_replacement(&self) {
+        if let Some(container) = self.container() {
+            container.clear_private();
+        }
+    }
+
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
-    fn destroy(&self, damage_type: &DamageType, source: Option<&dyn EntityBase>) {
+    fn destroy(
+        &self,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
         let entity = &self.vehicle.entity;
         if let MinecartKind::Tnt(minecart) = &self.kind
             && (tnt::damage_source_ignites_tnt(damage_type, source)
@@ -496,7 +540,9 @@ impl AbstractMinecart {
         }
 
         // `destroy(level, dropItem)`
-        if !self.vehicle.destroy_event_allows(source) {
+        if !self.vehicle.destroy_event_allows(source)
+            || !self.private_break(*damage_type, source, cause)
+        {
             return;
         }
         self.spill_contents();
@@ -822,8 +868,11 @@ impl EntityBase for AbstractMinecart {
         let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
             && tnt::damage_source_ignites_tnt(&damage_type, source);
         if self.vehicle.hurt(amount, cause, should_source_destroy) {
-            self.destroy(&damage_type, source);
-        } else if creative_attacker(cause) && self.vehicle.destroy_event_allows(source) {
+            self.destroy(&damage_type, source, cause);
+        } else if creative_attacker(cause)
+            && self.vehicle.destroy_event_allows(source)
+            && self.private_break(damage_type, source, cause)
+        {
             // A creative player's projectile discards the cart too (MC-21098).
             self.discard();
         }

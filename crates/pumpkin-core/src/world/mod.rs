@@ -230,6 +230,8 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
         base.velocity.store(Vector3::default());
     }
     entity.tick(entity, server);
+    drop(_mutation);
+    crate::entity::private_container::tick(entity, server.tick_count.load(Relaxed));
 }
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {

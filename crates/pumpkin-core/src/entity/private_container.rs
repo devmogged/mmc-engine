@@ -33,6 +33,11 @@ pub struct Hooks {
     pub damage: DamageHook,
     /// Whether the reference item is visible to this particular player.
     pub frame_visible: fn(&dyn EntityBase, &str, &Player) -> bool,
+    /// Periodic cart lifecycle callback after the engine releases its tick mutation fence.
+    pub cart_tick: fn(&dyn EntityBase, &str),
+    /// A player or other source is about to destroy the private cart.
+    /// Providers may veto the normal destruction to settle their saved inventory.
+    pub cart_break: DamageHook,
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -94,4 +99,36 @@ pub(crate) fn frame_visible(entity: &dyn EntityBase, owner: &str, player: &Playe
     HOOKS
         .get()
         .is_some_and(|hooks| (hooks.frame_visible)(entity, owner, player))
+}
+
+pub(crate) fn tick(entity: &dyn EntityBase, tick: i32) {
+    const PERIOD: u32 = 20;
+    let base = entity.get_entity();
+    if base.entity_type != &pumpkin_data::entity::EntityType::CHEST_MINECART
+        || !(tick as u32)
+            .wrapping_add(base.entity_id as u32)
+            .is_multiple_of(PERIOD)
+        || base.is_removed()
+    {
+        return;
+    }
+    if let (Some(hooks), Some(cart)) = (
+        HOOKS.get(),
+        entity.cast_any().downcast_ref::<AbstractMinecart>(),
+    ) && let Some((owner, _, _)) = cart.private_source()
+    {
+        (hooks.cart_tick)(entity, &owner);
+    }
+}
+
+pub(crate) fn cart_break(
+    entity: &dyn EntityBase,
+    owner: &str,
+    kind: DamageType,
+    source: Option<&dyn EntityBase>,
+    cause: Option<&dyn EntityBase>,
+) -> bool {
+    HOOKS
+        .get()
+        .is_some_and(|hooks| (hooks.cart_break)(entity, owner, 0.0, kind, source, cause))
 }
