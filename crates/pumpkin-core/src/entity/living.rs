@@ -5571,6 +5571,46 @@ impl LivingEntity {
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
+        self.consume_effects_without_food(caller, item);
+    }
+
+    /// Effects that can be resumed from the player's own checkpoint.
+    pub fn supports_checkpointed_food_effects(
+        &self,
+        player: &super::player::Player,
+        item: &ItemStack,
+    ) -> bool {
+        use crate::plugin::api::events::{
+            entity::entity_potion_effect::EntityPotionEffectEvent,
+            player::player_teleport::PlayerTeleportEvent,
+        };
+        use pumpkin_data::data_component_impl::PotionContentsImpl;
+
+        let Some(server) = player.world().server.upgrade() else {
+            return false;
+        };
+        // Direct potion damage can leave a corpse and independent item drops.
+        if item.get_data_component::<PotionContentsImpl>().is_some()
+            || server
+                .plugin_manager
+                .has_plugin_handlers::<EntityPotionEffectEvent>()
+        {
+            return false;
+        }
+        let teleport = item
+            .get_data_component::<ConsumableImpl>()
+            .is_some_and(|consumable| {
+                consumable
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, ConsumeEffect::TeleportRandomly(_)))
+            });
+        !teleport
+            || (!self.entity.has_vehicle()
+                && !server.plugin_manager.has_handlers::<PlayerTeleportEvent>())
+    }
+
+    pub(crate) fn consume_effects_without_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
         self.apply_consumable_effects(caller, item);
 
         if item
