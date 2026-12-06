@@ -260,6 +260,8 @@ pub struct Registry {
     copper: HashMap<BlockId, ([BlockId; 8], usize)>,
     pots_by_item: HashMap<u16, BlockId>,
     plants_by_pot: HashMap<BlockId, &'static Item>,
+    state_map_colors: HashMap<BlockStateId, u8>,
+    stripped_blocks: HashMap<BlockId, BlockId>,
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
     fire: HashMap<BlockId, BlockFire>,
@@ -806,6 +808,34 @@ impl Registry {
         self.fire.get(&id).copied()
     }
 
+    /// Override the filled-map color of a registered custom state.
+    pub fn set_state_map_color(&mut self, state: BlockStateId, color: u8) -> io::Result<()> {
+        // Map pixels store the shade in their low two bits.
+        if color > u8::MAX >> 2 || !self.states.contains_key(&state.as_u32()) {
+            return Err(invalid("invalid custom state map color"));
+        }
+        if self.state_map_colors.contains_key(&state) {
+            return Err(invalid("duplicate custom state map color"));
+        }
+        self.state_map_colors.insert(state, color);
+        Ok(())
+    }
+
+    /// Register a custom block's native axe stripping target.
+    pub fn add_axe_stripping(&mut self, name: &str, stripped: &str) -> io::Result<()> {
+        let source = self
+            .block(name)
+            .ok_or_else(|| invalid("unknown axe stripping source"))?;
+        let target = self
+            .block(stripped)
+            .ok_or_else(|| invalid("unknown axe stripping target"))?;
+        if source.id == target.id || self.stripped_blocks.contains_key(&source.id) {
+            return Err(invalid("invalid or duplicate axe stripping binding"));
+        }
+        self.stripped_blocks.insert(source.id, target.id);
+        Ok(())
+    }
+
     /// Associate a registered flower pot with the plant held by the player.
     #[cfg(feature = "flower_pot")]
     pub fn add_flower_pot(&mut self, name: &str, plant: &str) -> io::Result<()> {
@@ -982,6 +1012,21 @@ pub fn has_equippable_block_items() -> bool {
 #[must_use]
 pub fn item(id: u16) -> Option<&'static ItemEntry> {
     CONTENT.get()?.items.get(&id)
+}
+
+/// Return the filled-map color override for a custom state.
+#[must_use]
+pub fn state_map_color(state: BlockStateId) -> Option<u8> {
+    if state.is_vanilla() {
+        return None;
+    }
+    CONTENT.get()?.state_map_colors.get(&state).copied()
+}
+
+/// Return the registered native axe stripping target for a custom block.
+#[must_use]
+pub fn stripped_block(block: BlockId) -> Option<BlockId> {
+    CONTENT.get()?.stripped_blocks.get(&block).copied()
 }
 
 /// Return the custom pot registered for the item.
