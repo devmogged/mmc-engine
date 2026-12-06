@@ -1,3 +1,4 @@
+use crate::block::blocks::fence_gates::gate_properties;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetStateForNeighborUpdateArgs, NormalUseArgs, OnPlaceArgs, PathComputationType,
@@ -13,7 +14,6 @@ use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 
-type FenceGateProperties = pumpkin_data::block_properties::OakFenceGateLikeProperties;
 type FenceProperties = pumpkin_data::block_properties::OakFenceLikeProperties;
 
 #[pumpkin_block_from_tag("minecraft:fences")]
@@ -88,7 +88,7 @@ fn is_same_fence(from: &Block, to: &Block) -> bool {
 fn connects_to(from: &Block, to: &Block, to_state: &BlockState, direction: BlockDirection) -> bool {
     let same_fence = is_same_fence(from, to);
     let gate = to.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) && {
-        let fence_gate_props = FenceGateProperties::from_state_id(to_state.id);
+        let fence_gate_props = gate_properties(to_state.id);
         BlockDirection::from_cardinal_direction(fence_gate_props.facing).to_axis()
             == direction.rotate_clockwise().to_axis()
     };
