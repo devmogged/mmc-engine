@@ -362,20 +362,10 @@ fn rule(json: &Value, tags: &BlockTags) -> Result<RuleTest, String> {
 }
 
 #[cfg(test)]
-pub(super) fn configured_feature_fixture_dir() -> PathBuf {
-    // The Android test workflow pushes the built assets to the emulator.
-    #[cfg(target_os = "android")]
-    let assets = PathBuf::from("/data/local/tmp/assets");
-    #[cfg(not(target_os = "android"))]
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-
-    assets.join("datapack/data/minecraft/worldgen/feature")
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::generation::{get_world_gen, proto_chunk_test::stage_parity::TestBlockRegistry};
+    use crate::test_support::vanilla_worldgen_dir;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::{
         math::position::BlockPos,
@@ -441,7 +431,7 @@ mod tests {
 
     #[test]
     fn runtime_oak_matches_generated_oak() {
-        let assets = configured_feature_fixture_dir();
+        let assets = vanilla_worldgen_dir().join("feature");
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),

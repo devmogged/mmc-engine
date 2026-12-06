@@ -31,6 +31,10 @@ pub mod tick;
 pub mod world;
 pub mod world_info;
 
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
 pub use clip::{BlockHitResult, ClipBlock, ClipContext, ClipFluid};
 
 pub const CURRENT_MC_VERSION: &str = "26.3";

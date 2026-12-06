@@ -463,9 +463,10 @@ mod tests {
         get_world_gen,
         proto_chunk::{GenerationCache, ProtoChunk},
         proto_chunk_test::stage_parity::TestBlockRegistry,
-        worldgen_feature::{FeatureFiles, configured_feature_fixture_dir},
+        worldgen_feature::FeatureFiles,
         worldgen_overrides::read_json,
     };
+    use crate::test_support::vanilla_worldgen_dir;
 
     const KINDS: &[&str] = &[
         "vines",
@@ -515,7 +516,7 @@ mod tests {
 
     #[test]
     fn runtime_huge_mushrooms_match_generated_on_mycelium() {
-        let assets = configured_feature_fixture_dir();
+        let assets = vanilla_worldgen_dir().join("feature");
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),
@@ -563,7 +564,7 @@ mod tests {
 
     #[test]
     fn runtime_terrain_features_match_generated() {
-        let assets = configured_feature_fixture_dir();
+        let assets = vanilla_worldgen_dir().join("feature");
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),
@@ -633,7 +634,7 @@ mod tests {
 
     #[test]
     fn runtime_dripstone_matches_generated_in_caves() {
-        let assets = configured_feature_fixture_dir();
+        let assets = vanilla_worldgen_dir().join("feature");
         let files = FeatureFiles {
             configured: &BTreeMap::new(),
             placed: &BTreeMap::new(),

@@ -19,12 +19,14 @@ use pumpkin_world::{
     },
 };
 
+mod support;
+
+use support::vanilla_worldgen_dir;
+
 const SEED: u64 = 42;
 
 /// A copy of the plains village in its own set, placed like vanilla villages.
-fn write_pack(root: &Path) {
-    let vanilla =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/datapack/data/minecraft/worldgen");
+fn write_pack(root: &Path, vanilla: &Path) {
     let worldgen = root.join("data/fixture/worldgen");
     fs::create_dir_all(worldgen.join("structure")).unwrap();
     fs::create_dir_all(worldgen.join("structure_set")).unwrap();
@@ -51,10 +53,9 @@ fn write_pack(root: &Path) {
 #[test]
 fn datapack_structure_starts_like_its_vanilla_original() {
     let pack = tempfile::tempdir().unwrap();
-    write_pack(pack.path());
+    let vanilla = vanilla_worldgen_dir();
+    write_pack(pack.path(), &vanilla);
     let higher = tempfile::tempdir().unwrap();
-    let vanilla =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/datapack/data/minecraft/worldgen");
     let fortress = fs::read_to_string(vanilla.join("structure/fortress.json")).unwrap();
     // Java sorts the merged resource file identifiers by path, then namespace.
     // All of these structures share the fortress decoration step.
