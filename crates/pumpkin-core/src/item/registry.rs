@@ -410,6 +410,7 @@ impl ItemRegistry {
         cursor_pos: Vector3<f32>,
         block: &Block,
         server: &Server,
+        hand_slot: (Hand, usize),
     ) -> BlockActionResult {
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
@@ -424,7 +425,9 @@ impl ItemRegistry {
         let content_behaviour = CONTENT_BEHAVIOUR.get();
         let intercepted = if stack.item.id < Item::VANILLA_COUNT {
             content_behaviour.map_or(BlockActionResult::Pass, |behaviour| {
-                behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+                behaviour.use_on_block_in_hand(
+                    stack, player, location, face, cursor_pos, block, server, hand_slot,
+                )
             })
         } else {
             BlockActionResult::Pass
@@ -443,7 +446,9 @@ impl ItemRegistry {
         } else if let Some(behaviour) =
             content_behaviour.filter(|_| stack.item.id >= Item::VANILLA_COUNT)
         {
-            behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            behaviour.use_on_block_in_hand(
+                stack, player, location, face, cursor_pos, block, server, hand_slot,
+            )
         } else {
             BlockActionResult::Pass
         };

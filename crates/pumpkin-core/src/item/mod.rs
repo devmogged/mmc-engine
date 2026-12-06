@@ -130,6 +130,22 @@ pub trait ItemBehaviour: Send + Sync {
         false
     }
 
+    /// Content item-on-block callback with the physical hand and its original slot.
+    #[allow(clippy::too_many_arguments)]
+    fn use_on_block_in_hand(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        _hand_slot: (Hand, usize),
+    ) -> BlockActionResult {
+        self.use_on_block(item, player, location, face, cursor_pos, block, server)
+    }
+
     /// Adjust the damage of a direct player melee hit before the target applies its defenses.
     fn modify_melee_damage(
         &self,

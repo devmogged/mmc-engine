@@ -6255,11 +6255,7 @@ impl World {
                     || entity_record_chunk(after) != Some(pos)
                     || before.get_string("id") != after.get_string("id")
             })
-            || std::iter::once(before).chain(after).any(|record| {
-                record
-                    .get_list("Passengers")
-                    .is_some_and(|list| !list.is_empty())
-            })
+            || !same_checkpoint_passengers(Some(before), after)
         {
             return Err("stale or unsupported live entity record".into());
         }
@@ -6305,19 +6301,11 @@ impl World {
             entity_record_chunk(record).ok_or_else(|| "invalid entity position".to_owned())?
         };
         if let Some(after) = after
-            && (after.get_uuid("UUID") != Some(id)
-                || entity_record_chunk(after) != Some(pos)
-                || after
-                    .get_list("Passengers")
-                    .is_some_and(|list| !list.is_empty()))
+            && (after.get_uuid("UUID") != Some(id) || entity_record_chunk(after) != Some(pos))
         {
             return Err("invalid replacement identity or chunk".into());
         }
-        if before.is_some_and(|record| {
-            record
-                .get_list("Passengers")
-                .is_some_and(|list| !list.is_empty())
-        }) {
+        if !same_checkpoint_passengers(before, after) {
             return Err("passenger trees require a separate transfer".into());
         }
         let chunk = self
@@ -11309,6 +11297,37 @@ fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
             .then_some((value as i32) >> 4)
     };
     Some(Vector2::new(coord(0)?, coord(2)?))
+}
+
+/// Root payload edits may carry an unchanged passenger tree. Transfers that
+/// create, remove or edit passengers use the dedicated passenger checkpoint.
+fn same_checkpoint_passengers(before: Option<&NbtCompound>, after: Option<&NbtCompound>) -> bool {
+    fn passengers(record: Option<&NbtCompound>) -> Option<&NbtTag> {
+        record
+            .and_then(|record| record.get("Passengers"))
+            .filter(|tag| !matches!(tag, NbtTag::List(list) if list.is_empty()))
+    }
+    match (passengers(before), passengers(after)) {
+        (None, None) => true,
+        (Some(left @ NbtTag::List(_)), Some(right @ NbtTag::List(_))) => left == right,
+        _ => false,
+    }
+}
+
+#[test]
+fn checkpoint_payload_edits_preserve_the_exact_passenger_tree() {
+    let mut rider = NbtCompound::new();
+    rider.put_uuid("UUID", Uuid::from_u128(1));
+    let mut before = NbtCompound::new();
+    before.put_list("Passengers", vec![NbtTag::Compound(rider.clone())]);
+    let mut after = before.clone();
+    after.put_int("Mode", 1);
+    assert!(same_checkpoint_passengers(Some(&before), Some(&after)));
+    rider.put_uuid("UUID", Uuid::from_u128(2));
+    after.put_list("Passengers", vec![NbtTag::Compound(rider)]);
+    assert!(!same_checkpoint_passengers(Some(&before), Some(&after)));
+    assert!(!same_checkpoint_passengers(Some(&before), None));
+    assert!(!same_checkpoint_passengers(None, Some(&after)));
 }
 
 fn replace_root_record(

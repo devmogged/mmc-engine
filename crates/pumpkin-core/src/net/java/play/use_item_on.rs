@@ -224,9 +224,16 @@ impl JavaClient {
         }
 
         let item_result = if native_block_use || item.item != &Item::LEAD {
-            server
-                .item_registry
-                .use_on_block(&mut item, player, position, face, cursor_pos, block, server)
+            server.item_registry.use_on_block(
+                &mut item,
+                player,
+                position,
+                face,
+                cursor_pos,
+                block,
+                server,
+                (hand, slot_index),
+            )
         } else {
             BlockActionResult::Pass
         };
@@ -302,13 +309,15 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(
-            player,
-            hand,
-            slot_index,
-            pair_hand_after.as_ref().unwrap_or(&before),
-            item,
-        );
+        if !matches!(item_result, BlockActionResult::ConsumeWithHandCommit) {
+            sync_used_hand_item(
+                player,
+                hand,
+                slot_index,
+                pair_hand_after.as_ref().unwrap_or(&before),
+                item,
+            );
+        }
 
         Ok(())
     }
