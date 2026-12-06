@@ -9,7 +9,7 @@ use std::{
 mod fluids;
 pub use fluids::*;
 
-use pumpkin_util::math::boundingbox::BoundingBox;
+use pumpkin_util::math::{boundingbox::BoundingBox, experience::Experience};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -32,6 +32,8 @@ pub struct BlockDefinition {
     pub item_components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
     pub material: Option<BlockMaterial>,
     pub fire: Option<BlockFire>,
+    /// Mining experience on the normal eligible block-break path.
+    pub experience: Option<Experience>,
     /// The first state is the default.
     pub states: Vec<StateDefinition>,
 }
@@ -543,7 +545,7 @@ impl Registry {
                 blast_resistance: override_physics
                     .map_or(block_template.blast_resistance, |p| p.blast_resistance),
                 flammable: None,
-                experience: None,
+                experience: def.experience.clone(),
                 // Vanilla's default block loot table id, so a mod's `data/` can supply drops.
                 loot_table: def.name.split_once(':').map(|(namespace, path)| {
                     &*Box::leak(format!("{namespace}:blocks/{path}").into_boxed_str())

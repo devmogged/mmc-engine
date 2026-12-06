@@ -390,6 +390,7 @@ fn definition(name: &str) -> BlockDefinition {
         item_components: Vec::new(),
         material: None,
         fire: None,
+        experience: None,
         states: vec![StateDefinition {
             random_ticks: false,
             properties: std::collections::BTreeMap::new(),
@@ -404,6 +405,33 @@ fn definition(name: &str) -> BlockDefinition {
             shape: Vec::new(),
         }],
     }
+}
+
+#[test]
+fn native_blocks_use_only_their_registered_mining_experience()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_util::{
+        math::{experience::Experience, int_provider::IntProvider},
+        random::{RandomGenerator, xoroshiro128::Xoroshiro},
+    };
+
+    let world = tempfile::tempdir()?;
+    let mut ore = definition("test:ore");
+    ore.experience = Some(Experience {
+        experience: IntProvider::Constant(3),
+    });
+    let registry = Registry::open(
+        &world.path().join("registry.dat"),
+        &[ore, definition("test:stone")],
+        &[],
+    )?;
+    let ore = registry.block("test:ore").ok_or("missing ore")?;
+    let xp = ore.experience.as_ref().ok_or("missing ore experience")?;
+    let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0));
+    assert_eq!(xp.experience.get(&mut random), 3);
+    let stone = registry.block("test:stone").ok_or("missing stone")?;
+    assert!(stone.experience.is_none());
+    Ok(())
 }
 
 #[test]
