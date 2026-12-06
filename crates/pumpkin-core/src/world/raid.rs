@@ -369,12 +369,11 @@ impl Raid {
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
                     }
-                    raider.set_wave(group_number);
                     raider.set_can_join_raid(true);
                     raider.apply_raid_buffs(group_number, false);
                 }
 
-                self.join_raid(group_number, uuid, &entity_base);
+                self.join_raid(group_number, entity_base.as_ref());
                 world.spawn_entity_non_save(entity_base.clone());
 
                 if *raider_type.entity_type() == EntityType::RAVAGER {
@@ -396,11 +395,10 @@ impl Raid {
                         if let Some(mob) = rider_base.get_mob()
                             && let Some(raider) = mob.as_raider()
                         {
-                            raider.set_wave(group_number);
                             raider.set_can_join_raid(true);
                             raider.apply_raid_buffs(group_number, false);
                         }
-                        self.join_raid(group_number, rider_uuid, &rider_base);
+                        self.join_raid(group_number, rider_base.as_ref());
                         world.spawn_entity_non_save(rider_base);
                     }
                 }
@@ -412,13 +410,21 @@ impl Raid {
         self.update_bossbar(world);
     }
 
-    pub fn join_raid(&mut self, wave: i32, uuid: Uuid, entity_base: &Arc<dyn EntityBase>) {
-        if let Some(raider) = entity_base.get_mob().and_then(|mob| mob.as_raider()) {
-            raider.set_wave(wave);
-            raider.get_raider_data().raid_id.store(Some(self.id));
+    pub fn join_raid(&mut self, wave: i32, entity: &dyn EntityBase) {
+        let Some(raider) = entity.get_mob().and_then(|mob| mob.as_raider()) else {
+            return;
+        };
+        let living = &raider.get_mob_entity().living_entity;
+        if !living.is_alive() {
+            return;
         }
-        if self.group_raider_map.entry(wave).or_default().insert(uuid)
-            && let Some(living) = entity_base.get_living_entity()
+        raider.set_wave(wave);
+        raider.get_raider_data().raid_id.store(Some(self.id));
+        if self
+            .group_raider_map
+            .entry(wave)
+            .or_default()
+            .insert(living.entity.entity_uuid)
         {
             self.total_health += living.health.load();
         }
@@ -518,9 +524,10 @@ impl Raid {
                             wave_dead.push(raider_uuid);
                         }
                     }
-                    None => {
+                    None if !world.entity_uuid_present_or_unknown(raider_uuid) => {
                         wave_dead.push(raider_uuid);
                     }
+                    None => {}
                 }
             }
 
@@ -700,6 +707,24 @@ pub struct Raids {
 }
 
 impl Raids {
+    /// An assignment becomes visible once its native wave has registered the UUID.
+    #[must_use]
+    pub fn raid_for(&self, raider: &(impl Raider + ?Sized)) -> Option<&Raid> {
+        self.get(raider.raid_id()?).filter(|raid| {
+            !raid.is_stopped()
+                && raid
+                    .group_raider_map
+                    .get(&raider.get_wave())
+                    .is_some_and(|members| members.contains(&raider.get_entity().entity_uuid))
+        })
+    }
+
+    #[must_use]
+    pub fn active_raid_for(&self, raider: &dyn Raider) -> Option<&Raid> {
+        self.raid_for(raider)
+            .filter(|raid| raid.is_active() && raider.get_mob_entity().living_entity.is_alive())
+    }
+
     #[must_use]
     pub fn get(&self, raid_id: i32) -> Option<&Raid> {
         self.raid_map.get(&raid_id)
@@ -818,11 +843,8 @@ impl Raids {
         let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {
-            if !raids_enabled {
-                raid.stop(world);
-            }
             // Like vanilla, a raid that stops during its tick is removed on the next one.
-            if raid.is_stopped() {
+            if !raids_enabled || raid.is_stopped() {
                 stopped_ids.push(id);
             } else {
                 raid.tick(world);
@@ -831,7 +853,7 @@ impl Raids {
 
         for id in stopped_ids {
             if let Some(mut raid) = self.raid_map.remove(&id) {
-                raid.remove_all_players(world);
+                raid.stop(world);
             }
         }
     }

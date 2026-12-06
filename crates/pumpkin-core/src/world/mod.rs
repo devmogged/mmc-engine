@@ -2226,7 +2226,10 @@ impl World {
                 .raids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
+            let raids = std::mem::take(&mut *guard);
+            // Callbacks can create new raids while the tick owns the existing ones.
+            guard.next_id = raids.next_id;
+            raids
         };
         while let Some(member) = self.loaded_raid_members.pop() {
             if let Some(entity) = member.upgrade() {
@@ -5703,7 +5706,7 @@ impl World {
                     && entity
                         .get_mob()
                         .and_then(|mob| mob.as_raider())
-                        .is_some_and(crate::entity::mob::raider::Raider::has_active_raid)
+                        .is_some_and(|raider| raider.raid_id().is_some())
                 {
                     self.loaded_raid_members.push(Arc::downgrade(&entity));
                 }
@@ -11586,6 +11589,124 @@ mod tests {
         reopened.level.shutdown().await;
 
         assert!(preserved);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raid_member_survives_unload_until_the_raid_stops()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::raid::Raid;
+        use crate::entity::{ai::test_support::world as test_world, r#type::from_type};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::difficulty::Difficulty;
+        use std::sync::Arc;
+
+        async fn activate(world: &Arc<super::World>, pos: Vector2<i32>) {
+            world.level.mark_chunks_as_newly_watched(&[pos]);
+            let chunk = world.level.get_entity_chunk(pos).await;
+            assert!(world.activate_entity_chunk(&chunk).await.is_some());
+        }
+
+        let folder = tempfile::tempdir()?;
+        let pos = Vector2::new(0, 0);
+        let center = BlockPos::new(0, 64, 0);
+        let uuid = Uuid::from_u128(1);
+        let initial = test_world(&folder);
+        activate(&initial, pos).await;
+        let spawn = center.to_centered_f64();
+        let entity = from_type(&EntityType::PILLAGER, spawn, &initial, uuid);
+        let raider = entity
+            .get_mob()
+            .and_then(|mob| mob.as_raider())
+            .ok_or("missing native raider")?;
+        raider.set_patrol_leader(true);
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        raid.started = true;
+        raid.groups_spawned = 1;
+        raid.raid_cooldown_ticks = 0;
+        raid.join_raid(1, entity.as_ref());
+        let total_health = raid.total_health;
+        assert!(total_health > 0.0);
+        raid.group_to_leader_map.insert(1, uuid);
+        initial.spawn_entity_non_save(entity);
+        {
+            let mut raids = initial
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            raids.next_id = 1;
+            raids.raid_map.insert(1, raid);
+        }
+        initial.shutdown().await;
+
+        let world = test_world(&folder);
+        world.level.loaded_chunks.insert(
+            pos,
+            pumpkin_world::chunk::ChunkData::empty_sync(pos.x, pos.y),
+        );
+        activate(&world, pos).await;
+        let restored = world
+            .get_entity_by_uuid(uuid)
+            .ok_or("missing saved raider")?;
+        let raider = restored
+            .get_mob()
+            .and_then(|mob| mob.as_raider())
+            .ok_or("saved entity is not a raider")?;
+        assert_eq!(raider.raid_id(), Some(1));
+        assert!(!raider.has_active_raid());
+        let mut pending = NbtCompound::new();
+        restored.write_nbt(&mut pending);
+        assert_eq!(pending.get_int("RaidId"), Some(1));
+        world.tick_raids();
+        assert!(raider.has_active_raid());
+        drop(restored);
+
+        let unwatched = world.level.mark_chunks_as_not_watched([pos]);
+        assert_eq!(unwatched, [pos]);
+        world.remove_entities_in_chunks(&unwatched).await;
+        assert!(world.get_entity_by_uuid(uuid).is_none());
+        {
+            let mut raids = world
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let raid = raids.get_mut(1).ok_or("missing restored raid")?;
+            raid.update_living_raiders(&world);
+            assert_eq!(raid.get_total_raiders_alive(), 1);
+            assert!(raid.get_all_raiders().contains(&uuid));
+            assert_eq!(raid.group_to_leader_map.get(&1), Some(&uuid));
+            assert_eq!(raid.total_health.to_bits(), total_health.to_bits());
+            assert_eq!(raid.raid_cooldown_ticks, 0);
+            raid.stop(&world);
+        }
+        world.shutdown().await;
+
+        let world = test_world(&folder);
+        activate(&world, pos).await;
+        let restored = world
+            .get_entity_by_uuid(uuid)
+            .ok_or("missing raider from stopped raid")?;
+        let raider = restored
+            .get_mob()
+            .and_then(|mob| mob.as_raider())
+            .ok_or("saved entity is not a raider")?;
+        assert_eq!(raider.raid_id(), Some(1));
+        world.tick_raids();
+        assert_eq!(raider.raid_id(), None);
+        assert!(!raider.has_active_raid());
+        world.shutdown().await;
+
+        let world = test_world(&folder);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        {
+            let records = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(matches!(&records[..], [record]
+                if record.get_uuid("UUID") == Some(uuid) && record.get_int("RaidId").is_none()));
+        }
+        world.level.shutdown().await;
         Ok(())
     }
 
