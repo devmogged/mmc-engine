@@ -57,6 +57,19 @@ pub struct ContentLanding<'a> {
     pub block_data: NbtCompound,
 }
 
+impl ContentLanding<'_> {
+    /// Verify that the fenced actor record still carries this exact landing payload.
+    #[must_use]
+    pub fn matches_record(&self, record: &NbtCompound) -> bool {
+        FallingEntity::is_journaled_content_record(record)
+            && state_from_nbt(record) == self.actor.block_state_id.load()
+            && record.get_compound("TileEntityData").is_some_and(|data| {
+                content_source(self.state, data) == Some(self.source)
+                    && relocate(data.clone(), self.position) == self.block_data
+            })
+    }
+}
+
 type ContentLandingHook = fn(&World, ContentLanding<'_>) -> bool;
 static CONTENT_LANDING: OnceLock<ContentLandingHook> = OnceLock::new();
 
