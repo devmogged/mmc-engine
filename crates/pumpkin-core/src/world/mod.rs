@@ -344,6 +344,8 @@ pub struct World {
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
+    raid_snapshot_gate: std::sync::Mutex<()>,
+    loaded_raid_members: crossbeam::queue::SegQueue<Weak<dyn EntityBase>>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -646,6 +648,7 @@ impl World {
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
         let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
+        let raids = raid::Raids::read(&level.level_folder.dim_folder);
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
@@ -681,7 +684,9 @@ impl World {
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
-            raids: std::sync::Mutex::new(raid::Raids::default()),
+            raids: std::sync::Mutex::new(raids),
+            raid_snapshot_gate: std::sync::Mutex::default(),
+            loaded_raid_members: crossbeam::queue::SegQueue::new(),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -1156,6 +1161,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
+            self.save_raids().await;
         };
 
         let chunks: Vec<Vector2<i32>> = self
@@ -2204,6 +2210,38 @@ impl World {
         self.play_sound_expect(player, sound, category, &new_vec);
     }
 
+    fn tick_raids(self: &Arc<Self>) {
+        // Save must see the manager before or after a tick, including wave changes.
+        let _snapshot = self
+            .raid_snapshot_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut raids = {
+            let mut guard = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        while let Some(member) = self.loaded_raid_members.pop() {
+            if let Some(entity) = member.upgrade() {
+                raids.restore_raider(entity.as_ref());
+            }
+        }
+        raids.tick(self);
+        {
+            let mut guard = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, raid) in guard.raid_map.drain() {
+                raids.raid_map.insert(id, raid);
+            }
+            raids.next_id = raids.next_id.max(guard.next_id);
+            *guard = raids;
+        };
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) -> Vec<(BlockPos, BlockStateId)> {
         let start = std::time::Instant::now();
@@ -2221,25 +2259,7 @@ impl World {
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
         self.tick_environment();
-        let mut raids = {
-            let mut guard = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        raids.tick(self);
-        {
-            let mut guard = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (id, raid) in guard.raid_map.drain() {
-                raids.raid_map.insert(id, raid);
-            }
-            raids.next_id = raids.next_id.max(guard.next_id);
-            *guard = raids;
-        };
+        self.tick_raids();
 
         let t_chunks = std::time::Instant::now();
         let content_random_ticks = self.tick_chunks();
@@ -5674,7 +5694,14 @@ impl World {
                 if !durable {
                     entity.get_entity().velocity.store(Vector3::default());
                 }
-                self.add_entity_silent(entity.clone());
+                if self.add_entity_silent(entity.clone())
+                    && entity
+                        .get_mob()
+                        .and_then(|mob| mob.as_raider())
+                        .is_some_and(crate::entity::mob::raider::Raider::has_active_raid)
+                {
+                    self.loaded_raid_members.push(Arc::downgrade(&entity));
+                }
                 entities.push(entity);
             }
         }
@@ -10356,6 +10383,27 @@ impl World {
         }
     }
 
+    async fn save_raids(&self) {
+        let data = {
+            let _snapshot = self
+                .raid_snapshot_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_nbt()
+        };
+        if let Some(data) = data {
+            let folder = self.level.level_folder.dim_folder.clone();
+            match tokio::task::spawn_blocking(move || raid::storage::write(&folder, data)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!("Failed to save raids: {error}"),
+                Err(error) => warn!("Failed to save raids: {error}"),
+            }
+        }
+    }
+
     pub async fn save(&self) {
         self.save_forced_chunks().await;
         {
@@ -10363,6 +10411,7 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
+            self.save_raids().await;
         };
 
         let chunks: Vec<Vector2<i32>> = self
