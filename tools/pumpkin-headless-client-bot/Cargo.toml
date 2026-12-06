@@ -12,6 +12,7 @@ pumpkin-core.workspace = true
 pumpkin-data.workspace = true
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
+pumpkin-world.workspace = true
 rayon.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
