@@ -6271,11 +6271,6 @@ impl World {
                     || entity_record_chunk(after) != Some(pos)
                     || before.get_string("id") != after.get_string("id")
             })
-            || std::iter::once(before).chain(after).any(|record| {
-                record
-                    .get_list("Passengers")
-                    .is_some_and(|list| !list.is_empty())
-            })
         {
             return Err("stale or unsupported live entity record".into());
         }
@@ -6320,20 +6315,9 @@ impl World {
             entity_record_chunk(record).ok_or_else(|| "invalid entity position".to_owned())?
         };
         if let Some(after) = after
-            && (after.get_uuid("UUID") != Some(id)
-                || entity_record_chunk(after) != Some(pos)
-                || after
-                    .get_list("Passengers")
-                    .is_some_and(|list| !list.is_empty()))
+            && (after.get_uuid("UUID") != Some(id) || entity_record_chunk(after) != Some(pos))
         {
             return Err("invalid replacement identity or chunk".into());
-        }
-        if before.is_some_and(|record| {
-            record
-                .get_list("Passengers")
-                .is_some_and(|list| !list.is_empty())
-        }) {
-            return Err("passenger trees require a separate transfer".into());
         }
         let chunk = self
             .level
@@ -11191,6 +11175,17 @@ fn replace_root_record(
     if matching.next().is_some() || existing.map(|(_, record)| record) != before {
         return Err("stale or duplicate entity record".into());
     }
+    // The transaction may change a root record but does not own its riders.
+    // Keep the same serialized tree across both live apply and startup replay.
+    let before_passengers = before
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    let after_passengers = after
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    if before_passengers != after_passengers {
+        return Err("entity checkpoint cannot change the passenger tree".into());
+    }
     match (existing.map(|(index, _)| index), after) {
         (Some(index), Some(after)) => records[index] = after.clone(),
         (Some(index), None) => {
@@ -11237,6 +11232,34 @@ mod tests {
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
     use uuid::Uuid;
+
+    #[test]
+    fn checkpoint_can_replace_a_root_with_the_same_passenger_tree() {
+        use pumpkin_nbt::tag::NbtTag;
+
+        let id = Uuid::new_v4();
+        let mut passenger = NbtCompound::new();
+        passenger.put_uuid("UUID", Uuid::new_v4());
+        passenger.put_string("id", "minecraft:pig".into());
+        let mut before = NbtCompound::new();
+        before.put_uuid("UUID", id);
+        before.put_list("Passengers", vec![NbtTag::Compound(passenger.clone())]);
+        let mut after = before.clone();
+        after.put_int("CargoRevision", 2);
+        let mut records = vec![before.clone()];
+        assert!(super::replace_root_record(&mut records, id, Some(&before), Some(&after)).is_ok());
+        assert_eq!(records, [after.clone()]);
+
+        let mut changed = after.clone();
+        passenger.put_int("Age", 10);
+        changed.put_list("Passengers", vec![NbtTag::Compound(passenger)]);
+        assert!(
+            super::replace_root_record(&mut records, id, Some(&after), Some(&changed)).is_err()
+        );
+        assert!(super::replace_root_record(&mut records, id, Some(&after), None).is_err());
+        assert!(super::replace_root_record(&mut Vec::new(), id, None, Some(&after)).is_err());
+        assert_eq!(records, [after]);
+    }
 
     #[test]
     fn deferred_chest_saved_nbt_is_not_its_network_projection() {
