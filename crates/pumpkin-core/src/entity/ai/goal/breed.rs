@@ -43,7 +43,7 @@ pub fn logical_breeding_enabled(entity: &dyn EntityBase) -> bool {
         .is_some_and(|hooks| (hooks.enabled)(entity))
 }
 
-fn embedded_kind(entity: &dyn EntityBase) -> Option<String> {
+pub(crate) fn embedded_kind(entity: &dyn EntityBase) -> Option<String> {
     EMBEDDER_BREEDING
         .get()
         .and_then(|hooks| (hooks.kind)(entity))

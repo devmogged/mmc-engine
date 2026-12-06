@@ -132,10 +132,7 @@ impl JavaClient {
                                     );
                                 player.trigger_advancement(
                                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerInteractedWithEntity {
-                                        entity_type: format!(
-                                            "minecraft:{}",
-                                            event.target.get_entity().entity_type.resource_name
-                                        ),
+                                        entity_type: crate::entity::player::advancement::trigger::criterion_entity_type(event.target.as_ref()),
                                         item_id: before.item.registry_key.to_string(),
                                         is_baby,
                                         player_wearing_safe_armor,

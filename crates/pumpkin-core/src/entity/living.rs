@@ -3388,7 +3388,8 @@ impl LivingEntity {
                 );
 
                 let resource_name = self.entity.entity_type.resource_name;
-                let criterion_key = format!("minecraft:{resource_name}");
+                let criterion_key =
+                    crate::entity::player::advancement::trigger::criterion_entity_type(dyn_self);
                 killer_player.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilledEntity {
                         entity_type_resource: criterion_key,
@@ -4695,6 +4696,8 @@ impl LivingEntity {
                             damage: f64::from(pre_block_amount),
                             direct_entity_type: source
                                 .map(|s| s.get_entity().entity_type.resource_name.to_string()),
+                            target_type: crate::entity::player::advancement::trigger::criterion_entity_type(caller),
+                            target_is_baby: self.entity.age.load(Ordering::Relaxed) < 0,
                         },
                     );
                 }
@@ -4877,6 +4880,10 @@ impl LivingEntity {
                     damage: f64::from(amount),
                     direct_entity_type: source
                         .map(|s| s.get_entity().entity_type.resource_name.to_string()),
+                    target_type: crate::entity::player::advancement::trigger::criterion_entity_type(
+                        caller,
+                    ),
+                    target_is_baby: self.entity.age.load(Ordering::Relaxed) < 0,
                 },
             );
         }
