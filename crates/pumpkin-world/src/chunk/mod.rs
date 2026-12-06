@@ -117,7 +117,24 @@ pub(crate) fn encode_structure_bounds<'a>(
     entries
 }
 
-/// Cached structure and piece bounding boxes for structures with `spawn_overrides` intersecting a chunk.
+use pumpkin_data::structures::{Structure, StructureKeys};
+
+static EMBEDDER_SPAWN_STRUCTURES: std::sync::OnceLock<fn(StructureKeys) -> bool> =
+    std::sync::OnceLock::new();
+
+/// Include these structures in the chunk's spawn bounds cache. Install before worlds load.
+pub fn install_spawn_structure_filter(filter: fn(StructureKeys) -> bool) -> bool {
+    EMBEDDER_SPAWN_STRUCTURES.set(filter).is_ok()
+}
+
+pub(crate) fn caches_spawn_bounds(key: StructureKeys) -> bool {
+    !Structure::get(&key).spawn_overrides.is_empty()
+        || EMBEDDER_SPAWN_STRUCTURES
+            .get()
+            .is_some_and(|filter| filter(key))
+}
+
+/// Cached structure and piece bounding boxes for spawn overrides intersecting a chunk.
 #[derive(Clone, Debug)]
 pub struct ChunkStructureBounds {
     pub structure: pumpkin_data::structures::StructureKeys,
@@ -146,10 +163,7 @@ impl ChunkStructureBounds {
 
         let mut result: Vec<Self> = Vec::new();
         for (structure, collector) in collectors {
-            if pumpkin_data::structures::Structure::get(&structure)
-                .spawn_overrides
-                .is_empty()
-            {
+            if !caches_spawn_bounds(structure) {
                 continue;
             }
             let mut guard = collector
