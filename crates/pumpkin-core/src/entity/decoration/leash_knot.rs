@@ -339,7 +339,7 @@ impl EntityBase for LeashKnotEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{ai::test_support, r#type::from_type};
+    use crate::entity::{LeashTick, ai::test_support, r#type::from_type};
     use crate::world::DISCARD_LEASH_CONTENTION;
     use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
@@ -606,6 +606,94 @@ mod tests {
                 .get_leash_holder()
                 .map(|knot| knot.get_entity().entity_id),
             Some(id)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unloading_the_knot_first_preserves_a_cross_chunk_cow_leash()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let post = BlockPos::new(16, 64, 8);
+        let cow_chunk = Vector2::new(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(post.chunk_position(), ChunkData::empty_sync(1, 0));
+        world
+            .level
+            .loaded_chunks
+            .insert(cow_chunk, ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &post,
+            Block::OAK_FENCE.default_state.id,
+            BlockFlags::empty(),
+        );
+        let post_chunk = world.level.get_entity_chunk(post.chunk_position()).await;
+        assert!(world.activate_entity_chunk(&post_chunk).await.is_some());
+        let cow_chunk = world.level.get_entity_chunk(cow_chunk).await;
+        assert!(world.activate_entity_chunk(&cow_chunk).await.is_some());
+
+        let cow = from_type(
+            &EntityType::COW,
+            Vector3::new(15.5, 64., 8.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(cow.clone()));
+        let base = cow.get_entity();
+        base.tick_count.store(1_000, Ordering::Relaxed);
+        LeashKnotEntity::with_knot(&world, post, None, |knot| knot.attach(base, None))
+            .ok_or("cow did not attach to the knot")?;
+        let knot = base.get_leash_holder().ok_or("knot is missing")?;
+        let knot_uuid = knot.get_entity().entity_uuid;
+        let old_knot = Arc::downgrade(&knot);
+        drop(knot);
+
+        world
+            .remove_entities_in_chunks([post.chunk_position()])
+            .await;
+        assert!(old_knot.upgrade().is_none());
+        assert!(world.get_entity_by_uuid(base.entity_uuid).is_some());
+
+        let mut saved = NbtCompound::new();
+        cow.write_nbt(&mut saved);
+        assert_eq!(
+            saved.get("leash"),
+            Some(&NbtTag::IntArray(vec![post.0.x, post.0.y, post.0.z]))
+        );
+        assert!(matches!(
+            base.tick_leash(cow.as_ref()),
+            LeashTick::NotLeashed
+        ));
+        assert!(world.activate_entity_chunk(&post_chunk).await.is_some());
+
+        let restored = world
+            .get_entity_by_uuid(knot_uuid)
+            .ok_or("original knot did not reactivate")?;
+        for _ in 0..2 {
+            let LeashTick::CloseRange(holder) = base.tick_leash(cow.as_ref()) else {
+                panic!("cow did not resume its leash");
+            };
+            assert!(Arc::ptr_eq(&holder, &restored));
+        }
+        assert_eq!(
+            world
+                .entities
+                .load()
+                .iter()
+                .filter(|entity| entity.get_entity().entity_type == &EntityType::LEASH_KNOT)
+                .count(),
+            1
+        );
+        assert!(
+            !world
+                .entities
+                .load()
+                .iter()
+                .any(|entity| { entity.get_entity().entity_type == &EntityType::ITEM })
         );
         world.level.shutdown().await;
         Ok(())
