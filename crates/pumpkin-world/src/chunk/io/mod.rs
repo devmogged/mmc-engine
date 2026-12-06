@@ -132,6 +132,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// Returns whether the chunk at `index` exists in this region without reading its payload.
     fn has_chunk(&self, index: usize) -> bool;
 
+    /// Unix time of the last committed write, when the region format stores it.
+    fn saved_timestamp(&self, _index: usize) -> Option<u64> {
+        None
+    }
+
     /// Removes the chunk at `index` from this region if present.
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool>;
 
@@ -160,6 +165,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     fn stage_chunk(&mut self, index: usize, chunk: Self::Encoded);
 
     fn has_staged(&self) -> bool;
+
+    /// A deferred format-specific sync that must complete before eviction.
+    fn has_pending_sync(&self) -> bool {
+        false
+    }
 
     /// Writes the staged chunks to disk, and syncs the file when `sync` is set.
     fn flush(&mut self, sync: bool) -> std::io::Result<()>;

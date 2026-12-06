@@ -593,7 +593,29 @@ pub fn install_global_player_block_permission_hook(hook: PlayerBlockPermissionHo
     GLOBAL_PLAYER_BLOCK_PERMISSION.set(hook).is_ok()
 }
 
-pub(crate) fn player_block_allowed(
+/// Authorize a non-player placement with the actual entity when one exists.
+pub type EntityBlockPlacementHook =
+    fn(&World, Option<&dyn EntityBase>, BlockPos, BlockStateId) -> bool;
+static ENTITY_BLOCK_PLACEMENT: std::sync::OnceLock<EntityBlockPlacementHook> =
+    std::sync::OnceLock::new();
+
+pub fn install_entity_block_placement_hook(hook: EntityBlockPlacementHook) -> bool {
+    ENTITY_BLOCK_PLACEMENT.set(hook).is_ok()
+}
+
+pub fn entity_block_placement_allowed(
+    world: &World,
+    source: Option<&dyn EntityBase>,
+    position: BlockPos,
+    state: BlockStateId,
+) -> bool {
+    ENTITY_BLOCK_PLACEMENT
+        .get()
+        .is_none_or(|hook| hook(world, source, position, state))
+}
+
+/// Apply the registered final player admission rules to a proposed change.
+pub fn player_block_allowed(
     world: &World,
     player: &Player,
     position: BlockPos,
@@ -721,11 +743,15 @@ impl BlockRegistry {
             return false;
         }
 
+        Self::entity_type_blocks_placement(entity)
+    }
+
+    fn entity_type_blocks_placement(entity: &dyn EntityBase) -> bool {
         if entity.get_living_entity().is_some() {
             return true;
         }
 
-        let entity_type = base_entity.entity_type;
+        let entity_type = entity.get_entity().entity_type;
         let resource_name = entity_type.resource_name;
         entity_type == &pumpkin_data::entity::EntityType::END_CRYSTAL
             || entity_type == &pumpkin_data::entity::EntityType::FALLING_BLOCK
@@ -733,6 +759,42 @@ impl BlockRegistry {
             || resource_name.ends_with("_minecart")
             || resource_name.ends_with("_boat")
             || resource_name.ends_with("_raft")
+    }
+
+    /// Hold the blocking entities' position checkpoints until placement commits.
+    /// The lifecycle gate pins the world's entity membership during this operation.
+    pub fn with_unobstructed_placement<T>(
+        world: &World,
+        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        position: BlockPos,
+        state: BlockStateId,
+        place: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let players = world.players.load();
+        let entities = world.entities.load();
+        let candidates = players
+            .iter()
+            .map(|player| player.as_ref() as &dyn EntityBase)
+            .chain(entities.iter().map(AsRef::as_ref))
+            .filter(|entity| Self::entity_type_blocks_placement(*entity));
+        let shapes: Vec<_> = state
+            .to_state()
+            .get_block_collision_shapes_at(&position)
+            .map(|shape| shape.at_pos(position))
+            .collect();
+        let mut guards = Vec::new();
+        for entity in candidates {
+            let base = entity.get_entity();
+            guards.push(base.try_checkpoint_mutation()?);
+            if Self::entity_blocks_block_placement(entity)
+                && shapes
+                    .iter()
+                    .any(|shape| base.bounding_box.load().intersects(shape))
+            {
+                return None;
+            }
+        }
+        place()
     }
 
     fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
@@ -1419,7 +1481,10 @@ impl BlockRegistry {
             buildable = false;
         }
 
-        if !player_block_allowed(&world, player, final_block_pos, new_state, true) {
+        if (exact_target
+            && !entity_block_placement_allowed(&world, None, final_block_pos, new_state))
+            || !player_block_allowed(&world, player, final_block_pos, new_state, true)
+        {
             if let Ok(hand) = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0) {
                 resync_denied_block_action(&world, player, final_block_pos, hand);
             }
@@ -1486,7 +1551,10 @@ impl BlockRegistry {
             ) else {
                 return Ok(None);
             };
-            if !commit(&plan) {
+            if plan.iter().skip(1).any(|cell| {
+                !entity_block_placement_allowed(&world, None, cell.position, cell.after)
+            }) || !commit(&plan)
+            {
                 return Ok(None);
             }
         } else if let Some(cells) = pair {

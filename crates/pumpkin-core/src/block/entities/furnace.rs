@@ -34,6 +34,7 @@ pub struct FurnaceBlockEntity {
     /// Tracks recipes used for XP calculation (vanilla `RecipesUsed` NBT format)
     /// Maps result item ID -> craft count
     pub recipes_used: StdMutex<HashMap<String, u32>>,
+    pub(crate) cooking_preference: super::furnace_like_block_entity::CookingPreference,
     pub metadata: super::ContainerMetadata,
 }
 
@@ -53,12 +54,13 @@ impl FurnaceBlockEntity {
             lit_total_time: AtomicU16::new(0),
             lit_time_remaining: AtomicU16::new(0),
             recipes_used: StdMutex::new(HashMap::new()),
+            cooking_preference: Default::default(),
             metadata: super::ContainerMetadata::default(),
         }
     }
 }
 
-impl_cooking_block_entity_base!(FurnaceBlockEntity);
+impl_cooking_block_entity_base!(FurnaceBlockEntity, CookingRecipeKind::Smelting);
 impl_block_entity_for_cooking!(FurnaceBlockEntity, CookingRecipeKind::Smelting);
 impl_inventory_for_cooking!(FurnaceBlockEntity, CookingRecipeKind::Smelting);
 impl_clearable_for_cooking!(FurnaceBlockEntity);

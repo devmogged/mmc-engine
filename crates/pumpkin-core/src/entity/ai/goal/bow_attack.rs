@@ -287,10 +287,10 @@ impl Goal for BowAttackGoal {
         }
 
         if self.strafing_time >= 20 {
-            if mob.get_random().random::<f32>() < 0.3 {
+            if mob.get_entity().next_combat_float() < 0.3 {
                 self.strafing_clockwise = !self.strafing_clockwise;
             }
-            if mob.get_random().random::<f32>() < 0.3 {
+            if mob.get_entity().next_combat_float() < 0.3 {
                 self.strafing_backwards = !self.strafing_backwards;
             }
             self.strafing_time = 0;

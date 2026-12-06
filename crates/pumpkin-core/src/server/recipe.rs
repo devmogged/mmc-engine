@@ -21,6 +21,7 @@ use pumpkin_protocol::codec::recipe::{OwnedCookingRecipe, OwnedCookingRecipeType
 
 use crate::world::World;
 
+#[derive(Clone)]
 pub struct CookingRecipe {
     pub id: Cow<'static, str>,
     pub result: &'static Item,
@@ -87,13 +88,48 @@ impl RecipeManager {
     }
 
     fn cooking_for(&self, item: &Item, kind: &CookingRecipeKind) -> Option<CookingRecipe> {
+        self.find_cooking(item, kind, |_| true)
+    }
+
+    pub fn cooking_choices(
+        &self,
+        item: &Item,
+        kind: &CookingRecipeKind,
+        limit: usize,
+    ) -> Vec<CookingRecipe> {
+        let mut choices = Vec::new();
+        let _ = self.find_cooking(item, kind, |recipe| {
+            choices.push(recipe.clone());
+            choices.len() >= limit
+        });
+        choices
+    }
+
+    pub fn preferred_cooking(
+        &self,
+        item: &Item,
+        kind: &CookingRecipeKind,
+        preferred: &str,
+    ) -> Option<CookingRecipe> {
+        self.find_cooking(item, kind, |recipe| recipe.id == preferred)
+    }
+
+    fn find_cooking(
+        &self,
+        item: &Item,
+        kind: &CookingRecipeKind,
+        mut accept: impl FnMut(&CookingRecipe) -> bool,
+    ) -> Option<CookingRecipe> {
+        if *item == Item::AIR {
+            return None;
+        }
         let dynamic = self
             .dynamic_recipes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter_map(cooking_definition)
-            .find_map(|(candidate_kind, recipe)| {
+            .filter_map(|(candidate_kind, recipe)| {
                 if std::mem::discriminant(kind) != std::mem::discriminant(&candidate_kind)
                     || !recipe.ingredient.match_item(item)
                     || !(1..=i32::from(u16::MAX)).contains(&recipe.cooking_time)
@@ -108,34 +144,38 @@ impl RecipeManager {
                     count: recipe.result.count,
                     ticks: recipe.cooking_time,
                 })
-            });
+            })
+            .find(&mut accept);
         dynamic.or_else(|| {
             let blocked = self.blocked_vanilla_recipes();
-            RECIPES_COOKING.iter().find_map(|recipe| {
-                let ((CookingRecipeType::Blasting(recipe), CookingRecipeKind::Blasting)
-                | (CookingRecipeType::Smelting(recipe), CookingRecipeKind::Smelting)
-                | (CookingRecipeType::Smoking(recipe), CookingRecipeKind::Smoking)
-                | (
-                    CookingRecipeType::CampfireCooking(recipe),
-                    CookingRecipeKind::CampfireCooking,
-                )) = (recipe, kind)
-                else {
-                    return None;
-                };
-                if blocked
-                    .as_ref()
-                    .is_some_and(|ids| ids.contains(recipe.recipe_id))
-                    || !recipe.ingredient.match_item(item)
-                {
-                    return None;
-                }
-                Some(CookingRecipe {
-                    id: Cow::Borrowed(recipe.recipe_id),
-                    result: Item::from_registry_key(recipe.result.id)?,
-                    count: recipe.result.count,
-                    ticks: recipe.cookingtime,
+            RECIPES_COOKING
+                .iter()
+                .filter_map(|recipe| {
+                    let ((CookingRecipeType::Blasting(recipe), CookingRecipeKind::Blasting)
+                    | (CookingRecipeType::Smelting(recipe), CookingRecipeKind::Smelting)
+                    | (CookingRecipeType::Smoking(recipe), CookingRecipeKind::Smoking)
+                    | (
+                        CookingRecipeType::CampfireCooking(recipe),
+                        CookingRecipeKind::CampfireCooking,
+                    )) = (recipe, kind)
+                    else {
+                        return None;
+                    };
+                    if blocked
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(recipe.recipe_id))
+                        || !recipe.ingredient.match_item(item)
+                    {
+                        return None;
+                    }
+                    Some(CookingRecipe {
+                        id: Cow::Borrowed(recipe.recipe_id),
+                        result: Item::from_registry_key(recipe.result.id)?,
+                        count: recipe.result.count,
+                        ticks: recipe.cookingtime,
+                    })
                 })
-            })
+                .find(accept)
         })
     }
 
@@ -241,6 +281,54 @@ impl RecipeProvider for RecipeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cooking_choice_is_ordered_by_native_priority_and_resolved_again_after_reload() {
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+        let manager = RecipeManager::new();
+        let recipe = |id: &str, result: &str| {
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(OwnedCookingRecipe {
+                recipe_id: id.into(),
+                category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple("minecraft:raw_iron".into()),
+                cooking_time: 40,
+                experience: 0.5,
+                result: OwnedRecipeResult {
+                    item_id: result.into(),
+                    count: 1,
+                },
+            }))
+        };
+        let kind = CookingRecipeKind::Smelting;
+        manager.set_recipes(vec![
+            recipe("test:first", "minecraft:gold_ingot"),
+            recipe("test:second", "minecraft:diamond"),
+        ]);
+        let choices = manager.cooking_choices(&Item::RAW_IRON, &kind, 3);
+        assert_eq!(choices.len(), 3);
+        assert_eq!(choices[0].id, "test:first");
+        assert_eq!(choices[1].id, "test:second");
+        assert_eq!(
+            manager
+                .preferred_cooking(&Item::RAW_IRON, &kind, "test:second")
+                .map(|r| r.result),
+            Some(&Item::DIAMOND)
+        );
+        manager.set_recipes(vec![recipe("test:first", "minecraft:gold_ingot")]);
+        assert!(
+            manager
+                .preferred_cooking(&Item::RAW_IRON, &kind, "test:second")
+                .is_none()
+        );
+        assert_eq!(
+            manager
+                .cooking_for(&Item::RAW_IRON, &kind)
+                .map(|r| r.id.into_owned())
+                .as_deref(),
+            Some("test:first")
+        );
+    }
 
     #[test]
     fn generated_cooking_recipe_obeys_pack_filters_and_reload() {

@@ -242,6 +242,8 @@ pub struct MobEntity {
     pub breeder: AtomicCell<Option<Uuid>>,
     pub persistence_required: AtomicBool,
     pub death_loot_table: std::sync::Mutex<Option<String>>,
+    /// Transient tables queued for independent rolls after the base death table.
+    pub extra_death_loot_tables: std::sync::Mutex<Vec<String>>,
     pub death_loot_table_seed: AtomicI64,
     pub ambient_sound_time: AtomicI32,
     pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
@@ -485,6 +487,7 @@ impl MobEntity {
             breeder: AtomicCell::new(None),
             persistence_required: AtomicBool::new(false),
             death_loot_table: std::sync::Mutex::new(None),
+            extra_death_loot_tables: std::sync::Mutex::new(Vec::new()),
             death_loot_table_seed: AtomicI64::new(0),
             ambient_sound_time: AtomicI32::new(0),
             pending_riders: std::sync::Mutex::new(Vec::new()),
@@ -896,7 +899,7 @@ impl MobEntity {
     pub(crate) fn finish_removal(&self, mob: &dyn Mob) {
         if !self.removal_cleanup_done.swap(true, Ordering::AcqRel) {
             if self.is_bed_sleeping() {
-                self.stop_bed_sleep();
+                self.stop_bed_sleep(mob);
             }
             self.clear_brain_memories();
             mob.on_removed();
@@ -1804,6 +1807,7 @@ impl MobEntity {
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
         if has_target_veto_hook()
+            || living.health.load() <= 0.0
             || self.carrier_behavior_disabled(
                 carrier_behavior::TICK
                     | carrier_behavior::TRAVEL
@@ -3652,7 +3656,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     #[allow(clippy::too_many_lines)]
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let mob_entity = self.get_mob_entity();
-        mob_entity.tick_bed_sleep();
+        mob_entity.tick_bed_sleep(caller);
         mob_entity.process_navigation_updates();
         mob_entity.tick_leash(self);
         sun_burn::tick(self);
@@ -3746,7 +3750,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     ) -> bool {
         if let Some(hurt) = self.mob_hurt_server(amount, damage_type, position, source, cause) {
             if hurt && self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep();
+                self.get_mob_entity().stop_bed_sleep(caller);
             }
             return hurt;
         }
@@ -3767,7 +3771,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.post_damage_with_context(damage_type, source, cause);
         if damaged {
             if self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep();
+                self.get_mob_entity().stop_bed_sleep(caller);
             }
             return self.on_damage_with_context(damage_type, source, cause);
         }

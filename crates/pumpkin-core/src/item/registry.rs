@@ -21,9 +21,16 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
 
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
 
-/// Server-validated ray and physical hand, before native use. True consumes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreUseRayResult {
+    Pass,
+    SkipFenceLeash,
+    Handled,
+}
+
+/// Server-validated ray and physical hand, before native use.
 pub type PreUseRayHook =
-    fn(&Player, Hand, Vector3<f64>, f64, &pumpkin_world::clip::BlockHitResult) -> bool;
+    fn(&Player, Hand, Vector3<f64>, f64, &pumpkin_world::clip::BlockHitResult) -> PreUseRayResult;
 static PRE_USE_RAY: std::sync::OnceLock<PreUseRayHook> = std::sync::OnceLock::new();
 
 pub fn install_pre_use_ray_hook(hook: PreUseRayHook) -> bool {
@@ -36,8 +43,24 @@ pub(crate) fn pre_use_ray(
     yaw: f32,
     pitch: f32,
     target: Option<(BlockPos, BlockDirection, Vector3<f32>)>,
-) -> Option<bool> {
-    let hook = PRE_USE_RAY.get()?;
+) -> Option<PreUseRayResult> {
+    PRE_USE_RAY.get()?;
+    let ray = validate_use_ray(player, yaw, pitch, target)?;
+    dispatch_pre_use_ray(player, hand, &ray)
+}
+
+pub(crate) struct ValidatedUseRay {
+    eye: Vector3<f64>,
+    reach: f64,
+    hit: pumpkin_world::clip::BlockHitResult,
+}
+
+pub(crate) fn validate_use_ray(
+    player: &Player,
+    yaw: f32,
+    pitch: f32,
+    target: Option<(BlockPos, BlockDirection, Vector3<f32>)>,
+) -> Option<ValidatedUseRay> {
     if player.is_spectator() || !player.living_entity.is_alive() {
         return None;
     }
@@ -72,18 +95,36 @@ pub(crate) fn pre_use_ray(
         pumpkin_world::clip::ClipBlock::Outline,
         pumpkin_world::clip::ClipFluid::None,
     ));
-    // Never treat a forged block packet or a block behind an obstacle as a valid click.
-    if border
-        || target.is_some_and(|(pos, face, _)| {
-            hit.is_miss || hit.block_pos != pos || hit.direction != face
-        })
-    {
-        return None;
-    }
-    if !hit.is_miss && world.is_in_spawn_protection(player, &hit.block_pos) {
-        return None;
-    }
-    Some(hook(player, hand, eye, reach, &hit))
+    let protected = !hit.is_miss && world.is_in_spawn_protection(player, &hit.block_pos);
+    admits_use_hit(
+        &hit,
+        target.map(|(pos, face, _)| (pos, face)),
+        border,
+        protected,
+    )
+    .then_some(ValidatedUseRay { eye, reach, hit })
+}
+
+fn admits_use_hit(
+    hit: &pumpkin_world::clip::BlockHitResult,
+    target: Option<(BlockPos, BlockDirection)>,
+    border: bool,
+    protected: bool,
+) -> bool {
+    !border
+        && !protected
+        && target
+            .is_none_or(|(pos, face)| !hit.is_miss && hit.block_pos == pos && hit.direction == face)
+}
+
+pub(crate) fn dispatch_pre_use_ray(
+    player: &Player,
+    hand: Hand,
+    ray: &ValidatedUseRay,
+) -> Option<PreUseRayResult> {
+    PRE_USE_RAY
+        .get()
+        .map(|hook| hook(player, hand, ray.eye, ray.reach, &ray.hit))
 }
 
 /// Install the dispatcher for custom item uses and opt-in vanilla item uses on blocks.
@@ -97,6 +138,10 @@ pub struct ItemRegistry {
 }
 
 impl ItemRegistry {
+    pub(crate) fn dispenser_transaction(item: u16) -> Option<super::DispenserTransaction> {
+        CONTENT_BEHAVIOUR.get()?.dispenser_transaction(item)
+    }
+
     pub(crate) fn dispenser_behaviour(item: u16) -> Option<super::DispenserBehaviour> {
         CONTENT_BEHAVIOUR.get()?.dispenser_behaviour(item)
     }
@@ -370,6 +415,23 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) -> BlockActionResult {
+        self.use_on_block_with_hand(
+            stack, player, location, face, cursor_pos, block, server, None,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub fn use_on_block_with_hand(
+        &self,
+        stack: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        hand_slot: Option<(Hand, usize)>,
+    ) -> BlockActionResult {
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
             .as_ref()
@@ -381,9 +443,18 @@ impl ItemRegistry {
         }
 
         let content_behaviour = CONTENT_BEHAVIOUR.get();
+        let use_content = |behaviour: &dyn ItemBehaviour, stack: &mut ItemStack| {
+            if let Some(hand_slot) = hand_slot {
+                behaviour.use_on_block_in_hand(
+                    stack, player, location, face, cursor_pos, block, server, hand_slot,
+                )
+            } else {
+                behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            }
+        };
         let intercepted = if stack.item.id < Item::VANILLA_COUNT {
             content_behaviour.map_or(BlockActionResult::Pass, |behaviour| {
-                behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+                use_content(behaviour.as_ref(), stack)
             })
         } else {
             BlockActionResult::Pass
@@ -402,7 +473,7 @@ impl ItemRegistry {
         } else if let Some(behaviour) =
             content_behaviour.filter(|_| stack.item.id >= Item::VANILLA_COUNT)
         {
-            behaviour.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            use_content(behaviour.as_ref(), stack)
         } else {
             BlockActionResult::Pass
         };
@@ -494,5 +565,88 @@ mod tests {
         ] {
             assert!(!should_try_block_placement(&result));
         }
+    }
+}
+
+#[cfg(test)]
+mod use_ray_tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use crate::net::{ClientPlatform, GameProfile, PlayerConfig, SimulatedPlayerClient};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::{GameMode, math::vector2::Vector2};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn fence_block_packet_requires_an_unobstructed_hit_within_reach()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let post = BlockPos::new(7, 64, 6);
+        let occluder = BlockPos::new(6, 64, 6);
+        world.set_block_state(
+            &post,
+            Block::OAK_FENCE.default_state.id,
+            BlockFlags::empty(),
+        );
+        let player = Player::new(
+            Arc::new(ClientPlatform::SimulatedPlayer(
+                SimulatedPlayerClient::default(),
+            )),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "FenceRay".into(),
+                properties: Arc::new(Vec::new()).into(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        );
+        player.get_entity().set_pos(Vector3::new(4.5, 63., 6.5));
+        let cursor = Vector3::new(0.5, 0.5, 0.5);
+        let target = Some((post, BlockDirection::West, cursor));
+        let admitted =
+            validate_use_ray(&player, 0., 0., target).ok_or("clear fence click rejected")?;
+        assert!(admits_use_hit(
+            &admitted.hit,
+            Some((post, BlockDirection::West)),
+            false,
+            false
+        ));
+        assert!(!admits_use_hit(
+            &admitted.hit,
+            Some((post, BlockDirection::West)),
+            false,
+            true
+        ));
+        assert!(!admits_use_hit(
+            &admitted.hit,
+            Some((post, BlockDirection::West)),
+            true,
+            false
+        ));
+
+        assert!(
+            validate_use_ray(&player, 0., 0., Some((post, BlockDirection::East, cursor))).is_none()
+        );
+        world.set_block_state(
+            &occluder,
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        assert!(validate_use_ray(&player, 0., 0., target).is_none());
+        world.set_block_state(&occluder, Block::AIR.default_state.id, BlockFlags::empty());
+        player.get_entity().set_pos(Vector3::new(1.5, 63., 6.5));
+        assert!(validate_use_ray(&player, 0., 0., target).is_none());
+
+        server.shutdown().await;
+        Ok(())
     }
 }

@@ -124,13 +124,26 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     dst_format: RegionFormat,
     dst_config: &Dst::Config,
     src_overwrites_dst: bool,
+    strict_reads: bool,
 ) -> Result<usize, ChunkConversionError> {
     let mut raw_chunks = Vec::new();
     for index in 0..CHUNK_COUNT {
-        if !src_overwrites_dst && dst.read_chunk(index)?.is_some() {
-            continue;
-        }
-        if let Some(raw) = src.read_chunk(index)? {
+        let raw = if strict_reads {
+            // Check both regions before staging anything. Even a slot skipped by
+            // the mtime rule may belong to an unreadable bucket.
+            let raw = src.read_chunk_exact(index)?;
+            let existing = dst.read_chunk_exact(index)?;
+            if !src_overwrites_dst && existing.is_some() {
+                continue;
+            }
+            raw
+        } else {
+            if !src_overwrites_dst && dst.read_chunk(index)?.is_some() {
+                continue;
+            }
+            src.read_chunk(index)?
+        };
+        if let Some(raw) = raw {
             raw_chunks.push((index, raw));
         }
     }
@@ -178,6 +191,10 @@ fn convert_into_dst<Dst: RegionFile>(
         (Some(s), Some(d)) => s >= d,
         _ => true,
     };
+    let strict_reads = src_path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "entities");
 
     let mut dst = Dst::open(dst_path, region)?;
     let mut external_files = Vec::new();
@@ -194,6 +211,7 @@ fn convert_into_dst<Dst: RegionFile>(
                 dst_format,
                 dst_config,
                 src_overwrites_dst,
+                strict_reads,
             )?
         }
         RegionFormat::Linear => {
@@ -205,6 +223,7 @@ fn convert_into_dst<Dst: RegionFile>(
                 dst_format,
                 dst_config,
                 src_overwrites_dst,
+                strict_reads,
             )?
         }
         RegionFormat::Pump => {
@@ -216,6 +235,7 @@ fn convert_into_dst<Dst: RegionFile>(
                 dst_format,
                 dst_config,
                 src_overwrites_dst,
+                strict_reads,
             )?
         }
     };
@@ -449,6 +469,90 @@ mod tests {
         assert_eq!(
             AnvilRegion::decode_chunk(reopened.read_chunk(511).unwrap().unwrap()).unwrap(),
             payload_b
+        );
+    }
+
+    #[test]
+    fn entity_conversion_rejects_corrupt_buckets_and_preserves_regions() {
+        use crate::chunk::ChunkEntityData;
+        use pumpkin_nbt::compound::NbtCompound;
+        use std::sync::{Mutex, atomic::AtomicBool};
+
+        let dir = TempDir::new().unwrap();
+        let entities_dir = dir.path().join("entities");
+        std::fs::create_dir_all(&entities_dir).unwrap();
+        let region = Vector2::new(0, 0);
+        let linear_path = entities_dir.join(LinearV2File::file_name(region));
+        let pump_path = entities_dir.join(PumpFile::file_name(region));
+        let payload = |x, z, marker| {
+            let mut entity = NbtCompound::new();
+            entity.put_int("Marker", marker);
+            LinearV2File::serialize_chunk(&ChunkEntityData {
+                x,
+                z,
+                data: Mutex::new(vec![entity]),
+                live: AtomicBool::new(false),
+                dirty: AtomicBool::new(false),
+            })
+            .unwrap()
+        };
+        let old = payload(0, 0, 1);
+        let neighbor = payload(31, 31, 2);
+        let newer = payload(0, 0, 3);
+        let mut linear = LinearV2File::open(&linear_path, region).unwrap();
+        linear.stage_chunk(0, old);
+        linear.stage_chunk(CHUNK_COUNT - 1, neighbor.clone());
+        linear.flush(true).unwrap();
+        drop(linear);
+        let mut pump = PumpFile::open(&pump_path, region).unwrap();
+        pump.stage_chunk(0, PumpFile::encode_chunk(newer.clone(), &()).unwrap());
+        pump.flush(true).unwrap();
+        drop(pump);
+
+        let healthy = std::fs::read(&linear_path).unwrap();
+        let mut damaged = healthy.clone();
+        // Linear v2 superblock, bitmap, empty features dictionary, then bucket size/level.
+        let hash_offset = 26 + 128 + 1 + 5;
+        damaged[hash_offset] ^= 1;
+        let write_older_linear = |bytes: &[u8]| {
+            std::fs::write(&linear_path, bytes).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&linear_path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+        };
+        write_older_linear(&damaged);
+        let good_pump = std::fs::read(&pump_path).unwrap();
+
+        // The newer Pump slot would hide the unreadable Linear source slot.
+        // In the reverse direction, the newer source could overwrite the bad bucket.
+        for target in [ChunkConfig::Pump, ChunkConfig::Linear] {
+            assert!(matches!(
+                convert_folder(&entities_dir, &target, true),
+                Err(ChunkConversionError::Read(
+                    ChunkReadingError::RegionIsInvalid
+                ))
+            ));
+            assert_eq!(std::fs::read(&linear_path).unwrap(), damaged);
+            assert_eq!(std::fs::read(&pump_path).unwrap(), good_pump);
+        }
+
+        write_older_linear(&healthy);
+        let stats = convert_folder(&entities_dir, &ChunkConfig::Pump, true).unwrap();
+        assert_eq!(stats.regions_converted, 1);
+        assert_eq!(stats.chunks_converted, 1);
+        assert!(!linear_path.exists());
+        let pump = PumpFile::open(&pump_path, region).unwrap();
+        assert_eq!(
+            PumpFile::decode_chunk(pump.read_chunk_exact(0).unwrap().unwrap()).unwrap(),
+            newer
+        );
+        assert_eq!(
+            PumpFile::decode_chunk(pump.read_chunk_exact(CHUNK_COUNT - 1).unwrap().unwrap())
+                .unwrap(),
+            neighbor
         );
     }
 

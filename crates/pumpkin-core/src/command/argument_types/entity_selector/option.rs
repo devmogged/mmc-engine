@@ -3,6 +3,7 @@ use crate::command::argument_types::entity_selector::parser::{
     EntitySelectorParser, EntitySelectorParserSuggestions, Flags,
 };
 use crate::command::argument_types::entity_selector::{EntitySelectorPredicate, Order};
+use crate::command::argument_types::resource::named_entity_type;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::string_reader::StringReader;
@@ -316,6 +317,17 @@ impl EntitySelectorOption {
                         parser.entity_type = Some(entity_type);
                     }
                     Ok(())
+                } else if let Some(kind) = named_entity_type(&string) {
+                    parser.add_predicate(EntitySelectorPredicate::NamedType(kind, invert));
+                    parser.set_flag(
+                        if invert {
+                            Flags::ENTITY_TYPE_INVERTED
+                        } else {
+                            Flags::NAMED_TYPE_SET
+                        },
+                        true,
+                    );
+                    Ok(())
                 } else {
                     parser.reader.set_cursor(start);
                     Err(TYPE_INVALID_ERROR_TYPE.create(parser.reader, TextComponent::text(string)))
@@ -473,7 +485,7 @@ impl EntitySelectorOption {
             Self::Sort => !parser.is_current_entity && !parser.has_flag(Flags::SORT_SET),
             Self::Gamemode => !parser.has_flag(Flags::GAMEMODE_EQUALS_SET),
             Self::Team => !parser.has_flag(Flags::TEAM_EQUALS_SET),
-            Self::Type => parser.entity_type.is_none(),
+            Self::Type => parser.entity_type.is_none() && !parser.has_flag(Flags::NAMED_TYPE_SET),
             Self::Scores => !parser.has_flag(Flags::SCORES_SET),
             Self::Advancements => !parser.has_flag(Flags::ADVANCEMENTS_SET),
             Self::Tag | Self::Nbt | Self::Predicate => true,

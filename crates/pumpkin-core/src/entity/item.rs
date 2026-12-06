@@ -69,6 +69,16 @@ pub enum ItemLossCause {
 pub type ItemLossVeto = fn(&Arc<World>, &ItemStack, ItemLossCause) -> bool;
 static ITEM_LOSS_VETO: OnceLock<ItemLossVeto> = OnceLock::new();
 
+type ItemBelowHook = fn(&Arc<World>, &ItemEntity) -> bool;
+static ITEM_BELOW_HOOK: OnceLock<ItemBelowHook> = OnceLock::new();
+static ITEM_BELOW_MAX_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+
+/// Installs the item action and extends its exclusive upper Y bound.
+pub fn enable_item_below_hook(max_y: i32, hook: ItemBelowHook) {
+    let _ = ITEM_BELOW_HOOK.set(hook);
+    ITEM_BELOW_MAX_Y.fetch_max(max_y, Relaxed);
+}
+
 /// Optional live item callback at the native void-removal threshold.
 pub type ItemVoidHook = fn(&Arc<World>, &ItemEntity) -> bool;
 static ITEM_VOID_HOOK: OnceLock<ItemVoidHook> = OnceLock::new();
@@ -187,10 +197,6 @@ const MERGE_DISTANCE: f64 = 0.5;
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
 
-    pub fn set_unlimited_lifetime(&self) {
-        self.item_age.store(INFINITE_LIFETIME, Relaxed);
-    }
-
     /// Only newly created, collectible drops may be replaced before publication.
     pub fn eligible_for_spawn_replacement(&self) -> bool {
         replaceable_spawn(self.item_age.load(Relaxed), self.pickup_delay.load(Relaxed))
@@ -278,6 +284,11 @@ impl ItemEntity {
     /// Exact remaining pickup delay, including the vanilla never-pickup sentinel.
     pub fn pickup_delay_ticks(&self) -> i32 {
         self.pickup_delay.load(Ordering::Relaxed)
+    }
+
+    pub fn set_unlimited_lifetime(&self) {
+        let _mutation = self.entity.checkpoint_mutation();
+        self.item_age.store(INFINITE_LIFETIME, Relaxed);
     }
 
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
@@ -856,6 +867,7 @@ impl EntityBase for ItemEntity {
                 .item_tick
                 .load()
                 .is_some_and(|hook| hook.applies(entity.pos.load().y - vertical))
+                || entity.pos.load().y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
                 || (ITEM_VOID_HOOK.get().is_some()
                     && entity.pos.load().y - vertical < f64::from(world.dimension.min_y) - 64.0),
             links,
@@ -892,6 +904,14 @@ impl EntityBase for ItemEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
+        {
+            entity.remove();
+            return;
+        }
+
+        if entity.pos.load().y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+            && let Some(hook) = ITEM_BELOW_HOOK.get()
+            && hook(&entity.world.load_full(), self)
         {
             entity.remove();
             return;

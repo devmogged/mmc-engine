@@ -140,7 +140,8 @@ pub(crate) fn block_attack_start_handled(
         .is_some_and(|hook| hook(player, position, state, face))
 }
 
-type PlayerPreDamageHook = fn(&Player, &DamageType) -> bool;
+type PlayerPreDamageHook =
+    fn(&Player, &DamageType, f32, Option<&dyn EntityBase>, Option<&dyn EntityBase>) -> bool;
 static PRE_DAMAGE_HOOK: OnceLock<PlayerPreDamageHook> = OnceLock::new();
 
 /// Install a synchronous player damage veto. True rejects the hit before damage processing.
@@ -148,10 +149,16 @@ pub fn install_player_pre_damage_hook(hook: PlayerPreDamageHook) -> bool {
     PRE_DAMAGE_HOOK.set(hook).is_ok()
 }
 
-pub(super) fn player_damage_vetoed(player: &Player, damage_type: &DamageType) -> bool {
+pub(super) fn player_damage_vetoed(
+    player: &Player,
+    damage_type: &DamageType,
+    amount: f32,
+    direct: Option<&dyn EntityBase>,
+    causing: Option<&dyn EntityBase>,
+) -> bool {
     PRE_DAMAGE_HOOK
         .get()
-        .is_some_and(|hook| hook(player, damage_type))
+        .is_some_and(|hook| hook(player, damage_type, amount, direct, causing))
 }
 
 #[derive(Clone, Debug)]
@@ -725,6 +732,8 @@ pub struct Player {
     pub breath_manager: BreathManager,
     /// Manages the player's hunger level.
     pub hunger_manager: HungerManager,
+    /// A committed consumption whose native effects still need to run.
+    pub(crate) pending_food_effects: std::sync::Mutex<Option<ItemStack>>,
     /// The ID of the currently open container (if any).
     pub open_container: AtomicCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
@@ -770,6 +779,7 @@ pub struct Player {
     pub pending_riding_jump: AtomicCell<Option<(i32, i32, i32)>>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
+    /// Serializes removal and world membership changes for this connection.
     pub(crate) dimension_transfer: Arc<tokio::sync::Mutex<()>>,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
@@ -1119,6 +1129,7 @@ impl Player {
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
+            pending_food_effects: std::sync::Mutex::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
             current_block_breaking_speed: AtomicU32::new(0),
             synced_mining_efficiency_level: AtomicI32::new(-1),
@@ -1624,6 +1635,7 @@ impl Player {
 
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
+        let transfer = self.dimension_transfer.lock().await;
         if !self
             .current_screen_handler
             .lock()
@@ -1649,14 +1661,14 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
-        let (world, detached) = {
-            let _transfer = self.dimension_transfer.lock().await;
-            let world = self.world();
-            let detached = world.detach_player(self);
-            (world, detached)
-        };
+        let world = self.world();
+        let detached = world.detach_player(self);
         if detached {
-            world.publish_player_departure(self, true).await;
+            world.publish_player_departure(self);
+        }
+        drop(transfer);
+        if detached {
+            world.announce_player_leave(self).await;
         }
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -2425,12 +2437,41 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
+        let contents = (stack.item_count == 1)
+            .then(|| stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>())
+            .flatten()
+            .filter(|container| !container.items.is_empty())
+            .and_then(|container| {
+                let saved = pumpkin_nbt::Nbt::from(stack.to_nbt()?).write_canonical();
+                Some((stack.uid, saved, container.items.clone()))
+            });
         let result = self.damage_item_stack(&mut stack, amount);
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            if let Some((uid, saved, _)) = &contents {
+                if !self
+                    .inventory
+                    .set_slot_if(slot_index, updated_stack.clone(), |live| {
+                        live.uid == *uid
+                            && live.to_nbt().is_some_and(|live| {
+                                pumpkin_nbt::Nbt::from(live).write_canonical() == *saved
+                            })
+                    })
+                {
+                    return false;
+                }
+            } else {
+                self.inventory.set_slot(slot_index, updated_stack.clone());
+            }
             if result == DamageResult::Broken {
+                if let Some((_, _, contents)) = contents {
+                    let world = self.world();
+                    let position = self.get_entity().pos.load();
+                    for (_, item) in contents {
+                        world.spawn_item_at(position, item);
+                    }
+                }
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
                     original_item.id as i32,
@@ -2890,6 +2931,7 @@ impl Player {
             statistics::CustomStatistic::TimeSinceRest as i32,
             0,
         );
+        crate::world::sleep::notify(&self.world(), self, bed_head_pos, true);
     }
 
     pub fn get_off_ground_speed(&self) -> f64 {
@@ -3070,6 +3112,7 @@ impl Player {
 
         self.sleeping_since.store(Some(Self::FULL_SLEEP_TICKS));
         self.sleeping_bed_pos.store(None);
+        crate::world::sleep::notify(&world, self, bed_pos, false);
     }
 
     #[must_use]
@@ -3968,6 +4011,10 @@ impl Player {
             }
         }
         self.last_attacked_ticks.fetch_add(1, Ordering::Relaxed);
+
+        if self.has_client_loaded() {
+            self.complete_checkpointed_food_effects();
+        }
 
         self.living_entity.tick(self, server);
 
@@ -5376,6 +5423,128 @@ impl Player {
         ));
     }
 
+    fn trigger_entered_dimension(&self, new_world: &World) {
+        if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
+            self.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                    dimension: "the_nether".to_string(),
+                },
+            );
+        } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
+            self.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
+                    dimension: "the_end".to_string(),
+                },
+            );
+        }
+    }
+
+    fn dimension_respawn_packet(&self, new_world: &World) -> CRespawn {
+        let last_death_location = self
+            .last_death_location
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        CRespawn::new(
+            PlayerSpawnData::new(
+                new_world.dimension.clone(),
+                biome::hash_seed(new_world.level.seed.0), // seed
+                self.gamemode.load() as u8,
+                self.previous_gamemode
+                    .load()
+                    .unwrap_or(self.gamemode.load()) as i8,
+                false,
+                new_world.is_flat(),
+                last_death_location,
+                VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                new_world.sea_level.into(),
+            )
+            .with_dimension_type_id(VarInt(new_world.level.dimension_type_id)),
+            CRespawn::KEEP_ALL_DATA,
+        )
+    }
+
+    fn bedrock_dimension_packet(
+        new_world: &World,
+        position: Vector3<f64>,
+    ) -> pumpkin_protocol::bedrock::client::CChangeDimension {
+        let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
+            0
+        } else if new_world.dimension == Dimension::THE_NETHER {
+            1
+        } else if new_world.dimension == Dimension::THE_END {
+            2
+        } else {
+            0
+        };
+        let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
+        pumpkin_protocol::bedrock::client::CChangeDimension {
+            dimension_id: bedrock_dimension.into(),
+            position: pos_f32,
+            respawn: false,
+            loading_screen_id: None,
+        }
+    }
+
+    /// Forget source-world watches before changing the chunk sender's world.
+    pub(crate) fn depart_dimension_transfer(
+        &self,
+        source: &World,
+        destination: &Arc<World>,
+    ) -> Vec<Vector2<i32>> {
+        self.suspend_chunk_batches();
+        self.reset_mining();
+        let needs_close = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_id()
+            != 0;
+        if needs_close {
+            self.close_handled_screen();
+        }
+        let watched = self
+            .watched_section
+            .swap(Cylindrical::new(Vector2::new(0, 0), NonZero::<u8>::MIN));
+        let unwatched = source
+            .level
+            .mark_chunks_as_not_watched(watched.all_chunks_within());
+        self.change_world_chunks(&source.level, destination);
+        unwatched
+    }
+
+    /// Queue the client dimension reset before the destination tracker can spawn the tree.
+    pub(crate) fn queue_dimension_change(&self, destination: &World) {
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&self.dimension_respawn_packet(destination));
+            }
+            ClientPlatform::Bedrock(client) => {
+                let packet = Self::bedrock_dimension_packet(destination, self.position());
+                if let Ok(bytes) = client.serialize_packet(&packet) {
+                    client.try_enqueue_packet(bytes);
+                }
+                self.bedrock_spawned.store(false, Ordering::Relaxed);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+        self.send_difficulty_update();
+        self.send_permission_lvl_update();
+    }
+
+    pub(crate) fn sync_dimension_change(self: &Arc<Self>, destination: &World) {
+        self.send_abilities_update();
+        self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
+            self.get_inventory().get_selected_slot() as i8,
+        ));
+        self.on_screen_handler_opened(&self.player_screen_handler);
+        self.send_health();
+        destination.send_arrival_world_info(self);
+        self.trigger_entered_dimension(destination);
+    }
+
     /// Teleports the player to a different world or dimension with an optional position, yaw, and pitch.
     pub async fn teleport_world(
         self: &Arc<Self>,
@@ -5455,7 +5624,6 @@ impl Player {
             .waiting_for_world_change = false;
     }
 
-    #[expect(clippy::too_many_lines)]
     pub(crate) async fn finish_world_teleport(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -5471,70 +5639,22 @@ impl Player {
             pitch,
             ..
         } = event;
-        current_world.publish_player_departure(self, false).await;
+        current_world.publish_player_departure(self);
         self.unload_watched_chunks(&current_world).await;
 
         self.change_world_chunks(&current_world.level, &new_world);
 
-        if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                    dimension: "the_nether".to_string(),
-                },
-            );
-        } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                    dimension: "the_end".to_string(),
-                },
-            );
-        }
+        self.trigger_entered_dimension(&new_world);
 
-        let last_death_location = self
-            .last_death_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
-                let packet = CRespawn::new(
-                    PlayerSpawnData::new(
-                        new_world.dimension.clone(),
-                        biome::hash_seed(new_world.level.seed.0), // seed
-                        self.gamemode.load() as u8,
-                        self.previous_gamemode
-                            .load()
-                            .unwrap_or(self.gamemode.load()) as i8,
-                        false,
-                        new_world.is_flat(),
-                        last_death_location,
-                        VarInt(self.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                        new_world.sea_level.into(),
-                    )
-                    .with_dimension_type_id(VarInt(new_world.level.dimension_type_id)),
-                    CRespawn::KEEP_ALL_DATA,
-                );
+                let packet = self.dimension_respawn_packet(&new_world);
                 if let Ok(data) = java.serialize_packet(&packet) {
                     java.send_packet_now(data).await;
                 }
             }
             ClientPlatform::Bedrock(bedrock) => {
-                let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
-                    0
-                } else if new_world.dimension == Dimension::THE_NETHER {
-                    1
-                } else if new_world.dimension == Dimension::THE_END {
-                    2
-                } else {
-                    0
-                };
-                let pos_f32 = Vector3::new(position.x as f32, position.y as f32, position.z as f32);
-                let change_dim_packet = pumpkin_protocol::bedrock::client::CChangeDimension {
-                    dimension_id: bedrock_dimension.into(),
-                    position: pos_f32,
-                    respawn: false,
-                    loading_screen_id: None,
-                };
+                let change_dim_packet = Self::bedrock_dimension_packet(&new_world, position);
                 if let Ok(data) = bedrock.serialize_packet(&change_dim_packet) {
                     bedrock.enqueue_packet(data).await;
                 }
@@ -6149,6 +6269,29 @@ impl Player {
         invulnerable || super::effect::permits_full_hunger_food_use(&self.living_entity)
     }
 
+    /// Acquired before inventory and entity locks by a food checkpoint.
+    pub fn try_food_effects_checkpoint(
+        &self,
+    ) -> Option<std::sync::MutexGuard<'_, Option<ItemStack>>> {
+        self.pending_food_effects.try_lock().ok()
+    }
+
+    /// Finish committed effects. Player snapshots must capture both their
+    /// result and removal of the pending record, so recovery can retry.
+    pub fn complete_checkpointed_food_effects(&self) {
+        let Ok(mut pending) = self.pending_food_effects.try_lock() else {
+            return;
+        };
+        if let Some(stack) = pending.as_ref()
+            && self
+                .living_entity
+                .supports_checkpointed_food_effects(self, stack)
+        {
+            self.living_entity.consume_effects_without_food(self, stack);
+            *pending = None;
+        }
+    }
+
     pub fn can_food_heal(&self) -> bool {
         let health = self.living_entity.health.load();
         let max_health = self.living_entity.get_max_health();
@@ -6204,7 +6347,7 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
-        if player_damage_vetoed(self, &damage_type) {
+        if player_damage_vetoed(self, &damage_type, amount, source, cause) {
             return false;
         }
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
@@ -9154,6 +9297,12 @@ impl NBTStorage for PlayerInventory {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         // Save the selected slot (hotbar)
         nbt.put_int("SelectedItemSlot", i32::from(self.get_selected_slot()));
+        if let Some(recipe) = self.crafting_recipe_preference() {
+            nbt.put_string("moddedmc:selected_crafting_recipe", recipe);
+        }
+        if let Some(recipe) = self.smithing_recipe_preference() {
+            nbt.put_string("moddedmc:selected_smithing_recipe", recipe);
+        }
 
         // Create inventory list with the correct capacity (inventory size)
         let mut items: Vec<NbtTag> = Vec::with_capacity(41);
@@ -9216,6 +9365,14 @@ impl NBTStorage for PlayerInventory {
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
         // Read selected hotbar slot
         self.set_selected_slot(nbt.get_int("SelectedItemSlot").unwrap_or(0) as u8);
+        self.set_crafting_recipe_preference(
+            nbt.get_string("moddedmc:selected_crafting_recipe")
+                .map(str::to_owned),
+        );
+        self.set_smithing_recipe_preference(
+            nbt.get_string("moddedmc:selected_smithing_recipe")
+                .map(str::to_owned),
+        );
         // Process inventory list
         let set_stack_sync = |slot: usize, stack: ItemStack| {
             if slot < Self::MAIN_SIZE {
@@ -9851,6 +10008,12 @@ impl EntityBase for Player {
         );
 
         self.hunger_manager.read_nbt_non_mut(nbt);
+        *self
+            .pending_food_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_compound(crate::data::player_server::PENDING_FOOD_EFFECTS)
+            .and_then(ItemStack::read_item_stack);
 
         if let Some(air) = nbt
             .get_short("Air")
@@ -11221,8 +11384,15 @@ mod tests {
         use std::sync::atomic::Ordering::Relaxed;
 
         const KEY: &str = "fixture:global_damage_veto";
-        static OBSERVED: std::sync::Mutex<Vec<(DamageType, Option<DamageType>)>> =
-            std::sync::Mutex::new(Vec::new());
+        #[derive(Debug, PartialEq)]
+        struct Hit {
+            incoming: DamageType,
+            amount: f32,
+            previous: Option<DamageType>,
+            direct: Option<i32>,
+            causing: Option<i32>,
+        }
+        static OBSERVED: std::sync::Mutex<Vec<Hit>> = std::sync::Mutex::new(Vec::new());
         let effect_type = register_custom_effect(StatusEffect {
             minecraft_name: KEY,
             id: 0,
@@ -11237,15 +11407,20 @@ mod tests {
             fade_out_threshold_ticks: 0,
         })
         .ok_or("effect registration failed")?;
-        assert!(install_player_pre_damage_hook(|player, incoming| {
-            if player.gameprofile.name == "DamageVetoTest" {
-                OBSERVED
-                    .lock()
-                    .unwrap()
-                    .push((*incoming, player.living_entity.get_last_damage_type()));
+        assert!(install_player_pre_damage_hook(
+            |player, incoming, amount, direct, causing| {
+                if player.gameprofile.name == "DamageVetoTest" {
+                    OBSERVED.lock().unwrap().push(Hit {
+                        incoming: *incoming,
+                        amount,
+                        previous: player.living_entity.get_last_damage_type(),
+                        direct: direct.map(|entity| entity.get_entity().entity_id),
+                        causing: causing.map(|entity| entity.get_entity().entity_id),
+                    });
+                }
+                resolve_status_effect(KEY).is_some_and(|effect| player.has_effect(effect))
             }
-            resolve_status_effect(KEY).is_some_and(|effect| player.has_effect(effect))
-        }));
+        ));
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -11306,7 +11481,16 @@ mod tests {
         );
         let health = living.health.load();
         let cooldown = living.hurt_cooldown.load(Relaxed);
-        assert!(!player.damage(&player, 10.0, DamageType::GENERIC));
+        let direct = make_player();
+        let causing = make_player();
+        assert!(!player.damage_with_context(
+            &player,
+            10.0,
+            DamageType::ARROW,
+            None,
+            Some(&direct),
+            Some(&causing),
+        ));
         assert_eq!(living.health.load(), health);
         assert_eq!(living.hurt_cooldown.load(Relaxed), cooldown);
         assert_eq!(
@@ -11325,8 +11509,20 @@ mod tests {
         assert_eq!(
             OBSERVED.lock().unwrap().as_slice(),
             &[
-                (DamageType::LIGHTNING_BOLT, None),
-                (DamageType::GENERIC, Some(DamageType::LIGHTNING_BOLT)),
+                Hit {
+                    incoming: DamageType::LIGHTNING_BOLT,
+                    amount: 2.0,
+                    previous: None,
+                    direct: None,
+                    causing: None,
+                },
+                Hit {
+                    incoming: DamageType::ARROW,
+                    amount: 10.0,
+                    previous: Some(DamageType::LIGHTNING_BOLT),
+                    direct: Some(direct.living_entity.entity.entity_id),
+                    causing: Some(causing.living_entity.entity.entity_id),
+                },
             ]
         );
         living.entity_equipment.lock().unwrap().clear();

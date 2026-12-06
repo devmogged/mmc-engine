@@ -299,6 +299,13 @@ impl BucketChunkEntry {
 // Main LinearV2File struct
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BucketReadState {
+    Readable,
+    Unreadable,
+    Replacing,
+}
+
 pub struct LinearV2File {
     path: PathBuf,
 
@@ -318,6 +325,8 @@ pub struct LinearV2File {
     /// The compressed bytes, compression level and xxhash64 of each bucket as last compressed.
     /// `None` marks a bucket with staged chunks, the only ones a flush compresses again.
     buckets: Vec<Option<CompressedBucket>>,
+    /// A skipped corrupt bucket cannot prove that any of its absent slots are empty.
+    bucket_read_states: Vec<BucketReadState>,
     staged: bool,
     /// The file was written without a sync since the last sync.
     unsynced: bool,
@@ -333,6 +342,10 @@ impl LinearV2File {
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
             chunks_data: vec![None; CHUNK_COUNT].into_boxed_slice(),
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
+            bucket_read_states: vec![
+                BucketReadState::Readable;
+                Self::bucket_count(DEFAULT_GRID_SIZE)
+            ],
             staged: false,
             unsynced: false,
         }
@@ -442,6 +455,7 @@ impl LinearV2File {
         let mut timestamps = vec![0u64; CHUNK_COUNT].into_boxed_slice();
         let mut chunks_data: Box<[Option<Bytes>]> = vec![None; CHUNK_COUNT].into_boxed_slice();
         let mut buckets = vec![None; bucket_count];
+        let mut bucket_read_states = vec![BucketReadState::Readable; bucket_count];
         let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
 
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
@@ -466,6 +480,7 @@ impl LinearV2File {
                 );
                 // Skip the corrupted bucket rather than aborting the whole
                 // file — the remaining buckets may be intact.
+                bucket_read_states[bucket_idx] = BucketReadState::Unreadable;
                 buf.advance(compressed_size);
                 continue;
             }
@@ -494,6 +509,7 @@ impl LinearV2File {
             timestamps,
             chunks_data,
             buckets,
+            bucket_read_states,
             staged: false,
             unsynced: false,
         })
@@ -527,6 +543,11 @@ impl RegionFile for LinearV2File {
         self.chunks_data[index].is_some()
     }
 
+    fn saved_timestamp(&self, index: usize) -> Option<u64> {
+        let timestamp = self.timestamps[index];
+        (timestamp != 0 && self.has_chunk(index)).then_some(timestamp)
+    }
+
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         if self.chunks_data[index].take().is_none() {
             return Ok(false);
@@ -539,6 +560,16 @@ impl RegionFile for LinearV2File {
 
     fn read_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
         Ok(self.chunks_data[index].clone())
+    }
+
+    fn read_chunk_exact(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
+        let bucket_idx = Self::chunk_bucket_index(index, self.grid_size);
+        if self.bucket_read_states[bucket_idx] != BucketReadState::Readable
+            && self.chunks_data[index].is_none()
+        {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
+        self.read_chunk(index)
     }
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {
@@ -554,7 +585,11 @@ impl RegionFile for LinearV2File {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         self.chunks_data[index] = Some(chunk);
-        self.buckets[Self::chunk_bucket_index(index, self.grid_size)] = None;
+        let bucket_idx = Self::chunk_bucket_index(index, self.grid_size);
+        self.buckets[bucket_idx] = None;
+        if self.bucket_read_states[bucket_idx] == BucketReadState::Unreadable {
+            self.bucket_read_states[bucket_idx] = BucketReadState::Replacing;
+        }
         self.staged = true;
     }
 
@@ -616,6 +651,12 @@ impl RegionFile for LinearV2File {
         out.extend_from_slice(&SIGNATURE);
 
         write_file_atomically(&self.path, &out, sync)?;
+        // A staged replacement only establishes the other slots' absence once written.
+        for state in &mut self.bucket_read_states {
+            if *state == BucketReadState::Replacing {
+                *state = BucketReadState::Readable;
+            }
+        }
         self.staged = false;
         self.unsynced = !sync;
         Ok(())
@@ -716,6 +757,60 @@ mod tests {
             file.read_chunk(CHUNK_COUNT - 1).unwrap().unwrap(),
             fake_nbt(3)
         );
+    }
+
+    #[test]
+    fn exact_reads_reject_corrupt_bucket_until_replaced() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.linear");
+        let region = Vector2::new(0, 0);
+        let mut file = LinearV2File::open(&path, region).unwrap();
+        file.stage_chunk(0, fake_nbt(1));
+        file.stage_chunk(CHUNK_COUNT - 1, fake_nbt(2));
+        file.flush(true).unwrap();
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        // Bucket 0's hash follows the empty features dictionary and size/level.
+        let hash_offset = LinearV2Superblock::SIZE + ChunkBitmap::SIZE + 1 + 5;
+        bytes[hash_offset] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut file = LinearV2File::open(&path, region).unwrap();
+        assert!(file.read_chunk(0).unwrap().is_none());
+        assert!(file.read_chunk_exact(0).is_err());
+        assert!(file.read_chunk_exact(1).is_err());
+        assert_eq!(
+            file.read_chunk_exact(CHUNK_COUNT - 1).unwrap(),
+            Some(fake_nbt(2))
+        );
+        assert!(file.read_chunk_exact(CHUNK_COUNT - 2).unwrap().is_none());
+
+        // Saving an intact bucket must not make the discarded one authoritative.
+        file.stage_chunk(CHUNK_COUNT - 1, fake_nbt(3));
+        file.flush(true).unwrap();
+        let mut file = LinearV2File::open(&path, region).unwrap();
+        assert!(file.read_chunk_exact(0).is_err());
+        assert_eq!(
+            file.read_chunk_exact(CHUNK_COUNT - 1).unwrap(),
+            Some(fake_nbt(3))
+        );
+
+        file.stage_chunk(0, fake_nbt(4));
+        assert_eq!(file.read_chunk_exact(0).unwrap(), Some(fake_nbt(4)));
+        assert!(file.read_chunk_exact(1).is_err());
+
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        assert!(file.flush(true).is_err());
+        assert!(file.has_staged());
+        assert_eq!(file.read_chunk_exact(0).unwrap(), Some(fake_nbt(4)));
+        assert!(file.read_chunk_exact(1).is_err());
+        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+
+        file.flush(true).unwrap();
+        assert!(file.read_chunk_exact(1).unwrap().is_none());
+        let reopened = LinearV2File::open(&path, region).unwrap();
+        assert_eq!(reopened.read_chunk_exact(0).unwrap(), Some(fake_nbt(4)));
+        assert!(reopened.read_chunk_exact(1).unwrap().is_none());
     }
 
     #[test]
