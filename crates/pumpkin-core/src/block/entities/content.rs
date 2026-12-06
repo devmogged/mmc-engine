@@ -5,7 +5,7 @@ use std::{
 };
 
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 
 use super::BlockEntity;
 use crate::world::World;
@@ -26,9 +26,26 @@ pub enum Change {
 
 type Observer = fn(&World, BlockPos, Change);
 static OBSERVER: OnceLock<Observer> = OnceLock::new();
+type ChunkObserver = fn(&World, Vector2<i32>, bool);
+static CHUNK_OBSERVER: OnceLock<ChunkObserver> = OnceLock::new();
 
 pub fn observe(observer: Observer) -> bool {
     OBSERVER.set(observer).is_ok()
+}
+
+/// Observe a chunk becoming available or leaving the loaded chunk set.
+pub fn observe_chunks(observer: ChunkObserver) -> bool {
+    CHUNK_OBSERVER.set(observer).is_ok()
+}
+
+pub(crate) fn observes_chunks() -> bool {
+    CHUNK_OBSERVER.get().is_some()
+}
+
+pub(crate) fn notify_chunk(world: &World, position: Vector2<i32>, loaded: bool) {
+    if let Some(observer) = CHUNK_OBSERVER.get() {
+        observer(world, position, loaded);
+    }
 }
 
 pub(crate) fn state_changed(
