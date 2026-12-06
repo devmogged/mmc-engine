@@ -187,7 +187,7 @@ impl FenceKnot<'_> {
                         return false;
                     }
                     if expected.is_some() {
-                        let Some(holder) = current.as_ref().and_then(Weak::upgrade) else {
+                        let Some(holder) = current.and_then(Weak::upgrade) else {
                             return false;
                         };
                         if let Some(player) = holder.get_player() {
@@ -213,7 +213,7 @@ impl FenceKnot<'_> {
                     commit()
                 });
                 drop(transfer);
-                old
+                old.ok()
             })
         else {
             return false;
