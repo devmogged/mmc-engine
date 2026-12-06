@@ -63,6 +63,7 @@ use pumpkin_util::math::{
     vector3::Vector3,
     wrap_degrees,
 };
+use pumpkin_util::random::{RandomImpl, get_seed, legacy_rand::LegacyRand};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -133,7 +134,7 @@ const LEASH_RESTORE_TIMEOUT: i32 = 100;
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
 
-const MAX_LOADED_MOTION: f64 = 10.0;
+pub(crate) const MAX_LOADED_MOTION: f64 = 10.0;
 const MAX_HORIZONTAL_POSITION: f64 = 3.000_051_2E7;
 const MAX_VERTICAL_POSITION: f64 = 2.0E7;
 
@@ -1851,6 +1852,12 @@ mod stable_seat_tests {
     }
 }
 
+struct MultipartFrame {
+    tick: i32,
+    origin: Vector3<f64>,
+    previous: Vec<(BoundingBox, f32)>,
+}
+
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 #[repr(C)]
 pub struct Entity {
@@ -1927,6 +1934,7 @@ pub struct Entity {
     pub mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
     /// Transient, world-axis-aligned attack regions relative to the entity origin.
     pub multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
+    previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
     pub immovable: AtomicBool,
     pub pass_through_block: AtomicCell<Option<u16>>,
     /// Vanilla `LivingEntity.getScale` (`Attributes.SCALE`). 1.0 for non-living.
@@ -1944,6 +1952,8 @@ pub struct Entity {
     pub frozen_ticks: AtomicI32,
     /// Nonnegative while a host controls this projectile's motion; -1 is vanilla.
     pub controlled_projectile_lease: AtomicI32,
+    combat_random: std::sync::Mutex<Option<LegacyRand>>,
+    pub(crate) controlled_projectile_resume: AtomicBool,
     /// Set during block-collision processing when the entity is touching powder snow.
     pub is_in_powder_snow: AtomicBool,
     /// True if the entity was in powder snow during the previous tick.
@@ -2254,6 +2264,7 @@ impl Entity {
             native_dimensions_dirty: AtomicBool::new(false),
             mob_sounds: std::sync::OnceLock::new(),
             multipart_regions: std::sync::RwLock::new(Vec::new()),
+            previous_multipart: std::sync::Mutex::new(None),
             immovable: AtomicBool::new(false),
             pass_through_block: AtomicCell::new(None),
             scale: AtomicCell::new(1.0),
@@ -2268,6 +2279,8 @@ impl Entity {
             has_visual_fire: AtomicBool::new(false),
             frozen_ticks: AtomicI32::new(0),
             controlled_projectile_lease: AtomicI32::new(-1),
+            combat_random: std::sync::Mutex::new(None),
+            controlled_projectile_resume: AtomicBool::new(false),
             is_in_powder_snow: AtomicBool::new(false),
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
@@ -3450,6 +3463,92 @@ impl Entity {
         }
 
         suffocating
+    }
+
+    /// Publish relative hitboxes, retaining the prior frame in world coordinates.
+    pub fn replace_multipart_regions(&self, regions: Vec<(BoundingBox, f32)>) -> bool {
+        let tick = self.tick_count.load(Relaxed);
+        let pos = self.pos.load();
+        let mut frame = self
+            .previous_multipart
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut current = self
+            .multipart_regions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current.is_empty() && regions.is_empty() && frame.is_none() {
+            return false;
+        }
+        let frame = frame.get_or_insert_with(|| {
+            Box::new(MultipartFrame {
+                tick,
+                origin: pos,
+                previous: Vec::new(),
+            })
+        });
+        if frame.tick != tick {
+            let origin = if frame.tick.wrapping_add(1) == tick {
+                frame.origin
+            } else {
+                self.last_pos.load()
+            };
+            frame.previous.clear();
+            frame
+                .previous
+                .extend(current.iter().map(|(bounds, multiplier)| {
+                    (
+                        BoundingBox::new(bounds.min + origin, bounds.max + origin),
+                        *multiplier,
+                    )
+                }));
+            frame.tick = tick;
+        }
+        frame.origin = pos;
+        *current = regions;
+        !current.is_empty() || !frame.previous.is_empty()
+    }
+
+    /// Visit the previous multipart frame without copying it.
+    pub(crate) fn with_previous_multipart<T>(
+        &self,
+        visit: impl FnOnce(&[(BoundingBox, f32)], Vector3<f64>) -> T,
+    ) -> T {
+        let frame = self
+            .previous_multipart
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(frame) = frame.as_ref()
+            && frame.tick == self.tick_count.load(Relaxed)
+        {
+            visit(&frame.previous, Vector3::new(0.0, 0.0, 0.0))
+        } else {
+            let regions = self
+                .multipart_regions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            visit(&regions, self.last_pos.load())
+        }
+    }
+
+    fn with_combat_random<T>(&self, draw: impl FnOnce(&mut LegacyRand) -> T) -> T {
+        let mut random = self
+            .combat_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        draw(random.get_or_insert_with(|| LegacyRand::from_seed(get_seed())))
+    }
+
+    pub fn next_combat_int(&self, bound: i32) -> Option<i32> {
+        (bound > 0).then(|| self.with_combat_random(|random| random.next_bounded_i32(bound)))
+    }
+
+    pub fn next_combat_float(&self) -> f32 {
+        self.with_combat_random(RandomImpl::next_f32)
+    }
+
+    pub fn next_combat_gaussian(&self) -> f64 {
+        self.with_combat_random(RandomImpl::next_gaussian)
     }
 
     pub fn update_last_pos(&self) -> Vector3<f64> {
@@ -7449,6 +7548,7 @@ impl Entity {
             .store(nbt.get_int("TicksFrozen").unwrap_or(0), Relaxed);
         if nbt.get_bool("PumpkinControlledProjectile").unwrap_or(false) {
             self.controlled_projectile_lease.store(3, Relaxed);
+            self.controlled_projectile_resume.store(true, Relaxed);
         }
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);

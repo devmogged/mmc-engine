@@ -812,16 +812,15 @@ impl EnderDragonEntity {
             ));
         }
 
-        let mut regions = self
-            .get_entity()
-            .multipart_regions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        regions.clear();
-        regions.extend(self.parts.iter().map(|part| {
-            let bounds = part.entity.bounding_box.load();
-            (BoundingBox::new(bounds.min - pos, bounds.max - pos), 1.0)
-        }));
+        self.get_entity().replace_multipart_regions(
+            self.parts
+                .iter()
+                .map(|part| {
+                    let bounds = part.entity.bounding_box.load();
+                    (BoundingBox::new(bounds.min - pos, bounds.max - pos), 1.0)
+                })
+                .collect(),
+        );
     }
 
     pub fn ai_step(&self) {

@@ -109,7 +109,7 @@ use pumpkin_data::{BlockDirection, BlockState, HorizontalFacingExt, translation}
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_inventory::{Clearable, Inventory};
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{CSetActorData, PropertySyncData};
 use pumpkin_protocol::bedrock::client::start_game::{CStartGame, ServerTelemetryData};
 use pumpkin_protocol::java::client::play::{
@@ -417,6 +417,23 @@ pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
 
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
+
+/// Only lease-controlled native types with exact reloadable motion are admitted.
+#[must_use]
+pub fn is_durable_controlled_projectile(record: &NbtCompound) -> bool {
+    matches!(
+        record.get_string("id"),
+        Some("minecraft:arrow" | "minecraft:snowball" | "minecraft:fireball")
+    ) && record.get_bool("PumpkinControlledProjectile") == Some(true)
+        && record.get_bool("NoGravity") == Some(true)
+        && record.get("Passengers").is_none()
+        && record.get_list("Motion").is_some_and(|motion| {
+            motion.len() == 3
+                && motion.iter().all(|value| {
+                    matches!(value, NbtTag::Double(speed) if speed.abs() <= crate::entity::MAX_LOADED_MOTION)
+                })
+        })
+}
 type DurableEntityPending = fn(&World, Uuid) -> bool;
 static DURABLE_ENTITY_PENDING: std::sync::OnceLock<DurableEntityPending> =
     std::sync::OnceLock::new();
@@ -480,6 +497,14 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_f64()
+    }
+
+    /// Draw a standard normal value from the same world gameplay random stream.
+    pub fn next_gameplay_gaussian(&self) -> f64 {
+        self.gameplay_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_gaussian()
     }
 
     pub fn next_gameplay_float(&self) -> f32 {
@@ -5815,31 +5840,59 @@ impl World {
         record: &NbtCompound,
         acknowledge: impl FnOnce() -> bool + Send,
     ) -> bool {
-        let Some(id) = record.get_uuid("UUID") else {
+        self.publish_durable_entities(&[record], acknowledge).await
+    }
+
+    fn prepare_durable_publications(
+        self: &Arc<Self>,
+        records: &[&NbtCompound],
+    ) -> Option<DurablePublications> {
+        let mut ids = std::collections::HashSet::with_capacity(records.len());
+        let mut entries = Vec::with_capacity(records.len());
+        for &record in records {
+            let id = record.get_uuid("UUID")?;
+            if !ids.insert(id)
+                || record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
+                || record.get("Passengers").is_some()
+            {
+                return None;
+            }
+            let entity = load_entity_from_nbt(record, Vector3::default(), self)?;
+            let supported = matches!(
+                record.get_string("id"),
+                Some("minecraft:item" | "minecraft:interaction")
+            ) || is_durable_controlled_projectile(record)
+                || crate::entity::falling::FallingEntity::is_journaled_content_record(record)
+                || (entity.get_living_entity().is_some()
+                    && entity.get_player().is_none()
+                    && entity.get_entity().is_alive());
+            if !supported {
+                return None;
+            }
+            entries.push(entity);
+        }
+        let pos = entries.first()?.get_entity().chunk_pos.load();
+        if entries
+            .iter()
+            .any(|entity| entity.get_entity().chunk_pos.load() != pos)
+        {
+            return None;
+        }
+        Some((entries, ids, pos))
+    }
+
+    /// Persist a same-chunk batch in one write, acknowledge the whole batch, then admit it.
+    pub async fn publish_durable_entities(
+        self: &Arc<Self>,
+        records: &[&NbtCompound],
+        acknowledge: impl FnOnce() -> bool + Send,
+    ) -> bool {
+        let Some((entries, ids, pos)) = self.prepare_durable_publications(records) else {
             return false;
         };
-        if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || record.get("Passengers").is_some()
-        {
-            return false;
-        }
-        let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
-            return false;
-        };
-        if !matches!(
-            record.get_string("id"),
-            Some("minecraft:item" | "minecraft:interaction")
-        ) && !crate::entity::falling::FallingEntity::is_journaled_content_record(record)
-            && (entity.get_living_entity().is_none()
-            || entity.get_player().is_some()
-            || !entity.get_entity().is_alive())
-        {
-            return false;
-        }
-        let pos = entity.get_entity().chunk_pos.load();
         let _gate = self.entity_checkpoint_gate.lock().await;
         let _ticket = DurableEntityTicket::new(&self.level, pos);
-        if self.get_entity_by_uuid(id).is_some() {
+        if ids.iter().any(|&id| self.get_entity_by_uuid(id).is_some()) {
             return false;
         }
         let Ok(chunk) = self.level.get_entity_chunk_checked(pos).await else {
@@ -5861,15 +5914,8 @@ impl World {
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut matching = data
-                .iter()
-                .filter(|entry| entry.get_uuid("UUID") == Some(id));
-            if let Some(existing) = matching.next() {
-                if existing != record || matching.next().is_some() {
-                    return false;
-                }
-            } else {
-                data.push(record.clone());
+            if !stage_durable_records(&mut data, records) {
+                return false;
             }
             chunk.mark_dirty(true);
             if chunk.live.load(Ordering::Acquire) {
@@ -5898,18 +5944,20 @@ impl World {
         // when a player watches it. For a live chunk, replace the fenced
         // record with its live counterpart under the same gate.
         if chunk.live.load(Ordering::Acquire) {
-            match entity.get_mob() {
-                Some(mob) => mob.mob_init_data_tracker(),
-                None => entity.init_data_tracker(),
-            }
-            if !self.add_entity_silent(entity) {
-                return false;
+            for entity in entries {
+                match entity.get_mob() {
+                    Some(mob) => mob.mob_init_data_tracker(),
+                    None => entity.init_data_tracker(),
+                }
+                if !self.add_entity_silent(entity) {
+                    return false;
+                }
             }
             let mut data = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            data.retain(|entry| entry.get_uuid("UUID") != Some(id));
+            data.retain(|entry| entry.get_uuid("UUID").is_none_or(|id| !ids.contains(&id)));
             let pending: Vec<_> = data
                 .iter()
                 .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
@@ -6028,6 +6076,14 @@ impl World {
     }
 
     pub(crate) fn multipart_entities_at_box(&self, area: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+        self.multipart_entities_at_box_with_history(area, false)
+    }
+
+    pub(crate) fn multipart_entities_at_box_with_history(
+        &self,
+        area: &BoundingBox,
+        include_previous: bool,
+    ) -> Vec<Arc<dyn EntityBase>> {
         let mut result = Vec::new();
         for entry in &self.multipart_entities {
             let Some(entity) = entry.value().upgrade() else {
@@ -6039,12 +6095,18 @@ impl World {
             }
             let pos = base.pos.load();
             let relative = BoundingBox::new(area.min - pos, area.max - pos);
-            if base
+            let current_hit = base
                 .multipart_regions
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .any(|(bounds, _)| bounds.intersects(&relative))
+                .any(|(bounds, _)| bounds.intersects(&relative));
+            if current_hit
+                || (include_previous
+                    && base.with_previous_multipart(|parts, origin| {
+                        let relative = BoundingBox::new(area.min - origin, area.max - origin);
+                        parts.iter().any(|(bounds, _)| bounds.intersects(&relative))
+                    }))
             {
                 entity_islands::check_reached(base.entity_id);
                 result.push(entity);
@@ -11143,6 +11205,30 @@ fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
     Some(Vector2::new(coord(0)?, coord(2)?))
 }
 
+type DurablePublications = (
+    Vec<Arc<dyn EntityBase>>,
+    std::collections::HashSet<Uuid>,
+    Vector2<i32>,
+);
+
+/// Check every candidate before staging any missing publication records.
+fn stage_durable_records(data: &mut Vec<NbtCompound>, records: &[&NbtCompound]) -> bool {
+    let mut missing = Vec::new();
+    for &record in records {
+        let id = record.get_uuid("UUID");
+        let mut matching = data.iter().filter(|entry| entry.get_uuid("UUID") == id);
+        if let Some(existing) = matching.next() {
+            if existing != record || matching.next().is_some() {
+                return false;
+            }
+        } else {
+            missing.push(record);
+        }
+    }
+    data.extend(missing.into_iter().cloned());
+    true
+}
+
 fn replace_root_record(
     records: &mut Vec<NbtCompound>,
     id: Uuid,
@@ -11406,6 +11492,69 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn durable_batch_staging_rejects_partial_write_and_accepts_a_retry() {
+        let mut first = NbtCompound::new();
+        first.put_uuid("UUID", Uuid::new_v4());
+        let mut second = NbtCompound::new();
+        second.put_uuid("UUID", Uuid::new_v4());
+        let mut stale = second.clone();
+        stale.put_bool("stale", true);
+
+        let mut disk = vec![stale.clone()];
+        assert!(!super::stage_durable_records(&mut disk, &[&first, &second]));
+        assert_eq!(disk, [stale]);
+
+        disk = vec![second.clone()];
+        assert!(super::stage_durable_records(&mut disk, &[&first, &second]));
+        assert_eq!(disk, [second.clone(), first.clone()]);
+        assert!(super::stage_durable_records(&mut disk, &[&first, &second]));
+        assert_eq!(disk, [second, first]);
+    }
+
+    #[tokio::test]
+    async fn previous_multipart_trace_uses_old_shape_position_and_multiplier()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, projectile::trace_previous_entity_hit};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
+        use std::sync::{Arc, atomic::Ordering::Relaxed};
+
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        force_test_chunk(&world);
+        let at = Vector3::new(8.0, 80.0, 7.0);
+        let target = Arc::new(Entity::new(world.clone(), at, &EntityType::INTERACTION));
+        assert!(world.add_entity_silent(target.clone()));
+        let part = BoundingBox::new(Vector3::new(-1.0, 0.0, -4.0), Vector3::new(1.0, 2.0, -3.0));
+        assert!(target.replace_multipart_regions(vec![(part, 1.75)]));
+        world.track_multipart_entity(target.entity_id, true);
+        target.tick_count.fetch_add(1, Relaxed);
+        target.set_pos(at + Vector3::new(0.0, 0.0, 3.0));
+        let moved_part =
+            BoundingBox::new(Vector3::new(-1.0, 0.0, 1.0), Vector3::new(1.0, 2.0, 2.0));
+        assert!(target.replace_multipart_regions(vec![(moved_part, 0.5)]));
+        // Several region publications in one tick must keep the original previous frame.
+        assert!(target.replace_multipart_regions(vec![(moved_part, 0.25)]));
+
+        let from = Vector3::new(2.0, 81.0, 3.5);
+        let to = Vector3::new(14.0, 81.0, 3.5);
+        let projectile = Entity::new(world.clone(), from, &EntityType::SNOWBALL);
+        let ((entity, point, multiplier), hit_bounds) =
+            trace_previous_entity_hit(&projectile, from, to, to, |_| true)
+                .ok_or("missing prior part")?;
+        assert_eq!(entity.get_entity().entity_id, target.entity_id);
+        assert_eq!(point, Vector3::new(7.0, 81.0, 3.5));
+        assert_eq!(multiplier, 1.75);
+        assert_eq!(hit_bounds.min, Vector3::new(7.0, 80.0, 3.0));
+        let wall = Vector3::new(6.0, 81.0, 3.5);
+        assert!(trace_previous_entity_hit(&projectile, from, to, wall, |_| true).is_none());
+        target.tick_count.fetch_add(1, Relaxed);
+        assert!(trace_previous_entity_hit(&projectile, from, to, to, |_| true).is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn leaf_distance_propagates_each_game_tick() -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support::world as test_world;
@@ -11582,6 +11731,67 @@ mod tests {
         merge_entity_records(&mut data, true, Vec::new());
 
         assert!(data.is_empty());
+    }
+
+    #[tokio::test]
+    async fn controlled_projectiles_keep_uuid_and_motion_when_publication_retries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector3::new(8.5, 194.0, 8.5);
+        let velocity = Vector3::new(-10.0, 4.5, 0.25);
+        let chunk = world
+            .level
+            .get_entity_chunk_checked(Vector2::new(0, 0))
+            .await?;
+        chunk.live.store(true, Release);
+        let owner = Uuid::new_v4();
+        for kind in [
+            &EntityType::SNOWBALL,
+            &EntityType::FIREBALL,
+            &EntityType::ARROW,
+        ] {
+            let id = Uuid::new_v4();
+            let projectile = from_type(kind, pos, &world, id);
+            projectile
+                .get_projectile_owner()
+                .ok_or("missing owner slot")?
+                .set_uuid(Some(owner));
+            let base = projectile.get_entity();
+            base.set_velocity(velocity);
+            base.set_has_no_gravity(true);
+            base.controlled_projectile_lease.store(3, Relaxed);
+            let mut image = NbtCompound::new();
+            projectile.write_nbt(&mut image);
+            image.put_bool(super::DURABLE_ENTITY_MARKER, true);
+
+            // The first attempt writes the fenced entity file and stops before acknowledgement.
+            assert!(!world.publish_durable_entity(&image, || false).await);
+            assert!(world.get_entity_by_uuid(id).is_none());
+            assert!(world.publish_durable_entity(&image, || true).await);
+            assert!(!world.publish_durable_entity(&image, || true).await);
+            let live = world
+                .get_entity_by_uuid(id)
+                .ok_or("projectile not published")?;
+            let base = live.get_entity();
+            assert_eq!(base.entity_uuid, id);
+            assert_eq!(base.velocity.load(), velocity);
+            assert_eq!(base.pos.load(), pos);
+            assert_eq!(base.controlled_projectile_lease.load(Relaxed), 3);
+            assert!(base.has_no_gravity());
+            assert_eq!(
+                live.get_projectile_owner().and_then(|slot| slot.uuid()),
+                Some(owner)
+            );
+        }
+        server.shutdown().await;
+        Ok(())
     }
 
     #[test]
