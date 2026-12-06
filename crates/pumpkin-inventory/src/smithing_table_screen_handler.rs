@@ -2,7 +2,10 @@ use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
-use crate::crafting::recipe_provider::RecipeProvider;
+use crate::crafting::{
+    crafting_screen_handler::recipe_result_cycling_enabled,
+    recipe_provider::{IngredientRef, RecipeProvider},
+};
 use crate::player::player_inventory::PlayerInventory;
 use crate::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty,
@@ -16,14 +19,15 @@ use pumpkin_data::data_component_impl::{ProvidesTrimMaterialImpl, TrimImpl};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{
-    RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM, get_smithing_transform_recipe,
-    get_smithing_trim_recipe,
+    RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM, SmithingTransformRecipe, SmithingTrimRecipe,
 };
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_protocol::codec::recipe::DynamicRecipe;
+use pumpkin_protocol::codec::recipe::{
+    DynamicRecipe, OwnedSmithingTransformRecipe, OwnedSmithingTrimRecipe,
+};
 use pumpkin_protocol::java::server::play::SlotActionType;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,87 +88,161 @@ pub fn is_smithing_addition_item(item: &Item, provider: Option<&dyn RecipeProvid
         })
 }
 
-fn find_transform_result(
-    template: &ItemStack,
-    base: &ItemStack,
-    addition: &ItemStack,
-    provider: Option<&dyn RecipeProvider>,
-) -> Option<ItemStack> {
-    if let Some(recipe) = get_smithing_transform_recipe(template.item, base.item, addition.item) {
-        let res_key = recipe
-            .result
-            .id
-            .strip_prefix("minecraft:")
-            .unwrap_or(recipe.result.id);
-        if let Some(target_item) = Item::from_registry_key(res_key) {
-            let mut result = base.transmute_copy(target_item, recipe.result.count);
-            for (component, value) in recipe.result.components {
-                let boxed = Some(value.clone_dyn());
-                if let Some((_, c)) = result.patch.iter_mut().find(|(id, _)| id == component) {
-                    *c = boxed;
-                } else {
-                    result.patch.push((*component, boxed));
-                }
-            }
-            return Some(result);
-        }
-    }
+#[derive(Clone, Copy)]
+pub enum SmithingDefinition<'a> {
+    VanillaTransform(&'a SmithingTransformRecipe),
+    VanillaTrim(&'a SmithingTrimRecipe),
+    Transform(&'a OwnedSmithingTransformRecipe),
+    Trim(&'a OwnedSmithingTrimRecipe),
+}
 
-    if let Some(provider) = provider {
-        for dynamic in provider.get_dynamic_recipes() {
-            if let DynamicRecipe::SmithingTransform(recipe) = dynamic
-                && recipe.template.match_item(template.item)
-                && recipe.base.match_item(base.item)
-                && recipe.addition.match_item(addition.item)
-            {
-                let res_key = recipe
-                    .result
-                    .item_id
+impl<'a> SmithingDefinition<'a> {
+    #[must_use]
+    pub fn id(self) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        match self {
+            Self::VanillaTransform(recipe) => Cow::Owned(format!("{}_smithing", recipe.result.id)),
+            Self::VanillaTrim(recipe) => Cow::Owned(format!(
+                "minecraft:{}_armor_trim_smithing_template_smithing_trim",
+                recipe
+                    .pattern
                     .strip_prefix("minecraft:")
-                    .unwrap_or(&recipe.result.item_id);
-                if let Some(target_item) = Item::from_registry_key(res_key) {
-                    return crate::crafting::crafting_screen_handler::finish_smithing(
-                        &recipe.recipe_id,
-                        &[template.clone(), base.clone(), addition.clone()],
-                        base.transmute_copy(target_item, recipe.result.count),
-                    );
-                }
+                    .unwrap_or(recipe.pattern)
+            )),
+            Self::Transform(recipe) => Cow::Borrowed(&recipe.recipe_id),
+            Self::Trim(recipe) => Cow::Borrowed(&recipe.recipe_id),
+        }
+    }
+
+    #[must_use]
+    pub const fn ingredients(self) -> [IngredientRef<'a>; 3] {
+        use IngredientRef::{Dynamic, Vanilla};
+        match self {
+            Self::VanillaTransform(r) => {
+                [Vanilla(&r.template), Vanilla(&r.base), Vanilla(&r.addition)]
             }
+            Self::VanillaTrim(r) => [Vanilla(&r.template), Vanilla(&r.base), Vanilla(&r.addition)],
+            Self::Transform(r) => [Dynamic(&r.template), Dynamic(&r.base), Dynamic(&r.addition)],
+            Self::Trim(r) => [Dynamic(&r.template), Dynamic(&r.base), Dynamic(&r.addition)],
         }
     }
-    None
+
+    #[must_use]
+    pub const fn serializer(self) -> &'static str {
+        match self {
+            Self::VanillaTransform(_) | Self::Transform(_) => "minecraft:smithing_transform",
+            Self::VanillaTrim(_) | Self::Trim(_) => "minecraft:smithing_trim",
+        }
+    }
+
+    fn assemble(
+        self,
+        template: &ItemStack,
+        base: &ItemStack,
+        addition: &ItemStack,
+    ) -> Option<ItemStack> {
+        match self {
+            Self::VanillaTransform(recipe) => {
+                let target = Item::from_registry_key(recipe.result.id)?;
+                let mut result = base.transmute_copy(target, recipe.result.count);
+                for (component, value) in recipe.result.components {
+                    let boxed = Some(value.clone_dyn());
+                    if let Some((_, c)) = result.patch.iter_mut().find(|(id, _)| id == component) {
+                        *c = boxed;
+                    } else {
+                        result.patch.push((*component, boxed));
+                    }
+                }
+                Some(result)
+            }
+            Self::Transform(recipe) => {
+                let target = Item::from_registry_key(&recipe.result.item_id)?;
+                crate::crafting::crafting_screen_handler::finish_smithing(
+                    &recipe.recipe_id,
+                    &[template.clone(), base.clone(), addition.clone()],
+                    base.transmute_copy(target, recipe.result.count),
+                )
+            }
+            Self::VanillaTrim(recipe) => trim_result(base, addition, recipe.pattern),
+            Self::Trim(recipe) => trim_result(base, addition, &recipe.pattern),
+        }
+    }
 }
 
-fn find_trim_pattern(
-    template: &ItemStack,
-    base: &ItemStack,
-    addition: &ItemStack,
+pub fn smithing_definitions(
+    dynamic: &[DynamicRecipe],
+) -> impl Iterator<Item = SmithingDefinition<'_>> {
+    RECIPES_SMITHING_TRANSFORM
+        .iter()
+        .map(SmithingDefinition::VanillaTransform)
+        .chain(dynamic.iter().filter_map(|entry| match entry {
+            DynamicRecipe::SmithingTransform(recipe) => Some(SmithingDefinition::Transform(recipe)),
+            _ => None,
+        }))
+        .chain(
+            RECIPES_SMITHING_TRIM
+                .iter()
+                .map(SmithingDefinition::VanillaTrim),
+        )
+        .chain(dynamic.iter().filter_map(|entry| match entry {
+            DynamicRecipe::SmithingTrim(recipe) => Some(SmithingDefinition::Trim(recipe)),
+            _ => None,
+        }))
+}
+
+pub struct SmithingChoice {
+    pub id: String,
+    pub serializer: &'static str,
+    pub result: ItemStack,
+}
+
+fn matching_smithing(
+    input: [&ItemStack; 3],
     provider: Option<&dyn RecipeProvider>,
-) -> Option<String> {
-    if let Some(recipe) = get_smithing_trim_recipe(template.item, base.item, addition.item) {
-        return Some(recipe.pattern.to_string());
+    keep: impl Fn(&str) -> bool,
+    limit: usize,
+) -> Vec<SmithingChoice> {
+    if input.iter().any(|stack| stack.is_empty()) {
+        return Vec::new();
     }
-    let provider = provider?;
-    provider.get_dynamic_recipes().iter().find_map(|d| {
-        if let DynamicRecipe::SmithingTrim(recipe) = d
-            && recipe.template.match_item(template.item)
-            && recipe.base.match_item(base.item)
-            && recipe.addition.match_item(addition.item)
-        {
-            let pattern = template
-                .item
-                .registry_key
-                .strip_suffix("_armor_trim_smithing_template")
-                .unwrap_or(template.item.registry_key);
-            Some(pattern.to_string())
-        } else {
-            None
-        }
-    })
+    let dynamic = provider.map_or_else(Vec::new, RecipeProvider::get_dynamic_recipes);
+    let blocked = provider.and_then(RecipeProvider::blocked_vanilla_recipes);
+    smithing_definitions(&dynamic)
+        .filter_map(|definition| {
+            if !definition
+                .ingredients()
+                .iter()
+                .zip(input)
+                .all(|(ingredient, stack)| ingredient.match_item(stack.item))
+            {
+                return None;
+            }
+            let id = definition.id();
+            if !keep(&id)
+                || (matches!(
+                    definition,
+                    SmithingDefinition::VanillaTransform(_) | SmithingDefinition::VanillaTrim(_)
+                ) && blocked
+                    .as_ref()
+                    .is_some_and(|blocked| blocked.contains(id.as_ref())))
+            {
+                return None;
+            }
+            let [template, base, addition] = input;
+            let result = definition
+                .assemble(template, base, addition)
+                .filter(|stack| !stack.is_empty())?;
+            Some(SmithingChoice {
+                id: id.into_owned(),
+                serializer: definition.serializer(),
+                result,
+            })
+        })
+        .take(limit)
+        .collect()
 }
 
-/// The smithing table's output for these inputs: a transform recipe first, then a trim.
-/// `None` when no recipe applies, including a trim the base already has.
+/// The first result matching the table's active recipe catalog.
 #[must_use]
 pub fn smithing_result(
     template: &ItemStack,
@@ -172,17 +250,16 @@ pub fn smithing_result(
     addition: &ItemStack,
     provider: Option<&dyn RecipeProvider>,
 ) -> Option<ItemStack> {
-    if template.is_empty() || base.is_empty() || addition.is_empty() {
-        return None;
-    }
-    if let Some(result) = find_transform_result(template, base, addition, provider) {
-        return Some(result);
-    }
-    let pattern = find_trim_pattern(template, base, addition, provider)?;
+    matching_smithing([template, base, addition], provider, |_| true, 1)
+        .pop()
+        .map(|choice| choice.result)
+}
+
+fn trim_result(base: &ItemStack, addition: &ItemStack, pattern: &str) -> Option<ItemStack> {
     let provides = addition.get_data_component::<ProvidesTrimMaterialImpl>()?;
     let material = provides.material.as_ref();
     let norm_mat = material.strip_prefix("minecraft:").unwrap_or(material);
-    let norm_pat = pattern.strip_prefix("minecraft:").unwrap_or(&pattern);
+    let norm_pat = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
     if let Some(trim) = base.get_data_component::<TrimImpl>() {
         let curr_mat = match &trim.material {
             NbtTag::String(s) => s.strip_prefix("minecraft:").unwrap_or(s.as_ref()),
@@ -286,6 +363,7 @@ pub struct SmithingTableScreenHandler {
     pub output_inventory: Arc<SimpleInventory>,
     pub has_recipe_error: Arc<AtomicI32>,
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
+    owner: Arc<PlayerInventory>,
 }
 
 impl SmithingTableScreenHandler {
@@ -305,6 +383,7 @@ impl SmithingTableScreenHandler {
             output_inventory,
             has_recipe_error: has_recipe_error.clone(),
             recipe_provider: recipe_provider.clone(),
+            owner: player_inventory.clone(),
         };
 
         handler.add_slot(Arc::new(SmithingInputSlot::new(
@@ -351,29 +430,73 @@ impl SmithingTableScreenHandler {
                 && self.input_inventory.get_stack(2).is_empty())
     }
 
-    pub fn update_output(&self) {
-        let template_stack = self.input_inventory.get_stack(0);
-        let base_stack = self.input_inventory.get_stack(1);
-        let addition_stack = self.input_inventory.get_stack(2);
+    fn inputs(&self) -> [ItemStack; 3] {
+        std::array::from_fn(|slot| self.input_inventory.get_stack(slot))
+    }
 
-        let all_inputs_present =
-            !template_stack.is_empty() && !base_stack.is_empty() && !addition_stack.is_empty();
-        if !all_inputs_present {
-            self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-            self.has_recipe_error.store(0, Ordering::Relaxed);
-            return;
-        }
-
-        let result = smithing_result(
-            &template_stack,
-            &base_stack,
-            &addition_stack,
+    pub fn recipe_choices(&self, limit: usize) -> Vec<SmithingChoice> {
+        let inputs = self.inputs();
+        matching_smithing(
+            inputs.each_ref(),
             self.recipe_provider.as_deref(),
-        );
-        let err = i32::from(result.as_ref().is_none_or(ItemStack::is_empty));
+            |_| true,
+            limit,
+        )
+    }
+
+    pub fn select_recipe(&self, ordinal: usize) -> bool {
+        if ordinal >= 64 {
+            return false;
+        }
+        let Some(choice) = self.recipe_choices(ordinal + 1).into_iter().nth(ordinal) else {
+            return false;
+        };
+        self.apply_choice(choice);
+        true
+    }
+
+    fn apply_choice(&self, choice: SmithingChoice) {
+        self.owner.set_smithing_recipe_preference(Some(choice.id));
+        self.output_inventory.set_stack(0, choice.result);
+        self.has_recipe_error.store(0, Ordering::Relaxed);
+    }
+
+    fn cycle_recipe(&self) -> bool {
+        let mut choices = self.recipe_choices(64);
+        if choices.len() < 2 {
+            return false;
+        }
+        let preferred = self.owner.smithing_recipe_preference();
+        let current = choices
+            .iter()
+            .position(|choice| Some(choice.id.as_str()) == preferred.as_deref())
+            .unwrap_or(0);
+        let next = (current + 1) % choices.len();
+        self.apply_choice(choices.swap_remove(next));
+        true
+    }
+
+    pub fn update_output(&self) {
+        let inputs = self.inputs();
+        let present = inputs.iter().all(|stack| !stack.is_empty());
+        let provider = self.recipe_provider.as_deref();
+        let preferred = if present && recipe_result_cycling_enabled() {
+            self.owner
+                .smithing_recipe_preference()
+                .and_then(|preferred| {
+                    matching_smithing(inputs.each_ref(), provider, |id| id == preferred, 1)
+                        .pop()
+                        .map(|choice| choice.result)
+                })
+        } else {
+            None
+        };
+        let [template, base, addition] = inputs.each_ref();
+        let result = preferred.or_else(|| smithing_result(template, base, addition, provider));
+        self.has_recipe_error
+            .store(i32::from(present && result.is_none()), Ordering::Relaxed);
         self.output_inventory
             .set_stack(0, result.unwrap_or_else(|| ItemStack::EMPTY.clone()));
-        self.has_recipe_error.store(err, Ordering::Relaxed);
     }
 }
 
@@ -402,6 +525,21 @@ impl ScreenHandler for SmithingTableScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         self.update_output();
+        if recipe_result_cycling_enabled()
+            && slot_index == 3
+            && button == 1
+            && action_type == SlotActionType::Pickup
+            && self
+                .behaviour
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+            && self.cycle_recipe()
+        {
+            self.sync_state();
+            return;
+        }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.update_output();
     }

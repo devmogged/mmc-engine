@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::block::entities::hopper::HopperBlockEntity;
-use crate::entity::{Entity, player::Player};
+use crate::entity::{EntityBase, player::Player};
 use pumpkin_data::translation;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -34,7 +34,8 @@ impl HopperMinecart {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
 
-    pub(super) fn tick(&self, entity: &Entity) {
+    pub(super) fn tick(&self, actor: &dyn EntityBase) {
+        let entity = actor.get_entity();
         if !self.enabled.load(Ordering::Relaxed) || !entity.is_alive() {
             return;
         }
@@ -53,6 +54,7 @@ impl HopperMinecart {
             BlockPos::floored(pos.x, pos.y, pos.z),
             block,
             state.id,
+            Some(actor),
         ) {
             if pulled {
                 return;

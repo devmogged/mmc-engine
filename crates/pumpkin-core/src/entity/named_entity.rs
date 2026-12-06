@@ -4,11 +4,13 @@ use std::{
     sync::{Arc, LazyLock, RwLock},
 };
 
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{entity::EntityBase, world::World};
 
-pub type Factory = fn(&str, &Arc<World>, Vector3<f64>) -> Option<Arc<dyn EntityBase>>;
+pub type Factory =
+    fn(&str, &Arc<World>, Vector3<f64>, Option<&NbtCompound>) -> Option<Arc<dyn EntityBase>>;
 
 static FACTORIES: LazyLock<RwLock<HashMap<String, Factory>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
@@ -31,11 +33,12 @@ pub fn create(
     name: &str,
     world: &Arc<World>,
     position: Vector3<f64>,
+    nbt: Option<&NbtCompound>,
 ) -> Option<Arc<dyn EntityBase>> {
     let factory = FACTORIES
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(name)
         .copied()?;
-    factory(name, world, position)
+    factory(name, world, position, nbt)
 }

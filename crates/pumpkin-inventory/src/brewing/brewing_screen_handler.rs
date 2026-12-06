@@ -23,7 +23,8 @@ pub fn is_fuel(stack: &ItemStack) -> bool {
 
 #[must_use]
 pub fn is_ingredient(item: &Item) -> bool {
-    BREWING_RECIPES.iter().any(|r| r.ingredient().id == item.id)
+    super::registered::is_ingredient(item.id)
+        || BREWING_RECIPES.iter().any(|r| r.ingredient().id == item.id)
 }
 
 #[must_use]
@@ -160,7 +161,7 @@ impl ScreenHandler for BrewingScreenHandler {
                     if !self.insert_item(&mut stack, 3, 4, false) {
                         return ItemStack::EMPTY.clone();
                     }
-                } else if is_potion_item(clicked.item) {
+                } else if is_potion_item(clicked.item) || super::registered::is_input(&clicked) {
                     if !self.insert_item(&mut stack, 0, 3, false) {
                         return ItemStack::EMPTY.clone();
                     }
@@ -235,7 +236,7 @@ impl Slot for BrewingPotionSlot {
     }
 
     fn can_insert(&self, stack: &ItemStack) -> bool {
-        is_potion_item(stack.item)
+        is_potion_item(stack.item) || super::registered::is_input(stack)
     }
 
     fn get_max_item_count(&self) -> u8 {

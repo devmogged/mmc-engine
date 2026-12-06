@@ -39,7 +39,20 @@ pub enum ContentItemUse {
     Tick,
 }
 
+/// Journal-aware custom dispense receives the exact selected slot and stack.
+pub type DispenserTransaction = fn(
+    &Arc<crate::world::World>,
+    &BlockPos,
+    pumpkin_data::block_properties::Facing,
+    usize,
+    &ItemStack,
+) -> bool;
+
 pub trait ItemBehaviour: Send + Sync {
+    fn dispenser_transaction(&self, _item: u16) -> Option<DispenserTransaction> {
+        None
+    }
+
     fn dispenser_behaviour(&self, _item: u16) -> Option<DispenserBehaviour> {
         None
     }
@@ -128,6 +141,22 @@ pub trait ItemBehaviour: Send + Sync {
         _entity: Arc<dyn EntityBase>,
     ) -> bool {
         false
+    }
+
+    /// Content item-on-block callback with the physical hand and its original slot.
+    #[allow(clippy::too_many_arguments)]
+    fn use_on_block_in_hand(
+        &self,
+        item: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        _hand_slot: (Hand, usize),
+    ) -> BlockActionResult {
+        self.use_on_block(item, player, location, face, cursor_pos, block, server)
     }
 
     /// Adjust the damage of a direct player melee hit before the target applies its defenses.

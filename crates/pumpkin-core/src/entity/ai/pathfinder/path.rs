@@ -9,6 +9,7 @@ use crate::entity::ai::pathfinder::node::Node;
 pub struct Path {
     route: Arc<Route>,
     pub next_node_index: usize,
+    fixed: bool,
     pub(crate) world_change: Option<(Uuid, u64)>,
 }
 
@@ -38,6 +39,7 @@ impl Path {
                 reached,
             }),
             next_node_index: 0,
+            fixed: false,
             world_change: None,
         }
     }
@@ -45,6 +47,15 @@ impl Path {
     #[must_use]
     pub fn empty(target: BlockPos) -> Self {
         Self::new(Vec::new(), target, false)
+    }
+
+    /// Stop this path on a relevant terrain change so its caller can approve a new route.
+    pub const fn prevent_recompute(&mut self) {
+        self.fixed = true;
+    }
+
+    pub(crate) const fn is_fixed(&self) -> bool {
+        self.fixed
     }
 
     pub const fn advance(&mut self) {

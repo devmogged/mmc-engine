@@ -42,12 +42,24 @@ pub fn create(spawn_block: &'static Block) -> OneShot {
                         let world = tick.world.clone();
                         tick.defer_with_update(
                             move |mob| {
-                                world.set_block_state(
-                                    &spawn_pos,
-                                    spawn_block.default_state.id,
-                                    BlockFlags::NOTIFY_ALL,
-                                );
                                 let source: &dyn EntityBase = mob;
+                                let state = spawn_block.default_state.id;
+                                if !crate::block::registry::entity_block_placement_allowed(
+                                    &world,
+                                    Some(source),
+                                    spawn_pos,
+                                    state,
+                                ) || world
+                                    .set_block_state_if(
+                                        &spawn_pos,
+                                        state,
+                                        BlockFlags::NOTIFY_ALL,
+                                        |before| before.to_state().is_air(),
+                                    )
+                                    .is_none()
+                                {
+                                    return false;
+                                }
                                 world.emit_game_event_with_context(
                                     pumpkin_data::game_event::GameEvent::BlockPlace.name(),
                                     spawn_pos.to_f64(),
@@ -60,8 +72,13 @@ pub fn create(spawn_block: &'static Block) -> OneShot {
                                     SoundCategory::Blocks,
                                     &mob.get_entity().pos.load(),
                                 );
+                                true
                             },
-                            |tick, ()| tick.state.erase(types::IS_PREGNANT.id()),
+                            |tick, placed| {
+                                if placed {
+                                    tick.state.erase(types::IS_PREGNANT.id());
+                                }
+                            },
                         );
                         return true;
                     }

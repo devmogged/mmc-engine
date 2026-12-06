@@ -69,6 +69,16 @@ pub enum ItemLossCause {
 pub type ItemLossVeto = fn(&Arc<World>, &ItemStack, ItemLossCause) -> bool;
 static ITEM_LOSS_VETO: OnceLock<ItemLossVeto> = OnceLock::new();
 
+type ItemBelowHook = fn(&Arc<World>, &ItemEntity) -> bool;
+static ITEM_BELOW_HOOK: OnceLock<ItemBelowHook> = OnceLock::new();
+static ITEM_BELOW_MAX_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+
+/// Installs the item action and extends its exclusive upper Y bound.
+pub fn enable_item_below_hook(max_y: i32, hook: ItemBelowHook) {
+    let _ = ITEM_BELOW_HOOK.set(hook);
+    ITEM_BELOW_MAX_Y.fetch_max(max_y, Relaxed);
+}
+
 /// Optional live item callback at the native void-removal threshold.
 pub type ItemVoidHook = fn(&Arc<World>, &ItemEntity) -> bool;
 static ITEM_VOID_HOOK: OnceLock<ItemVoidHook> = OnceLock::new();
@@ -93,8 +103,34 @@ pub fn install_item_destroyed_hook(hook: ItemDestroyedHook) -> bool {
     ITEM_DESTROYED_HOOK.set(hook).is_ok()
 }
 
+/// A pre-tick callback for one item type. Its filter is also used by entity-island planning.
+pub struct ItemTickHook {
+    pub item_id: u16,
+    pub max_y_exclusive: f64,
+    pub run: fn(u16, &ItemEntity),
+}
+
+impl ItemTickHook {
+    const fn applies(&self, y: f64) -> bool {
+        y < self.max_y_exclusive
+    }
+}
+
+type ItemTickResolver = fn(u16) -> Option<&'static ItemTickHook>;
+static ITEM_TICK_RESOLVER: OnceLock<ItemTickResolver> = OnceLock::new();
+
+pub fn install_item_tick_hooks(resolve: ItemTickResolver) -> bool {
+    ITEM_TICK_RESOLVER.set(resolve).is_ok()
+}
+
+fn item_tick_hook(stack: &ItemStack) -> Option<&'static ItemTickHook> {
+    ITEM_TICK_RESOLVER.get()?(stack.item.id)
+}
+
 pub struct ItemEntity {
     entity: Entity,
+    // Cache misses as well as hits. Refresh on stack replacement and NBT load.
+    item_tick: crossbeam::atomic::AtomicCell<Option<&'static ItemTickHook>>,
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
     thrower: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
@@ -178,6 +214,7 @@ impl ItemEntity {
 
         Self {
             entity,
+            item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
@@ -200,6 +237,7 @@ impl ItemEntity {
 
         Self {
             entity,
+            item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
@@ -214,6 +252,7 @@ impl ItemEntity {
     pub fn new_empty(entity: Entity) -> Self {
         Self {
             entity,
+            item_tick: crossbeam::atomic::AtomicCell::new(None),
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
@@ -245,6 +284,11 @@ impl ItemEntity {
     /// Exact remaining pickup delay, including the vanilla never-pickup sentinel.
     pub fn pickup_delay_ticks(&self) -> i32 {
         self.pickup_delay.load(Ordering::Relaxed)
+    }
+
+    pub fn set_unlimited_lifetime(&self) {
+        let _mutation = self.entity.checkpoint_mutation();
+        self.item_age.store(INFINITE_LIFETIME, Relaxed);
     }
 
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
@@ -819,8 +863,13 @@ impl EntityBase for ItemEntity {
             block_reads: 1.0,
             route: None,
             changes_blocks: false,
-            global: ITEM_VOID_HOOK.get().is_some()
-                && entity.pos.load().y - vertical < f64::from(world.dimension.min_y) - 64.0,
+            global: self
+                .item_tick
+                .load()
+                .is_some_and(|hook| hook.applies(entity.pos.load().y - vertical))
+                || entity.pos.load().y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+                || (ITEM_VOID_HOOK.get().is_some()
+                    && entity.pos.load().y - vertical < f64::from(world.dimension.min_y) - 64.0),
             links,
         };
         reach.scan_contact_blocks(&world);
@@ -828,13 +877,41 @@ impl EntityBase for ItemEntity {
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
-        let _mutation = self.entity.checkpoint_mutation();
         let entity = &self.entity;
+        if let Some(hook) = self.item_tick.load()
+            && hook.applies(entity.pos.load().y)
+            && !entity.is_removed()
+        {
+            let matches_stack = {
+                let stack = self
+                    .item_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                !stack.is_empty() && stack.item.id == hook.item_id
+            };
+            if matches_stack {
+                // Callbacks can acquire their own checkpoint and inventory locks.
+                (hook.run)(hook.item_id, self);
+                if entity.is_removed() {
+                    return;
+                }
+            }
+        }
+
+        let _mutation = entity.checkpoint_mutation();
         if self
             .item_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
+        {
+            entity.remove();
+            return;
+        }
+
+        if entity.pos.load().y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+            && let Some(hook) = ITEM_BELOW_HOOK.get()
+            && hook(&entity.world.load_full(), self)
         {
             entity.remove();
             return;
@@ -881,14 +958,18 @@ impl EntityBase for ItemEntity {
     }
 
     fn init_data_tracker(&self) {
+        let stack = {
+            let stack = self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The host also calls this after replacing an item's stack.
+            self.item_tick.store(item_tick_hook(&stack));
+            stack.clone()
+        };
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::item::ITEM,
-            ItemStackSerializer::from(
-                self.item_stack
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone(),
-            ),
+            ItemStackSerializer::from(stack),
         );
     }
 
@@ -1156,6 +1237,7 @@ impl EntityBase for ItemEntity {
         {
             // `new_empty` had no item yet to derive this from.
             Self::update_fire_immune(&self.entity, &stack);
+            self.item_tick.store(item_tick_hook(&stack));
             *self
                 .item_stack
                 .lock()
@@ -1266,6 +1348,51 @@ mod tests {
             true,
             || true
         ));
+    }
+
+    #[test]
+    fn item_tick_height_filter_is_exclusive() {
+        let hook = super::ItemTickHook {
+            item_id: Item::STONE.id,
+            max_y_exclusive: -60.0,
+            run: |_, _| {},
+        };
+        assert!(hook.applies(-60.001));
+        assert!(!hook.applies(-60.0));
+        assert!(!hook.applies(0.0));
+    }
+
+    #[tokio::test]
+    async fn replacing_the_stack_refreshes_item_tick_subscription()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, EntityBase, ai::test_support};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        static HOOK: super::ItemTickHook = super::ItemTickHook {
+            item_id: Item::STONE.id,
+            max_y_exclusive: -60.0,
+            run: |_, _| {},
+        };
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let item = ItemEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(0.0, 64.0, 0.0),
+                &EntityType::ITEM,
+            ),
+            ItemStack::new(1, &Item::STONE),
+        );
+        item.item_tick.store(Some(&HOOK));
+        *item
+            .get_item_stack()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::new(1, &Item::PAPER);
+        item.init_data_tracker();
+        assert!(item.item_tick.load().is_none());
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[test]

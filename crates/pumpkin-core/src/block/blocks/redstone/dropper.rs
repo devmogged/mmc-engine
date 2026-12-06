@@ -163,6 +163,12 @@ impl BlockBehaviour for DropperBlock {
                 let target_pos = args.position.offset(direction.to_offset());
 
                 if let Some(target) = HopperBlockEntity::push_target(args.world, &target_pos) {
+                    if target
+                        .journaled_insert(*args.position, slot_index, &item, direction.opposite())
+                        .is_some()
+                    {
+                        return;
+                    }
                     // Taken and restored under the slot lock, a hopper filling the dropper meanwhile keeps its items.
                     let Some(one_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
                     else {

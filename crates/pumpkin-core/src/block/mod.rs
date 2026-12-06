@@ -99,7 +99,35 @@ pub struct ItemOutputCandidatesArgs<'a> {
     pub face: BlockDirection,
 }
 
+/// One exact slot transfer between a native hopper or dropper and a content block.
+pub struct HopperTransferArgs<'a> {
+    pub world: &'a World,
+    pub hopper: BlockPos,
+    /// The live destination for a native hopper minecart pull.
+    pub hopper_entity: Option<&'a dyn EntityBase>,
+    pub hopper_slot: usize,
+    pub expected: &'a ItemStack,
+    pub item: &'a ItemStack,
+    pub position: BlockPos,
+    pub state: BlockStateId,
+    pub face: BlockDirection,
+    /// The content output slot for pulls. None denotes a push from the hopper.
+    pub output_slot: Option<u32>,
+}
+
 pub trait BlockBehaviour: Send + Sync {
+    fn has_hopper_transfer(&self, _block: &Block) -> bool {
+        false
+    }
+
+    fn has_hopper_entity_transfer(&self, _block: &Block) -> bool {
+        false
+    }
+
+    fn transfer_hopper(&self, _args: HopperTransferArgs<'_>) -> bool {
+        false
+    }
+
     /// Override the stack requested by pick-block. None uses normal block item
     /// resolution; an empty stack explicitly suppresses the pick.
     fn clone_item(
@@ -612,6 +640,24 @@ pub fn install_block_loot_transform(transform: BlockLootTransform) -> bool {
     BLOCK_LOOT_TRANSFORM.set(transform).is_ok()
 }
 
+/// A selector and interceptor for committed player mining with a live tool.
+pub type PlayerMinedLoot =
+    fn(&World, &Player, BlockPos, BlockStateId, &ItemStack, &mut [ItemStack]);
+type PlayerMinedLootFilter = fn(&ItemStack) -> bool;
+static PLAYER_MINED_LOOT: OnceLock<(PlayerMinedLootFilter, PlayerMinedLoot)> = OnceLock::new();
+
+pub fn install_player_mined_loot(
+    accepts: PlayerMinedLootFilter,
+    intercept: PlayerMinedLoot,
+) -> bool {
+    PLAYER_MINED_LOOT.set((accepts, intercept)).is_ok()
+}
+
+pub(crate) fn player_mined_loot_hook(tool: &ItemStack) -> Option<PlayerMinedLoot> {
+    let (accepts, intercept) = PLAYER_MINED_LOOT.get()?;
+    accepts(tool).then_some(*intercept)
+}
+
 pub(crate) struct BlockLootPreimage {
     state: BlockStateId,
     entity: Option<NbtCompound>,
@@ -650,7 +696,7 @@ pub fn collect_loot(
     collect_loot_with_preimage(world, block, pos, params, preimage)
 }
 
-fn collect_loot_with_preimage(
+pub(crate) fn collect_loot_with_preimage(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
@@ -750,15 +796,23 @@ pub(crate) fn drop_loot_with_preimage(
         world.drop_stack(pos, stack);
     }
 
-    let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
+    if experience {
+        drop_block_experience(world, block, pos, params.tool.as_ref());
+    }
+}
+
+pub(crate) fn drop_block_experience(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    tool: Option<&ItemStack>,
+) {
+    let has_silk_touch = tool.is_some_and(|tool| {
         pumpkin_data::Enchantment::from_name("silk_touch")
             .is_some_and(|e| tool.get_enchantment_level(e) > 0)
     });
 
-    if experience
-        && !has_silk_touch
-        && let Some(experience) = &block.experience
-    {
+    if !has_silk_touch && let Some(experience) = &block.experience {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
         let amount = experience.experience.get(&mut random);
         if amount > 0 {

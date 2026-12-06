@@ -45,6 +45,14 @@ pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<Dynam
         "campfire_cooking" => parse_cooking(recipe_id, &value, 600)
             .map(|c| DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(c))),
         "brewing" => parse_brewing(recipe_id, &value).map(DynamicRecipe::Brewing),
+        serializer
+            if pumpkin_inventory::crafting::crafting_screen_handler::native_crafting_serializer_registered(serializer) =>
+        {
+            Some(DynamicRecipe::Crafting(OwnedCraftingRecipe::Native {
+                recipe_id,
+                serializer: serializer.to_owned(),
+            }))
+        }
         _ => None,
     }
 }
@@ -77,7 +85,7 @@ fn parse_exclusion(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
         | OwnedCraftingRecipe::Shapeless {
             exclusions: field, ..
         } => *field = exclusions,
-        OwnedCraftingRecipe::Dye { .. } => return None,
+        OwnedCraftingRecipe::Dye { .. } | OwnedCraftingRecipe::Native { .. } => return None,
     }
     Some(recipe)
 }
@@ -457,6 +465,24 @@ fn parse_smithing_trim(recipe_id: String, value: &Value) -> Option<OwnedSmithing
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_registered_native_serializer_without_static_ingredients() {
+        use pumpkin_inventory::crafting::crafting_screen_handler::set_native_crafting_matcher;
+
+        assert!(set_native_crafting_matcher(
+            |id| id == "test:special",
+            |_, _, _| None,
+        ));
+        assert!(parse_recipe("test", "unknown", r#"{"type":"test:unknown"}"#).is_none());
+        let recipe = parse_recipe("test", "recipe", r#"{"type":"test:special"}"#).unwrap();
+        assert_eq!(recipe.recipe_id(), Some("test:recipe"));
+        assert!(matches!(
+            recipe,
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Native { serializer, .. })
+                if serializer == "test:special"
+        ));
+    }
 
     #[test]
     fn parse_shaped_recipe() {

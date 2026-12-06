@@ -81,6 +81,8 @@ bitflags! {
         const SCORES_SET = 1 << 10;
         /// Whether the `advancements` option has been set.
         const ADVANCEMENTS_SET = 1 << 11;
+        /// Whether a positive named type has been selected.
+        const NAMED_TYPE_SET = 1 << 12;
     }
 }
 
@@ -634,6 +636,17 @@ mod tests {
         assert!(parse("@e[type=!minecraft:iron_golem]"));
         assert!(!parse("@e[type=pumpkin:iron_golem]"));
         assert!(!parse("@e[type=minecraft:not_an_entity]"));
+    }
+
+    #[test]
+    fn parse_named_entity_type_and_enforce_type_exclusivity() {
+        use crate::command::argument_types::resource::register_named_entity_type;
+        assert!(register_named_entity_type("test:selector_projectile"));
+        assert!(parse("@e[type=test:selector_projectile]"));
+        assert!(parse("@e[type=!test:selector_projectile,type=!cow]"));
+        assert!(!parse("@e[type=test:selector_projectile,type=!cow]"));
+        assert!(!parse("@e[type=!test:selector_projectile,type=cow]"));
+        assert!(!parse("@e[type=test:unregistered_projectile]"));
     }
 
     #[test]

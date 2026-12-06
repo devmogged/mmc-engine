@@ -3,7 +3,7 @@ use crate::{
     block::stop_vertical_movement_after_fall,
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
-        decoration::leash_knot::LeashKnotEntity,
+        decoration::leash_knot::{KnotRestore, LeashKnotEntity},
         item::ItemEntity,
     },
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -63,12 +63,13 @@ use pumpkin_util::math::{
     vector3::Vector3,
     wrap_degrees,
 };
+use pumpkin_util::random::{RandomImpl, get_seed, legacy_rand::LegacyRand};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{
         AtomicBool, AtomicI32, AtomicU8, AtomicU32,
         Ordering::{self, Relaxed},
@@ -130,10 +131,48 @@ pub enum DelayedLeash {
 
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SuspendedKnotLeash {
+    pos: BlockPos,
+    uuid: Uuid,
+    holder_id: i32,
+    suspended_at: i32,
+}
+
+pub(crate) enum LeashLink {
+    Live(Weak<dyn EntityBase>),
+    SuspendedKnot(SuspendedKnotLeash),
+}
+
+impl LeashLink {
+    fn holder(&self) -> Option<Arc<dyn EntityBase>> {
+        match self {
+            Self::Live(holder) => holder.upgrade(),
+            Self::SuspendedKnot(_) => None,
+        }
+    }
+}
+
+fn is_unloading_leash_knot(entity: &Entity) -> bool {
+    entity.entity_type == &EntityType::LEASH_KNOT
+        && entity.removal_reason.load() == Some(RemovalReason::UnloadedToChunk)
+}
+
+type LeashShearCommit = fn(&mut NbtCompound, &Entity) -> bool;
+static INTERACTION_LEASH_SHEAR_COMMIT: OnceLock<LeashShearCommit> = OnceLock::new();
+
+/// Commit an interaction entity's saved data when shears cut its live leash.
+///
+/// Runs after cancellation and under the leash and data guards. The hook may
+/// edit only the supplied data and must leave it intact when rejecting the cut.
+pub fn install_interaction_leash_shear_commit(hook: LeashShearCommit) -> bool {
+    INTERACTION_LEASH_SHEAR_COMMIT.set(hook).is_ok()
+}
+
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
 
-const MAX_LOADED_MOTION: f64 = 10.0;
+pub(crate) const MAX_LOADED_MOTION: f64 = 10.0;
 const MAX_HORIZONTAL_POSITION: f64 = 3.000_051_2E7;
 const MAX_VERTICAL_POSITION: f64 = 2.0E7;
 
@@ -256,6 +295,11 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
 }
 
 pub trait EntityBase: Send + Sync + std::any::Any {
+    /// Server-side type of a registered entity using a vanilla wire carrier.
+    fn named_entity_type(&self) -> Option<&str> {
+        None
+    }
+
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);
         if let Some(living) = self.get_living_entity() {
@@ -1698,6 +1742,13 @@ struct StableSeats {
     vehicle_yaw: BTreeMap<i32, f32>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct PassengerDismount {
+    pub position: Vector3<f64>,
+    pose_before: EntityPose,
+    stand: bool,
+}
+
 impl StableSeats {
     fn available(&self, requested: Option<usize>) -> Option<usize> {
         let free = |index: &usize| *index < self.count && !self.riders.values().any(|i| i == index);
@@ -1851,6 +1902,12 @@ mod stable_seat_tests {
     }
 }
 
+struct MultipartFrame {
+    tick: i32,
+    origin: Vector3<f64>,
+    previous: Vec<(BoundingBox, f32)>,
+}
+
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 #[repr(C)]
 pub struct Entity {
@@ -1927,6 +1984,7 @@ pub struct Entity {
     pub mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
     /// Transient, world-axis-aligned attack regions relative to the entity origin.
     pub multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
+    previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
     pub immovable: AtomicBool,
     pub pass_through_block: AtomicCell<Option<u16>>,
     /// Vanilla `LivingEntity.getScale` (`Attributes.SCALE`). 1.0 for non-living.
@@ -1944,6 +2002,8 @@ pub struct Entity {
     pub frozen_ticks: AtomicI32,
     /// Nonnegative while a host controls this projectile's motion; -1 is vanilla.
     pub controlled_projectile_lease: AtomicI32,
+    combat_random: std::sync::Mutex<Option<LegacyRand>>,
+    pub(crate) controlled_projectile_resume: AtomicBool,
     /// Set during block-collision processing when the entity is touching powder snow.
     pub is_in_powder_snow: AtomicBool,
     /// True if the entity was in powder snow during the previous tick.
@@ -1957,8 +2017,8 @@ pub struct Entity {
     ground_side_dismount: AtomicBool,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
-    /// The entity this entity is attached/leashed to (if any)
-    pub leashed_to: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// The current leash, including a fence knot waiting to reload.
+    pub(crate) leashed_to: std::sync::Mutex<Option<LeashLink>>,
     pub delayed_leash: std::sync::Mutex<Option<DelayedLeash>>,
     /// Spin a taut leash gives the leashed entity, applied to its yaw each tick.
     leash_angular_momentum: AtomicCell<f64>,
@@ -2254,6 +2314,7 @@ impl Entity {
             native_dimensions_dirty: AtomicBool::new(false),
             mob_sounds: std::sync::OnceLock::new(),
             multipart_regions: std::sync::RwLock::new(Vec::new()),
+            previous_multipart: std::sync::Mutex::new(None),
             immovable: AtomicBool::new(false),
             pass_through_block: AtomicCell::new(None),
             scale: AtomicCell::new(1.0),
@@ -2268,6 +2329,8 @@ impl Entity {
             has_visual_fire: AtomicBool::new(false),
             frozen_ticks: AtomicI32::new(0),
             controlled_projectile_lease: AtomicI32::new(-1),
+            combat_random: std::sync::Mutex::new(None),
+            controlled_projectile_resume: AtomicBool::new(false),
             is_in_powder_snow: AtomicBool::new(false),
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
@@ -2399,7 +2462,7 @@ impl Entity {
             metadata.set_flag(entity_data_key::FLAGS, entity_data_flag::RIDING as u8, true);
         }
         if let Ok(leash_guard) = self.leashed_to.try_lock()
-            && let Some(holder) = leash_guard.as_ref().and_then(Weak::upgrade)
+            && let Some(holder) = leash_guard.as_ref().and_then(LeashLink::holder)
         {
             metadata.set(
                 entity_data_key::LEASH_HOLDER,
@@ -2731,6 +2794,10 @@ impl Entity {
     /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
         let _mutation = self.checkpoint_mutation();
+        self.set_pos_fenced(new_position);
+    }
+
+    fn set_pos_fenced(&self, new_position: Vector3<f64>) {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
@@ -3450,6 +3517,92 @@ impl Entity {
         }
 
         suffocating
+    }
+
+    /// Publish relative hitboxes, retaining the prior frame in world coordinates.
+    pub fn replace_multipart_regions(&self, regions: Vec<(BoundingBox, f32)>) -> bool {
+        let tick = self.tick_count.load(Relaxed);
+        let pos = self.pos.load();
+        let mut frame = self
+            .previous_multipart
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut current = self
+            .multipart_regions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current.is_empty() && regions.is_empty() && frame.is_none() {
+            return false;
+        }
+        let frame = frame.get_or_insert_with(|| {
+            Box::new(MultipartFrame {
+                tick,
+                origin: pos,
+                previous: Vec::new(),
+            })
+        });
+        if frame.tick != tick {
+            let origin = if frame.tick.wrapping_add(1) == tick {
+                frame.origin
+            } else {
+                self.last_pos.load()
+            };
+            frame.previous.clear();
+            frame
+                .previous
+                .extend(current.iter().map(|(bounds, multiplier)| {
+                    (
+                        BoundingBox::new(bounds.min + origin, bounds.max + origin),
+                        *multiplier,
+                    )
+                }));
+            frame.tick = tick;
+        }
+        frame.origin = pos;
+        *current = regions;
+        !current.is_empty() || !frame.previous.is_empty()
+    }
+
+    /// Visit the previous multipart frame without copying it.
+    pub(crate) fn with_previous_multipart<T>(
+        &self,
+        visit: impl FnOnce(&[(BoundingBox, f32)], Vector3<f64>) -> T,
+    ) -> T {
+        let frame = self
+            .previous_multipart
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(frame) = frame.as_ref()
+            && frame.tick == self.tick_count.load(Relaxed)
+        {
+            visit(&frame.previous, Vector3::new(0.0, 0.0, 0.0))
+        } else {
+            let regions = self
+                .multipart_regions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            visit(&regions, self.last_pos.load())
+        }
+    }
+
+    fn with_combat_random<T>(&self, draw: impl FnOnce(&mut LegacyRand) -> T) -> T {
+        let mut random = self
+            .combat_random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        draw(random.get_or_insert_with(|| LegacyRand::from_seed(get_seed())))
+    }
+
+    pub fn next_combat_int(&self, bound: i32) -> Option<i32> {
+        (bound > 0).then(|| self.with_combat_random(|random| random.next_bounded_i32(bound)))
+    }
+
+    pub fn next_combat_float(&self) -> f32 {
+        self.with_combat_random(RandomImpl::next_f32)
+    }
+
+    pub fn next_combat_gaussian(&self) -> f64 {
+        self.with_combat_random(RandomImpl::next_gaussian)
     }
 
     pub fn update_last_pos(&self) -> Vector3<f64> {
@@ -5076,6 +5229,13 @@ impl Entity {
             return;
         }
 
+        if self.allows_pose_change(pose) {
+            let _mutation = self.checkpoint_mutation();
+            self.apply_pose(pose, true);
+        }
+    }
+
+    fn allows_pose_change(&self, pose: EntityPose) -> bool {
         let mut pose_event =
             crate::plugin::api::events::entity::entity_pose_change::EntityPoseChangeEvent::new(
                 self.entity_id,
@@ -5083,16 +5243,16 @@ impl Entity {
             );
         if let Some(server) = self.world.load().server.upgrade() {
             pose_event = server.plugin_manager.fire_blocking(&server, pose_event);
-            if pose_event.cancelled {
-                return;
-            }
         }
+        !pose_event.cancelled
+    }
 
+    fn apply_pose(&self, pose: EntityPose, adjust_position: bool) {
         self.pose.store(pose);
         let pose = pose as i32;
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(entity_data_key::POSE_INDEX, MetadataValue::Int(pose));
-        self.refresh_dimensions_into(&mut bedrock_meta);
+        self.refresh_dimensions_into(&mut bedrock_meta, adjust_position);
         self.set_synced_data(tracked_data::entity::DATA_POSE, VarInt(pose));
         self.send_bedrock_actor_data(&bedrock_meta);
     }
@@ -5128,11 +5288,12 @@ impl Entity {
     /// Vanilla `refreshDimensions`: size and bounding box for the current pose.
     pub fn refresh_dimensions(&self) {
         let mut metadata = SyncedActorDataList::new();
-        self.refresh_dimensions_into(&mut metadata);
+        self.refresh_dimensions_into(&mut metadata, true);
         self.send_bedrock_actor_data(&metadata);
     }
 
-    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList) {
+    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList, adjust_position: bool) {
+        let _mutation = self.checkpoint_mutation();
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
         if old != dimensions && self.native_dimensions.load().is_some() {
@@ -5152,7 +5313,9 @@ impl Entity {
             entity_data_key::HEIGHT,
             MetadataValue::Float(dimensions.height),
         );
-        if !self.first_tick.load(Ordering::Relaxed)
+        drop(_mutation);
+        if adjust_position
+            && !self.first_tick.load(Ordering::Relaxed)
             && !self.no_physics.load(Ordering::Relaxed)
             && dimensions.width <= 4.0
             && dimensions.height <= 4.0
@@ -5458,54 +5621,34 @@ impl Entity {
         expected_holder_id: i32,
         holder: &Arc<dyn EntityBase>,
     ) -> bool {
-        let held_by = |leashed_to: &Option<Weak<dyn EntityBase>>| {
-            leashed_to
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|current| current.get_entity().entity_id == expected_holder_id)
-        };
-        // Cheap check first so the plugin event only fires for entities that will move. Each lock
-        // is released before the next call: the event and `attach_leash` may lock it again.
-        let held = held_by(
-            &self
-                .leashed_to
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        if !held || !self.fire_leash_event(holder) || !self.leave_vehicle_for_leash() {
+        if self
+            .get_leash_holder()
+            .is_none_or(|current| current.get_entity().entity_id != expected_holder_id)
+            || !self.fire_leash_event(holder)
+            || !self.leave_vehicle_for_leash()
+        {
             return false;
         }
-        let mut leashed_to = self
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !held_by(&leashed_to) {
-            return false;
-        }
-        let old_holder = leashed_to.replace(Arc::downgrade(holder));
-        drop(leashed_to);
-        self.send_leash_attached(holder);
-        if let Some(old_holder) = old_holder.as_ref().and_then(Weak::upgrade) {
-            old_holder.notify_leashee_removed();
-        }
-        true
+        self.change_leash(holder, |current| {
+            Self::matches_leash(current, Some(expected_holder_id))
+        })
     }
 
     pub(crate) fn attach_leash_if_free(&self, holder: &Arc<dyn EntityBase>) -> bool {
-        if !self.leave_vehicle_for_leash() {
-            return false;
-        }
-        let mut leashed_to = self
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if leashed_to.is_some() {
-            return false;
-        }
-        *leashed_to = Some(Arc::downgrade(holder));
-        drop(leashed_to);
-        self.send_leash_attached(holder);
-        true
+        self.leave_vehicle_for_leash()
+            && self.change_leash(holder, |current| Self::matches_leash(current, None))
+    }
+
+    fn matches_leash(current: Option<&LeashLink>, expected: Option<i32>) -> bool {
+        expected.map_or_else(
+            || current.is_none(),
+            |id| {
+                current.and_then(LeashLink::holder).is_some_and(|holder| {
+                    let holder = holder.get_entity();
+                    holder.entity_id == id && !holder.is_removed()
+                })
+            },
+        )
     }
 
     /// Fires `PlayerLeashEntityEvent` when a player becomes the holder. Returns false if a plugin
@@ -5530,21 +5673,70 @@ impl Entity {
     }
 
     pub fn attach_leash(&self, holder: &Arc<dyn EntityBase>) -> bool {
-        if !self.leave_vehicle_for_leash() {
+        self.leave_vehicle_for_leash() && self.change_leash(holder, |_| true)
+    }
+
+    fn change_leash(
+        &self,
+        holder: &Arc<dyn EntityBase>,
+        condition: impl FnOnce(Option<&LeashLink>) -> bool,
+    ) -> bool {
+        let Ok(old_holder) = self.swap_leash(holder, condition) else {
             return false;
-        }
-        let old_holder = self
+        };
+        self.publish_leash_change(holder, old_holder.as_ref());
+        true
+    }
+
+    // A knot's removal (including the last-leashee check) takes the shared
+    // side of its checkpoint gate. Keep notifications outside the guard.
+    fn swap_leash(
+        &self,
+        holder: &Arc<dyn EntityBase>,
+        condition: impl FnOnce(Option<&LeashLink>) -> bool,
+    ) -> Result<Option<LeashLink>, ()> {
+        let target = holder.get_entity();
+        let _knot = if target.entity_type == &EntityType::LEASH_KNOT {
+            Some(target.try_checkpoint_mutation().ok_or(())?)
+        } else {
+            None
+        };
+        let mut current = self
             .leashed_to
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .replace(Arc::downgrade(holder));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.is_removed() || target.is_removed() || !condition(current.as_ref()) {
+            return Err(());
+        }
+        Ok(current.replace(LeashLink::Live(Arc::downgrade(holder))))
+    }
+
+    pub(crate) fn suspend_unloading_knot_leash(&self) {
+        let mut current = self
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.is_removed()
+            && let Some(holder) = current.as_ref().and_then(LeashLink::holder)
+            && is_unloading_leash_knot(holder.get_entity())
+        {
+            let knot = holder.get_entity();
+            *current = Some(LeashLink::SuspendedKnot(SuspendedKnotLeash {
+                pos: knot.block_pos.load(),
+                uuid: knot.entity_uuid,
+                holder_id: knot.entity_id,
+                suspended_at: self.tick_count.load(Relaxed),
+            }));
+        }
+    }
+
+    fn publish_leash_change(&self, holder: &Arc<dyn EntityBase>, old_holder: Option<&LeashLink>) {
         self.send_leash_attached(holder);
-        if let Some(old_holder) = old_holder.as_ref().and_then(Weak::upgrade)
+        if let Some(old_holder) = old_holder.and_then(LeashLink::holder)
             && old_holder.get_entity().entity_id != holder.get_entity().entity_id
         {
             old_holder.notify_leashee_removed();
         }
-        true
     }
 
     fn leave_vehicle_for_leash(&self) -> bool {
@@ -5607,7 +5799,24 @@ impl Entity {
 
     fn unleash_held_by(&self, held_by: Option<i32>) -> bool {
         let Some(holder) = self.get_leash_holder() else {
-            return false;
+            let suspended = {
+                let current = self
+                    .leashed_to
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match current.as_ref() {
+                    Some(LeashLink::SuspendedKnot(knot))
+                        if held_by.is_none_or(|id| id == knot.holder_id) =>
+                    {
+                        *knot
+                    }
+                    _ => return false,
+                }
+            };
+            return self.fire_unleash_events(None)
+                && self.take_leash_if(|current| {
+                    matches!(current, LeashLink::SuspendedKnot(knot) if *knot == suspended)
+                });
         };
         let holder_id = holder.get_entity().entity_id;
         if held_by.is_some_and(|expected| expected != holder_id) {
@@ -5645,19 +5854,22 @@ impl Entity {
         true
     }
 
-    fn release_leash_on_tick(&self, holder: Option<&Arc<dyn EntityBase>>, drop_lead: bool) {
-        if self.leash_release_cancelled.load(Ordering::Relaxed) {
+    fn release_leash_on_tick(
+        &self,
+        holder: Option<&Arc<dyn EntityBase>>,
+        drop_lead: bool,
+        condition: impl FnOnce(&LeashLink) -> bool,
+    ) {
+        if self.leash_release_cancelled.load(Ordering::Relaxed)
+            || holder.is_some_and(|holder| is_unloading_leash_knot(holder.get_entity()))
+        {
             return;
         }
         if !self.fire_unleash_events(holder) {
             self.leash_release_cancelled.store(true, Ordering::Relaxed);
             return;
         }
-        let released = holder.map_or_else(
-            || self.take_expired_leash(),
-            |holder| self.take_leash(Some(holder.get_entity().entity_id)),
-        );
-        if released && drop_lead {
+        if self.take_leash_if(condition) && drop_lead {
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         }
     }
@@ -5711,7 +5923,8 @@ impl Entity {
         let Some(holder) = self.get_leash_holder() else {
             return false;
         };
-        if held_by.is_some_and(|holder_id| holder.get_entity().entity_id != holder_id) {
+        let holder = holder.get_entity();
+        if held_by.is_some_and(|holder_id| holder.entity_id != holder_id) {
             return false;
         }
         if let Some(server) = self.world.load().server.upgrade() {
@@ -5735,11 +5948,59 @@ impl Entity {
                 }
             }
         }
-        if !self.take_leash(held_by) {
+        let removed = match INTERACTION_LEASH_SHEAR_COMMIT.get() {
+            Some(commit) if self.entity_type == &EntityType::INTERACTION => {
+                self.take_sheared_leash(holder, *commit)
+            }
+            _ => self.take_leash(Some(holder.entity_id)),
+        };
+        if !removed {
             return false;
         }
         self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         true
+    }
+
+    fn take_sheared_leash(
+        &self,
+        holder: &Self,
+        commit: impl FnOnce(&mut NbtCompound, &Self) -> bool,
+    ) -> bool {
+        let old_holder = {
+            let world = self.world.load();
+            // Match fence attachment's order: lifecycle, participant gates, then leash and data.
+            let Some(_gate) = world.try_entity_checkpoint() else {
+                return false;
+            };
+            let (Some(_actor), Some(_holder)) = (
+                self.try_checkpoint_mutation(),
+                holder.try_checkpoint_mutation(),
+            ) else {
+                return false;
+            };
+            let Ok(mut current) = self.leashed_to.try_lock() else {
+                return false;
+            };
+            if self.is_removed()
+                || !Arc::ptr_eq(&world, &self.world.load())
+                || !Arc::ptr_eq(&world, &holder.world.load())
+                || holder.is_removed()
+                || current
+                    .as_ref()
+                    .and_then(LeashLink::holder)
+                    .is_none_or(|actual| !std::ptr::eq(actual.get_entity(), holder))
+            {
+                return false;
+            }
+            let Ok(mut data) = self.custom_data.try_lock() else {
+                return false;
+            };
+            if !commit(&mut data, holder) {
+                return false;
+            }
+            current.take()
+        };
+        self.publish_leash_removal(old_holder)
     }
 
     /// Removes the leash, returning whether this call took the connection.
@@ -5748,28 +6009,39 @@ impl Entity {
     }
 
     fn take_leash(&self, held_by: Option<i32>) -> bool {
-        let mut leashed_to = self
+        self.take_leash_if(|current| {
+            held_by.is_none_or(|id| match current {
+                LeashLink::Live(holder) => holder
+                    .upgrade()
+                    .is_some_and(|holder| holder.get_entity().entity_id == id),
+                LeashLink::SuspendedKnot(knot) => knot.holder_id == id,
+            })
+        })
+    }
+
+    fn take_leash_if(&self, condition: impl FnOnce(&LeashLink) -> bool) -> bool {
+        let mut current = self
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(holder_id) = held_by
-            && leashed_to
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_none_or(|holder| holder.get_entity().entity_id != holder_id)
-        {
+        if !current.as_ref().is_some_and(condition) {
             return false;
         }
-        let old_holder = leashed_to.take();
-        drop(leashed_to);
-        if let Some(old_holder) = &old_holder {
-            self.send_leash_removed();
-            self.leash_release_cancelled.store(false, Ordering::Relaxed);
-            if let Some(holder) = old_holder.upgrade() {
-                holder.notify_leashee_removed();
-            }
+        let removed = current.take();
+        drop(current);
+        self.publish_leash_removal(removed)
+    }
+
+    fn publish_leash_removal(&self, old_holder: Option<LeashLink>) -> bool {
+        let Some(old_holder) = old_holder else {
+            return false;
+        };
+        self.send_leash_removed();
+        self.leash_release_cancelled.store(false, Ordering::Relaxed);
+        if let Some(holder) = old_holder.holder() {
+            holder.notify_leashee_removed();
         }
-        old_holder.is_some()
+        true
     }
 
     pub fn drop_leash(&self) -> bool {
@@ -5789,7 +6061,7 @@ impl Entity {
     }
 
     /// Detach the observed connection, optionally dropping its lead. A stale
-    /// connection (expired weak holder) is represented by None.
+    /// connection (expired or temporarily unloaded holder) is represented by None.
     pub fn detach_observed_leash(&self, holder: Option<i32>, drop_lead: bool) -> bool {
         let removed = holder.map_or_else(
             || self.fire_unleash_events(None) && self.take_expired_leash(),
@@ -5801,31 +6073,20 @@ impl Entity {
         removed
     }
 
-    /// Distinguish no connection from an expired holder under a single lock.
+    /// Distinguish no connection from a connection without a live holder.
     pub fn leash_connection(&self) -> Option<Option<Arc<dyn EntityBase>>> {
         self.leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .map(Weak::upgrade)
+            .map(LeashLink::holder)
     }
 
     fn take_expired_leash(&self) -> bool {
-        let mut leashed_to = self
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if leashed_to
-            .as_ref()
-            .is_none_or(|holder| holder.strong_count() > 0)
-        {
-            return false;
-        }
-        *leashed_to = None;
-        drop(leashed_to);
-        self.send_leash_removed();
-        self.leash_release_cancelled.store(false, Ordering::Relaxed);
-        true
+        self.take_leash_if(|current| match current {
+            LeashLink::Live(holder) => holder.strong_count() == 0,
+            LeashLink::SuspendedKnot(_) => true,
+        })
     }
 
     pub fn has_leash_data(&self) -> bool {
@@ -5897,17 +6158,29 @@ impl Entity {
     }
 
     pub fn write_leash_data(&self, nbt: &mut NbtCompound) {
-        let holder = self.get_leash_holder();
-        let leash = match holder {
-            Some(holder) if holder.get_entity().entity_type == &EntityType::LEASH_KNOT => {
-                Some(DelayedLeash::Knot(holder.get_entity().block_pos.load()))
+        let leash = {
+            let current = self
+                .leashed_to
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match current.as_ref() {
+                Some(LeashLink::SuspendedKnot(knot)) => Some(DelayedLeash::Knot(knot.pos)),
+                current => current.and_then(LeashLink::holder).map(|holder| {
+                    let holder = holder.get_entity();
+                    if holder.entity_type == &EntityType::LEASH_KNOT {
+                        DelayedLeash::Knot(holder.block_pos.load())
+                    } else {
+                        DelayedLeash::Entity(holder.entity_uuid)
+                    }
+                }),
             }
-            Some(holder) => Some(DelayedLeash::Entity(holder.get_entity().entity_uuid)),
-            None => *self
+        };
+        let leash = leash.or_else(|| {
+            *self
                 .delayed_leash
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        };
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         match leash {
             Some(DelayedLeash::Entity(uuid)) => {
                 let mut tag = NbtCompound::new();
@@ -5940,22 +6213,56 @@ impl Entity {
 
     fn restore_leash_from_save(&self, delayed: DelayedLeash) {
         let world = self.world.load();
-        let holder = match delayed {
-            DelayedLeash::Entity(uuid) => world.get_entity_by_uuid(uuid).or_else(|| {
-                world
-                    .get_player_by_uuid(uuid)
-                    .map(|p| p as Arc<dyn EntityBase>)
-            }),
-            DelayedLeash::Knot(pos) => Some(LeashKnotEntity::get_or_create(&world, pos)),
+        let missing = match delayed {
+            DelayedLeash::Entity(uuid) => {
+                let holder = world.get_entity_by_uuid(uuid).or_else(|| {
+                    world
+                        .get_player_by_uuid(uuid)
+                        .map(|p| p as Arc<dyn EntityBase>)
+                });
+                if let Some(holder) = holder {
+                    self.attach_leash(&holder);
+                    return;
+                }
+                true
+            }
+            DelayedLeash::Knot(pos) => matches!(
+                LeashKnotEntity::restore(&world, pos, self, None),
+                KnotRestore::Invalid
+            ),
         };
-        if let Some(holder) = holder {
-            self.attach_leash(&holder);
-        } else if self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
-            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
-            *self
+        if missing && self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
+            let mut pending = self
                 .delayed_leash
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *pending == Some(delayed) {
+                *pending = None;
+                drop(pending);
+                self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+            }
+        }
+    }
+
+    fn restore_suspended_knot_leash(&self, knot: SuspendedKnotLeash) {
+        let world = self.world.load();
+        if matches!(
+            LeashKnotEntity::restore(&world, knot.pos, self, Some(knot)),
+            KnotRestore::Invalid
+        ) && self
+            .tick_count
+            .load(Relaxed)
+            .wrapping_sub(knot.suspended_at)
+            > LEASH_RESTORE_TIMEOUT
+        {
+            self.release_leash_on_tick(
+                None,
+                world.level_info.load().game_rules.entity_drops,
+                |current| {
+                    !self.is_removed()
+                        && matches!(current, LeashLink::SuspendedKnot(pending) if *pending == knot)
+                },
+            );
         }
     }
 
@@ -5973,12 +6280,22 @@ impl Entity {
             let Ok(guard) = self.leashed_to.try_lock() else {
                 return LeashTick::NotLeashed;
             };
-            let Some(holder) = guard.as_ref() else {
-                return LeashTick::NotLeashed;
-            };
-            holder.upgrade()
+            match guard.as_ref() {
+                Some(LeashLink::Live(holder)) => Ok(holder.upgrade()),
+                Some(LeashLink::SuspendedKnot(knot)) => Err(*knot),
+                None => return LeashTick::NotLeashed,
+            }
         };
-
+        let holder = match holder {
+            Ok(holder) => holder,
+            Err(knot) => {
+                self.restore_suspended_knot_leash(knot);
+                let Some(holder) = self.get_leash_holder() else {
+                    return LeashTick::NotLeashed;
+                };
+                Some(holder)
+            }
+        };
         let world = self.world.load();
         let stale_holder = holder.clone();
         let Some(holder) = holder
@@ -5987,6 +6304,18 @@ impl Entity {
             self.release_leash_on_tick(
                 stale_holder.as_ref(),
                 world.level_info.load().game_rules.entity_drops,
+                |current| {
+                    let LeashLink::Live(current) = current else {
+                        return false;
+                    };
+                    stale_holder.as_ref().map_or_else(
+                        || current.strong_count() == 0,
+                        |holder| {
+                            !is_unloading_leash_knot(holder.get_entity())
+                                && std::ptr::addr_eq(current.as_ptr(), Arc::as_ptr(holder))
+                        },
+                    )
+                },
             );
             return LeashTick::NotLeashed;
         };
@@ -6199,6 +6528,7 @@ impl Entity {
 
     /// Override a passenger's default attachment using a yaw-relative offset in blocks.
     pub fn set_custom_seat(&self, index: usize, offset: [f64; 3]) {
+        let _mutation = self.checkpoint_mutation();
         let mut seats = self
             .custom_seats
             .lock()
@@ -6224,6 +6554,7 @@ impl Entity {
 
     /// Enable fixed seat indices, retaining existing assignments across configuration changes.
     pub fn configure_stable_seats(&self, count: usize) -> bool {
+        let _mutation = self.checkpoint_mutation();
         let passengers = self
             .passengers
             .lock()
@@ -6290,6 +6621,7 @@ impl Entity {
         index: usize,
     ) -> bool {
         let rider = {
+            let _mutation = self.checkpoint_mutation();
             let passengers = self
                 .passengers
                 .lock()
@@ -6338,6 +6670,7 @@ impl Entity {
 
     /// Optional exact local dismount point for each fixed seat.
     pub fn set_stable_seat_dismounts(&self, offsets: Vec<[f64; 3]>) -> bool {
+        let _mutation = self.checkpoint_mutation();
         let mut seats = self
             .stable_seats
             .lock()
@@ -6408,6 +6741,7 @@ impl Entity {
 
     /// Set preferred local dismount candidates; unsafe positions are skipped at dismount.
     pub fn set_custom_dismount(&self, offsets: Vec<[f64; 3]>) {
+        let _mutation = self.checkpoint_mutation();
         *self
             .custom_dismount
             .lock()
@@ -6417,24 +6751,29 @@ impl Entity {
 
     /// Use the native horse-style side search with live rider and vehicle bounds.
     pub fn set_ground_side_dismount(&self) {
+        let _mutation = self.checkpoint_mutation();
         self.ground_side_dismount.store(true, Relaxed);
     }
 
-    fn custom_dismount_position(&self, passenger: &Self, world: &World) -> Option<Vector3<f64>> {
+    fn custom_dismount_position(
+        &self,
+        passenger: &dyn EntityBase,
+        world: &World,
+    ) -> Option<Vector3<f64>> {
         let offsets = self
             .custom_dismount
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let origin = self.pos.load();
         let yaw = self.yaw.load();
-        offsets.iter().find_map(|&offset| {
+        offsets.into_iter().find_map(|offset| {
             let target = origin + attachment_point(offset, 1.0, yaw);
-            let block = BlockPos(Vector3::new(
-                target.x.floor() as i32,
-                target.y.floor() as i32,
-                target.z.floor() as i32,
-            ));
-            dismount_helper::find_safe_dismount_location(passenger.entity_type, world, &block, true)
+            dismount_helper::configured_floor_dismount(
+                world,
+                passenger,
+                &BlockPos::floored_v(target),
+            )
         })
     }
 
@@ -6503,7 +6842,7 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .is_some_and(|h| h.strong_count() > 0)
+            .is_some_and(|link| matches!(link, LeashLink::Live(h) if h.strong_count() > 0))
     }
 
     pub fn get_leash_holder(&self) -> Option<Arc<dyn EntityBase>> {
@@ -6511,7 +6850,33 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .and_then(Weak::upgrade)
+            .and_then(LeashLink::holder)
+    }
+
+    pub(crate) fn leash_tick_links(&self) -> (Option<i32>, Option<Uuid>) {
+        let holder = {
+            let current = self
+                .leashed_to
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(LeashLink::SuspendedKnot(knot)) = current.as_ref() {
+                // The old ID groups pending mobs even before the new ID is available.
+                return (Some(knot.holder_id), Some(knot.uuid));
+            }
+            current
+                .as_ref()
+                .and_then(LeashLink::holder)
+                .map(|holder| holder.get_entity().entity_id)
+        };
+        let pending = match *self
+            .delayed_leash
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(DelayedLeash::Entity(uuid)) => Some(uuid),
+            _ => None,
+        };
+        (holder, pending)
     }
 
     pub fn try_add_passenger(&self, vehicle: Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>) {
@@ -6610,6 +6975,8 @@ impl Entity {
         {
             return false;
         }
+        let vehicle_mutation = self.checkpoint_mutation();
+        let rider_mutation = passenger_entity.checkpoint_mutation();
         let mut passengers = self
             .passengers
             .lock()
@@ -6693,6 +7060,8 @@ impl Entity {
             .map(|p| VarInt(p.get_entity().entity_id))
             .collect();
         drop(passengers);
+        drop(rider_mutation);
+        drop(vehicle_mutation);
 
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
@@ -6807,6 +7176,7 @@ impl Entity {
     }
 
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
+        let mutation = self.checkpoint_mutation();
         let mut passengers = self
             .passengers
             .lock()
@@ -6831,6 +7201,7 @@ impl Entity {
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
             .collect();
         drop(passengers);
+        drop(mutation);
 
         let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
@@ -6868,8 +7239,7 @@ impl Entity {
         self.remove_passenger_internal(passenger_id, false);
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) {
+    fn allows_dismount(&self, passenger_id: i32) -> bool {
         let mut dismount_event =
             crate::plugin::api::events::entity::entity_dismount::EntityDismountEvent::new(
                 passenger_id,
@@ -6884,11 +7254,17 @@ impl Entity {
             dismount_event = server.plugin_manager.fire_blocking(&server, dismount_event);
             vehicle_exit = server.plugin_manager.fire_blocking(&server, vehicle_exit);
         }
-        if dismount_event.cancelled || vehicle_exit.cancelled {
+        !dismount_event.cancelled && !vehicle_exit.cancelled
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) {
+        if !self.allows_dismount(passenger_id) {
             return;
         }
 
         let (removed_passenger, passenger_ids, is_last_passenger, seat_dismount) = {
+            let _mutation = self.checkpoint_mutation();
             let mut passengers = self
                 .passengers
                 .lock()
@@ -7023,20 +7399,15 @@ impl Entity {
                     {
                         return Some(location);
                     }
-                    let dimensions = passenger_entity.get_dimensions(EntityPose::Standing);
-                    let bounds =
-                        BoundingBox::new_from_pos(target.x, target.y, target.z, &dimensions);
-                    dismount_helper::can_dismount_to(&world, &bounds).then(|| {
-                        passenger_entity.set_pose(EntityPose::Standing);
-                        target
-                    })
+                    dismount_helper::dismount_pose_fits(&world, passenger.as_ref(), target)
+                        .then_some(target)
                 })
                 .or_else(|| {
                     (self.ground_side_dismount.load(Relaxed)
                         && passenger.get_living_entity().is_some())
                     .then(|| dismount_helper::horse_dismount_location(self, passenger.as_ref()))
                 })
-                .or_else(|| self.custom_dismount_position(passenger_entity, &world))
+                .or_else(|| self.custom_dismount_position(passenger.as_ref(), &world))
                 .unwrap_or_else(|| {
                     self.dismount_target(vehicle.and_then(|vehicle| vehicle.upgrade()), &passenger)
                 });
@@ -7092,6 +7463,148 @@ impl Entity {
                 &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
             );
         }
+    }
+
+    fn exact_dismount_fits(passenger: &Self, world: &World, target: Vector3<f64>) -> bool {
+        let dimensions = passenger.get_dimensions(EntityPose::Standing);
+        let bounds = BoundingBox::new_from_pos(target.x, target.y, target.z, &dimensions);
+        dismount_helper::can_dismount_to(world, &bounds)
+    }
+
+    /// Plan without mutating the live rider. Fixed seats without floor search are
+    /// supported here so plugin events and native pose selection can precede I/O.
+    pub fn checkpoint_dismount_plan(
+        &self,
+        passenger: &Arc<dyn EntityBase>,
+    ) -> Option<PassengerDismount> {
+        let rider = passenger.get_entity();
+        let vehicle = rider.get_vehicle()?;
+        let world = self.world.load();
+        if self.is_removed()
+            || self.has_vehicle()
+            || rider.is_removed()
+            || !std::ptr::eq(self, vehicle.get_entity())
+            || rider.world.load().uuid != world.uuid
+            || !self.has_passenger(rider.entity_id)
+            || rider.has_passengers()
+            || passenger.get_player().is_some()
+            || passenger.get_living_entity().is_none()
+            || !passenger.saves_with_chunk()
+            || self.entity_type != &EntityType::INTERACTION
+            || self.ground_side_dismount.load(Relaxed)
+        {
+            return None;
+        }
+        let offset = {
+            let seats = self.stable_seats.lock().ok()?;
+            let seats = seats.as_ref()?;
+            let index = *seats.riders.get(&rider.entity_id)?;
+            if seats
+                .policies
+                .get(index)
+                .is_some_and(|policy| policy.floor_search)
+            {
+                return None;
+            }
+            *seats.dismounts.get(index)?
+        };
+        let target = self.pos.load() + attachment_point(offset, 1.0, self.yaw.load());
+        let stand = Self::exact_dismount_fits(rider, &world, target);
+        let position = if stand {
+            target
+        } else {
+            self.custom_dismount_position(rider, &world)
+                .unwrap_or_else(|| self.dismount_target(Some(vehicle), passenger))
+        };
+        if !(position.x.abs() <= MAX_HORIZONTAL_POSITION
+            && position.y.abs() <= MAX_VERTICAL_POSITION
+            && position.z.abs() <= MAX_HORIZONTAL_POSITION)
+        {
+            return None;
+        }
+        Some(PassengerDismount {
+            position,
+            pose_before: rider.pose.load(),
+            stand,
+        })
+    }
+
+    /// Fire cancellation callbacks before acquiring the exclusive checkpoint fences.
+    pub fn approve_checkpoint_dismount(&self, passenger: &Self, plan: PassengerDismount) -> bool {
+        self.allows_dismount(passenger.entity_id)
+            && (!plan.stand
+                || plan.pose_before == EntityPose::Standing
+                || passenger.allows_pose_change(EntityPose::Standing))
+    }
+
+    /// Publish after the native records are durable. The caller holds both
+    /// participant mutation fences and the world lifecycle fence.
+    pub fn publish_checkpoint_dismount(
+        &self,
+        passenger: &Arc<dyn EntityBase>,
+        plan: PassengerDismount,
+    ) -> bool {
+        let rider = passenger.get_entity();
+        let passenger_ids: Vec<_> = {
+            let mut passengers = self
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(index) = passengers
+                .iter()
+                .position(|entry| Arc::ptr_eq(entry, passenger))
+            else {
+                return false;
+            };
+            let mut vehicle = rider
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !vehicle
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|entry| std::ptr::eq(self, entry.get_entity()))
+            {
+                return false;
+            }
+            *vehicle = None;
+            passengers.remove(index);
+            self.release_passenger_seat(rider.entity_id);
+            passengers
+                .iter()
+                .map(|entry| VarInt(entry.get_entity().entity_id))
+                .collect()
+        };
+        rider.riding_cooldown.store(60, Relaxed);
+        rider
+            .bedrock_flags
+            .fetch_and(!(1i64 << entity_data_flag::RIDING), Relaxed);
+        let mut metadata = SyncedActorDataList::new();
+        metadata.set(
+            entity_data_key::FLAGS,
+            MetadataValue::Int64(rider.bedrock_flags.load(Relaxed)),
+        );
+        rider.send_bedrock_actor_data(&metadata);
+        let unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
+            link: pumpkin_protocol::bedrock::client::common::ActorLink {
+                ridden_unique_id: VarLong(i64::from(self.entity_id)),
+                rider_unique_id: VarLong(i64::from(rider.entity_id)),
+                link_type: 0,
+                immediate: true,
+                rider_initiated: false,
+                vehicle_angular_velocity: 0.0,
+            },
+        };
+        self.world.load().broadcast_to_chunk_editioned(
+            self.chunk_pos.load(),
+            &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
+            &unlink,
+        );
+        if plan.stand && plan.pose_before != EntityPose::Standing {
+            rider.apply_pose(EntityPose::Standing, false);
+        }
+        rider.set_pos_fenced(plan.position);
+        true
     }
 
     /// Vanilla `LivingEntity.dismountVehicle`: the vehicle's spot for the passenger, or a free
@@ -7449,6 +7962,7 @@ impl Entity {
             .store(nbt.get_int("TicksFrozen").unwrap_or(0), Relaxed);
         if nbt.get_bool("PumpkinControlledProjectile").unwrap_or(false) {
             self.controlled_projectile_lease.store(3, Relaxed);
+            self.controlled_projectile_resume.store(true, Relaxed);
         }
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
@@ -7718,6 +8232,60 @@ mod tests {
             Entity::native_age_dimensions(&EntityType::COW, custom, false),
             custom
         );
+    }
+
+    #[tokio::test]
+    async fn shear_commits_saved_data_only_for_the_current_holder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, interaction::InteractionEntity};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let actor = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::INTERACTION,
+        );
+        let holder = |x| -> Arc<dyn EntityBase> {
+            InteractionEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(x, 64.0, 0.5),
+                &EntityType::INTERACTION,
+            ))
+        };
+        let stale = holder(2.5);
+        let current = holder(4.5);
+        assert!(actor.attach_leash(&stale));
+        assert!(actor.attach_leash(&current));
+        actor.set_custom_data("test", "rope", NbtTag::from("tied"));
+
+        assert!(!actor.take_sheared_leash(stale.get_entity(), |_, _| {
+            panic!("the stale holder reached the saved-data commit")
+        }));
+        let mut validated = false;
+        assert!(
+            !actor.take_sheared_leash(current.get_entity(), |data, holder| {
+                assert!(std::ptr::eq(holder, current.get_entity()));
+                assert!(data.get_compound("test").is_some());
+                validated = true;
+                false
+            })
+        );
+        assert!(validated);
+        assert!(actor.has_custom_data("test", "rope"));
+        assert!(
+            actor
+                .get_leash_holder()
+                .is_some_and(|h| Arc::ptr_eq(&h, &current))
+        );
+
+        assert!(actor.take_sheared_leash(current.get_entity(), |data, _| {
+            data.child_tags.remove("test").is_some()
+        }));
+        assert!(!actor.has_custom_data("test", "rope"));
+        assert!(actor.get_leash_holder().is_none());
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
