@@ -2747,6 +2747,24 @@ impl World {
                 }
             }
 
+            // The vanilla update is queued first, followed by the logical identity.
+            // Send zero for vanilla replacements, including the same wire carrier.
+            let mut logical_payload = None;
+            for player in self.players.load().iter() {
+                if player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+                    && let ClientPlatform::Java(client) = player.client.as_ref()
+                    && client.logical_shapes
+                {
+                    let data = logical_payload.get_or_insert_with(|| {
+                        crate::net::java::logical_shapes::delta(chunk_section, &updates)
+                    });
+                    crate::net::java::logical_shapes::send(client, data);
+                }
+            }
+
             let mut bedrock_water_packets = Vec::new();
             for (block_pos, block_state_id) in &updates {
                 let water_state = bedrock_water_state(*block_state_id);
