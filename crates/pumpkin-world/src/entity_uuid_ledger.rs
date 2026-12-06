@@ -22,7 +22,21 @@ use crate::chunk::{
     },
 };
 
-#[derive(Default)]
+pub(crate) type EntityUuids = FxHashSet<Uuid>;
+
+pub(crate) fn record_uuids(records: &[NbtCompound]) -> EntityUuids {
+    let mut ids = FxHashSet::default();
+    let mut pending: Vec<_> = records.iter().collect();
+    while let Some(record) = pending.pop() {
+        ids.extend(record.get_uuid("UUID"));
+        if let Some(passengers) = record.get_list("Passengers") {
+            pending.extend(passengers.iter().filter_map(NbtTag::extract_compound));
+        }
+    }
+    ids
+}
+
+#[derive(Clone, Default)]
 struct Ledger {
     chunks: FxHashMap<Vector2<i32>, FxHashSet<Uuid>>,
     dormant: FxHashMap<Uuid, FxHashSet<Vector2<i32>>>,
@@ -44,24 +58,15 @@ impl Ledger {
         }
     }
 
-    fn add_chunk(&mut self, pos: Vector2<i32>, records: &[NbtCompound]) {
-        let ids = self.chunks.entry(pos).or_default();
-        let mut pending: Vec<_> = records.iter().collect();
-        while let Some(record) = pending.pop() {
-            if let Some(id) = record.get_uuid("UUID")
-                && ids.insert(id)
-            {
+    fn add_chunk(&mut self, pos: Vector2<i32>, ids: EntityUuids) {
+        if !ids.is_empty() {
+            self.chunks
+                .entry(pos)
+                .or_default()
+                .extend(ids.iter().copied());
+            for id in ids {
                 self.dormant.entry(id).or_default().insert(pos);
             }
-            if let Some(passengers) = record.get_list("Passengers") {
-                pending.extend(passengers.iter().filter_map(|tag| match tag {
-                    NbtTag::Compound(record) => Some(record),
-                    _ => None,
-                }));
-            }
-        }
-        if ids.is_empty() {
-            self.chunks.remove(&pos);
         }
     }
 
@@ -92,7 +97,7 @@ impl Ledger {
     ) -> Result<(), ChunkReadingError> {
         let file = R::open(path, region)?;
         for index in 0..CHUNK_COUNT {
-            let Some(raw) = file.read_chunk(index)? else {
+            let Some(raw) = file.read_chunk_exact(index)? else {
                 continue;
             };
             let coordinate = |region: i32, offset: usize| {
@@ -110,7 +115,7 @@ impl Ledger {
                 .data
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.add_chunk(pos, &records);
+            self.add_chunk(pos, record_uuids(&records));
         }
         Ok(())
     }
@@ -136,13 +141,56 @@ impl EntityUuidLedger {
         Self(Mutex::new(ledger))
     }
 
+    pub(crate) fn copy(&self) -> Self {
+        Self(Mutex::new(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        ))
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .complete = false;
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self(Mutex::new(Ledger {
+            complete: true,
+            ..Ledger::default()
+        }))
+    }
+
     pub(crate) fn replace_chunk(&self, pos: Vector2<i32>, records: &[NbtCompound]) {
+        self.acknowledge(pos, record_uuids(records));
+    }
+
+    pub(crate) fn acknowledge(&self, pos: Vector2<i32>, ids: EntityUuids) {
         let mut ledger = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         ledger.clear_chunk(pos);
-        ledger.add_chunk(pos, records);
+        ledger.add_chunk(pos, ids);
+    }
+
+    // A failed or unsynced write can still have published either set of UUIDs.
+    pub(crate) fn stage(&self, pos: Vector2<i32>, ids: &EntityUuids) -> bool {
+        let mut ledger = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = ledger
+            .chunks
+            .get(&pos)
+            .map_or(!ids.is_empty(), |old| old != ids);
+        if changed {
+            ledger.add_chunk(pos, ids.clone());
+        }
+        changed
     }
 
     pub(crate) fn contains_or_unknown(&self, id: Uuid, live: impl FnOnce() -> bool) -> bool {
@@ -182,6 +230,21 @@ impl EntityUuidLedger {
             locations
         });
         Some((live(), dormant))
+    }
+
+    pub(crate) fn unique_location(&self, id: Uuid) -> Option<Option<Vector2<i32>>> {
+        let ledger = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !ledger.complete {
+            return None;
+        }
+        match ledger.dormant.get(&id) {
+            None => Some(None),
+            Some(locations) if locations.len() == 1 => Some(locations.iter().next().copied()),
+            Some(_) => None,
+        }
     }
 
     pub(crate) fn unload(&self) -> UnloadingUuids<'_> {
@@ -262,6 +325,25 @@ mod tests {
         ledger.replace_chunk(second, &[]);
         assert!(!ledger.contains_or_unknown(id, || false));
         assert_eq!(ledger.dormant_locations(id), Some(vec![]));
+    }
+
+    #[test]
+    fn saved_candidates_survive_superseding_unacknowledged_images() {
+        let index = EntityUuidLedger::empty();
+        let pos = Vector2::new(3, 7);
+        let old = Uuid::from_u128(1);
+        let partial = Uuid::from_u128(2);
+        let latest = Uuid::from_u128(3);
+        index.acknowledge(pos, [old].into_iter().collect());
+        assert!(index.stage(pos, &[partial].into_iter().collect()));
+        assert!(index.stage(pos, &[latest].into_iter().collect()));
+        for id in [old, partial, latest] {
+            assert_eq!(index.unique_location(id), Some(Some(pos)));
+        }
+        index.acknowledge(pos, [latest].into_iter().collect());
+        assert_eq!(index.unique_location(old), Some(None));
+        assert_eq!(index.unique_location(partial), Some(None));
+        assert_eq!(index.unique_location(latest), Some(Some(pos)));
     }
 
     #[test]

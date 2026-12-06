@@ -3,7 +3,7 @@ use flate2::read::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use lz4_java_wrc::Context;
 use pumpkin_config::chunk::AnvilChunkConfig;
 use pumpkin_util::math::vector2::Vector2;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -426,24 +426,42 @@ pub struct AnvilRegion {
     timestamps: Box<[u32]>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, AnvilChunkData>,
+    pending_external_syncs: FxHashSet<usize>,
     pending_external_deletes: Vec<PathBuf>,
     inexact_header: bool,
     unsynced: bool,
 }
 
 impl AnvilRegion {
+    fn sync_pending(
+        &mut self,
+        sync_file: &impl Fn(&File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        // A published external payload must be durable before its region can be acknowledged.
+        for &index in &self.pending_external_syncs {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(self.external_path(index))?;
+            sync_file(&file)?;
+        }
+        if self.unsynced
+            && let Some(file) = &self.file
+        {
+            sync_file(file)?;
+            self.unsynced = false;
+        }
+        self.pending_external_syncs.clear();
+        Ok(())
+    }
+
     fn flush_with_sync(
         &mut self,
         sync: bool,
         sync_file: impl Fn(&File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         if self.staged.is_empty() {
-            if sync
-                && self.unsynced
-                && let Some(file) = &self.file
-            {
-                sync_file(file)?;
-                self.unsynced = false;
+            if sync {
+                self.sync_pending(&sync_file)?;
             }
             return Ok(());
         }
@@ -464,6 +482,11 @@ impl AnvilRegion {
             let (record, count) = if chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD {
                 let path = self.external_path(index);
                 write_file_atomically(&path, &chunk.compressed_data, sync)?;
+                if sync {
+                    self.pending_external_syncs.remove(&index);
+                } else {
+                    self.pending_external_syncs.insert(index);
+                }
                 stale_external.retain(|pending| pending != &path);
                 let mut stub = Vec::with_capacity(SECTOR_BYTES);
                 stub.put_u32(1);
@@ -529,10 +552,15 @@ impl AnvilRegion {
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
         self.pending_external_deletes = stale_external;
+        // Inline replacements no longer reference an external payload after header publication.
+        self.pending_external_syncs.retain(|index| {
+            self.staged
+                .get(index)
+                .is_none_or(|chunk| chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD)
+        });
         self.unsynced = true;
-        if sync && let Some(file) = &self.file {
-            sync_file(file)?;
-            self.unsynced = false;
+        if sync {
+            self.sync_pending(&sync_file)?;
         }
         for path in self.pending_external_deletes.drain(..) {
             if let Err(err) = std::fs::remove_file(&path)
@@ -647,6 +675,7 @@ impl RegionFile for AnvilRegion {
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
+            pending_external_syncs: FxHashSet::default(),
             pending_external_deletes: Vec::new(),
             inexact_header: false,
             unsynced: false,
@@ -706,6 +735,7 @@ impl RegionFile for AnvilRegion {
         let was_staged = self.staged.remove(&index).is_some();
         let location = self.locations[index];
         if location == 0 {
+            self.pending_external_syncs.remove(&index);
             return Ok(was_staged);
         }
 
@@ -723,6 +753,7 @@ impl RegionFile for AnvilRegion {
                 self.timestamps[index] = old_timestamp;
                 return Err(err);
             }
+            self.pending_external_syncs.remove(&index);
             self.used_sectors
                 .set(sector_offset(location), sector_count(location), false);
             if is_external {
@@ -816,6 +847,10 @@ impl RegionFile for AnvilRegion {
 
     fn has_staged(&self) -> bool {
         !self.staged.is_empty()
+    }
+
+    fn has_pending_sync(&self) -> bool {
+        !self.pending_external_syncs.is_empty()
     }
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
@@ -1086,6 +1121,71 @@ mod tests {
         );
         region.flush(false).unwrap();
         assert!(!external.exists());
+    }
+
+    #[test]
+    fn deferred_external_sync_failure_retries_before_region_acknowledgement() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let external = dir.path().join("c.1.1.mcc");
+        let mut region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        let expected = noise(1, SECTOR_BYTES * 300);
+        region.stage_chunk(
+            33,
+            AnvilRegion::encode_chunk(expected.clone(), &AnvilChunkConfig::default()).unwrap(),
+        );
+        region.flush(false).unwrap();
+        assert!(!region.has_staged());
+
+        let external_len = std::fs::metadata(&external).unwrap().len();
+        let region_len = std::fs::metadata(&path).unwrap().len();
+        assert_ne!(external_len, region_len);
+        let calls = std::cell::RefCell::new(Vec::new());
+        assert!(
+            region
+                .flush_with_sync(true, |file| {
+                    let len = file.metadata()?.len();
+                    calls.borrow_mut().push(len);
+                    if len == external_len {
+                        return Err(std::io::Error::other("external sync failed"));
+                    }
+                    file.sync_data()
+                })
+                .is_err()
+        );
+        assert_eq!(*calls.borrow(), [external_len]);
+
+        calls.borrow_mut().clear();
+        assert!(
+            region
+                .flush_with_sync(true, |file| {
+                    let len = file.metadata()?.len();
+                    calls.borrow_mut().push(len);
+                    if len == region_len {
+                        return Err(std::io::Error::other("region sync failed"));
+                    }
+                    file.sync_data()
+                })
+                .is_err()
+        );
+        assert_eq!(*calls.borrow(), [external_len, region_len]);
+        assert!(region.has_pending_sync());
+
+        calls.borrow_mut().clear();
+        region
+            .flush_with_sync(true, |file| {
+                calls.borrow_mut().push(file.metadata()?.len());
+                file.sync_data()
+            })
+            .unwrap();
+        assert_eq!(*calls.borrow(), [external_len, region_len]);
+        assert!(!region.has_pending_sync());
+
+        let reopened = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+        assert_eq!(
+            AnvilRegion::decode_chunk(reopened.read_chunk_exact(33).unwrap().unwrap()).unwrap(),
+            expected
+        );
     }
 
     #[test]

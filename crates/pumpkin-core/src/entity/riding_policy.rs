@@ -24,6 +24,7 @@ pub struct SeatPolicy {
 impl Entity {
     /// Set one policy for each configured stable seat. Empty clears the policies.
     pub fn set_seat_policies(&self, policies: Vec<SeatPolicy>) -> bool {
+        let _mutation = self.checkpoint_mutation();
         if policies.iter().any(|policy| {
             (policy.allowed | policy.rotate) & !ALL != 0
                 || !(0.0..=180.0).contains(&policy.yaw_limit)

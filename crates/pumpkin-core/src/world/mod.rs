@@ -24,7 +24,9 @@ use tracing::{debug, error, info, trace, warn};
 mod active_chunks;
 mod block_checkpoint;
 pub mod brightness;
+mod passenger_checkpoint;
 pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
+pub use passenger_checkpoint::RootEntityCheckpoint;
 pub mod chunker;
 pub mod container_conversion;
 mod entity_index;
@@ -306,8 +308,6 @@ pub struct World {
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
-    // Serialize durable entity publication with activation and chunk snapshots.
-    entity_checkpoint_gate: tokio::sync::Mutex<()>,
     gameplay_random: std::sync::Mutex<LegacyRand>,
     // Ordinary block mutations take shared ownership. The journal adapter
     // only tries exclusive ownership, so nested vanilla callbacks never
@@ -656,7 +656,6 @@ impl World {
             level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
-            entity_checkpoint_gate: tokio::sync::Mutex::new(()),
             block_checkpoint_gate: RwLock::new(()),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
@@ -1156,7 +1155,7 @@ impl World {
     pub async fn shutdown(&self) {
         self.save_forced_chunks().await;
         {
-            let _gate = self.entity_checkpoint_gate.lock().await;
+            let _gate = self.level.lock_entity_checkpoint().await;
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
@@ -1238,6 +1237,9 @@ impl World {
             chunk.mark_dirty(true);
             if unloading || !live {
                 self.level.replace_dormant_entity_uuids(pos, &data);
+                self.level.replace_active_entity_snapshot_uuids(pos, &[]);
+            } else {
+                self.level.replace_active_entity_snapshot_uuids(pos, &data);
             }
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
@@ -5657,7 +5659,7 @@ impl World {
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
-        let _gate = self.entity_checkpoint_gate.lock().await;
+        let _gate = self.level.lock_entity_checkpoint().await;
         let mut data = chunk
             .data
             .lock()
@@ -5705,112 +5707,10 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
-        self.level
-            .replace_dormant_entity_uuids(Vector2::new(chunk.x, chunk.z), &data);
+        let pos = Vector2::new(chunk.x, chunk.z);
+        self.level.replace_dormant_entity_uuids(pos, &data);
+        self.level.replace_active_entity_snapshot_uuids(pos, &data);
         Some(entities)
-    }
-
-    /// Persist a fenced item or interaction record, acknowledge its external transaction, and
-    /// only then allow it to enter the live entity set. An unacknowledged
-    /// record is preserved by chunk activation and ordinary snapshots.
-    pub async fn publish_durable_entity(
-        self: &Arc<Self>,
-        record: &NbtCompound,
-        acknowledge: impl FnOnce() -> bool + Send,
-    ) -> bool {
-        let Some(id) = record.get_uuid("UUID") else {
-            return false;
-        };
-        if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !matches!(
-                record.get_string("id"),
-                Some("minecraft:item" | "minecraft:interaction")
-            )
-        {
-            return false;
-        }
-        let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
-            return false;
-        };
-        let pos = entity.get_entity().chunk_pos.load();
-        let _gate = self.entity_checkpoint_gate.lock().await;
-        let _ticket = DurableEntityTicket::new(&self.level, pos);
-        if self.get_entity_by_uuid(id).is_some() {
-            return false;
-        }
-        let Ok(chunk) = self.level.get_entity_chunk_checked(pos).await else {
-            return false;
-        };
-        if chunk.live.load(Ordering::Acquire) {
-            // A region write must include the current live population, not the
-            // stale serialized snapshot from a prior autosave.
-            let entities = self.entities.load_full();
-            let local: Vec<_> = entities
-                .iter()
-                .filter(|e| e.get_entity().chunk_pos.load() == pos)
-                .cloned()
-                .collect();
-            self.save_entities_by_chunk(&local, [pos], false).await;
-        }
-        {
-            let mut data = chunk
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut matching = data
-                .iter()
-                .filter(|entry| entry.get_uuid("UUID") == Some(id));
-            if let Some(existing) = matching.next() {
-                if existing != record || matching.next().is_some() {
-                    return false;
-                }
-            } else {
-                data.push(record.clone());
-            }
-            chunk.mark_dirty(true);
-            if chunk.live.load(Ordering::Acquire) {
-                let pending: Vec<_> = data
-                    .iter()
-                    .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
-                    .cloned()
-                    .collect();
-                self.level.replace_dormant_entity_uuids(pos, &pending);
-            } else {
-                self.level.replace_dormant_entity_uuids(pos, &data);
-            }
-        }
-        if self
-            .level
-            .write_entity_chunk_durable(pos, chunk.clone())
-            .await
-            .is_err()
-        {
-            return false;
-        }
-        if !acknowledge() {
-            return false;
-        }
-        // For a dormant chunk the acknowledged disk record will become live
-        // when a player watches it. For a live chunk, replace the fenced
-        // record with its live counterpart under the same gate.
-        if chunk.live.load(Ordering::Acquire) {
-            entity.init_data_tracker();
-            if !self.add_entity_silent(entity) {
-                return false;
-            }
-            let mut data = chunk
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            data.retain(|entry| entry.get_uuid("UUID") != Some(id));
-            let pending: Vec<_> = data
-                .iter()
-                .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
-                .cloned()
-                .collect();
-            self.level.replace_dormant_entity_uuids(pos, &pending);
-        }
-        true
     }
 
     /// Gets a `Player` by an entity id
@@ -6081,7 +5981,7 @@ impl World {
     /// Retain the guard across preimage capture, journal commit and live
     /// publication. This fences lifecycle I/O, not arbitrary entity writes.
     pub fn try_entity_checkpoint(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        self.entity_checkpoint_gate.try_lock().ok()
+        self.level.try_entity_checkpoint()
     }
 
     /// Persist the current entity population of a chunk under the lifecycle
@@ -6089,7 +5989,7 @@ impl World {
     /// Do not regenerate a chunk whose authoritative read failed.
     pub async fn flush_entity_checkpoint(
         &self,
-        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        gate: &tokio::sync::MutexGuard<'_, ()>,
         pos: Vector2<i32>,
     ) -> Result<(), String> {
         let chunk = self
@@ -6108,7 +6008,7 @@ impl World {
             .collect();
         self.save_entities_by_chunk(&local, [pos], false).await;
         self.level
-            .write_entity_chunk_durable(pos, chunk)
+            .write_entity_chunk_durable(gate, pos, chunk)
             .await
             .map_err(|err| err.to_string())
     }
@@ -6204,9 +6104,10 @@ impl World {
                 .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
             replace_root_record(&mut data, id, Some(before), after)?;
             chunk.mark_dirty(true);
+            self.level.replace_active_entity_snapshot_uuids(pos, &data);
         };
         self.level
-            .write_entity_chunk_durable(pos, chunk)
+            .write_entity_chunk_durable(gate, pos, chunk)
             .await
             .map_err(|err| err.to_string())
     }
@@ -6220,7 +6121,7 @@ impl World {
         before: Option<&NbtCompound>,
         after: Option<&NbtCompound>,
     ) -> Result<(), String> {
-        let _gate = self.entity_checkpoint_gate.lock().await;
+        let gate = self.level.lock_entity_checkpoint().await;
         if self.dormant_entity_record(id).await?.as_ref() != before {
             return Err("stale entity record".into());
         }
@@ -6266,7 +6167,7 @@ impl World {
             chunk.mark_dirty(true);
         };
         self.level
-            .write_entity_chunk_durable(pos, chunk.clone())
+            .write_entity_chunk_durable(&gate, pos, chunk.clone())
             .await
             .map_err(|err| err.to_string())?;
         let data = chunk
@@ -7119,7 +7020,7 @@ impl World {
         &self,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
-        let _gate = self.entity_checkpoint_gate.lock().await;
+        let _gate = self.level.lock_entity_checkpoint().await;
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
@@ -10406,7 +10307,7 @@ impl World {
     pub async fn save(&self) {
         self.save_forced_chunks().await;
         {
-            let _gate = self.entity_checkpoint_gate.lock().await;
+            let _gate = self.level.lock_entity_checkpoint().await;
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;

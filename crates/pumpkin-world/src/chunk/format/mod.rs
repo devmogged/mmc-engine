@@ -1537,7 +1537,7 @@ impl SingleChunkDataSerializer for ChunkEntityData {
 
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        Ok(self.internal_to_bytes())
+        Ok(self.serialize_with(|_| ()).0)
     }
 
     #[inline]
@@ -1608,24 +1608,31 @@ impl ChunkEntityData {
         })
     }
 
-    fn internal_to_bytes(&self) -> Bytes {
+    pub(crate) fn serialize_with<T>(
+        &self,
+        inspect: impl FnOnce(&[NbtCompound]) -> T,
+    ) -> (Bytes, T) {
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION);
         root.put(
             "Position",
             pumpkin_nbt::tag::NbtTag::IntArray(vec![self.x, self.z]),
         );
-        let entities_tag: Vec<pumpkin_nbt::tag::NbtTag> = self
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|c| pumpkin_nbt::tag::NbtTag::Compound(c.clone()))
-            .collect();
+        let (entities_tag, inspected) = {
+            let records = self
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let inspected = inspect(&records);
+            let tags = records
+                .iter()
+                .cloned()
+                .map(pumpkin_nbt::tag::NbtTag::Compound)
+                .collect();
+            (tags, inspected)
+        };
         root.put_list("Entities", entities_tag);
-
-        let nbt = pumpkin_nbt::Nbt::from(root);
-        nbt.write()
+        (pumpkin_nbt::Nbt::from(root).write(), inspected)
     }
 }
 

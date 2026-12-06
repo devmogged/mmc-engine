@@ -11,6 +11,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
 
+use super::item::replace_living_equipment;
 use crate::command::argument_builder::{
     ArgumentBuilder, LiteralArgumentBuilder, argument, command, literal,
 };
@@ -242,6 +243,7 @@ fn replace_entity_slots(
             }
         }
     } else if let Some(living) = entity.get_living_entity() {
+        let mut replacements = Vec::new();
         for i in 0..count {
             let mojang_slot = start_slot + i;
             let item_stack = if i < drops.len() {
@@ -270,15 +272,11 @@ fn replace_entity_slots(
             };
 
             if let Some(eq) = mapped_eq {
-                living
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .put(&eq, item_stack.clone());
-                living.send_equipment_changes(&[(eq, item_stack.clone())]);
-                used_items.push(item_stack);
+                replacements.push((eq, item_stack));
             }
         }
+        replace_living_equipment(living, &replacements);
+        used_items.extend(replacements.into_iter().map(|(_, stack)| stack));
     }
 }
 
@@ -781,4 +779,123 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         );
 
     dispatcher.register(builder);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::CommandSource;
+    use crate::entity::{ai::test_support::world, living::LivingEntity, r#type::from_type};
+    use pumpkin_data::{data_component_impl::CustomDataImpl, entity::EntityType, item::Item};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    use uuid::Uuid;
+
+    fn assert_replacement_fences_checkpoint(living: &LivingEntity, replace: impl FnOnce() + Send) {
+        let equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        thread::scope(|scope| {
+            let writer = scope.spawn(replace);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // The writer must exclude the checkpoint while waiting for the equipment mutex.
+            let fenced = loop {
+                if living.entity.try_checkpoint_mutation().is_none() {
+                    break true;
+                }
+                if writer.is_finished() || Instant::now() >= deadline {
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(1));
+            };
+            drop(equipment);
+            assert!(fenced, "replacement did not fence checkpoint capture");
+        });
+    }
+
+    #[tokio::test]
+    async fn equipment_replacement_fences_mounted_horse_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let cart = from_type(&EntityType::INTERACTION, pos, &world, Uuid::new_v4());
+        let horse = from_type(&EntityType::HORSE, pos, &world, Uuid::new_v4());
+        let actor = cart.get_entity();
+        let living = horse
+            .get_living_entity()
+            .ok_or("horse has no living entity")?;
+        assert!(actor.configure_stable_seats(1));
+        actor.add_passenger_silently(cart.clone(), horse.clone());
+
+        let capture = || -> Result<NbtCompound, &'static str> {
+            let _gate = world.try_entity_checkpoint().ok_or("checkpoint busy")?;
+            let _vehicle = actor.try_checkpoint_mutation().ok_or("cart busy")?;
+            let _rider = living
+                .entity
+                .try_checkpoint_mutation()
+                .ok_or("horse busy")?;
+            let mut mounted = NbtCompound::new();
+            cart.write_nbt(&mut mounted);
+            let rider = mounted
+                .get_list("Passengers")
+                .and_then(|riders| riders.first())
+                .and_then(NbtTag::extract_compound)
+                .ok_or("missing mounted horse")?;
+            assert_eq!(rider.get_uuid("UUID"), Some(living.entity.entity_uuid));
+            Ok(rider.get_compound("equipment").cloned().unwrap_or_default())
+        };
+        assert!(capture()?.child_tags.is_empty());
+
+        assert_replacement_fences_checkpoint(living, || {
+            let mut dispatcher = CommandDispatcher::new();
+            super::super::item::register(&mut dispatcher, &PermissionRegistry::default());
+            let source = CommandSource::dummy()
+                .with_world(world.clone())
+                .with_entity(horse.clone());
+            let command = "item replace entity @s saddle with minecraft:saddle 1";
+            let result = dispatcher.execute(dispatcher.parse_input(command, &source));
+            assert!(result.is_ok_and(|count| count == 1));
+        });
+        let equipped = capture()?;
+        let saddle = equipped.get_compound("saddle").ok_or("missing saddle")?;
+        assert_eq!(saddle.get_string("id"), Some("minecraft:saddle"));
+        assert_eq!(saddle.get_int("count"), Some(1));
+        assert!(equipped.get("body").is_none());
+
+        let mut armor = ItemStack::new(1, &Item::DIAMOND_HORSE_ARMOR);
+        let mut data = NbtCompound::new();
+        data.put_int("SiegeArmor", 73);
+        armor.set_data_component(CustomDataImpl::new(data));
+        let mut used_items = Vec::new();
+        assert_replacement_fences_checkpoint(living, || {
+            replace_entity_slots(
+                horse.as_ref(),
+                105,
+                2,
+                std::slice::from_ref(&armor),
+                &mut used_items,
+            );
+        });
+        assert_eq!(used_items.len(), 2);
+        assert_eq!(used_items[0].to_nbt(), armor.to_nbt());
+        assert!(used_items[1].is_empty());
+        let equipped = capture()?;
+        let body = equipped.get_compound("body").ok_or("missing body armor")?;
+        assert_eq!(Some(body), armor.to_nbt().as_ref());
+        assert_eq!(
+            body.get_compound("components")
+                .and_then(|components| components.get_compound("minecraft:custom_data"))
+                .and_then(|custom_data| custom_data.get_int("SiegeArmor")),
+            Some(73),
+        );
+        assert!(equipped.get("saddle").is_none());
+
+        world.level.shutdown().await;
+        Ok(())
+    }
 }
