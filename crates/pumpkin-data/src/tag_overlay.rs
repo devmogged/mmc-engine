@@ -22,6 +22,78 @@ static ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
 static ENCHANTMENT_SUPPORT: RwLock<Option<HashMap<String, HashMap<String, bool>>>> =
     RwLock::new(None);
 
+struct EnchantmentTagRule {
+    namespace: String,
+    tag_prefix: String,
+    supported_as_primary: bool,
+}
+
+static ENCHANTMENT_TAG_RULES: RwLock<Option<HashMap<String, EnchantmentTagRule>>> =
+    RwLock::new(None);
+
+/// Uses the active item tag formed by appending the enchantment path to the prefix.
+pub fn add_enchantment_tag_rule(
+    item: String,
+    namespace: String,
+    tag_prefix: String,
+    supported_as_primary: bool,
+) {
+    ENCHANTMENT_TAG_RULES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            item,
+            EnchantmentTagRule {
+                namespace,
+                tag_prefix,
+                supported_as_primary,
+            },
+        );
+}
+
+impl EnchantmentTagRule {
+    fn admits(
+        &self,
+        enchantment: &str,
+        primary: bool,
+        supported: impl FnOnce() -> bool,
+        contains: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        (primary && self.supported_as_primary && supported())
+            || enchantment
+                .split_once(':')
+                .is_some_and(|(namespace, path)| {
+                    namespace == self.namespace && contains(&format!("{}{path}", self.tag_prefix))
+                })
+    }
+}
+
+/// Applies explicit admission and an item-scoped rule using the latest loaded tags.
+pub fn effective_enchantment_admission(
+    enchantment: &str,
+    item: &crate::item::Item,
+    primary: bool,
+    base: bool,
+    supported: impl FnOnce() -> bool,
+) -> bool {
+    if base {
+        return true;
+    }
+    let id = item.identifier();
+    enchantment_admits(enchantment, &id, primary, false)
+        || ENCHANTMENT_TAG_RULES
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|rules| rules.get(id.as_ref()))
+            .is_some_and(|rule| {
+                rule.admits(enchantment, primary, supported, |tag| {
+                    item_tag_contains(tag, item.id)
+                })
+            })
+}
+
 /// Adds admission for an item, without altering any other enchantment or item tag.
 pub fn add_enchantment_support(enchantment: String, item: String, primary: bool) {
     let mut support = ENCHANTMENT_SUPPORT
@@ -182,6 +254,26 @@ pub fn block_tag_ids(tag: &str) -> Option<Vec<u16>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|overlay| overlay.block_tags.get(tag).cloned())
+}
+
+#[cfg(test)]
+#[test]
+fn enchantment_tag_admission_tracks_current_membership_and_promotes_supported_items() {
+    let rule = EnchantmentTagRule {
+        namespace: "minecraft".into(),
+        tag_prefix: "example:enchantable/".into(),
+        supported_as_primary: true,
+    };
+    assert!(rule.admits(
+        "minecraft:sharpness",
+        false,
+        || false,
+        |tag| { tag == "example:enchantable/sharpness" }
+    ));
+    assert!(!rule.admits("minecraft:sharpness", false, || false, |_| false));
+    assert!(!rule.admits("example:sharpness", false, || false, |_| true));
+    assert!(rule.admits("example:custom", true, || true, |_| false));
+    assert!(!rule.admits("example:custom", true, || false, |_| false));
 }
 
 #[cfg(test)]
