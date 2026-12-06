@@ -39,6 +39,24 @@ static CUSTOM_EFFECTS: OnceLock<RwLock<BTreeMap<&'static str, &'static StatusEff
     OnceLock::new();
 type CustomEffectTick = fn(&dyn EntityBase, &Effect) -> bool;
 static CUSTOM_EFFECT_TICK: OnceLock<CustomEffectTick> = OnceLock::new();
+static ALWAYS_EAT_EFFECTS: RwLock<Vec<&'static StatusEffect>> = RwLock::new(Vec::new());
+
+pub fn enable_full_hunger_food_use(effect: &'static StatusEffect) {
+    if is_custom_effect(effect) {
+        ALWAYS_EAT_EFFECTS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(effect);
+    }
+}
+
+pub(crate) fn permits_full_hunger_food_use(entity: &LivingEntity) -> bool {
+    ALWAYS_EAT_EFFECTS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|effect| entity.has_effect(effect))
+}
 
 pub fn install_custom_effect_tick(hook: CustomEffectTick) -> bool {
     CUSTOM_EFFECT_TICK.set(hook).is_ok()
