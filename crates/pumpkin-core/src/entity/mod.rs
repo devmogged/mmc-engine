@@ -2003,6 +2003,8 @@ pub struct Entity {
     pub lava_height: AtomicCell<f64>,
     /// The entity's yaw rotation (horizontal rotation) ← →
     pub yaw: AtomicCell<f32>,
+    /// The yaw captured together with the previous position.
+    pub last_yaw: AtomicCell<f32>,
     /// The entity's head yaw rotation (horizontal rotation of the head)
     pub head_yaw: AtomicCell<f32>,
     /// The entity's body yaw rotation (horizontal rotation of the body)
@@ -2342,6 +2344,7 @@ impl Entity {
             sprinting: AtomicBool::new(false),
             fall_flying: AtomicBool::new(false),
             yaw: AtomicCell::new(0.0),
+            last_yaw: AtomicCell::new(0.0),
             head_yaw: AtomicCell::new(0.0),
             body_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
@@ -3653,6 +3656,7 @@ impl Entity {
             self.movement.store(pos - old);
         }
         self.last_pos.store(pos);
+        self.last_yaw.store(self.yaw.load());
         old
     }
 
@@ -4168,7 +4172,11 @@ impl Entity {
                 .get()
                 .and_then(|sounds| sounds.select_step(self))
             {
-                step.play(self, caller.sound_source(), 0.15, 1.0);
+                if *step == sound_overrides::SoundOverride::BlockStep {
+                    caller.play_block_step_sound(state);
+                } else {
+                    step.play(self, caller.sound_source(), 0.15, 1.0);
+                }
                 !matches!(step, sound_overrides::SoundOverride::Silent)
             } else {
                 caller.play_step_sound(pos, state);

@@ -33,6 +33,7 @@ use crate::entity::ai::goal::move_to_target_pos::{MoveToTargetPos, MoveToTargetP
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::{Controls, Goal, GoalReach, ParentHandle};
 use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::mob::carrier_behavior;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::{
     Entity, EntityBase,
@@ -387,6 +388,12 @@ impl Mob for RabbitEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(carrier_behavior::HOPPING)
+        {
+            return;
+        }
         let entity = self.get_entity();
         if self.jump_delay_ticks.load(Ordering::Relaxed) > 0 {
             self.jump_delay_ticks.fetch_sub(1, Ordering::Relaxed);
@@ -444,12 +451,26 @@ impl Mob for RabbitEntity {
     }
 
     fn tick_jump_control(&self, jump: bool) {
-        if jump {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(carrier_behavior::HOPPING)
+        {
+            self.mob_entity
+                .living_entity
+                .jumping
+                .store(jump, Ordering::SeqCst);
+        } else if jump {
             self.start_jumping();
         }
     }
 
     fn jump_power_multiplier(&self) -> f32 {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(carrier_behavior::HOPPING)
+        {
+            return 1.0;
+        }
         let entity = self.get_entity();
         let y = entity.pos.load().y;
         let (_, wanted, speed) = self.move_control_state();
@@ -470,6 +491,12 @@ impl Mob for RabbitEntity {
     }
 
     fn on_jump_from_ground(&self) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(carrier_behavior::HOPPING)
+        {
+            return;
+        }
         let entity = self.get_entity();
         let (_, _, speed) = self.move_control_state();
         if speed > 0.0 && entity.velocity.load().horizontal_length_squared() < 0.01 {

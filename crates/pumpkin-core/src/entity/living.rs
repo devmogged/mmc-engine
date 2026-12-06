@@ -4597,14 +4597,23 @@ impl LivingEntity {
             self.death_time.store(death_time as u8, Relaxed);
         }
         if self.health.load() <= 0.0
-            && let Some(loot) = nbt.get_compound("moddedmc:delayed_death_loot")
+            && let Some(loot) = nbt
+                .get_compound("moddedmc:delayed_death_loot")
+                .or_else(|| nbt.get_compound("DeferredDeathDrops"))
         {
             let duration = loot
                 .get_short("Duration")
+                .or_else(|| loot.get_short("AnimationTicks"))
                 .and_then(|n| u8::try_from(n).ok())
                 .unwrap_or(20);
             self.death_animation_ticks.store(duration.max(1), Relaxed);
             self.dead.store(true, Relaxed);
+            let mut loot = DelayedDeathLoot::read(loot);
+            if nbt.get_compound("moddedmc:delayed_death_loot").is_none() {
+                loot.options.no_gravity = true;
+                loot.options.glowing = true;
+                loot.options.unlimited_lifetime = true;
+            }
             *self
                 .delayed_death_loot
                 .lock()
