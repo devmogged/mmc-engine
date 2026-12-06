@@ -76,12 +76,20 @@ impl WorldGenerationCache {
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
         }
         for tick in self.center.block_ticks {
-            self.world
-                .schedule_block_tick(tick.value, tick.position, tick.delay, tick.priority);
+            self.world.schedule_block_tick_with_delay(
+                tick.value,
+                tick.position,
+                tick.delay,
+                tick.priority,
+            );
         }
         for tick in self.center.fluid_ticks {
-            self.world
-                .schedule_fluid_tick(tick.value, tick.position, tick.delay, tick.priority);
+            self.world.schedule_fluid_tick(
+                tick.value,
+                tick.position,
+                tick.delay.clamp(0, i32::from(u8::MAX)) as u8,
+                tick.priority,
+            );
         }
         for nbt in self.block_entities {
             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
