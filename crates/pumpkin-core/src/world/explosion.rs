@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex,
     atomic::{AtomicU32, Ordering::Relaxed},
 };
 
@@ -35,6 +35,10 @@ use crate::{
 
 use super::{BlockFlags, World};
 
+mod persisted;
+pub(super) use persisted::BlastRequest;
+use persisted::{BlastSnapshot, SnapshotPhase};
+
 /// Remove positions from the blast after ray collection, before block effects and fire.
 pub type ExplosionBlockFilter = fn(&World, Option<&dyn EntityBase>, &mut Vec<BlockPos>);
 static EXPLOSION_BLOCK_FILTER: std::sync::OnceLock<ExplosionBlockFilter> =
@@ -64,7 +68,7 @@ pub enum ExplosionInteraction {
 }
 
 /// Defines how an explosion interacts with blocks in the world.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BlockInteraction {
     /// Keeps blocks intact (no block damage, no drops).
     Keep,
@@ -1216,15 +1220,21 @@ const ENTITY_BUDGET: usize = 12;
 const BLOCK_BUDGET: usize = 256;
 const RAY_COUNT: usize = 16 * 16 * 16 - 14 * 14 * 14;
 
+pub(super) struct ExplosionQueue {
+    directory: std::path::PathBuf,
+    jobs: Mutex<QueueState>,
+}
+
 #[derive(Default)]
-pub(super) struct ExplosionQueue(Mutex<VecDeque<QueuedExplosion>>);
+struct QueueState {
+    pending: VecDeque<QueuedExplosion>,
+    completed: Vec<(uuid::Uuid, BlastRequest)>,
+    active: Option<uuid::Uuid>,
+}
 
 struct QueuedExplosion {
-    center: Vector3<f64>,
-    power: f32,
-    interaction: BlockInteraction,
-    fire: bool,
-    source: Option<Weak<dyn EntityBase>>,
+    id: uuid::Uuid,
+    request: BlastRequest,
     phase: BlastPhase,
 }
 
@@ -1236,8 +1246,8 @@ enum BlastPhase {
     },
     Entities {
         positions: Vec<BlockPos>,
-        ordinary: VecDeque<Arc<dyn EntityBase>>,
-        multipart: VecDeque<Arc<dyn EntityBase>>,
+        ordinary: VecDeque<uuid::Uuid>,
+        multipart: VecDeque<uuid::Uuid>,
     },
     Terrain {
         positions: Vec<BlockPos>,
@@ -1250,56 +1260,117 @@ enum BlastPhase {
 }
 
 impl ExplosionQueue {
-    pub fn queue(
-        &self,
-        world: &Arc<World>,
-        center: Vector3<f64>,
-        power: f32,
-        fire: bool,
-        source: Option<&Arc<dyn EntityBase>>,
-    ) -> bool {
-        if !power.is_finite() || !(64.0..=MAX_QUEUED_POWER).contains(&power) {
+    pub fn open(dimension: &std::path::Path) -> Self {
+        let directory = dimension.join("data").join("pumpkin_blasts");
+        let jobs = QueueState {
+            pending: persisted::recover(&directory),
+            ..QueueState::default()
+        };
+        Self {
+            directory,
+            jobs: Mutex::new(jobs),
+        }
+    }
+
+    pub fn queue(&self, id: uuid::Uuid, request: BlastRequest) -> bool {
+        if id.is_nil() || !request.valid() {
             return false;
         }
-        let mut queue = self
-            .0
+        let mut jobs = self
+            .jobs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if queue.len() >= LARGE_EXPLOSION_QUEUE_LIMIT {
+        let path = persisted::job_path(&self.directory, id);
+        match persisted::read(&path) {
+            Ok(snapshot) => return snapshot.request.same_blast(request),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::error!("Cannot read queued blast {id}: {error}");
+                return false;
+            }
+        }
+        if jobs.pending.len() + usize::from(jobs.active.is_some()) >= LARGE_EXPLOSION_QUEUE_LIMIT {
             return false;
         }
-        let interaction = world.get_block_interaction(ExplosionInteraction::Mob);
-        queue.push_back(QueuedExplosion {
-            center,
-            power,
-            interaction,
-            fire,
-            source: source.map(Arc::downgrade),
-            phase: BlastPhase::Rays {
-                next: 0,
-                resistance: FxHashMap::default(),
-                positions: FxHashSet::default(),
-            },
-        });
+        let snapshot = BlastSnapshot {
+            request,
+            phase: SnapshotPhase::Start,
+        };
+        if let Err(error) = persisted::write(&path, &snapshot) {
+            tracing::error!("Cannot persist queued blast {id}: {error}");
+            return false;
+        }
+        jobs.pending
+            .push_back(snapshot.into_job(id).expect("validated new blast"));
         true
     }
 
     pub fn tick(&self, world: &Arc<World>) {
-        let mut guard = self
-            .0
+        let mut jobs = self
+            .jobs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(mut job) = guard.pop_front() else {
+        let Some(index) = jobs.pending.iter().position(|job| {
+            let [x, y, z] = job.request.center;
+            world.is_loaded(&BlockPos::floored(x, y, z))
+        }) else {
             return;
         };
-        drop(guard);
-        if !job.step(world) {
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push_front(job);
+        let Some(mut job) = jobs.pending.remove(index) else {
+            return;
+        };
+        jobs.active = Some(job.id);
+        drop(jobs);
+        let finished = job.step(world);
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        jobs.active = None;
+        if finished {
+            jobs.completed.push((job.id, job.request));
+        } else {
+            jobs.pending.insert(index, job);
         }
     }
+
+    /// Called once ticks have stopped and the level has written its final state.
+    pub fn checkpoint_after_shutdown(&self) {
+        let jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshots = jobs
+            .pending
+            .iter()
+            .map(|job| (job.id, job.snapshot()))
+            .chain(jobs.completed.iter().map(|&(id, request)| {
+                (
+                    id,
+                    BlastSnapshot {
+                        request,
+                        phase: SnapshotPhase::Finished,
+                    },
+                )
+            }));
+        for (id, snapshot) in snapshots {
+            let path = persisted::job_path(&self.directory, id);
+            if let Err(error) = persisted::write(&path, &snapshot) {
+                tracing::error!("Cannot checkpoint queued blast {id}: {error}");
+            }
+        }
+    }
+}
+
+fn loaded_entity(world: &World, uuid: uuid::Uuid) -> Option<Arc<dyn EntityBase>> {
+    world
+        .get_entity_by_uuid(uuid)
+        .or_else(|| {
+            world
+                .get_player_by_uuid(uuid)
+                .map(|player| player as Arc<dyn EntityBase>)
+        })
+        .filter(|entity| entity.get_entity().is_alive())
 }
 
 fn rays_per_tick(power: f32) -> usize {
@@ -1318,8 +1389,16 @@ impl QueuedExplosion {
         let bounds = blast.entity_bounds();
         BlastPhase::Entities {
             positions,
-            ordinary: world.get_all_at_box(&bounds).into(),
-            multipart: world.multipart_entities_at_box(&bounds).into(),
+            ordinary: world
+                .get_all_at_box(&bounds)
+                .iter()
+                .map(|entity| entity.get_entity().entity_uuid)
+                .collect(),
+            multipart: world
+                .multipart_entities_at_box(&bounds)
+                .iter()
+                .map(|entity| entity.get_entity().entity_uuid)
+                .collect(),
         }
     }
 
@@ -1329,12 +1408,11 @@ impl QueuedExplosion {
         reason = "one match defines the four ordered blast phases"
     )]
     fn step(&mut self, world: &Arc<World>) -> bool {
-        let source = self
-            .source
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .filter(|source| Arc::ptr_eq(&source.get_entity().world.load_full(), world));
-        let blast = Explosion::new(self.power, self.center, self.interaction).with_fire(self.fire);
+        let source = self.request.source.and_then(|id| loaded_entity(world, id));
+        let [x, y, z] = self.request.center;
+        let center = Vector3::new(x, y, z);
+        let blast = Explosion::new(self.request.power, center, self.request.interaction)
+            .with_fire(self.request.fire);
         let blast = match source.as_deref() {
             Some(source) => blast.with_source(source),
             None => blast,
@@ -1352,11 +1430,11 @@ impl QueuedExplosion {
                     }
                     world.emit_game_event(
                         pumpkin_data::game_event::GameEvent::Explode.name(),
-                        self.center,
+                        center,
                     );
                     *resistance = explosion_resistance(world);
                 }
-                let count = rays_per_tick(self.power).min(RAY_COUNT - *next);
+                let count = rays_per_tick(self.request.power).min(RAY_COUNT - *next);
                 for dir in explosion_rays().skip(*next).take(count) {
                     blast.march_ray(
                         world,
@@ -1384,11 +1462,12 @@ impl QueuedExplosion {
                     world,
                     &blocks,
                     &blast.entity_bounds(),
-                    ordinary.drain(..ordinary_count).filter(|entity| {
-                        entity.get_entity().is_alive()
-                            && Arc::ptr_eq(&entity.get_entity().world.load_full(), world)
-                    }),
-                    multipart.drain(..multipart_count),
+                    ordinary
+                        .drain(..ordinary_count)
+                        .filter_map(|id| loaded_entity(world, id)),
+                    multipart
+                        .drain(..multipart_count)
+                        .filter_map(|id| loaded_entity(world, id)),
                 );
                 if ordinary.is_empty() && multipart.is_empty() {
                     if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
@@ -1413,7 +1492,7 @@ impl QueuedExplosion {
                         return false;
                     }
                 }
-                if self.fire {
+                if self.request.fire {
                     self.phase = BlastPhase::Fire {
                         positions: std::mem::take(positions),
                         next: 0,

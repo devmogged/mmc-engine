@@ -706,6 +706,7 @@ impl World {
         let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
         let world = Arc::new(Self {
             raids: std::sync::Mutex::new(raid::Raids::read(&level.level_folder.dim_folder)),
+            large_explosions: explosion::ExplosionQueue::open(&level.level_folder.dim_folder),
             uuid: Uuid::new_v4(),
             gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
             level,
@@ -714,7 +715,6 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             block_checkpoint_gate: RwLock::new(()),
             block_entity_tick_gate: std::sync::Mutex::new(()),
-            large_explosions: explosion::ExplosionQueue::default(),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
@@ -1247,6 +1247,7 @@ impl World {
         }
 
         self.level.shutdown().await;
+        self.large_explosions.checkpoint_after_shutdown();
     }
 
     /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
@@ -5400,8 +5401,35 @@ impl World {
         fire: bool,
         source: Option<&Arc<dyn EntityBase>>,
     ) -> bool {
-        self.large_explosions
-            .queue(self, position, power, fire, source)
+        self.queue_mob_explosion_job(
+            Uuid::new_v4(),
+            position,
+            power,
+            fire,
+            source.map(|entity| entity.get_entity().entity_uuid),
+        )
+    }
+
+    /// Accept a large blast only after its request is durable. Repeated IDs
+    /// acknowledge the original request, including completed jobs.
+    pub fn queue_mob_explosion_job(
+        &self,
+        id: Uuid,
+        position: Vector3<f64>,
+        power: f32,
+        fire: bool,
+        source: Option<Uuid>,
+    ) -> bool {
+        self.large_explosions.queue(
+            id,
+            explosion::BlastRequest {
+                center: [position.x, position.y, position.z],
+                power,
+                fire,
+                source,
+                interaction: self.get_block_interaction(explosion::ExplosionInteraction::Mob),
+            },
+        )
     }
 
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {

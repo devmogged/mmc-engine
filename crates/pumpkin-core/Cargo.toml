@@ -46,6 +46,7 @@ notify.workspace = true
 serde.workspace = true
 serde_repr.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 
 colored.workspace = true
@@ -112,7 +113,6 @@ xxhash-rust.workspace = true
 libc = { workspace = true }
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
