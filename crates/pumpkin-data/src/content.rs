@@ -472,6 +472,7 @@ impl Registry {
                     Some(("minecraft:hanging_sign", &Block::SPRUCE_HANGING_SIGN))
                 }
                 Some("minecraft:chest") => Some(("minecraft:chest", &Block::CHEST)),
+                Some("minecraft:furnace") => Some(("minecraft:furnace", &Block::FURNACE)),
                 Some("minecraft:trapped_chest") => {
                     Some(("minecraft:trapped_chest", &Block::TRAPPED_CHEST))
                 }
