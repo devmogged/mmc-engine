@@ -959,6 +959,14 @@ impl Level {
         chunk_deleted || entity_deleted
     }
 
+    /// The last terrain write in Unix seconds. Returns no timestamp when
+    /// unavailable, including when the format does not record per-chunk times.
+    pub async fn saved_chunk_timestamp(&self, pos: Vector2<i32>) -> Option<u64> {
+        self.chunk_saver
+            .saved_chunk_timestamp(&self.level_folder, pos)
+            .await
+    }
+
     pub fn replace_dormant_entity_uuids(
         &self,
         pos: Vector2<i32>,

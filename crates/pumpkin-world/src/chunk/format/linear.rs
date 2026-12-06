@@ -527,6 +527,11 @@ impl RegionFile for LinearV2File {
         self.chunks_data[index].is_some()
     }
 
+    fn saved_timestamp(&self, index: usize) -> Option<u64> {
+        let timestamp = self.timestamps[index];
+        (timestamp != 0 && self.has_chunk(index)).then_some(timestamp)
+    }
+
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         if self.chunks_data[index].take().is_none() {
             return Ok(false);
