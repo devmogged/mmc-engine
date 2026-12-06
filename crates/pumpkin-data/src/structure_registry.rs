@@ -116,6 +116,90 @@ impl StructureRegistry {
             .map(|(id, _)| *id)
             .collect()
     }
+
+    /// Checks that recursive placement checks cannot revisit a set.
+    pub fn validate_exclusions(&self) -> Result<(), String> {
+        let by_name: HashMap<_, _> = self
+            .set_names
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, name)| (name, index))
+            .collect();
+        let mut indegree = vec![0; self.sets.len()];
+        let mut dependencies = vec![Vec::new(); self.sets.len()];
+        for (index, set) in self.sets.iter().enumerate() {
+            let Some(zone) = &set.placement.exclusion_zone else {
+                continue;
+            };
+            for name in zone.other_sets {
+                let name = name.strip_prefix("minecraft:").unwrap_or(name);
+                if let Some(&other) = by_name.get(name) {
+                    dependencies[index].push(other);
+                    indegree[other] += 1;
+                }
+            }
+        }
+        let mut ready: Vec<_> = indegree
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &count)| (count == 0).then_some(index))
+            .collect();
+        let mut visited = 0;
+        while let Some(index) = ready.pop() {
+            visited += 1;
+            for &other in &dependencies[index] {
+                indegree[other] -= 1;
+                if indegree[other] == 0 {
+                    ready.push(other);
+                }
+            }
+        }
+        if visited != self.sets.len() {
+            return Err("cyclic structure set exclusion".to_owned());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::structures::{
+        ExclusionZone, RandomSpreadStructurePlacement, StructurePlacement, StructurePlacementType,
+    };
+
+    #[test]
+    fn detects_cycle_through_second_excluded_set() {
+        let with_exclusions = |other_sets| StructureSet {
+            placement: StructurePlacement {
+                locate_offset: [0; 3],
+                frequency_reduction_method: None,
+                frequency: None,
+                salt: 0,
+                exclusion_zone: Some(ExclusionZone {
+                    other_sets,
+                    chunk_count: 8,
+                }),
+                placement_type: StructurePlacementType::RandomSpread(
+                    RandomSpreadStructurePlacement {
+                        spacing: 40,
+                        separation: 12,
+                        spread_type: None,
+                    },
+                ),
+            },
+            structures: &[],
+        };
+        let mut registry = StructureRegistry::vanilla();
+        registry.set_structure_set(
+            "test:first",
+            with_exclusions(&["minecraft:villages", "test:next"]),
+        );
+        assert!(registry.validate_exclusions().is_ok());
+        registry.set_structure_set("test:next", with_exclusions(&["test:first"]));
+        assert!(registry.validate_exclusions().is_err());
+    }
 }
 
 /// The placeholder behind a custom key until its structure file is read.

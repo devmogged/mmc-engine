@@ -7,7 +7,10 @@ use pumpkin_core::{
     serve_java_connection,
     server::Server,
 };
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{
+    dimension::Dimension,
+    game_rules::{GameRule, GameRuleValue},
+};
 use pumpkin_util::{PermissionLvl, math::vector2::Vector2};
 use tokio::net::TcpListener;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -39,7 +42,7 @@ pub fn test_configs(temp_dir: &tempfile::TempDir) -> (BasicConfiguration, Advanc
 
 pub async fn create_test_server(temp_dir: &tempfile::TempDir) -> Result<Arc<Server>, String> {
     let (basic_config, advanced_config) = test_configs(temp_dir);
-    Server::new(
+    let server = Server::new(
         basic_config,
         advanced_config,
         TelemetryConfig::default(),
@@ -47,7 +50,15 @@ pub async fn create_test_server(temp_dir: &tempfile::TempDir) -> Result<Arc<Serv
         Vec::new(),
     )
     .await
-    .map_err(|err| format!("Failed to initialize test Server: {err}"))
+    .map_err(|err| format!("Failed to initialize test Server: {err}"))?;
+    // Keep ambient mobs out of entity island planning, including chunk-generation spawns.
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    for rule in [GameRule::SpawnMobs, GameRule::SpawnerBlocksWork] {
+        if !world.set_game_rule(&rule, GameRuleValue::Bool(false)) {
+            return Err(format!("Failed to disable {rule} in the bot test world"));
+        }
+    }
+    Ok(server)
 }
 
 /// Generates the overworld spawn chunk, so a bot's join waits on the network, not on world
