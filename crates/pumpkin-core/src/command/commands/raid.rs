@@ -20,7 +20,6 @@ use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
-use crate::world::raid::RaidStatus;
 
 const DESCRIPTION: &str = "Controls or queries village raids.";
 const PERMISSION: &str = "minecraft:command.raid";
@@ -114,8 +113,7 @@ impl CommandExecutor for StopExecutor {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(raid) = raids.get_raid_at_mut(&pos) {
-                raid.active = false;
-                raid.status = RaidStatus::Stopped;
+                raid.mark_stopped(&world);
                 let players_to_remove: Vec<Arc<Player>> = world
                     .players
                     .load()

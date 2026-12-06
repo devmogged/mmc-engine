@@ -2874,6 +2874,7 @@ impl Player {
             statistics::CustomStatistic::TimeSinceRest as i32,
             0,
         );
+        crate::world::sleep::notify(&self.world(), self, bed_head_pos, true);
     }
 
     pub fn get_off_ground_speed(&self) -> f64 {
@@ -3054,6 +3055,7 @@ impl Player {
 
         self.sleeping_since.store(Some(Self::FULL_SLEEP_TICKS));
         self.sleeping_bed_pos.store(None);
+        crate::world::sleep::notify(&world, self, bed_pos, false);
     }
 
     #[must_use]

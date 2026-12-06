@@ -377,6 +377,7 @@ impl BedBlock {
             }
         }
 
+        Self::set_occupied(true, world, block, position, state_id);
         player.sleep(bed_head_pos);
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::SleptInBed,
@@ -386,7 +387,6 @@ impl BedBlock {
             pumpkin_data::statistic::CustomStatistic::SleepInBed as i32,
             1,
         );
-        Self::set_occupied(true, world, block, position, state_id);
 
         BlockActionResult::SuccessServer
     }

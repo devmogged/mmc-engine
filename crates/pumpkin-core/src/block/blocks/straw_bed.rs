@@ -328,6 +328,7 @@ impl StrawBedBlock {
             }
         }
 
+        crate::block::blocks::bed::BedBlock::set_occupied(true, world, block, position, state_id);
         player.sleep(bed_head_pos);
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::SleptInBed,
@@ -337,7 +338,6 @@ impl StrawBedBlock {
             pumpkin_data::statistic::CustomStatistic::SleepInStrawBed as i32,
             1,
         );
-        crate::block::blocks::bed::BedBlock::set_occupied(true, world, block, position, state_id);
 
         BlockActionResult::SuccessServer
     }

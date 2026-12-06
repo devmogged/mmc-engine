@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -28,6 +28,38 @@ pub enum RaidStatus {
     Victory,
     Loss,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RaidPhase {
+    Started,
+    Wave,
+    Ended(RaidStatus),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaidEvent {
+    pub id: i32,
+    pub center: BlockPos,
+    pub waves_spawned: i32,
+    pub phase: RaidPhase,
+}
+
+pub type RaidObserver = fn(&World, RaidEvent);
+static RAID_OBSERVER: OnceLock<RaidObserver> = OnceLock::new();
+
+pub fn install_raid_observer(observer: RaidObserver) -> bool {
+    RAID_OBSERVER.set(observer).is_ok()
+}
+
+// The manager is temporarily removed during its tick. Dispatch only after it is restored
+// and unlocked so callbacks can query it.
+pub(super) fn dispatch_events(world: &World) {
+    if let Some(observer) = RAID_OBSERVER.get() {
+        while let Some(event) = world.raid_events.pop() {
+            observer(world, event);
+        }
+    }
 }
 
 impl RaidStatus {
@@ -248,9 +280,31 @@ impl Raid {
     }
 
     pub fn stop(&mut self, world: &World) {
-        self.active = false;
-        self.status = RaidStatus::Stopped;
+        self.mark_stopped(world);
         self.remove_all_players(world);
+    }
+
+    pub(crate) fn mark_stopped(&mut self, world: &World) {
+        self.active = false;
+        self.finish(world, RaidStatus::Stopped);
+    }
+
+    fn finish(&mut self, world: &World, status: RaidStatus) {
+        let previous = std::mem::replace(&mut self.status, status);
+        if previous == RaidStatus::Ongoing {
+            self.emit(world, RaidPhase::Ended(status));
+        }
+    }
+
+    fn emit(&self, world: &World, phase: RaidPhase) {
+        if RAID_OBSERVER.get().is_some() {
+            world.raid_events.push(RaidEvent {
+                id: self.id,
+                center: self.center,
+                waves_spawned: self.groups_spawned,
+                phase,
+            });
+        }
     }
 
     pub fn remove_all_players(&mut self, world: &World) {
@@ -402,6 +456,7 @@ impl Raid {
 
         self.wave_spawn_pos = None;
         self.groups_spawned += 1;
+        self.emit(world, RaidPhase::Wave);
         self.update_bossbar(world);
     }
 
@@ -619,7 +674,7 @@ impl Raid {
                 if self.post_raid_ticks < 40 {
                     self.post_raid_ticks += 1;
                 } else {
-                    self.status = RaidStatus::Victory;
+                    self.finish(world, RaidStatus::Victory);
                     let effect = Effect {
                         effect_type: &StatusEffect::HERO_OF_THE_VILLAGE,
                         duration: 48000,
@@ -785,6 +840,9 @@ impl Raids {
         let raid = self.raid_map.get_mut(&id)?;
         let triggered = (!raid.is_started() || raid.raid_omen_level < Raid::MAX_RAID_OMEN_LEVEL)
             && raid.absorb_raid_omen(omen_amplifier);
+        if existing_id.is_none() {
+            raid.emit(world, RaidPhase::Started);
+        }
         Some((id, triggered))
     }
 

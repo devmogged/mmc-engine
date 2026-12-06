@@ -896,7 +896,7 @@ impl MobEntity {
     pub(crate) fn finish_removal(&self, mob: &dyn Mob) {
         if !self.removal_cleanup_done.swap(true, Ordering::AcqRel) {
             if self.is_bed_sleeping() {
-                self.stop_bed_sleep();
+                self.stop_bed_sleep(mob);
             }
             self.clear_brain_memories();
             mob.on_removed();
@@ -3642,7 +3642,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     #[allow(clippy::too_many_lines)]
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let mob_entity = self.get_mob_entity();
-        mob_entity.tick_bed_sleep();
+        mob_entity.tick_bed_sleep(caller);
         mob_entity.process_navigation_updates();
         mob_entity.tick_leash(self);
         sun_burn::tick(self);
@@ -3736,7 +3736,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     ) -> bool {
         if let Some(hurt) = self.mob_hurt_server(amount, damage_type, position, source, cause) {
             if hurt && self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep();
+                self.get_mob_entity().stop_bed_sleep(caller);
             }
             return hurt;
         }
@@ -3757,7 +3757,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.post_damage_with_context(damage_type, source, cause);
         if damaged {
             if self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep();
+                self.get_mob_entity().stop_bed_sleep(caller);
             }
             return self.on_damage_with_context(damage_type, source, cause);
         }

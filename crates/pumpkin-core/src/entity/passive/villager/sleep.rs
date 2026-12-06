@@ -12,11 +12,11 @@ impl VillagerEntity {
     }
 
     pub fn start_sleeping(&self, bed_pos: BlockPos) -> bool {
-        self.mob_entity.start_sleeping(bed_pos, false)
+        self.mob_entity.start_sleeping(self, bed_pos, false)
     }
 
     pub fn stop_sleeping(&self) {
-        self.mob_entity.stop_bed_sleep();
+        self.mob_entity.stop_bed_sleep(self);
     }
 
     pub fn wake_up(&self) {
