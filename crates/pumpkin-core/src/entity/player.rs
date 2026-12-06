@@ -7051,8 +7051,8 @@ impl Player {
         self.record_drop_stats(&item_stack);
         let item_entity = Arc::new(self.prepare_drop_entity(Uuid::new_v4(), item_stack));
         let id = item_entity.get_entity().entity_id;
-        let world = self.world();
-        (world.spawn_entity(item_entity) && world.get_entity_by_id(id).is_some()).then_some(id)
+        // The recipe observer resolves this candidate after the screen lock is released.
+        self.world().spawn_entity(item_entity).then_some(id)
     }
 
     fn record_drop_stats(&self, item_stack: &ItemStack) {
