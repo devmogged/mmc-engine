@@ -943,7 +943,7 @@ fn execute_summon_modifier(
     if let Some(kind) = ResourceArgument::get_named_entity_type(context, "entity") {
         let world = context.source.world();
         let Some(entity) =
-            crate::entity::named_entity::create(&kind.0, world, context.source.position)
+            crate::entity::named_entity::create(&kind.0, world, context.source.position, None)
         else {
             return Ok(vec![]);
         };
