@@ -39,6 +39,7 @@ pub struct PlayerInventory {
     /// The currently selected hotbar slot index (0-8).
     selected_slot: AtomicU8,
     selection_gate: Mutex<()>,
+    crafting_recipe_preference: Mutex<Option<String>>,
     /// The entity equipment storage for armor and off-hand items.
     ///
     /// This is separate from the main inventory and is rendered on the player model.
@@ -68,8 +69,26 @@ impl PlayerInventory {
             equipment_slots,
             selected_slot: AtomicU8::new(0),
             selection_gate: Mutex::new(()),
+            crafting_recipe_preference: Mutex::new(None),
             entity_equipment,
         }
+    }
+
+    /// Stable recipe ID shared by this player's crafting menus when selection is enabled.
+    #[must_use]
+    pub fn crafting_recipe_preference(&self) -> Option<String> {
+        self.crafting_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_crafting_recipe_preference(&self, recipe: Option<String>) {
+        *self
+            .crafting_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            recipe.filter(|id| !id.is_empty() && id.len() <= 256);
     }
 
     /// Fast non-blocking count of an item across all main inventory slots.
