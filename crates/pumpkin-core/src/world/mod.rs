@@ -5783,24 +5783,48 @@ impl World {
         record: &NbtCompound,
         acknowledge: impl FnOnce() -> bool + Send,
     ) -> bool {
-        let Some(id) = record.get_uuid("UUID") else {
+        self.publish_durable_entities(&[record], acknowledge).await
+    }
+
+    /// Persist a same-chunk batch in one write, acknowledge the whole batch, then admit it.
+    pub async fn publish_durable_entities(
+        self: &Arc<Self>,
+        records: &[&NbtCompound],
+        acknowledge: impl FnOnce() -> bool + Send,
+    ) -> bool {
+        let mut ids = std::collections::HashSet::with_capacity(records.len());
+        let mut entries = Vec::with_capacity(records.len());
+        for &record in records {
+            let Some(id) = record.get_uuid("UUID") else {
+                return false;
+            };
+            if !ids.insert(id)
+                || record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
+                || !(matches!(
+                    record.get_string("id"),
+                    Some("minecraft:item" | "minecraft:interaction")
+                ) || is_durable_controlled_projectile(record))
+            {
+                return false;
+            }
+            let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
+                return false;
+            };
+            entries.push(entity);
+        }
+        let Some(first) = entries.first() else {
             return false;
         };
-        if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !(matches!(
-                record.get_string("id"),
-                Some("minecraft:item" | "minecraft:interaction")
-            ) || is_durable_controlled_projectile(record))
+        let pos = first.get_entity().chunk_pos.load();
+        if entries
+            .iter()
+            .any(|entity| entity.get_entity().chunk_pos.load() != pos)
         {
             return false;
         }
-        let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
-            return false;
-        };
-        let pos = entity.get_entity().chunk_pos.load();
         let _gate = self.entity_checkpoint_gate.lock().await;
         let _ticket = DurableEntityTicket::new(&self.level, pos);
-        if self.get_entity_by_uuid(id).is_some() {
+        if ids.iter().any(|&id| self.get_entity_by_uuid(id).is_some()) {
             return false;
         }
         let Ok(chunk) = self.level.get_entity_chunk_checked(pos).await else {
@@ -5822,15 +5846,8 @@ impl World {
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut matching = data
-                .iter()
-                .filter(|entry| entry.get_uuid("UUID") == Some(id));
-            if let Some(existing) = matching.next() {
-                if existing != record || matching.next().is_some() {
-                    return false;
-                }
-            } else {
-                data.push(record.clone());
+            if !stage_durable_records(&mut data, records) {
+                return false;
             }
             chunk.mark_dirty(true);
             if chunk.live.load(Ordering::Acquire) {
@@ -5859,15 +5876,17 @@ impl World {
         // when a player watches it. For a live chunk, replace the fenced
         // record with its live counterpart under the same gate.
         if chunk.live.load(Ordering::Acquire) {
-            entity.init_data_tracker();
-            if !self.add_entity_silent(entity) {
-                return false;
+            for entity in entries {
+                entity.init_data_tracker();
+                if !self.add_entity_silent(entity) {
+                    return false;
+                }
             }
             let mut data = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            data.retain(|entry| entry.get_uuid("UUID") != Some(id));
+            data.retain(|entry| entry.get_uuid("UUID").is_none_or(|id| !ids.contains(&id)));
             let pending: Vec<_> = data
                 .iter()
                 .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
@@ -11115,6 +11134,24 @@ fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
     Some(Vector2::new(coord(0)?, coord(2)?))
 }
 
+/// Check every candidate before staging any missing publication records.
+fn stage_durable_records(data: &mut Vec<NbtCompound>, records: &[&NbtCompound]) -> bool {
+    let mut missing = Vec::new();
+    for &record in records {
+        let id = record.get_uuid("UUID");
+        let mut matching = data.iter().filter(|entry| entry.get_uuid("UUID") == id);
+        if let Some(existing) = matching.next() {
+            if existing != record || matching.next().is_some() {
+                return false;
+            }
+        } else {
+            missing.push(record);
+        }
+    }
+    data.extend(missing.into_iter().cloned());
+    true
+}
+
 fn replace_root_record(
     records: &mut Vec<NbtCompound>,
     id: Uuid,
@@ -11219,6 +11256,26 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+    }
+
+    #[test]
+    fn durable_batch_staging_rejects_partial_write_and_accepts_a_retry() {
+        let mut first = NbtCompound::new();
+        first.put_uuid("UUID", Uuid::new_v4());
+        let mut second = NbtCompound::new();
+        second.put_uuid("UUID", Uuid::new_v4());
+        let mut stale = second.clone();
+        stale.put_bool("stale", true);
+
+        let mut disk = vec![stale.clone()];
+        assert!(!super::stage_durable_records(&mut disk, &[&first, &second]));
+        assert_eq!(disk, [stale]);
+
+        disk = vec![second.clone()];
+        assert!(super::stage_durable_records(&mut disk, &[&first, &second]));
+        assert_eq!(disk, [second.clone(), first.clone()]);
+        assert!(super::stage_durable_records(&mut disk, &[&first, &second]));
+        assert_eq!(disk, [second, first]);
     }
 
     #[tokio::test]
