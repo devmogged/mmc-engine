@@ -4878,7 +4878,12 @@ impl LivingEntity {
             }
         }
 
-        if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
+        let lethal =
+            self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type);
+        if lethal && let Some(mob) = caller.get_mob() {
+            mob.mob_handle_killing_blow();
+        }
+        if lethal && self.health.load() <= 0.0 {
             if let Some(player) = caller.get_player() {
                 player.set_health(0.0);
             } else {
