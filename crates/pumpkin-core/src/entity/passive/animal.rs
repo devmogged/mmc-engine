@@ -13,10 +13,20 @@ use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use crate::entity::{EntityBase, mob::Mob, player::Player, r#type::from_type};
 use crate::world::World;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
 pub const DEFAULT_AMBIENT_SOUND_INTERVAL: i32 = 120;
+
+/// Default walk preference shared by ordinary animals and callers using their movement policy.
+#[must_use]
+pub fn default_walk_target_value(world: &World, pos: &BlockPos) -> f32 {
+    if world.get_block(&pos.down()).id == pumpkin_data::Block::GRASS_BLOCK.id {
+        return 10.0;
+    }
+    world.get_pathfinding_cost_from_light_levels(pos)
+}
 
 pub trait Animal: Mob {
     fn is_food(&self, item_stack: &ItemStack) -> bool;
@@ -78,12 +88,9 @@ pub trait Animal: Mob {
     }
 
     /// Animals prefer grass, then bright spots.
-    fn animal_walk_target_value(&self, pos: &pumpkin_util::math::position::BlockPos) -> f32 {
+    fn animal_walk_target_value(&self, pos: &BlockPos) -> f32 {
         let world = self.get_mob_entity().living_entity.entity.world.load();
-        if world.get_block(&pos.down()).id == pumpkin_data::Block::GRASS_BLOCK.id {
-            return 10.0;
-        }
-        world.get_pathfinding_cost_from_light_levels(pos)
+        default_walk_target_value(&world, pos)
     }
 
     fn play_eating_sound(&self) {}
