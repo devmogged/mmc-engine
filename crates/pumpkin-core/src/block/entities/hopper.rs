@@ -25,13 +25,21 @@ use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 use std::any::Any;
 use std::array::from_fn;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64};
+use std::sync::{Arc, OnceLock};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Vanilla `Hopper.SUCK_AABB`: from the hopper's bowl up to the top of the block above.
 const SUCK_AABB: BoundingBox = BoundingBox::new_array([0.0, 11.0 / 16.0, 0.0], [1.0, 2.0, 1.0]);
+
+/// A journaled entity inventory fallback for servers with additional container types.
+type ActorTransfer = fn(&Arc<World>, &HopperBlockEntity, BlockPos, bool) -> Option<bool>;
+static ACTOR_TRANSFER: OnceLock<ActorTransfer> = OnceLock::new();
+
+pub fn install_actor_transfer(transfer: ActorTransfer) -> bool {
+    ACTOR_TRANSFER.set(transfer).is_ok()
+}
 
 pub struct HopperBlockEntity {
     pub position: BlockPos,
@@ -698,6 +706,12 @@ impl HopperBlockEntity {
             }
             return false;
         }
+        if let Some(moved) = ACTOR_TRANSFER
+            .get()
+            .and_then(|transfer| transfer(world, self, *pos_up, false))
+        {
+            return moved;
+        }
         if !state.is_full_cube() || block.has_tag(&tag::Block::MINECRAFT_DOES_NOT_BLOCK_HOPPERS) {
             let entities = world.get_entities_at_box(&SUCK_AABB.at_pos(self.position));
             for entity_base in entities {
@@ -815,7 +829,10 @@ impl HopperBlockEntity {
         let opposite_dir = direction.opposite();
         let target_pos = self.position.offset(direction.to_offset());
         let Some(target) = Self::push_target(world, &target_pos) else {
-            return false;
+            return ACTOR_TRANSFER
+                .get()
+                .and_then(|transfer| transfer(world, self, target_pos, true))
+                .unwrap_or(false);
         };
         if let PushTarget::Container(container) = &target
             && Self::is_full_container(container.as_ref(), opposite_dir)
