@@ -253,6 +253,8 @@ pub struct Registry {
     item_names: HashMap<&'static str, &'static Item>,
     entity_names: HashMap<&'static str, &'static str>,
     copper: HashMap<BlockId, ([BlockId; 8], usize)>,
+    pots_by_item: HashMap<u16, BlockId>,
+    plants_by_pot: HashMap<BlockId, &'static Item>,
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
     fire: HashMap<BlockId, BlockFire>,
@@ -797,6 +799,28 @@ impl Registry {
         self.fire.get(&id).copied()
     }
 
+    /// Associate a registered flower pot with the plant held by the player.
+    #[cfg(feature = "flower_pot")]
+    pub fn add_flower_pot(&mut self, name: &str, plant: &str) -> io::Result<()> {
+        let pot = self
+            .block(name)
+            .filter(|block| block.states.len() == 1)
+            .ok_or_else(|| invalid("flower pot must be a registered single-state block"))?;
+        let item = Item::from_registry_key(plant)
+            .or_else(|| self.item_names.get(plant).copied())
+            .filter(|item| item.id != Item::AIR.id)
+            .ok_or_else(|| invalid("unknown flower pot plant item"))?;
+        if crate::flower_pot_transformations::get_potted_item(item.id) != BlockId::AIR
+            || self.pots_by_item.contains_key(&item.id)
+            || self.plants_by_pot.contains_key(&pot.id)
+        {
+            return Err(invalid("duplicate flower pot binding"));
+        }
+        self.pots_by_item.insert(item.id, pot.id);
+        self.plants_by_pot.insert(pot.id, item);
+        Ok(())
+    }
+
     /// Register four oxidation stages followed by the matching four waxed stages.
     pub fn add_copper_family(&mut self, names: [&str; 8]) -> io::Result<()> {
         let mut family = [BlockId::AIR; 8];
@@ -951,6 +975,18 @@ pub fn has_equippable_block_items() -> bool {
 #[must_use]
 pub fn item(id: u16) -> Option<&'static ItemEntry> {
     CONTENT.get()?.items.get(&id)
+}
+
+/// Return the custom pot registered for the item.
+#[must_use]
+pub fn flower_pot_for(item: u16) -> Option<BlockId> {
+    CONTENT.get()?.pots_by_item.get(&item).copied()
+}
+
+/// Return the item contained in a registered custom flower pot.
+#[must_use]
+pub fn flower_pot_plant(block: BlockId) -> Option<&'static Item> {
+    CONTENT.get()?.plants_by_pot.get(&block).copied()
 }
 
 #[must_use]

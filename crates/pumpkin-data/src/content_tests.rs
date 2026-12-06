@@ -938,3 +938,33 @@ fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
     assert!(!soul_torch.is_cooking_fuel());
     assert_eq!(torch.cooking_fuel_ticks(false), Some(400));
 }
+
+#[cfg(feature = "flower_pot")]
+#[test]
+fn flower_pot_bindings_reject_ambiguous_plants_and_pots() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut registry = Registry::open(
+        &dir.path().join("registry.dat"),
+        &[definition("test:pot"), definition("test:other_pot")],
+        &[],
+    )?;
+    assert!(
+        registry
+            .add_flower_pot("test:pot", "minecraft:poppy")
+            .is_err()
+    );
+    assert!(registry.add_flower_pot("test:pot", "test:unknown").is_err());
+    registry.add_flower_pot("test:pot", "minecraft:carrot")?;
+    assert!(
+        registry
+            .add_flower_pot("test:other_pot", "minecraft:carrot")
+            .is_err()
+    );
+    assert!(
+        registry
+            .add_flower_pot("test:pot", "minecraft:potato")
+            .is_err()
+    );
+    registry.add_flower_pot("test:other_pot", "minecraft:potato")?;
+    Ok(())
+}
