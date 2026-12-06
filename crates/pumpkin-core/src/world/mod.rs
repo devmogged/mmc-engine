@@ -5812,9 +5812,13 @@ impl World {
         if !matches!(
             record.get_string("id"),
             Some("minecraft:item" | "minecraft:interaction")
-        ) && (entity.get_living_entity().is_none()
-            || entity.get_player().is_some()
-            || !entity.get_entity().is_alive())
+        ) && !(record.get_string("id") == Some("minecraft:splash_potion")
+            && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
+                record,
+            ))
+            && (entity.get_living_entity().is_none()
+                || entity.get_player().is_some()
+                || !entity.get_entity().is_alive())
         {
             return false;
         }

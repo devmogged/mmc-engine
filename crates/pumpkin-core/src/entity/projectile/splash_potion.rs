@@ -6,7 +6,13 @@ use crate::{
     server::Server,
 };
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::{Block, BlockId};
+use pumpkin_data::{
+    Block, BlockId,
+    entity::EntityType,
+    item::Item,
+    sound::{Sound, SoundCategory},
+};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::CWorldEvent;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2};
@@ -18,6 +24,32 @@ const GRAVITY: f64 = 0.05;
 pub struct SplashPotionEntity {
     pub thrown: ThrownItemEntity,
     pub item_stack: RwLock<ItemStack>,
+    impact: RwLock<Option<FixedImpact>>,
+}
+
+struct FixedImpact {
+    target: uuid::Uuid,
+    hit: Vector3<f64>,
+}
+
+const FIXED_IMPACT: &str = "moddedmc:fixed_splash_impact";
+
+impl FixedImpact {
+    fn read(nbt: &NbtCompound) -> Option<Self> {
+        let impact = nbt.get_compound(FIXED_IMPACT)?;
+        let [x, y, z] = [
+            impact.get_double("x")?,
+            impact.get_double("y")?,
+            impact.get_double("z")?,
+        ];
+        if ![x, y, z].into_iter().all(f64::is_finite) {
+            return None;
+        }
+        Some(Self {
+            target: impact.get_uuid("target")?,
+            hit: Vector3::new(x, y, z),
+        })
+    }
 }
 
 impl SplashPotionEntity {
@@ -32,6 +64,7 @@ impl SplashPotionEntity {
         Self {
             thrown,
             item_stack: RwLock::new(ItemStack::new(1, &pumpkin_data::item::Item::SPLASH_POTION)),
+            impact: RwLock::new(None),
         }
     }
 
@@ -41,6 +74,7 @@ impl SplashPotionEntity {
         Self {
             thrown,
             item_stack: RwLock::new(ItemStack::new(1, &pumpkin_data::item::Item::SPLASH_POTION)),
+            impact: RwLock::new(None),
         }
     }
 
@@ -61,6 +95,51 @@ impl SplashPotionEntity {
             &stack,
             pumpkin_data::tag::Potion::MINECRAFT_HURTS_WATER_SENSITIVE_ENTITIES,
         )
+    }
+
+    /// Capture the native potion that a detached use splashes against a living target.
+    pub fn fixed_impact_record(
+        world: &Arc<crate::world::World>,
+        target: &dyn EntityBase,
+        stack: ItemStack,
+    ) -> Option<NbtCompound> {
+        let actor = target.get_entity();
+        if stack.item != &Item::SPLASH_POTION
+            || stack.item_count != 1
+            || !target.get_living_entity()?.is_alive()
+            || target.is_spectator()
+            || !Arc::ptr_eq(world, &actor.world.load_full())
+        {
+            return None;
+        }
+        let feet = actor.pos.load();
+        let hit = Vector3::new(feet.x, actor.get_eye_y(), feet.z);
+        let half_width = f64::from(actor.entity_dimension.load().width) / 2.0;
+        let origin = Vector3::new(hit.x + half_width, hit.y, hit.z + half_width);
+        let splash = Self::new(Entity::new(
+            world.clone(),
+            origin,
+            &EntityType::SPLASH_POTION,
+        ));
+        splash.set_item_stack(stack);
+        *splash
+            .impact
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(FixedImpact {
+            target: actor.entity_uuid,
+            hit,
+        });
+        let mut record = NbtCompound::new();
+        splash.write_nbt(&mut record);
+        Some(record)
+    }
+
+    pub fn is_fixed_impact_record(nbt: &NbtCompound) -> bool {
+        FixedImpact::read(nbt).is_some()
+            && nbt
+                .get_compound("Item")
+                .and_then(ItemStack::read_item_stack)
+                .is_some_and(|stack| stack.item == &Item::SPLASH_POTION && stack.item_count == 1)
     }
 }
 
@@ -145,6 +224,43 @@ pub(crate) fn extinguish_fire_if_water_potion(
 }
 
 impl EntityBase for SplashPotionEntity {
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        if let Some(stack) = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt()
+        {
+            nbt.put_compound("Item", stack);
+        }
+        if let Some(fixed) = &*self
+            .impact
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            let mut saved = NbtCompound::new();
+            saved.put_uuid("target", fixed.target);
+            saved.put_double("x", fixed.hit.x);
+            saved.put_double("y", fixed.hit.y);
+            saved.put_double("z", fixed.hit.z);
+            nbt.put_compound(FIXED_IMPACT, saved);
+        }
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        if let Some(stack) = nbt
+            .get_compound("Item")
+            .and_then(ItemStack::read_item_stack)
+            && stack.item == &Item::SPLASH_POTION
+        {
+            self.set_item_stack(stack.copy_with_count(1));
+            *self
+                .impact
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = FixedImpact::read(nbt);
+        }
+    }
+
     fn hurt_knockback_direction(&self, hurt: &Entity) -> Option<(f64, f64)> {
         super::knockback_away_from(self.get_entity(), hurt)
     }
@@ -168,6 +284,28 @@ impl EntityBase for SplashPotionEntity {
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        let fixed = self
+            .impact
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(fixed) = fixed {
+            let world = self.get_entity().world.load();
+            let mut position = self.get_entity().pos.load();
+            position.y = world
+                .get_entity_by_uuid(fixed.target)
+                .map_or(fixed.hit.y, |target| target.get_entity().pos.load().y);
+            world.play_sound_fine(
+                Sound::EntitySplashPotionThrow,
+                SoundCategory::Players,
+                &position,
+                0.5,
+                0.4 / (rand::random::<f32>() * 0.4 + 0.8),
+            );
+            self.splash_at(fixed.hit);
+            self.get_entity().remove();
+            return;
+        }
         self.thrown.process_tick(caller, server);
     }
 
@@ -182,10 +320,15 @@ impl EntityBase for SplashPotionEntity {
         self
     }
 
-    #[allow(clippy::too_many_lines)]
     fn on_hit(&self, hit: crate::entity::projectile::ProjectileHit) {
+        self.splash_at(hit.hit_pos());
+    }
+}
+
+impl SplashPotionEntity {
+    #[allow(clippy::too_many_lines)]
+    fn splash_at(&self, hit_pos: Vector3<f64>) {
         let world = self.get_entity().world.load();
-        let hit_pos = hit.hit_pos();
 
         // Extinguish fire if it's a water potion
         let stack = self
@@ -294,28 +437,28 @@ impl EntityBase for SplashPotionEntity {
             return;
         }
 
-        let radius = 4.0f64;
-        let min = Vector3::new(hit_pos.x - radius, hit_pos.y - radius, hit_pos.z - radius);
-        let max = Vector3::new(hit_pos.x + radius, hit_pos.y + radius, hit_pos.z + radius);
-        let aabb = BoundingBox::new(min, max);
-
-        // Gather entity and player candidates
-        let mut candidates = world.get_entities_at_box(&aabb);
-        let players = world.get_players_at_box(&aabb);
-        for p in players {
-            candidates.push(p as Arc<dyn EntityBase>);
-        }
-
+        let potion = self.get_entity();
+        let delta = hit_pos - potion.pos.load();
+        let body = potion.bounding_box.load();
+        let impact = BoundingBox::new(body.min + delta, body.max + delta);
+        let candidates = world.get_all_at_box(&impact.expand(4.0, 2.0, 4.0));
+        let margin = f64::from(
+            ((potion.tick_count.load(std::sync::atomic::Ordering::Relaxed) - 2) as f32 / 20.0)
+                .clamp(0.0, 0.3),
+        );
         let mut affected: Vec<(Arc<dyn EntityBase>, f32)> = Vec::new();
         for cand in candidates {
-            if cand.get_living_entity().is_some() {
-                let pos = cand.get_entity().pos.load();
-                let dx = pos.x - hit_pos.x;
-                let dy = pos.y - hit_pos.y;
-                let dz = pos.z - hit_pos.z;
-                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                if dist <= radius {
-                    let scale = (1.0f32 - (dist as f32 / radius as f32)).max(0.0);
+            if cand
+                .get_living_entity()
+                .is_some_and(crate::entity::living::LivingEntity::is_alive)
+                && !cand.is_spectator()
+            {
+                let body = cand
+                    .get_entity()
+                    .bounding_box
+                    .load()
+                    .expand(margin, margin, margin);
+                if let Some(scale) = splash_strength(impact, body) {
                     affected.push((cand, scale));
                 }
             }
@@ -342,22 +485,59 @@ impl EntityBase for SplashPotionEntity {
 
         let owner = self.thrown.owner.get(&world);
         let effect_source: &dyn crate::entity::EntityBase = owner.as_deref().unwrap_or(self);
+        let duration_scale = f64::from(
+            stack
+                .get_data_component::<pumpkin_data::data_component_impl::PotionDurationScaleImpl>()
+                .map_or(1.0, |data| data.scale),
+        );
         for (cand, scale) in affected {
             if let Some(living) = cand.get_living_entity() {
-                crate::item::potion::PotionContents::apply_effects_to(
-                    living,
-                    effects.clone(),
-                    scale,
-                    crate::item::potion::PotionApplicationSource::Normal,
-                    Some(crate::entity::living::EffectSource {
-                        direct: self,
-                        owner: owner.as_deref(),
-                    }),
-                    Some(effect_source),
-                );
+                for &(effect_type, duration, amplifier, ambient, show_particles, _) in &effects {
+                    if living.apply_instant_effect(
+                        effect_type,
+                        amplifier,
+                        Some(f64::from(scale)),
+                        Some(crate::entity::living::EffectSource {
+                            direct: self,
+                            owner: owner.as_deref(),
+                        }),
+                    ) {
+                        continue;
+                    }
+                    let duration = if duration == -1 {
+                        -1
+                    } else {
+                        (f64::from(scale) * f64::from(duration) * duration_scale + 0.5) as i32
+                    };
+                    if duration == -1 || duration > 20 {
+                        living.add_effect_with_source(
+                            pumpkin_data::potion::Effect {
+                                effect_type,
+                                duration,
+                                amplifier,
+                                ambient,
+                                show_particles,
+                                show_icon: show_particles,
+                                blend: false,
+                            },
+                            Some(effect_source),
+                        );
+                    }
+                }
             }
         }
     }
+}
+
+fn splash_strength(impact: BoundingBox, target: BoundingBox) -> Option<f32> {
+    let gap = |a_min: f64, a_max: f64, b_min: f64, b_max: f64| {
+        (a_min - b_max).max(b_min - a_max).max(0.0)
+    };
+    let dx = gap(impact.min.x, impact.max.x, target.min.x, target.max.x);
+    let dy = gap(impact.min.y, impact.max.y, target.min.y, target.max.y);
+    let dz = gap(impact.min.z, impact.max.z, target.min.z, target.max.z);
+    let distance_squared = dx * dx + dy * dy + dz * dz;
+    (distance_squared < 16.0).then(|| (1.0 - distance_squared.sqrt() / 4.0) as f32)
 }
 
 #[cfg(test)]
@@ -373,6 +553,16 @@ mod tests {
     use crate::entity::{ai::test_support::world, passive::axolotl::AxolotlEntity};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn splash_strength_measures_between_bounding_boxes() {
+        let impact = BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 1.0, 1.0));
+        let target =
+            |x| BoundingBox::new(Vector3::new(x, 0.0, 0.0), Vector3::new(x + 1.0, 2.0, 1.0));
+        assert_eq!(splash_strength(impact, target(1.0)), Some(1.0));
+        assert_eq!(splash_strength(impact, target(3.0)), Some(0.5));
+        assert_eq!(splash_strength(impact, target(5.0)), None);
+    }
 
     fn potion_stack(potion: &Potion) -> ItemStack {
         ItemStack::new_with_component(
