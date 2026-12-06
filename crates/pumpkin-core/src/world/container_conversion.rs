@@ -1,6 +1,8 @@
 //! Deferred-container proposals run outside world and inventory locks.
 //! Transactions support untouched native chests, barrels, shulker boxes, pots and brushables.
-use super::{Arc, Block, BlockFlags, BlockPos, BlockStateId, NbtCompound, World};
+use super::{
+    Arc, Block, BlockFlags, BlockPos, BlockStateId, NbtCompound, World, border::Worldborder,
+};
 use crate::block::entities::{
     BlockEntity, barrel::BarrelBlockEntity, brushable_block::BrushableBlockBlockEntity,
     chest::ChestBlockEntity, content::ContentBlockEntity, decorated_pot::DecoratedPotBlockEntity,
@@ -13,6 +15,7 @@ use pumpkin_data::{
     item_stack::ItemStack,
     tag::{self, Taggable},
 };
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::chunk::io::Dirtiable;
 use std::{
     cell::Cell,
@@ -26,6 +29,8 @@ pub enum Proposal {
     Pass,
     Defer,
     Replace(BlockStateId, NbtCompound),
+    /// Allow conversion outside the border when the entire neighborhood is already loaded.
+    ReplaceIgnoringBorder(BlockStateId, NbtCompound),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +260,29 @@ pub fn live(world: &World, entity: &Arc<dyn BlockEntity>, commit: bool) -> Outco
     outcome
 }
 
+fn neighborhood_ready(
+    pos: BlockPos,
+    border: Option<&Worldborder>,
+    is_loaded: impl Fn(Vector2<i32>) -> bool,
+) -> bool {
+    if border.is_some_and(|border| !border.contains_block(pos.0.x, pos.0.z)) {
+        return false;
+    }
+    let chunk = pos.chunk_position();
+    (-2..=2).all(|dx| {
+        (-2..=2).all(|dz| {
+            let neighbor = Vector2::new(chunk.x + dx, chunk.y + dz);
+            // With border checks enabled, skip wholly out-of-border neighbors.
+            // With checks disabled, every neighbor must be loaded.
+            border.is_some_and(|border| {
+                let x = f64::from(neighbor.x * 16 + 8);
+                let z = f64::from(neighbor.y * 16 + 8);
+                !border.is_within_bounds(x, z, 8.0)
+            }) || is_loaded(neighbor)
+        })
+    })
+}
+
 // Keep the compare-and-swap transaction and lock ordering visible together.
 #[allow(clippy::too_many_lines)]
 fn replace(
@@ -282,10 +310,11 @@ fn replace(
         let _guard = Guard;
         hook(world, pos, state, source)
     };
-    let (destination, mut data) = match proposal {
+    let (destination, mut data, check_border) = match proposal {
         Proposal::Pass => return Outcome::Pass,
         Proposal::Defer => return Outcome::Deferred,
-        Proposal::Replace(state, nbt) => (state, nbt),
+        Proposal::Replace(state, nbt) => (state, nbt, true),
+        Proposal::ReplaceIgnoringBorder(state, nbt) => (state, nbt, false),
     };
     // Lazy readers and parallel hopper ticks must not run replacement
     // callbacks. The active chunk migration boundary performs the commit.
@@ -294,24 +323,15 @@ fn replace(
     }
     // No force-loading. A generated chunk may still need postprocessing.
     let ready = {
-        let border = world
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        border.contains_block(pos.0.x, pos.0.z)
-            && (-2..=2).all(|dx| {
-                (-2..=2).all(|dz| {
-                    let neighbor = pumpkin_util::math::vector2::Vector2::new(
-                        chunk_pos.x + dx,
-                        chunk_pos.y + dz,
-                    );
-                    // Ignore wholly out-of-border neighbours, as no player can load
-                    // them to satisfy the normal 5x5 readiness check.
-                    let x = f64::from(neighbor.x * 16 + 8);
-                    let z = f64::from(neighbor.y * 16 + 8);
-                    !border.is_within_bounds(x, z, 8.0) || world.level.is_chunk_loaded(&neighbor)
-                })
-            })
+        let border = check_border.then(|| {
+            world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        neighborhood_ready(pos, border.as_deref(), |neighbor| {
+            world.level.is_chunk_loaded(&neighbor)
+        })
     };
     if !ready {
         return Outcome::Deferred;
@@ -436,6 +456,21 @@ fn replace(
 mod tests {
     use super::*;
     use pumpkin_nbt::tag::NbtTag;
+
+    #[test]
+    fn border_override_still_requires_the_whole_loaded_neighborhood() {
+        let border = Worldborder::new(8.0, 8.0, 8.0, 0, 0, 0);
+        let inside = BlockPos::new(8, 0, 8);
+        let outside = BlockPos::new(40, 0, 8);
+        assert!(neighborhood_ready(inside, Some(&border), |chunk| {
+            chunk == Vector2::new(0, 0)
+        }));
+        assert!(!neighborhood_ready(outside, Some(&border), |_| true));
+        assert!(neighborhood_ready(outside, None, |_| true));
+        assert!(!neighborhood_ready(outside, None, |chunk| {
+            chunk != Vector2::new(4, 2)
+        }));
+    }
 
     fn unopened() -> NbtCompound {
         let mut nbt = NbtCompound::new();
