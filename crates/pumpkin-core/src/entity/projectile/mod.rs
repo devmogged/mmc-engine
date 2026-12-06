@@ -141,7 +141,7 @@ impl ThrownItemEntity {
         if entity.is_removed() {
             return;
         }
-        if tick_controlled_projectile(entity) {
+        if tick_controlled_projectile(caller) {
             return;
         }
         let world = entity.world.load();
@@ -423,7 +423,7 @@ impl HurtingProjectile {
         if entity.is_removed() {
             return;
         }
-        if tick_controlled_projectile(entity) {
+        if tick_controlled_projectile(caller) {
             return;
         }
         self.owner.tick(entity);
@@ -518,12 +518,34 @@ pub fn is_redirectable(entity: &Entity) -> bool {
             .has_tag(&tag::EntityType::MINECRAFT_REDIRECTABLE_PROJECTILE)
 }
 
+type ControlledProjectileResume = fn(&dyn EntityBase);
+static CONTROLLED_PROJECTILE_RESUME: OnceLock<ControlledProjectileResume> = OnceLock::new();
+
+pub fn install_controlled_projectile_resume(hook: ControlledProjectileResume) -> bool {
+    CONTROLLED_PROJECTILE_RESUME.set(hook).is_ok()
+}
+
+pub fn queue_controlled_projectile_resume(entity: &Entity) {
+    entity
+        .controlled_projectile_resume
+        .store(true, Ordering::Relaxed);
+}
+
 /// Host-controlled carriers receive movement and collision from the host, not
 /// the vanilla projectile tick. Expire abandoned carriers after three ticks.
-fn tick_controlled_projectile(entity: &Entity) -> bool {
+fn tick_controlled_projectile(projectile: &dyn EntityBase) -> bool {
+    let entity = projectile.get_entity();
     let lease = entity.controlled_projectile_lease.load(Ordering::Relaxed);
     if lease < 0 {
         return false;
+    }
+    if entity.controlled_projectile_resume.load(Ordering::Relaxed)
+        && entity
+            .controlled_projectile_resume
+            .swap(false, Ordering::Relaxed)
+        && let Some(resume) = CONTROLLED_PROJECTILE_RESUME.get()
+    {
+        resume(projectile);
     }
     if entity
         .controlled_projectile_lease
@@ -721,9 +743,13 @@ pub fn controlled_block_impact(projectile: &dyn EntityBase, hit: &ProjectileHit)
 }
 
 /// Every entity and player whose box touches `search_box`.
-fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+fn entities_in(
+    world: &World,
+    search_box: &BoundingBox,
+    include_previous: bool,
+) -> Vec<Arc<dyn EntityBase>> {
     let mut candidates = world.get_entities_at_box(search_box);
-    for entity in world.multipart_entities_at_box(search_box) {
+    for entity in world.multipart_entities_at_box_with_history(search_box, include_previous) {
         if !candidates
             .iter()
             .any(|candidate| candidate.get_entity().entity_id == entity.get_entity().entity_id)
@@ -764,6 +790,65 @@ fn hit_boxes(entity: &Entity) -> Vec<(BoundingBox, f32, Option<usize>)> {
         .collect()
 }
 
+/// Find a historical hit before the already selected native contact.
+pub fn trace_previous_entity_hit(
+    projectile: &Entity,
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+    stop: Vector3<f64>,
+    can_hit: impl Fn(&dyn EntityBase) -> bool,
+) -> Option<(EntityHit, BoundingBox)> {
+    let world = projectile.world.load();
+    let delta = to - from;
+    let search = BoundingBox::new(
+        from + Vector3::new(-0.75, -0.5, -0.75),
+        from + Vector3::new(0.75, 1.0, 0.75),
+    )
+    .expand_towards(delta.x, delta.y, delta.z);
+    let mut closest = from.squared_distance_to_vec(&stop);
+    let mut hit = None;
+    for candidate in entities_in(&world, &search, true) {
+        let base = candidate.get_entity();
+        if base.entity_id == projectile.entity_id || !can_hit(candidate.as_ref()) {
+            continue;
+        }
+        let current = hit_boxes(base);
+        let mut consider = |bounds: BoundingBox, multiplier: f32| {
+            if let Some(point) = bounds.clip(from, to) {
+                let distance = from.squared_distance_to_vec(&point);
+                if distance < closest {
+                    closest = distance;
+                    hit = Some(((candidate.clone(), point, multiplier), bounds));
+                }
+            }
+        };
+        base.with_previous_multipart(|parts, origin| {
+            for (index, (part, multiplier)) in parts.iter().enumerate() {
+                if current.get(index).is_some_and(|(bounds, _, region)| {
+                    region.is_some() && bounds.clip(from, to).is_some()
+                }) {
+                    continue;
+                }
+                consider(
+                    BoundingBox::new(part.min + origin, part.max + origin),
+                    *multiplier,
+                );
+            }
+            if parts.is_empty()
+                && let [(bounds, _, None)] = current.as_slice()
+                && bounds.clip(from, to).is_none()
+            {
+                let offset = base.last_pos.load() - base.pos.load();
+                consider(
+                    BoundingBox::new(bounds.min + offset, bounds.max + offset),
+                    1.0,
+                );
+            }
+        });
+    }
+    hit
+}
+
 pub type EntityHit = (Arc<dyn EntityBase>, Vector3<f64>, f32);
 pub type RegionEntityHit = (Arc<dyn EntityBase>, Vector3<f64>, f32, Option<usize>);
 
@@ -792,7 +877,7 @@ fn nearest_entity_contact(
 ) -> Option<(EntityHit, Option<usize>)> {
     let mut nearest = None;
     let mut nearest_distance = f64::MAX;
-    for candidate in entities_in(world, search_box) {
+    for candidate in entities_in(world, search_box, false) {
         if candidate.get_entity().entity_id == projectile.entity_id || !can_hit(candidate.as_ref())
         {
             continue;

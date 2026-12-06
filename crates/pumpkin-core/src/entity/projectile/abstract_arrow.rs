@@ -197,7 +197,7 @@ pub fn tick<A: AbstractArrow + ?Sized>(arrow: &A, caller: &dyn EntityBase, serve
     if entity.controlled_projectile_lease.load(Ordering::Relaxed) >= 0 {
         entity.tick(caller, server);
         if !entity.is_removed() {
-            super::tick_controlled_projectile(entity);
+            super::tick_controlled_projectile(caller);
         }
         return;
     }
@@ -415,7 +415,7 @@ pub fn get_many_entity_hit_result(
         .expand_all(1.0);
     let margin = compute_margin(projectile);
     let mut hits = Vec::new();
-    for candidate in super::entities_in(&world, &search_box) {
+    for candidate in super::entities_in(&world, &search_box, false) {
         if candidate.get_entity().entity_id == projectile.entity_id || !can_hit(candidate.as_ref())
         {
             continue;

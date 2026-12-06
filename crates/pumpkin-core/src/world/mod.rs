@@ -5974,6 +5974,14 @@ impl World {
     }
 
     pub(crate) fn multipart_entities_at_box(&self, area: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+        self.multipart_entities_at_box_with_history(area, false)
+    }
+
+    pub(crate) fn multipart_entities_at_box_with_history(
+        &self,
+        area: &BoundingBox,
+        include_previous: bool,
+    ) -> Vec<Arc<dyn EntityBase>> {
         let mut result = Vec::new();
         for entry in &self.multipart_entities {
             let Some(entity) = entry.value().upgrade() else {
@@ -5985,12 +5993,18 @@ impl World {
             }
             let pos = base.pos.load();
             let relative = BoundingBox::new(area.min - pos, area.max - pos);
-            if base
+            let current_hit = base
                 .multipart_regions
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .any(|(bounds, _)| bounds.intersects(&relative))
+                .any(|(bounds, _)| bounds.intersects(&relative));
+            if current_hit
+                || (include_previous
+                    && base.with_previous_multipart(|parts, origin| {
+                        let relative = BoundingBox::new(area.min - origin, area.max - origin);
+                        parts.iter().any(|(bounds, _)| bounds.intersects(&relative))
+                    }))
             {
                 entity_islands::check_reached(base.entity_id);
                 result.push(entity);
@@ -11183,6 +11197,49 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+    }
+
+    #[tokio::test]
+    async fn previous_multipart_trace_uses_old_shape_position_and_multiplier()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, ai::test_support, projectile::trace_previous_entity_hit};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
+        use std::sync::{Arc, atomic::Ordering::Relaxed};
+
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        force_test_chunk(&world);
+        let at = Vector3::new(8.0, 80.0, 7.0);
+        let target = Arc::new(Entity::new(world.clone(), at, &EntityType::INTERACTION));
+        assert!(world.add_entity_silent(target.clone()));
+        let part = BoundingBox::new(Vector3::new(-1.0, 0.0, -4.0), Vector3::new(1.0, 2.0, -3.0));
+        assert!(target.replace_multipart_regions(vec![(part, 1.75)]));
+        world.track_multipart_entity(target.entity_id, true);
+        target.tick_count.fetch_add(1, Relaxed);
+        target.set_pos(at + Vector3::new(0.0, 0.0, 3.0));
+        let moved_part =
+            BoundingBox::new(Vector3::new(-1.0, 0.0, 1.0), Vector3::new(1.0, 2.0, 2.0));
+        assert!(target.replace_multipart_regions(vec![(moved_part, 0.5)]));
+        // Several region publications in one tick must keep the original previous frame.
+        assert!(target.replace_multipart_regions(vec![(moved_part, 0.25)]));
+
+        let from = Vector3::new(2.0, 81.0, 3.5);
+        let to = Vector3::new(14.0, 81.0, 3.5);
+        let projectile = Entity::new(world.clone(), from, &EntityType::SNOWBALL);
+        let ((entity, point, multiplier), hit_bounds) =
+            trace_previous_entity_hit(&projectile, from, to, to, |_| true)
+                .ok_or("missing prior part")?;
+        assert_eq!(entity.get_entity().entity_id, target.entity_id);
+        assert_eq!(point, Vector3::new(7.0, 81.0, 3.5));
+        assert_eq!(multiplier, 1.75);
+        assert_eq!(hit_bounds.min, Vector3::new(7.0, 80.0, 3.0));
+        let wall = Vector3::new(6.0, 81.0, 3.5);
+        assert!(trace_previous_entity_hit(&projectile, from, to, wall, |_| true).is_none());
+        target.tick_count.fetch_add(1, Relaxed);
+        assert!(trace_previous_entity_hit(&projectile, from, to, to, |_| true).is_none());
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
