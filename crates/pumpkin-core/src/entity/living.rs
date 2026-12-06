@@ -21,6 +21,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use super::experience_orb::ExperienceOrbEntity;
+use super::item::ItemEntity;
 use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
 use crate::entity::NBTStorage;
 use crate::entity::ai::util::RandomExt;
@@ -115,6 +116,13 @@ struct LastHurtByMob {
     game_time: i64,
 }
 
+#[derive(Default)]
+struct DeferredDeathDrops {
+    items: Vec<ItemStack>,
+    experience: u32,
+    experience_reward: Option<u32>,
+}
+
 /// Represents a living entity within the game world.
 ///
 /// This struct encapsulates the core properties and behaviors of living entities, including players, mobs, and other creatures.
@@ -146,6 +154,7 @@ pub struct LivingEntity {
     pub death_time: AtomicU8,
     /// Number of ticks before a dead non-player entity is removed.
     pub death_animation_ticks: AtomicU8,
+    deferred_death_drops: std::sync::Mutex<Option<DeferredDeathDrops>>,
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
@@ -542,6 +551,7 @@ impl LivingEntity {
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             death_animation_ticks: AtomicU8::new(20),
+            deferred_death_drops: std::sync::Mutex::new(None),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
             item_use_duration: AtomicI32::new(0),
@@ -3196,9 +3206,21 @@ impl LivingEntity {
                 && world.level_info.load().game_rules.mob_drops
                 && dyn_self.should_drop_experience()
             {
-                let amount = dyn_self.get_experience_reward(killer);
+                let mut pending = self
+                    .deferred_death_drops
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let amount = pending
+                    .as_ref()
+                    .and_then(|drops| drops.experience_reward)
+                    .unwrap_or_else(|| dyn_self.get_experience_reward(killer));
                 if amount > 0 {
-                    ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
+                    if let Some(drops) = pending.as_mut() {
+                        drops.experience = amount;
+                    } else {
+                        drop(pending);
+                        ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
+                    }
                 }
             }
             self.entity.pose.store(EntityPose::Dying);
@@ -3236,10 +3258,90 @@ impl LivingEntity {
         }
     }
 
-    fn drop_equipment(&self, looting_level: u32) {
-        let world = self.entity.world.load();
-        let block_pos = self.entity.block_pos.load();
+    /// Opt a dying entity into native table and equipment loot publication at its final tick.
+    pub fn defer_death_drops(&self, experience_reward: Option<u32>) -> bool {
+        if !self.dead.load(Relaxed) || self.entity.entity_type == &EntityType::PLAYER {
+            return false;
+        }
+        let mut pending = self
+            .deferred_death_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.is_some() {
+            return false;
+        }
+        *pending = Some(DeferredDeathDrops {
+            experience_reward,
+            ..DeferredDeathDrops::default()
+        });
+        true
+    }
 
+    pub fn has_deferred_death_items(&self) -> bool {
+        self.deferred_death_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|drops| !drops.items.is_empty())
+    }
+
+    /// Release captured loot with its native stack data. XP remains at the dying entity.
+    /// `None` uses ordinary native item drops at the entity's feet.
+    pub fn publish_deferred_death_drops(&self, fixed_item_position: Option<Vector3<f64>>) -> bool {
+        if self.death_time.load(Relaxed) < self.death_animation_ticks.load(Relaxed) {
+            return false;
+        }
+        let Some(drops) = self
+            .deferred_death_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
+            return false;
+        };
+        let world = self.entity.world.load_full();
+        if drops.experience != 0 {
+            ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), drops.experience);
+        }
+        for stack in drops.items {
+            if let Some(position) = fixed_item_position {
+                let entity = Entity::new(world.clone(), position, &EntityType::ITEM);
+                entity.set_has_no_gravity(true);
+                entity.set_glowing(true);
+                if world.fire_item_spawn_event(&entity, &stack) {
+                    let item = ItemEntity::new_with_velocity(
+                        entity,
+                        stack,
+                        Vector3::default(),
+                        ItemEntity::DEFAULT_PICKUP_DELAY,
+                    );
+                    item.set_unlimited_lifetime();
+                    world.spawn_entity(Arc::new(item));
+                }
+            } else {
+                world.drop_stack(&self.entity.block_pos.load(), stack);
+            }
+        }
+        true
+    }
+
+    fn drop_death_stack(&self, stack: ItemStack) {
+        let mut pending = self
+            .deferred_death_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(drops) = pending.as_mut() {
+            drops.items.push(stack);
+        } else {
+            drop(pending);
+            self.entity
+                .world
+                .load_full()
+                .drop_stack(&self.entity.block_pos.load(), stack);
+        }
+    }
+
+    fn drop_equipment(&self, looting_level: u32) {
         let drop_chances = self
             .equipment_drop_chances
             .lock()
@@ -3294,7 +3396,7 @@ impl LivingEntity {
                 let outer = rng.random_range(0..=inner);
                 item.set_damage((max_damage - outer).max(0));
             }
-            world.drop_stack(&block_pos, item);
+            self.drop_death_stack(item);
         }
     }
 
@@ -3447,9 +3549,8 @@ impl LivingEntity {
                 .map(|mob| mob.death_loot_table_seed.load(Relaxed))
                 .filter(|seed| *seed != 0)
                 .unwrap_or_else(rand::random);
-            let pos = self.entity.block_pos.load();
             for stack in crate::world::loot::generate_loot_from_handle(&loot_table, seed, params) {
-                world.drop_stack(&pos, stack);
+                self.drop_death_stack(stack);
             }
         }
     }
@@ -4070,6 +4171,10 @@ impl LivingEntity {
         self.reset_current_impulse_context();
         self.death_time.store(0, Relaxed);
         self.death_animation_ticks.store(20, Relaxed);
+        *self
+            .deferred_death_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.entity.extinguish();
         self.entity.fire_ticks.store(0, Relaxed);
 
@@ -4133,6 +4238,29 @@ impl LivingEntity {
         }
         nbt.put("Health", NbtTag::Float(self.health.load()));
         nbt.put_short("DeathTime", i16::from(self.death_time.load(Relaxed)));
+        if let Some(drops) = self
+            .deferred_death_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            let mut stored = NbtCompound::new();
+            stored.put_short(
+                "AnimationTicks",
+                i16::from(self.death_animation_ticks.load(Relaxed)),
+            );
+            stored.put_long("Experience", i64::from(drops.experience));
+            stored.put_list(
+                "Items",
+                drops
+                    .items
+                    .iter()
+                    .filter_map(ItemStack::to_nbt)
+                    .map(NbtTag::Compound)
+                    .collect(),
+            );
+            nbt.put_compound("DeferredDeathDrops", stored);
+        }
         nbt.put("AbsorptionAmount", NbtTag::Float(self.absorption.load()));
         nbt.put_list("attributes", pack_attributes(self));
         {
@@ -4296,6 +4424,30 @@ impl LivingEntity {
         );
         if let Some(death_time) = nbt.get_short("DeathTime") {
             self.death_time.store(death_time as u8, Relaxed);
+        }
+        if self.health.load() <= 0.
+            && let Some(drops) = nbt.get_compound("DeferredDeathDrops")
+        {
+            let animation = drops
+                .get_short("AnimationTicks")
+                .unwrap_or(20)
+                .clamp(1, i16::from(u8::MAX));
+            self.death_animation_ticks.store(animation as u8, Relaxed);
+            *self
+                .deferred_death_drops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(DeferredDeathDrops {
+                items: drops
+                    .get_list("Items")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(NbtTag::extract_compound)
+                    .filter_map(ItemStack::read_item_stack)
+                    .filter(|stack| !stack.is_empty())
+                    .collect(),
+                experience: u32::try_from(drops.get_long("Experience").unwrap_or(0)).unwrap_or(0),
+                experience_reward: None,
+            });
         }
         self.entity
             .fall_flying
@@ -5384,6 +5536,7 @@ impl EntityBase for LivingEntity {
             if time >= self.death_animation_ticks.load(Relaxed)
                 && !self.entity.removed.swap(true, Ordering::Relaxed)
             {
+                self.publish_deferred_death_drops(None);
                 self.entity.world.load().send_entity_status(
                     &self.entity,
                     EntityStatus::Poof,
