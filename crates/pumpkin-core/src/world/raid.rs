@@ -14,7 +14,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
 use crate::entity::EntityBase;
-use crate::entity::mob::raider::create_ominous_banner;
+use crate::entity::mob::raider::{Raider, create_ominous_banner};
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::world::World;
@@ -679,6 +679,31 @@ impl Raids {
     #[must_use]
     pub fn get(&self, raid_id: i32) -> Option<&Raid> {
         self.raid_map.get(&raid_id)
+    }
+
+    pub fn on_raider_death(&mut self, world: &World, raider: &dyn Raider, killer: Option<&Player>) {
+        let uuid = raider.get_mob_entity().living_entity.entity.entity_uuid;
+        let wave = raider.get_wave();
+        let Some(raid) = self.raid_map.values_mut().find_map(|raid| {
+            raid.group_raider_map
+                .get_mut(&wave)?
+                .remove(&uuid)
+                .then_some(raid)
+        }) else {
+            return;
+        };
+
+        if raid.group_to_leader_map.get(&wave) == Some(&uuid) {
+            raid.group_to_leader_map.remove(&wave);
+        }
+        if let Some(player) = killer {
+            raid.add_hero_of_the_village(player.gameprofile.id);
+        }
+        let _ = raider
+            .get_raider_data()
+            .raid_id
+            .compare_exchange(Some(raid.id), None);
+        raid.update_bossbar(world);
     }
 
     pub fn get_mut(&mut self, raid_id: i32) -> Option<&mut Raid> {
