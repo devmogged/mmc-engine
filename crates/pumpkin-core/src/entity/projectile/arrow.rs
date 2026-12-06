@@ -659,6 +659,48 @@ impl EntityBase for ArrowEntity {
 }
 
 impl ArrowEntity {
+    /// Return a controlled arrow to native simulation at its swept block contact.
+    /// The caller has already moved the arrow to that contact.
+    pub fn embed_controlled(&self, pos: BlockPos, ammunition: ItemStack) -> bool {
+        let entity = &self.entity;
+        let world = entity.world.load();
+        let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
+            return false;
+        };
+        if entity.is_removed()
+            || entity.controlled_projectile_lease.load(Ordering::Relaxed) <= 0
+            || self.flight.is_in_ground()
+            || ammunition.item_count != 1
+            || ![
+                Item::ARROW.id,
+                Item::TIPPED_ARROW.id,
+                Item::SPECTRAL_ARROW.id,
+            ]
+            .contains(&ammunition.item.id)
+            || Self::entity_type_for_item(ammunition.item) != entity.entity_type
+        {
+            return false;
+        }
+        let color = Self::get_effect_color(&ammunition);
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ammunition;
+        if entity.entity_type == &EntityType::ARROW {
+            entity.set_synced_data(pumpkin_data::tracked_data::arrow::ID_EFFECT_COLOR, color);
+        }
+        self.flight.last_state.store(Some(state));
+        abstract_arrow::stick_in_block(self, Sound::EntityArrowHit);
+        self.set_critical(false);
+        self.set_pierce_level(0);
+        self.pickup.store(ArrowPickup::Allowed);
+        entity.set_has_no_gravity(false);
+        entity
+            .controlled_projectile_lease
+            .store(-1, Ordering::Release);
+        true
+    }
+
     fn on_hit_block(&self, pos: &BlockPos) {
         let entity = self.get_entity();
         let world = entity.world.load();
