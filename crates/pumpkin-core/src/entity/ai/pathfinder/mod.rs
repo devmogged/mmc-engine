@@ -447,6 +447,14 @@ pub trait PathNavigationTrait: Send + Sync {
         destination: Vector3<f64>,
         distance: f32,
     ) -> bool;
+    /// Search from the current position without replacing the active path or its target.
+    fn preview_path(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        avoid_water: bool,
+    ) -> Option<Path>;
     fn tick(&mut self, entity: &LivingEntity) -> Option<NavigationTarget>;
     fn move_to_coords(&mut self, x: f64, y: f64, z: f64, speed: f64, entity: &LivingEntity)
     -> bool;
@@ -599,6 +607,9 @@ impl PathNavigation {
     }
 
     pub fn set_progress(&mut self, goal: NavigatorGoal) {
+        if self.path.as_ref().is_some_and(Path::is_fixed) {
+            self.path = None;
+        }
         self.is_idle.store(false, Ordering::Relaxed);
         self.speed_modifier = goal.speed;
         self.last_stuck_check = self.tick_count;
@@ -758,6 +769,26 @@ impl PathNavigation {
         path_type
     }
 
+    fn preview_path(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        avoid_water: bool,
+    ) -> Option<Path> {
+        if !avoid_water {
+            return self.compute_path(entity, destination, reach_range);
+        }
+        let old = self.path_type_overrides.insert(PathType::Water, -1.0);
+        let path = self.compute_path(entity, destination, reach_range);
+        if let Some(malus) = old {
+            self.path_type_overrides.insert(PathType::Water, malus);
+        } else {
+            self.path_type_overrides.remove(&PathType::Water);
+        }
+        path
+    }
+
     pub fn compute_path(
         &mut self,
         entity: &LivingEntity,
@@ -902,6 +933,11 @@ impl PathNavigation {
     }
 
     fn recompute_path(&mut self, entity: &LivingEntity) {
+        if self.path.as_ref().is_some_and(Path::is_fixed) {
+            self.has_delayed_recomputation = false;
+            self.stop();
+            return;
+        }
         let world_age = entity.entity.world.load().get_world_age() as u64;
         if world_age.saturating_sub(self.time_last_recompute) <= MAX_TIME_RECOMPUTE
             || !self.can_update_path(entity)
@@ -1142,31 +1178,24 @@ impl PathNavigation {
     }
 
     pub fn trim_path(&mut self, entity: &LivingEntity) {
-        if self.avoid_sun {
-            let pos = entity.entity.pos.load();
-            let bp = BlockPos::new(
-                pos.x.floor() as i32,
-                (pos.y + 0.5).floor() as i32,
-                pos.z.floor() as i32,
-            );
-            let world = entity.entity.world.load();
-            if world.get_sky_light_level(&bp) < 15
-                && let Some(path) = &mut self.path
-            {
-                let mut cut_index = None;
-                for i in 0..path.get_node_count() {
-                    if let Some(node) = path.get_node(i) {
-                        let node_bp = BlockPos::new(node.pos.0.x, node.pos.0.y, node.pos.0.z);
-                        if world.get_sky_light_level(&node_bp) >= 15 {
-                            cut_index = Some(i);
-                            break;
-                        }
-                    }
-                }
-                if let Some(idx) = cut_index {
-                    path.truncate_nodes(idx);
-                }
-            }
+        if self.avoid_sun
+            && let Some(path) = &mut self.path
+        {
+            Self::trim_sunlit_nodes(entity, path);
+        }
+    }
+
+    fn trim_sunlit_nodes(entity: &LivingEntity, path: &mut Path) {
+        let pos = entity.entity.pos.load();
+        let block = BlockPos::floored_v(pos.add_raw(0.0, 0.5, 0.0));
+        let world = entity.entity.world.load();
+        if world.get_sky_light_level(&block) < 15
+            && let Some(cut) = path
+                .get_nodes()
+                .iter()
+                .position(|node| world.get_sky_light_level(&node.pos) >= 15)
+        {
+            path.truncate_nodes(cut);
         }
     }
 
@@ -1322,6 +1351,22 @@ impl PathNavigationTrait for GroundPathNavigation {
         self.inner.can_reach_within(entity, destination, distance)
     }
 
+    fn preview_path(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        avoid_water: bool,
+    ) -> Option<Path> {
+        let mut path = self
+            .inner
+            .preview_path(entity, destination, reach_range, avoid_water)?;
+        if self.inner.avoid_sun {
+            PathNavigation::trim_sunlit_nodes(entity, &mut path);
+        }
+        Some(path)
+    }
+
     fn tick(&mut self, entity: &LivingEntity) -> Option<NavigationTarget> {
         self.inner.tick_ground(entity)
     }
@@ -1361,11 +1406,14 @@ impl PathNavigationTrait for GroundPathNavigation {
         self.inner.has_pending_path = false;
         self.inner.current_goal = None;
         if let Some(new_path) = path {
+            let fixed = new_path.is_fixed();
             self.inner.install_path(new_path, entity);
             if self.is_done() {
                 return false;
             }
-            self.inner.trim_path(entity);
+            if !fixed {
+                self.inner.trim_path(entity);
+            }
             if self
                 .inner
                 .path
@@ -1595,6 +1643,17 @@ impl PathNavigationTrait for FlyingPathNavigation {
         distance: f32,
     ) -> bool {
         self.inner.can_reach_within(entity, destination, distance)
+    }
+
+    fn preview_path(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        avoid_water: bool,
+    ) -> Option<Path> {
+        self.inner
+            .preview_path(entity, destination, reach_range, avoid_water)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1902,6 +1961,17 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
         distance: f32,
     ) -> bool {
         self.inner.can_reach_within(entity, destination, distance)
+    }
+
+    fn preview_path(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        avoid_water: bool,
+    ) -> Option<Path> {
+        self.inner
+            .preview_path(entity, destination, reach_range, avoid_water)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2213,6 +2283,17 @@ impl PathNavigationTrait for WallClimberNavigation {
         self.inner.can_reach_within(entity, destination, distance)
     }
 
+    fn preview_path(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        avoid_water: bool,
+    ) -> Option<Path> {
+        self.inner
+            .preview_path(entity, destination, reach_range, avoid_water)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn tick(&mut self, entity: &LivingEntity) -> Option<NavigationTarget> {
         if self.inner.inner.has_pending_path {
@@ -2485,6 +2566,17 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
         distance: f32,
     ) -> bool {
         self.inner.can_reach_within(entity, destination, distance)
+    }
+
+    fn preview_path(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        avoid_water: bool,
+    ) -> Option<Path> {
+        self.inner
+            .preview_path(entity, destination, reach_range, avoid_water)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3200,6 +3292,23 @@ mod tests {
         world.level.shutdown().await;
         assert_eq!(installed, Some(destination));
         assert!(cancelled);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fixed_route_stops_when_terrain_requires_recomputation() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let living = living(world.clone(), &EntityType::COW);
+        let mut navigation = GroundPathNavigation::new();
+        let destination = BlockPos::new(8, 64, 0);
+        let mut path = Path::new(vec![Node::new(destination)], destination, true);
+        path.prevent_recompute();
+        assert!(navigation.move_to_path(Some(path), 1.0, &living));
+        navigation.recompute_path(&living);
+        assert!(navigation.is_idle());
+        assert!(navigation.get_path().is_none());
+        world.level.shutdown().await;
         Ok(())
     }
 
