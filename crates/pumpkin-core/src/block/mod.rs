@@ -99,7 +99,7 @@ pub struct ItemOutputCandidatesArgs<'a> {
     pub face: BlockDirection,
 }
 
-/// One exact slot transfer between a native hopper and a content block.
+/// One exact slot transfer between a native hopper or dropper and a content block.
 pub struct HopperTransferArgs<'a> {
     pub world: &'a World,
     pub hopper: BlockPos,

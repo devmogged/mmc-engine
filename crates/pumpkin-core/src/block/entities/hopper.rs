@@ -77,6 +77,38 @@ impl PushTarget<'_> {
         }
     }
 
+    /// Some(false) means the registered journal rejected the move; the caller leaves both slots alone.
+    pub(crate) fn journaled_insert(
+        &self,
+        source: BlockPos,
+        slot: usize,
+        item: &ItemStack,
+        face: BlockDirection,
+    ) -> Option<bool> {
+        let Self::Content {
+            world,
+            position,
+            state,
+            behaviour,
+        } = self
+        else {
+            return None;
+        };
+        behaviour.has_hopper_transfer(state.to_block()).then(|| {
+            behaviour.transfer_hopper(HopperTransferArgs {
+                world,
+                hopper: source,
+                hopper_slot: slot,
+                expected: item,
+                item: &item.copy_with_count(1),
+                position: *position,
+                state: *state,
+                face,
+                output_slot: None,
+            })
+        })
+    }
+
     pub(crate) fn insert_one(
         &self,
         source: &dyn Inventory,
@@ -824,25 +856,10 @@ impl HopperBlockEntity {
             }) {
                 continue;
             }
-            if let PushTarget::Content {
-                position,
-                state,
-                behaviour,
-                ..
-            } = &target
-                && behaviour.has_hopper_transfer(state.to_block())
+            if let Some(committed) =
+                target.journaled_insert(self.position, slot, &item, opposite_dir)
             {
-                if behaviour.transfer_hopper(HopperTransferArgs {
-                    world,
-                    hopper: self.position,
-                    hopper_slot: slot,
-                    expected: &item,
-                    item: &item.copy_with_count(1),
-                    position: *position,
-                    state: *state,
-                    face: opposite_dir,
-                    output_slot: None,
-                }) {
+                if committed {
                     return true;
                 }
                 continue;
