@@ -266,6 +266,23 @@ impl BlockBehaviour for DispenserBlock {
                     position: args.position,
                     facing: props.facing,
                 };
+                if let Some(transaction) =
+                    crate::item::registry::ItemRegistry::dispenser_transaction(item.item.id)
+                {
+                    if Self::dispense_allowed(&ctx, &item) {
+                        let committed =
+                            transaction(ctx.world, ctx.position, ctx.facing, slot_index, &item);
+                        Self::play_dispense_effects(
+                            &ctx,
+                            if committed {
+                                WorldEvent::SoundDispenserDispense
+                            } else {
+                                WorldEvent::SoundDispenserFail
+                            },
+                        );
+                    }
+                    return;
+                }
                 if let Some(behaviour) =
                     crate::item::registry::ItemRegistry::dispenser_behaviour(item.item.id)
                 {

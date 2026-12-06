@@ -134,6 +134,10 @@ pub struct ItemRegistry {
 }
 
 impl ItemRegistry {
+    pub(crate) fn dispenser_transaction(item: u16) -> Option<super::DispenserTransaction> {
+        CONTENT_BEHAVIOUR.get()?.dispenser_transaction(item)
+    }
+
     pub(crate) fn dispenser_behaviour(item: u16) -> Option<super::DispenserBehaviour> {
         CONTENT_BEHAVIOUR.get()?.dispenser_behaviour(item)
     }
