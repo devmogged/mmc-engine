@@ -7072,12 +7072,15 @@ impl Player {
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
-        let _ = self.spawn_dropped_item(item_stack);
+        let _ = self.spawn_dropped_item(item_stack, false);
     }
 
-    fn spawn_dropped_item(&self, item_stack: ItemStack) -> Option<i32> {
+    fn spawn_dropped_item(&self, item_stack: ItemStack, retain_ownership: bool) -> Option<i32> {
         self.record_drop_stats(&item_stack);
         let item_entity = Arc::new(self.prepare_drop_entity(Uuid::new_v4(), item_stack));
+        if retain_ownership {
+            item_entity.set_thrower(self.gameprofile.id);
+        }
         let id = item_entity.get_entity().entity_id;
         // The recipe observer resolves this candidate after the screen lock is released.
         self.world().spawn_entity(item_entity).then_some(id)
@@ -7151,7 +7154,7 @@ impl Player {
         let updated_stack = item_stack.clone();
         self.inventory().set_held_item(updated_stack.clone());
 
-        self.drop_item(dropped_stack);
+        self.spawn_dropped_item(dropped_stack, true);
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let screen_binding = self
@@ -10318,11 +10321,11 @@ impl InventoryPlayer for Player {
         self
     }
 
-    fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
-        self.drop_item(item);
+    fn drop_item(&self, item: ItemStack, retain_ownership: bool) {
+        self.spawn_dropped_item(item, retain_ownership);
     }
 
-    fn drop_recipe_result(&self, item: ItemStack, _retain_ownership: bool) {
+    fn drop_recipe_result(&self, item: ItemStack, retain_ownership: bool) {
         let index = TAKEN_RECIPES.with(|taken| {
             taken
                 .borrow()
@@ -10334,7 +10337,7 @@ impl InventoryPlayer for Player {
                         && result.are_items_and_components_equal(&item)
                 })
         });
-        let dropped = self.spawn_dropped_item(item);
+        let dropped = self.spawn_dropped_item(item, retain_ownership);
         if let (Some(index), Some(id)) = (index, dropped) {
             TAKEN_RECIPES.with(|taken| {
                 if let Some((_, destination)) = taken
