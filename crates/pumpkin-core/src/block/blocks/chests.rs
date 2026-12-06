@@ -89,8 +89,48 @@ impl ScreenHandlerFactory for ChestScreenFactory {
 // Shared chest behavior implementations
 const LID_ANIMATION_EVENT_TYPE: u8 = 1;
 
+fn chest_template(state: BlockStateId) -> BlockStateId {
+    if state.is_vanilla() {
+        return state;
+    }
+    pumpkin_data::content::state(state.as_u32()).map_or(state, |entry| entry.physical_state)
+}
+
+pub(crate) fn chest_properties(state: BlockStateId) -> ChestLikeProperties {
+    ChestLikeProperties::from_state_id(chest_template(state))
+}
+
+fn state_with_chest_properties(block: &Block, properties: ChestLikeProperties) -> BlockStateId {
+    let template = chest_template(block.default_state.id).to_block();
+    let state = properties.to_state_id(template);
+    if block == template {
+        state
+    } else {
+        block.with_properties_of(template, state)
+    }
+}
+
+/// Whether the block uses the native trapped chest block entity and state layout.
+#[must_use]
+pub fn is_trapped_chest(block: &Block) -> bool {
+    block == &Block::TRAPPED_CHEST
+        || registered_chest_template(block) == Some(&Block::TRAPPED_CHEST)
+}
+
+/// The matching native chest carrier for a registered block.
+#[must_use]
+pub fn registered_chest_template(block: &Block) -> Option<&'static Block> {
+    let entry = pumpkin_data::content::state(block.default_state.id.as_u32())?;
+    let template = match entry.entity? {
+        "minecraft:chest" => &Block::CHEST,
+        "minecraft:trapped_chest" => &Block::TRAPPED_CHEST,
+        _ => return None,
+    };
+    (entry.physical_state.to_block() == template).then_some(template)
+}
+
 fn on_place_chest_impl(args: &OnPlaceArgs<'_>) -> BlockStateId {
-    let mut chest_props = ChestLikeProperties::default(args.block);
+    let mut chest_props = chest_properties(args.block.default_state.id);
     chest_props.waterlogged = args.replacing.water_source();
 
     let (r#type, facing) = compute_chest_props(
@@ -103,7 +143,7 @@ fn on_place_chest_impl(args: &OnPlaceArgs<'_>) -> BlockStateId {
     chest_props.facing = facing;
     chest_props.r#type = r#type;
 
-    chest_props.to_state_id(args.block)
+    state_with_chest_properties(args.block, chest_props)
 }
 
 fn placed_chest_impl<E: BlockEntity + 'static>(
@@ -115,7 +155,7 @@ fn placed_chest_impl<E: BlockEntity + 'static>(
         args.world.add_block_entity(Arc::new(chest));
     }
 
-    let chest_props = ChestLikeProperties::from_state_id(args.state_id);
+    let chest_props = chest_properties(args.state_id);
     let connected_towards = match chest_props.r#type {
         ChestType::Single => return,
         ChestType::Left => chest_props.facing.rotate_clockwise(),
@@ -135,7 +175,7 @@ fn placed_chest_impl<E: BlockEntity + 'static>(
 
         args.world.set_block_state(
             &args.position.offset(connected_towards.to_offset()),
-            neighbor_props.to_state_id(block),
+            state_with_chest_properties(block, neighbor_props),
             BlockFlags::NOTIFY_LISTENERS,
         );
     }
@@ -294,7 +334,7 @@ pub fn chest_container(
         return None;
     }
     let this = entity.clone().get_container()?;
-    let props = ChestLikeProperties::from_state_id(state_id);
+    let props = chest_properties(state_id);
     let other = if let Some(other_pos) = connected_half(world, block, position, props) {
         let other = world.get_block_entity(&other_pos)?;
         if !unpack_loot_table(world, &other, None) {
@@ -315,7 +355,7 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
     let state = args.world.get_block_state_id(args.position);
     let first_chest = args.world.get_block_entity(args.position)?;
 
-    let chest_props = ChestLikeProperties::from_state_id(state);
+    let chest_props = chest_properties(state);
     let other_pos = connected_half(args.world, args.block, args.position, chest_props);
 
     // Vanilla passes `ignoreBeingBlocked = false`, so a blocked half reads zero.
@@ -355,7 +395,7 @@ fn get_chest_screen_handler_factory(
     let state = args.world.get_block_state_id(args.position);
     let first_chest = args.world.get_block_entity(args.position);
 
-    let chest_props = ChestLikeProperties::from_state_id(state);
+    let chest_props = chest_properties(state);
     let other_pos = connected_half(args.world, args.block, args.position, chest_props);
 
     // Vanilla gives a blocked chest no menu, so it stays packed too.
@@ -408,7 +448,7 @@ fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
     }) {
         args.player
             .open_handled_screen(factory.as_ref(), Some(*args.position));
-        let stat = if args.block.id == Block::TRAPPED_CHEST.id {
+        let stat = if is_trapped_chest(args.block) {
             pumpkin_data::statistic::CustomStatistic::TriggerTrappedChest
         } else {
             pumpkin_data::statistic::CustomStatistic::OpenChest
@@ -425,7 +465,7 @@ fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
 }
 
 fn broken_chest_impl(args: &BrokenArgs<'_>) {
-    let chest_props = ChestLikeProperties::from_state_id(args.state.id);
+    let chest_props = chest_properties(args.state.id);
     let connected_towards = match chest_props.r#type {
         ChestType::Single => return,
         ChestType::Left => chest_props.facing.rotate_clockwise(),
@@ -445,7 +485,7 @@ fn broken_chest_impl(args: &BrokenArgs<'_>) {
         let neighbor_pos = args.position.offset(connected_towards.to_offset());
         args.world.set_block_state(
             &neighbor_pos,
-            neighbor_props.to_state_id(args.world.get_block(&neighbor_pos)),
+            state_with_chest_properties(args.world.get_block(&neighbor_pos), neighbor_props),
             BlockFlags::NOTIFY_LISTENERS,
         );
     }
@@ -503,7 +543,7 @@ impl CopperChestBlock {
         state_id: BlockStateId,
     ) -> BlockStateId {
         let block = Block::from_state_id(state_id);
-        let props = ChestLikeProperties::from_state_id(state_id);
+        let props = chest_properties(state_id);
         let Some(direction) = connected_direction(props) else {
             return state_id;
         };
@@ -678,13 +718,13 @@ impl BlockBehaviour for CopperChestBlock {
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        let props = ChestLikeProperties::from_state_id(args.state_id);
+        let props = chest_properties(args.state_id);
         let neighbor = Block::from_state_id(args.neighbor_state_id);
         if let Some(direction) = connected_direction(props)
             && args.position.offset(direction.to_offset()) == *args.neighbor_position
             && neighbor.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
             && {
-                let neighbor_props = ChestLikeProperties::from_state_id(args.neighbor_state_id);
+                let neighbor_props = chest_properties(args.neighbor_state_id);
                 neighbor_props.facing == props.facing
                     && neighbor_props.r#type == props.r#type.opposite()
             }
@@ -719,7 +759,7 @@ impl BlockBehaviour for CopperChestBlock {
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         let current_state_id = args.world.get_block_state_id(args.position);
-        let chest_props = ChestLikeProperties::from_state_id(current_state_id);
+        let chest_props = chest_properties(current_state_id);
 
         // Only oxidize LEFT or SINGLE chests (not RIGHT) to prevent double oxidation
         if chest_props.r#type == ChestType::Right {
@@ -842,7 +882,7 @@ fn compute_chest_props(
             world.get_block_and_state_id(&block_pos.offset(face.to_offset()));
 
         if chest_can_connect_to(block, clicked_block) {
-            let clicked_props = ChestLikeProperties::from_state_id(clicked_block_state);
+            let clicked_props = chest_properties(clicked_block_state);
 
             if clicked_props.r#type != ChestType::Single {
                 return (ChestType::Single, chest_facing);
@@ -907,7 +947,7 @@ fn get_chest_properties_if_can_connect(
         return None;
     }
 
-    let neighbor_props = ChestLikeProperties::from_state_id(neighbor_block_state);
+    let neighbor_props = chest_properties(neighbor_block_state);
     if neighbor_props.facing == facing && neighbor_props.r#type == wanted_type {
         return Some(neighbor_props);
     }
