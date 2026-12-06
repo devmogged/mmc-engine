@@ -172,6 +172,14 @@ impl ArrowEntity {
         self.weapon.read().ok().and_then(|w| w.clone())
     }
 
+    /// The original ammunition stack, including potion and custom components.
+    pub fn get_ammunition_item(&self) -> ItemStack {
+        self.item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Applies projectile-spawned enchantment effects matching vanilla `Projectile::applyOnProjectileSpawned`.
     pub fn apply_on_projectile_spawned(&self, pickup_item_stack: &ItemStack) {
         let weapon = self.weapon.read().ok().and_then(|w| w.clone());
@@ -413,6 +421,9 @@ impl EntityBase for ArrowEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::write_item_stack_nbt(&item_stack, nbt);
+        if let Some(weapon) = self.get_weapon_item().and_then(|stack| stack.to_nbt()) {
+            nbt.put_compound("weapon", weapon);
+        }
         nbt.put_bool("crit", self.is_critical.load(Ordering::Relaxed));
         nbt.put_double("damage", self.get_base_damage());
         self.flight.write_nbt(nbt);
@@ -434,6 +445,12 @@ impl EntityBase for ArrowEntity {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = item_stack;
         }
+        *self
+            .weapon
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_compound("weapon")
+            .and_then(ItemStack::read_item_stack);
         if let Some(crit) = nbt.get_bool("crit") {
             self.is_critical.store(crit, Ordering::Relaxed);
         }
@@ -777,7 +794,7 @@ impl ArrowEntity {
     }
 
     /// Effects for a target the arrow hurt: the tipped potion, or glowing from a spectral arrow.
-    fn do_post_hurt_effects(&self, living: &LivingEntity, target: &dyn EntityBase) {
+    pub fn do_post_hurt_effects(&self, living: &LivingEntity, target: &dyn EntityBase) {
         let item_stack = self
             .item_stack
             .read()
