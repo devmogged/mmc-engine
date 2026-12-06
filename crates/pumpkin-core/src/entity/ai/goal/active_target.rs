@@ -79,6 +79,8 @@ impl TargetCondition {
     }
 }
 
+type CandidateFilter = dyn Fn(&dyn Mob, &dyn EntityBase, TargetReason) -> bool + Send + Sync;
+
 pub struct ActiveTargetGoal {
     track_target_goal: TrackTargetGoal,
     target: Option<Weak<dyn EntityBase>>,
@@ -89,6 +91,7 @@ pub struct ActiveTargetGoal {
     gate: Option<MobFilter>,
     target_filter: Option<MobFilter>,
     selector: Option<TargetPredicateFn>,
+    candidate_filter: Option<Box<CandidateFilter>>,
 }
 
 impl ActiveTargetGoal {
@@ -123,6 +126,7 @@ impl ActiveTargetGoal {
             gate: None,
             target_filter: None,
             selector: None,
+            candidate_filter: None,
         }
     }
 
@@ -159,6 +163,16 @@ impl ActiveTargetGoal {
     #[must_use]
     pub fn selecting(mut self: Box<Self>, selector: TargetPredicateFn) -> Box<Self> {
         self.selector = Some(selector);
+        self
+    }
+
+    /// Filter every eligible target candidate and recheck the current target while tracking.
+    #[must_use]
+    pub fn filtering(
+        mut self: Box<Self>,
+        filter: impl Fn(&dyn Mob, &dyn EntityBase, TargetReason) -> bool + Send + Sync + 'static,
+    ) -> Box<Self> {
+        self.candidate_filter = Some(Box::new(filter));
         self
     }
 
@@ -203,11 +217,28 @@ impl ActiveTargetGoal {
             gate: None,
             target_filter: None,
             selector: None,
+            candidate_filter: None,
         })
     }
 
     pub fn set_target(&mut self, target: Option<&Arc<dyn EntityBase>>) {
         self.target = target.map(Arc::downgrade);
+    }
+
+    fn target_reason(&self, target: Option<&dyn EntityBase>) -> TargetReason {
+        if self.condition == TargetCondition::Untamed {
+            TargetReason::RandomTarget
+        } else if target.is_some_and(|target| target.get_player().is_some()) {
+            TargetReason::ClosestPlayer
+        } else {
+            TargetReason::ClosestEntity
+        }
+    }
+
+    fn allows_candidate(&self, mob: &dyn Mob, target: &dyn EntityBase) -> bool {
+        self.candidate_filter
+            .as_ref()
+            .is_none_or(|filter| filter(mob, target, self.target_reason(Some(target))))
     }
 
     /// Vanilla's targeting conditions plus the per-mob filters, cheap ones before the sight test.
@@ -220,6 +251,7 @@ impl ActiveTargetGoal {
             })
             && self.condition.allows_target(mob, candidate, world)
             && self.target_predicate.test(world, Some(mob), candidate)
+            && self.allows_candidate(mob, candidate)
     }
 
     fn find_closest_target(&mut self, mob: &dyn Mob) {
@@ -294,18 +326,20 @@ impl Goal for ActiveTargetGoal {
                 .is_some_and(|target| self.accepts(mob, &world, target.as_ref()));
         }
         // Like vanilla TargetGoal.canContinueToUse, the condition only gates the search.
+        if self.candidate_filter.is_some()
+            && mob
+                .get_mob_entity()
+                .get_target()
+                .is_some_and(|target| !self.allows_candidate(mob, target.as_ref()))
+        {
+            return false;
+        }
         self.track_target_goal.should_continue(mob)
     }
 
     fn start(&mut self, mob: &dyn Mob) {
         let target = self.target.as_ref().and_then(Weak::upgrade);
-        let reason = if self.condition == TargetCondition::Untamed {
-            TargetReason::RandomTarget
-        } else if target.as_ref().is_some_and(|t| t.get_player().is_some()) {
-            TargetReason::ClosestPlayer
-        } else {
-            TargetReason::ClosestEntity
-        };
+        let reason = self.target_reason(target.as_deref());
         self.track_target_goal.start_targeting(mob, target, reason);
         self.track_target_goal.start(mob);
     }

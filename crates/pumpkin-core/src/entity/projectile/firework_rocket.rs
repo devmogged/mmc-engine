@@ -151,59 +151,91 @@ impl FireworkRocketEntity {
                 .get_data_component::<FireworksImpl>()
                 .map_or(0, |fw| fw.explosions.len())
         };
-        if explosion_count == 0 {
-            return;
-        }
-
-        let damage_amount = 5.0 + (explosion_count as f32) * 2.0;
-        let entity = self.get_entity();
         let owner = self.entity.owner.get(world);
+        deal_firework_damage(
+            world,
+            self,
+            owner.as_deref(),
+            self.attached_to_entity,
+            explosion_count,
+        );
+    }
+}
 
-        if let Some(attached_id) = self.attached_to_entity
-            && let Some(attached) = world.get_entity_by_id(attached_id)
+/// Apply the native firework payload damage from a loaded projectile or content actor.
+pub fn deal_firework_damage(
+    world: &World,
+    source: &dyn EntityBase,
+    owner: Option<&dyn EntityBase>,
+    attached_id: Option<i32>,
+    explosion_count: usize,
+) {
+    if explosion_count == 0 {
+        return;
+    }
+
+    let damage_amount = 5.0 + (explosion_count as f32) * 2.0;
+    let entity = source.get_entity();
+
+    if let Some(attached_id) = attached_id
+        && let Some(attached) = world.get_entity_by_id(attached_id)
+    {
+        let _ = attached.damage_with_context(
+            attached.as_ref(),
+            damage_amount,
+            DamageType::FIREWORKS,
+            Some(entity.pos.load()),
+            Some(source),
+            owner,
+        );
+    }
+
+    let rocket_pos = entity.pos.load();
+    let search_box = entity.bounding_box.load().expand(5.0, 5.0, 5.0);
+    let mut targets = world.get_entities_at_box(&search_box);
+    for player in world.get_players_at_box(&search_box) {
+        targets.push(player as std::sync::Arc<dyn EntityBase>);
+    }
+
+    for target in targets {
+        let target_entity = target.get_entity();
+        if target_entity.entity_id == entity.entity_id
+            || Some(target_entity.entity_id) == attached_id
+            || target.get_living_entity().is_none()
         {
-            let _ = attached.damage_with_context(
-                attached.as_ref(),
-                damage_amount,
+            continue;
+        }
+        let target_pos = target_entity.pos.load();
+        let dist_sq = rocket_pos.squared_distance_to_vec(&target_pos);
+        if dist_sq > 25.0 {
+            continue;
+        }
+        let half_height = (target_entity.bounding_box.load().max.y - target_pos.y) * 0.5;
+        let visible = [0., half_height].into_iter().any(|dy| {
+            let aim = target_pos + Vector3::new(0., dy, 0.);
+            world
+                .clip(&pumpkin_world::clip::ClipContext::new(
+                    rocket_pos,
+                    aim,
+                    pumpkin_world::clip::ClipBlock::Collider,
+                    pumpkin_world::clip::ClipFluid::None,
+                ))
+                .is_miss
+        });
+        if !visible {
+            continue;
+        }
+        let dist = dist_sq.sqrt();
+        let damage = damage_amount * ((5.0 - dist) / 5.0).max(0.0).sqrt() as f32;
+        if damage > 0.0 {
+            let _ = target.damage_with_context(
+                target.as_ref(),
+                damage,
                 DamageType::FIREWORKS,
-                Some(entity.pos.load()),
-                Some(self),
-                owner.as_deref(),
+                Some(rocket_pos),
+                Some(source),
+                owner,
             );
-        }
-
-        let rocket_pos = entity.pos.load();
-        let search_box = entity.bounding_box.load().expand(5.0, 5.0, 5.0);
-        let mut targets = world.get_entities_at_box(&search_box);
-        for player in world.get_players_at_box(&search_box) {
-            targets.push(player as std::sync::Arc<dyn EntityBase>);
-        }
-
-        for target in targets {
-            let target_entity = target.get_entity();
-            if target_entity.entity_id == entity.entity_id
-                || Some(target_entity.entity_id) == self.attached_to_entity
-                || target.get_living_entity().is_none()
-            {
-                continue;
-            }
-            let target_pos = target_entity.pos.load();
-            let dist_sq = rocket_pos.squared_distance_to_vec(&target_pos);
-            if dist_sq > 25.0 {
-                continue;
-            }
-            let dist = dist_sq.sqrt();
-            let damage = damage_amount * ((5.0 - dist) / 5.0).max(0.0).sqrt() as f32;
-            if damage > 0.0 {
-                let _ = target.damage_with_context(
-                    target.as_ref(),
-                    damage,
-                    DamageType::FIREWORKS,
-                    Some(rocket_pos),
-                    Some(self),
-                    owner.as_deref(),
-                );
-            }
         }
     }
 }
