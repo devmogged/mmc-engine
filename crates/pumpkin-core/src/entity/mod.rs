@@ -68,7 +68,7 @@ use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{
         AtomicBool, AtomicI32, AtomicU8, AtomicU32,
         Ordering::{self, Relaxed},
@@ -129,6 +129,16 @@ pub enum DelayedLeash {
 }
 
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
+
+type LeashShearCommit = fn(&mut NbtCompound, &Entity) -> bool;
+static INTERACTION_LEASH_SHEAR_COMMIT: OnceLock<LeashShearCommit> = OnceLock::new();
+
+/// Commit an interaction entity's saved data when shears cut its live leash.
+/// Runs after cancellation and under the leash and data guards. The hook may
+/// edit only the supplied data and must leave it intact when rejecting the cut.
+pub fn install_interaction_leash_shear_commit(hook: LeashShearCommit) -> bool {
+    INTERACTION_LEASH_SHEAR_COMMIT.set(hook).is_ok()
+}
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
@@ -5727,7 +5737,8 @@ impl Entity {
         let Some(holder) = self.get_leash_holder() else {
             return false;
         };
-        if held_by.is_some_and(|holder_id| holder.get_entity().entity_id != holder_id) {
+        let holder = holder.get_entity();
+        if held_by.is_some_and(|holder_id| holder.entity_id != holder_id) {
             return false;
         }
         if let Some(server) = self.world.load().server.upgrade() {
@@ -5751,11 +5762,59 @@ impl Entity {
                 }
             }
         }
-        if !self.take_leash(held_by) {
+        let removed = match INTERACTION_LEASH_SHEAR_COMMIT.get() {
+            Some(commit) if self.entity_type == &EntityType::INTERACTION => {
+                self.take_sheared_leash(holder, *commit)
+            }
+            _ => self.take_leash(Some(holder.entity_id)),
+        };
+        if !removed {
             return false;
         }
         self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         true
+    }
+
+    fn take_sheared_leash(
+        &self,
+        holder: &Self,
+        commit: impl FnOnce(&mut NbtCompound, &Self) -> bool,
+    ) -> bool {
+        let old_holder = {
+            let world = self.world.load();
+            // Match fence attachment's order: lifecycle, participant gates, then leash and data.
+            let Some(_gate) = world.try_entity_checkpoint() else {
+                return false;
+            };
+            let (Some(_actor), Some(_holder)) = (
+                self.try_checkpoint_mutation(),
+                holder.try_checkpoint_mutation(),
+            ) else {
+                return false;
+            };
+            let Ok(mut current) = self.leashed_to.try_lock() else {
+                return false;
+            };
+            if self.is_removed()
+                || !Arc::ptr_eq(&world, &self.world.load())
+                || !Arc::ptr_eq(&world, &holder.world.load())
+                || holder.is_removed()
+                || current
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_none_or(|actual| !std::ptr::eq(actual.get_entity(), holder))
+            {
+                return false;
+            }
+            let Ok(mut data) = self.custom_data.try_lock() else {
+                return false;
+            };
+            if !commit(&mut data, holder) {
+                return false;
+            }
+            current.take()
+        };
+        self.publish_leash_removal(old_holder)
     }
 
     /// Removes the leash, returning whether this call took the connection.
@@ -5778,14 +5837,19 @@ impl Entity {
         }
         let old_holder = leashed_to.take();
         drop(leashed_to);
-        if let Some(old_holder) = &old_holder {
-            self.send_leash_removed();
-            self.leash_release_cancelled.store(false, Ordering::Relaxed);
-            if let Some(holder) = old_holder.upgrade() {
-                holder.notify_leashee_removed();
-            }
+        self.publish_leash_removal(old_holder)
+    }
+
+    fn publish_leash_removal(&self, old_holder: Option<Weak<dyn EntityBase>>) -> bool {
+        let Some(old_holder) = old_holder else {
+            return false;
+        };
+        self.send_leash_removed();
+        self.leash_release_cancelled.store(false, Ordering::Relaxed);
+        if let Some(holder) = old_holder.upgrade() {
+            holder.notify_leashee_removed();
         }
-        old_holder.is_some()
+        true
     }
 
     pub fn drop_leash(&self) -> bool {
@@ -7742,6 +7806,60 @@ mod tests {
             Entity::native_age_dimensions(&EntityType::COW, custom, false),
             custom
         );
+    }
+
+    #[tokio::test]
+    async fn shear_commits_saved_data_only_for_the_current_holder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, interaction::InteractionEntity};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let actor = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::INTERACTION,
+        );
+        let holder = |x| -> Arc<dyn EntityBase> {
+            InteractionEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(x, 64.0, 0.5),
+                &EntityType::INTERACTION,
+            ))
+        };
+        let stale = holder(2.5);
+        let current = holder(4.5);
+        assert!(actor.attach_leash(&stale));
+        assert!(actor.attach_leash(&current));
+        actor.set_custom_data("test", "rope", NbtTag::from("tied"));
+
+        assert!(!actor.take_sheared_leash(stale.get_entity(), |_, _| {
+            panic!("the stale holder reached the saved-data commit")
+        }));
+        let mut validated = false;
+        assert!(
+            !actor.take_sheared_leash(current.get_entity(), |data, holder| {
+                assert!(std::ptr::eq(holder, current.get_entity()));
+                assert!(data.get_compound("test").is_some());
+                validated = true;
+                false
+            })
+        );
+        assert!(validated);
+        assert!(actor.has_custom_data("test", "rope"));
+        assert!(
+            actor
+                .get_leash_holder()
+                .is_some_and(|h| Arc::ptr_eq(&h, &current))
+        );
+
+        assert!(actor.take_sheared_leash(current.get_entity(), |data, _| {
+            data.child_tags.remove("test").is_some()
+        }));
+        assert!(!actor.has_custom_data("test", "rope"));
+        assert!(actor.get_leash_holder().is_none());
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
