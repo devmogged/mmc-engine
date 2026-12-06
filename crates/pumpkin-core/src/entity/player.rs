@@ -6407,6 +6407,7 @@ impl Player {
         if food_event.cancelled {
             return;
         }
+        let _mutation = self.living_entity.entity.checkpoint_mutation();
         self.hunger_manager.set_level(food_event.food_level);
         self.send_health();
     }
@@ -6416,6 +6417,7 @@ impl Player {
     }
 
     pub fn set_saturation(&self, saturation: f32) {
+        let _mutation = self.living_entity.entity.checkpoint_mutation();
         self.hunger_manager.set_saturation(saturation);
         self.send_health();
     }
