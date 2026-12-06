@@ -443,6 +443,8 @@ impl EntityBase for InteractionEntity {
         {
             return amount.is_finite()
                 && amount > 0.0
+                && (self.entity.no_physics.load(Ordering::Relaxed)
+                    || !self.entity.is_invulnerable_to(&damage_type, cause))
                 && self.run(false, |behavior| {
                     behavior.damage_region(
                         self,
@@ -648,6 +650,29 @@ mod tests {
             *combat.hits.lock().unwrap_or_else(PoisonError::into_inner),
             vec![(3.0, Some(0)), (7.0, Some(4)), (2.0, None)]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn physical_combat_actors_obey_base_damage_immunity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let carrier = InteractionEntity::new(Entity::new(
+            world(&folder),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::INTERACTION,
+        ));
+        carrier.entity.no_physics.store(false, Ordering::Relaxed);
+        carrier.attach(Arc::new(RegionCombat::default()));
+        let actor = carrier.as_ref();
+        let hit = |damage| actor.damage_with_context(actor, 3.0, damage, None, None, None);
+        carrier.entity.set_invulnerable(true);
+        assert!(!hit(DamageType::ARROW));
+        assert!(hit(DamageType::GENERIC_KILL));
+        carrier.entity.set_invulnerable(false);
+        carrier.entity.fire_immune.store(true, Ordering::Relaxed);
+        assert!(!hit(DamageType::LAVA));
+        assert!(hit(DamageType::ARROW));
         Ok(())
     }
 
