@@ -1,4 +1,4 @@
-use pumpkin_data::{BlockId, item_stack::ItemStack};
+use pumpkin_data::{Block, BlockId, item_stack::ItemStack};
 
 use crate::server::recipe::CookingRecipe;
 
@@ -9,11 +9,11 @@ use pumpkin_inventory::{Clearable, Inventory};
 /// `FurnaceLikeProperties::handles_block_id` also matches `REDSTONE_WALL_TORCH`, which shares the
 /// same `lit`+`facing` property layout as the cooking blocks - so it can't be used to guard
 /// against a furnace/blast furnace/smoker entity outliving its block.
-pub(crate) const fn is_cooking_block(id: BlockId) -> bool {
+pub(crate) fn is_cooking_block(block: &Block) -> bool {
     matches!(
-        id,
+        block.id,
         BlockId::FURNACE | BlockId::BLAST_FURNACE | BlockId::SMOKER
-    )
+    ) || crate::block::blocks::furnace::is_registered_furnace(block)
 }
 
 const PREFERRED_RECIPE: &str = "moddedmc:cooking_recipe";
@@ -737,17 +737,14 @@ macro_rules! impl_block_entity_for_cooking {
                     let (furnace_block, furnace_block_state) =
                         world.get_block_and_state(&self.position);
                     if $crate::block::entities::furnace_like_block_entity::is_cooking_block(
-                        furnace_block.id,
+                        furnace_block,
+                    ) && let Some(next) = furnace_block.with_property(
+                        furnace_block_state.id,
+                        pumpkin_data::block_properties::Property::Lit(self.is_burning()),
                     ) {
-                        let mut props =
-                            pumpkin_data::block_properties::FurnaceLikeProperties::from_state_id(
-                                furnace_block_state.id,
-                            );
-
-                        props.lit = self.is_burning();
                         world.set_block_state(
                             &self.position,
-                            props.to_state_id(furnace_block),
+                            next,
                             $crate::world::BlockFlags::NOTIFY_ALL,
                         );
                     }

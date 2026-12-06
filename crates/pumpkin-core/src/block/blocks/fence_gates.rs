@@ -13,19 +13,12 @@ use pumpkin_data::block_properties::{BlockProperties, HorizontalFacing};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Block, BlockState, BlockStateId};
+use pumpkin_data::{Block, BlockState, BlockStateId, content::physical_state};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 
 type FenceGateProperties = pumpkin_data::block_properties::OakFenceGateLikeProperties;
-
-fn physical_state(state: BlockStateId) -> BlockStateId {
-    if state.is_vanilla() {
-        return state;
-    }
-    pumpkin_data::content::state(state.as_u32()).map_or(state, |entry| entry.physical_state)
-}
 
 /// Whether a block uses the native fence gate state layout.
 #[must_use]
@@ -87,12 +80,12 @@ pub fn toggle_fence_gate(
         fence_gate_props.open = true;
     }
 
-    world.play_block_sound_expect(
-        player,
-        get_sound(block, fence_gate_props.open),
-        SoundCategory::Blocks,
-        *block_pos,
-    );
+    let sound = get_sound(block, fence_gate_props.open);
+    if has_gate_properties(state.vanilla_view().to_block()) {
+        world.play_block_sound_expect(player, sound, SoundCategory::Blocks, *block_pos);
+    } else {
+        world.play_block_sound(sound, SoundCategory::Blocks, *block_pos);
+    }
 
     let game_event = if fence_gate_props.open {
         pumpkin_data::game_event::GameEvent::BlockOpen
