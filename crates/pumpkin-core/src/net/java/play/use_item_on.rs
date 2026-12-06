@@ -224,7 +224,7 @@ impl JavaClient {
         }
 
         let item_result = if native_block_use || item.item != &Item::LEAD {
-            server.item_registry.use_on_block(
+            server.item_registry.use_on_block_with_hand(
                 &mut item,
                 player,
                 position,
@@ -232,7 +232,7 @@ impl JavaClient {
                 cursor_pos,
                 block,
                 server,
-                (hand, slot_index),
+                Some((hand, slot_index)),
             )
         } else {
             BlockActionResult::Pass
