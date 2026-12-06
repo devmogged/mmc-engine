@@ -122,7 +122,7 @@ impl LivingEntity {
         let origin = plan.shadow.entity.pos.load();
         let mut position = origin;
         let consumable = item.get_data_component::<ConsumableImpl>()?;
-        for effect in &consumable.effects {
+        for effect in consumable.effects.as_ref() {
             match effect {
                 ConsumeEffect::ApplyEffects((effects, chance)) => {
                     if !consume_effect_probability_applies(*chance, rand::random()) {
@@ -238,7 +238,7 @@ impl LivingEntity {
             );
         }
         if let Some(stew) = item.get_data_component::<SuspiciousStewEffectsImpl>() {
-            for entry in &stew.effects {
+            for entry in stew.effects.as_ref() {
                 if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
                     plan.add(
                         self,
