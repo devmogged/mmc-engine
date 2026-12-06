@@ -1,4 +1,7 @@
-use pumpkin_data::{Mirror, Rotation};
+use pumpkin_data::{
+    Mirror, Rotation,
+    structures::{Structure, TerrainAdaptation},
+};
 
 use crate::generation::structure::{
     piece::StructurePieceType,
@@ -41,6 +44,40 @@ pub use pumpkin_data::structures::MaxDistance;
 pub const MAX_TOTAL_STRUCTURE_RANGE: i32 = 128;
 pub const MIN_DEPTH: i32 = 0;
 pub const MAX_DEPTH: i32 = 20;
+pub(crate) const CENTERED_TYPE_ID: &str = "moddedmc:centered_jigsaw";
+const CENTERED_MAX_TOTAL_STRUCTURE_RANGE: i32 = 500;
+const CENTERED_MAX_DEPTH: i32 = 40;
+
+pub(crate) fn validate_centered_jigsaw(structure: &Structure) -> Result<(), String> {
+    let Some(depth) = structure.size else {
+        return Err("centered jigsaw requires size".into());
+    };
+    if !(MIN_DEPTH..=CENTERED_MAX_DEPTH).contains(&depth) {
+        return Err(format!(
+            "centered jigsaw size must be in {MIN_DEPTH}..={CENTERED_MAX_DEPTH}"
+        ));
+    }
+    let Some(distance) = structure.max_distance_from_center else {
+        return Err("centered jigsaw requires max_distance_from_center".into());
+    };
+    let terrain_range = if structure.terrain_adaptation == TerrainAdaptation::None {
+        0
+    } else {
+        12
+    };
+    let horizontal_limit = CENTERED_MAX_TOTAL_STRUCTURE_RANGE - terrain_range;
+    if !(1..=horizontal_limit).contains(&distance.horizontal)
+        || !(1..=CENTERED_MAX_TOTAL_STRUCTURE_RANGE).contains(&distance.vertical)
+    {
+        return Err(format!(
+            "centered jigsaw range including terrain adaptation must not exceed {CENTERED_MAX_TOTAL_STRUCTURE_RANGE}"
+        ));
+    }
+    if structure.start_pool.is_none() || structure.start_height.is_none() {
+        return Err("centered jigsaw requires start_pool and start_height".into());
+    }
+    Ok(())
+}
 
 /// Dynamic lookup for Pool Aliases introduced in 1.20+ (e.g. Trial Chambers spawner/contents aliases).
 #[derive(Debug, Clone, Default)]
@@ -248,6 +285,7 @@ impl PlacingQueue {
 #[allow(clippy::vec_box)]
 struct Placer {
     max_depth: i32,
+    centered: bool,
     pieces: Vec<Box<PoolElementStructurePiece>>,
     placing: PlacingQueue,
     preferred_pools: HashSet<String>,
@@ -255,9 +293,10 @@ struct Placer {
 
 impl Placer {
     #[allow(clippy::vec_box)]
-    fn new(max_depth: i32, center_piece: Box<PoolElementStructurePiece>) -> Self {
+    fn new(max_depth: i32, center_piece: Box<PoolElementStructurePiece>, centered: bool) -> Self {
         Self {
             max_depth,
+            centered,
             pieces: vec![center_piece],
             placing: PlacingQueue::new(),
             preferred_pools: HashSet::new(),
@@ -347,7 +386,11 @@ impl Placer {
                 }
             }
 
-            let placement_priority = source_jigsaw.placement_priority;
+            let placement_priority = if self.centered {
+                0
+            } else {
+                source_jigsaw.placement_priority
+            };
 
             for target_element in target_pieces {
                 if target_element.is_empty() {
@@ -563,6 +606,7 @@ impl JigsawPlacement {
             dimension_padding,
             liquid_settings,
             pool_alias_lookup,
+            false,
             |_| true,
         )
     }
@@ -581,17 +625,38 @@ impl JigsawPlacement {
         dimension_padding: DimensionPadding,
         liquid_settings: LiquidSettings,
         pool_alias_lookup: &PoolAliasLookup,
+        centered: bool,
         is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
-        if max_distance_from_center.horizontal > MAX_TOTAL_STRUCTURE_RANGE {
+        let (max_range, depth_limit) = if centered {
+            (CENTERED_MAX_TOTAL_STRUCTURE_RANGE, CENTERED_MAX_DEPTH)
+        } else {
+            (MAX_TOTAL_STRUCTURE_RANGE, MAX_DEPTH)
+        };
+        if max_distance_from_center.horizontal > max_range {
             return None;
         }
 
-        let max_depth = max_depth.clamp(MIN_DEPTH, MAX_DEPTH);
+        let max_depth = max_depth.clamp(MIN_DEPTH, depth_limit);
+
+        let no_aliases = PoolAliasLookup::new();
+        let (pool_alias_lookup, dimension_padding, liquid_settings) = if centered {
+            (
+                &no_aliases,
+                DimensionPadding::ZERO,
+                LiquidSettings::IgnoreWaterlogDone,
+            )
+        } else {
+            (pool_alias_lookup, dimension_padding, liquid_settings)
+        };
 
         let actual_start_pool_id = pool_alias_lookup.lookup(start_pool_id, &mut context.random);
         let pool = TemplatePool::discover(actual_start_pool_id)?;
-        let center_rotation = Rotation::from_index(context.random.next_bounded_i32(4) as u8);
+        let center_rotation = if centered {
+            Rotation::None
+        } else {
+            Rotation::from_index(context.random.next_bounded_i32(4) as u8)
+        };
         let center_element = pool.get_random_element(&mut context.random);
         if center_element.is_empty() {
             return None;
@@ -627,6 +692,15 @@ impl JigsawPlacement {
             };
 
         let mut box_ = center_element.get_bounding_box(adjusted_position, center_rotation);
+        let adjusted_position = if centered {
+            // Center the unrotated piece before choosing the column for height sampling.
+            let dx = position.0.x - i32::midpoint(box_.max.x, box_.min.x);
+            let dz = position.0.z - i32::midpoint(box_.max.z, box_.min.z);
+            box_.move_pos(dx, 0, dz);
+            adjusted_position.add(dx, 0, dz)
+        } else {
+            adjusted_position
+        };
 
         let center_x = i32::midpoint(box_.max.x, box_.min.x);
         let center_z = i32::midpoint(box_.max.z, box_.min.z);
@@ -691,7 +765,7 @@ impl JigsawPlacement {
 
         if max_depth > 0 {
             let global_free = Rc::new(RefCell::new(FreeSpace::new(global_bounding_box, box_)));
-            let mut placer = Placer::new(max_depth, center_piece);
+            let mut placer = Placer::new(max_depth, center_piece, centered);
 
             let mut height_sampler = context
                 .height_sampler
@@ -833,4 +907,57 @@ fn can_attach(source: &JigsawBlock, target: &JigsawBlock) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn centered_jigsaw_samples_the_chunk_origin_and_keeps_the_root_unrotated() {
+        struct TestSurface;
+
+        impl HeightSampler for TestSurface {
+            fn estimate_height(&mut self, x: i32, z: i32) -> i32 {
+                assert_eq!((x, z), (48, 32));
+                76
+            }
+        }
+
+        let mut context = StructureGeneratorContext {
+            seed: 0,
+            chunk_x: 3,
+            chunk_z: 2,
+            random: super::super::create_chunk_random(0, 3, 2),
+            sea_level: 63,
+            min_y: -64,
+            height: 384,
+            height_sampler: Some(&mut TestSurface),
+            structure_key: None,
+        };
+        let result = JigsawPlacement::add_pieces_checked(
+            &mut context,
+            "minecraft:pillager_outpost/base_plates",
+            None,
+            0,
+            BlockPos::new(48, 7, 32),
+            false,
+            true,
+            &MaxDistance::new(300),
+            DimensionPadding::ZERO,
+            LiquidSettings::ApplyWaterlog,
+            &PoolAliasLookup::new(),
+            true,
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(result.start_pos, BlockPos::new(48, 83, 32));
+        let collector = result.collector.lock().unwrap();
+        let root = collector.pieces[0]
+            .as_any()
+            .downcast_ref::<PoolElementStructurePiece>()
+            .unwrap();
+        assert_eq!(root.rotation, Rotation::None);
+        assert_eq!(root.liquid_settings, LiquidSettings::IgnoreWaterlogDone);
+    }
 }

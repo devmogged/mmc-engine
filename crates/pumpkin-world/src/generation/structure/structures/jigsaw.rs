@@ -1199,6 +1199,9 @@ impl JigsawGenerator {
             &self.start_pool
         };
 
+        let centered = context
+            .structure_key
+            .is_some_and(pumpkin_data::structure_registry::is_centered_jigsaw);
         JigsawPlacement::add_pieces_checked(
             &mut context,
             start_pool,
@@ -1211,6 +1214,7 @@ impl JigsawGenerator {
             dimension_padding,
             liquid_settings,
             &pool_alias_lookup,
+            centered,
             is_valid_biome,
         )
     }

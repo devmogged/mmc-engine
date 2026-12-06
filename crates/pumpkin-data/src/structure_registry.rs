@@ -3,7 +3,7 @@
 //! Worldgen installs one registry before it creates generators. Until then every lookup answers
 //! with vanilla data.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +19,7 @@ pub struct StructureRegistry {
     biomes: HashMap<StructureKeys, &'static [u16]>,
     biome_tags: HashMap<String, &'static [u16]>,
     template_layouts: HashMap<StructureKeys, TemplateLayout>,
+    centered_jigsaws: HashSet<StructureKeys>,
     names: Vec<&'static str>,
     sets: Vec<&'static StructureSet>,
     set_names: Vec<&'static str>,
@@ -104,6 +105,11 @@ impl StructureRegistry {
     /// Stores a layout for a datapack structure.
     pub fn set_template_layout(&mut self, key: StructureKeys, layout: TemplateLayout) {
         self.template_layouts.insert(key, layout);
+    }
+
+    /// Marks a datapack jigsaw that uses a centered start.
+    pub fn set_centered_jigsaw(&mut self, key: StructureKeys) {
+        self.centered_jigsaws.insert(key);
     }
 
     /// Keeps the merged biome tags (`namespace:path` to biome IDs) for placement lookups.
@@ -258,6 +264,12 @@ fn current() -> Option<&'static StructureRegistry> {
 #[must_use]
 pub fn template_layout(key: StructureKeys) -> Option<&'static TemplateLayout> {
     current()?.template_layouts.get(&key)
+}
+
+/// Whether this datapack jigsaw uses a centered start.
+#[must_use]
+pub fn is_centered_jigsaw(key: StructureKeys) -> bool {
+    current().is_some_and(|registry| registry.centered_jigsaws.contains(&key))
 }
 
 pub(crate) fn custom_key(id: &str) -> Option<StructureKeys> {

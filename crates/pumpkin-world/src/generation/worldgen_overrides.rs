@@ -184,7 +184,7 @@ impl WorldgenOverrides {
             registry.set_biomes(key, biome_ids(&biomes)?);
         }
         for (id, path) in &self.structures {
-            use crate::generation::structure::structures::template_layout;
+            use crate::generation::structure::structures::{jigsaw_placement, template_layout};
 
             let json = read_json(path)?;
             let layout = (json.get("type").and_then(serde_json::Value::as_str)
@@ -192,8 +192,12 @@ impl WorldgenOverrides {
             .then(|| template_layout::parse(&json))
             .transpose()
             .map_err(|error| format!("structure {id}: {error}"))?;
-            let structure: StructureStruct =
+            let mut structure: StructureStruct =
                 serde_json::from_value(json).map_err(|error| format!("structure {id}: {error}"))?;
+            let centered = structure.structure_type == jigsaw_placement::CENTERED_TYPE_ID;
+            if centered {
+                structure.structure_type = "minecraft:jigsaw".into();
+            }
             let key = registry
                 .key(id)
                 .ok_or_else(|| format!("structure {id}: too many structures"))?;
@@ -209,12 +213,20 @@ impl WorldgenOverrides {
                 key,
                 biome_ids(&structure.biomes).map_err(|error| format!("structure {id}: {error}"))?,
             );
-            registry.set_structure(
-                key,
-                structure
-                    .build()
-                    .map_err(|error| format!("structure {id}: {error}"))?,
-            );
+            let structure = structure
+                .build()
+                .map_err(|error| format!("structure {id}: {error}"))?;
+            if centered {
+                if !matches!(key, StructureKeys::Custom(_)) {
+                    return Err(format!(
+                        "structure {id}: centered jigsaws require a new structure ID"
+                    ));
+                }
+                jigsaw_placement::validate_centered_jigsaw(&structure)
+                    .map_err(|error| format!("structure {id}: {error}"))?;
+                registry.set_centered_jigsaw(key);
+            }
+            registry.set_structure(key, structure);
         }
         for (id, path) in &self.structure_sets {
             let set: StructureSetStruct = serde_json::from_value(read_json(path)?)
