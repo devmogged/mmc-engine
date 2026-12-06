@@ -96,7 +96,7 @@ impl Pieces {
             return false;
         }
         self.collector.add_piece(Box::new(Piece {
-            piece: StructurePiece::new(StructurePieceType::Native, bounds, 0),
+            metadata: StructurePiece::new(StructurePieceType::Native, bounds, 0),
             payload: payload.to_vec(),
             handler: self.handler,
         }));
@@ -138,18 +138,18 @@ pub(super) fn find_start(
 }
 
 struct Piece {
-    piece: StructurePiece,
+    metadata: StructurePiece,
     payload: Vec<u8>,
     handler: &'static dyn Handler,
 }
 
 impl StructurePieceBase for Piece {
     fn get_structure_piece(&self) -> &StructurePiece {
-        &self.piece
+        &self.metadata
     }
 
     fn get_structure_piece_mut(&mut self) -> &mut StructurePiece {
-        &mut self.piece
+        &mut self.metadata
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -164,7 +164,7 @@ impl StructurePieceBase for Piece {
         seed: i64,
         chunk_box: &BlockBox,
     ) {
-        let bounds = self.piece.bounding_box;
+        let bounds = self.metadata.bounding_box;
         self.handler.place(
             &mut Region {
                 chunk,
@@ -187,11 +187,13 @@ pub struct Region<'a> {
 }
 
 impl Region<'_> {
+    #[must_use]
     pub fn read(&self, pos: Vector3<i32>) -> Option<BlockStateId> {
         (self.bounds.contains_pos(&pos) && self.chunk_box.contains_pos(&pos))
             .then(|| self.chunk.get_block_state(&pos))
     }
 
+    #[must_use]
     pub fn has_fluid(&self, pos: Vector3<i32>) -> bool {
         self.read(pos)
             .is_some_and(|id| Fluid::fluid_state_of(id).0 != &Fluid::EMPTY)
