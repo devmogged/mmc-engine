@@ -216,6 +216,7 @@ mod tests {
             item_components: Vec::new(),
             material: None,
             fire: None,
+            experience: None,
             states: (0..16)
                 .map(|level| StateDefinition {
                     properties: [("level".into(), level.to_string())].into(),

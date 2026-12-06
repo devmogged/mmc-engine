@@ -380,6 +380,42 @@ fn removed_slots_remain_reserved_after_restart() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+#[test]
+fn registered_sign_keeps_its_vanilla_block_entity_type() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut standing = definition("test:standing");
+    standing.entity = Some("minecraft:sign".into());
+    standing.states[0].physical = Block::SPRUCE_SIGN.default_state;
+    let mut hanging = definition("test:hanging");
+    hanging.entity = Some("minecraft:hanging_sign".into());
+    hanging.states[0].physical = Block::SPRUCE_HANGING_SIGN.default_state;
+
+    let registry = Registry::open(&dir.path().join("registry.dat"), &[standing, hanging], &[])?;
+    for (name, template, entity) in [
+        ("test:standing", &Block::SPRUCE_SIGN, "minecraft:sign"),
+        (
+            "test:hanging",
+            &Block::SPRUCE_HANGING_SIGN,
+            "minecraft:hanging_sign",
+        ),
+    ] {
+        let block = registry.block(name).ok_or("missing sign")?;
+        let state = block.default_state;
+        assert_eq!(
+            state.block_entity_type,
+            template.default_state.block_entity_type
+        );
+        assert_eq!(
+            registry
+                .state(state.id.as_u32())
+                .and_then(|state| state.entity),
+            Some(entity)
+        );
+        assert!(!registry.entity_names.contains_key(entity));
+    }
+    Ok(())
+}
+
 fn definition(name: &str) -> BlockDefinition {
     BlockDefinition {
         name: name.into(),
@@ -390,6 +426,7 @@ fn definition(name: &str) -> BlockDefinition {
         item_components: Vec::new(),
         material: None,
         fire: None,
+        experience: None,
         states: vec![StateDefinition {
             random_ticks: false,
             properties: std::collections::BTreeMap::new(),
@@ -404,6 +441,33 @@ fn definition(name: &str) -> BlockDefinition {
             shape: Vec::new(),
         }],
     }
+}
+
+#[test]
+fn native_blocks_use_only_their_registered_mining_experience()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_util::{
+        math::{experience::Experience, int_provider::IntProvider},
+        random::{RandomGenerator, xoroshiro128::Xoroshiro},
+    };
+
+    let world = tempfile::tempdir()?;
+    let mut ore = definition("test:ore");
+    ore.experience = Some(Experience {
+        experience: IntProvider::Constant(3),
+    });
+    let registry = Registry::open(
+        &world.path().join("registry.dat"),
+        &[ore, definition("test:stone")],
+        &[],
+    )?;
+    let ore = registry.block("test:ore").ok_or("missing ore")?;
+    let xp = ore.experience.as_ref().ok_or("missing ore experience")?;
+    let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0));
+    assert_eq!(xp.experience.get(&mut random), 3);
+    let stone = registry.block("test:stone").ok_or("missing stone")?;
+    assert!(stone.experience.is_none());
+    Ok(())
 }
 
 #[test]
@@ -937,4 +1001,34 @@ fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
     register_vanilla_item_override(&Item::SOUL_TORCH, VanillaItemOverride::Fuel(0));
     assert!(!soul_torch.is_cooking_fuel());
     assert_eq!(torch.cooking_fuel_ticks(false), Some(400));
+}
+
+#[cfg(feature = "flower_pot")]
+#[test]
+fn flower_pot_bindings_reject_ambiguous_plants_and_pots() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut registry = Registry::open(
+        &dir.path().join("registry.dat"),
+        &[definition("test:pot"), definition("test:other_pot")],
+        &[],
+    )?;
+    assert!(
+        registry
+            .add_flower_pot("test:pot", "minecraft:poppy")
+            .is_err()
+    );
+    assert!(registry.add_flower_pot("test:pot", "test:unknown").is_err());
+    registry.add_flower_pot("test:pot", "minecraft:carrot")?;
+    assert!(
+        registry
+            .add_flower_pot("test:other_pot", "minecraft:carrot")
+            .is_err()
+    );
+    assert!(
+        registry
+            .add_flower_pot("test:pot", "minecraft:potato")
+            .is_err()
+    );
+    registry.add_flower_pot("test:other_pot", "minecraft:potato")?;
+    Ok(())
 }

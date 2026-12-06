@@ -31,6 +31,7 @@ use crate::{
             shipwreck::ShipwreckGenerator,
             stronghold::StrongholdGenerator,
             swamp_hut::SwampHutGenerator,
+            template_layout,
         },
     },
 };
@@ -112,6 +113,11 @@ fn generate_structure_position_checked(
     context: StructureGeneratorContext<'_>,
     is_valid_biome: impl FnOnce(pumpkin_util::math::position::BlockPos) -> bool,
 ) -> Option<StructurePosition> {
+    if let StructureKeys::Custom(_) = key
+        && let Some(layout) = pumpkin_data::structure_registry::template_layout(key)
+    {
+        return template_layout::generate(layout, context, is_valid_biome);
+    }
     // A datapack structure runs the generator of its codec type, configured by its own fields.
     let key = match key {
         StructureKeys::Custom(_) => match structure.structure_type {

@@ -307,7 +307,7 @@ where
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
-    let delay = nbt.get_int("t")? as u8;
+    let delay = nbt.get_int("t")?;
     let priority = TickPriority::try_from(nbt.get_int("p")?).ok()?;
     let res_loc_str = nbt.get_string("i")?;
     let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;
@@ -846,7 +846,7 @@ impl ChunkData {
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
             tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
+            tick_comp.put_int("t", tick.delay);
             tick_comp.put_int("p", tick.priority as i32);
             tick_comp.put_string("i", tick.value.to_resource_location());
             block_ticks_list.push(NbtTag::Compound(tick_comp));
@@ -859,7 +859,7 @@ impl ChunkData {
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
             tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
+            tick_comp.put_int("t", tick.delay);
             tick_comp.put_int("p", tick.priority as i32);
             tick_comp.put_string("i", tick.value.to_resource_location());
             fluid_ticks_list.push(NbtTag::Compound(tick_comp));
@@ -899,8 +899,6 @@ impl ChunkData {
 
     #[allow(clippy::too_many_lines)]
     pub fn internal_to_pump_bytes(&self) -> Bytes {
-        const PUMP_CHUNK_VERSION: u8 = 1;
-
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         // Match the NBT snapshot to the state snapshot in the native format too.
         let entities_guard = self
@@ -992,8 +990,17 @@ impl ChunkData {
         };
 
         let mut out = Vec::with_capacity(16 * 1024);
+        let block_ticks = self.block_ticks.to_vec();
+        let fluid_ticks = self.fluid_ticks.to_vec();
+        let extended_delays = block_ticks
+            .iter()
+            .map(|tick| tick.delay)
+            .chain(fluid_ticks.iter().map(|tick| tick.delay))
+            .any(|delay| u8::try_from(delay).is_err());
+        let chunk_version = if extended_delays { 2 } else { 1 };
+
         out.extend_from_slice(&pump::PUMP_CHUNK_MAGIC);
-        out.put_u8(PUMP_CHUNK_VERSION);
+        out.put_u8(chunk_version);
         out.put_i32(WORLD_DATA_VERSION);
         out.put_i32(self.x);
         out.put_i32(self.z);
@@ -1041,24 +1048,30 @@ impl ChunkData {
             }
         }
 
-        let block_ticks = self.block_ticks.to_vec();
         out.put_u32(block_ticks.len() as u32);
         for tick in block_ticks {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            if extended_delays {
+                out.put_i32(tick.delay);
+            } else {
+                out.put_u8(tick.delay as u8);
+            }
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(tick.value.id.as_u16());
         }
 
-        let fluid_ticks = self.fluid_ticks.to_vec();
         out.put_u32(fluid_ticks.len() as u32);
         for tick in fluid_ticks {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            if extended_delays {
+                out.put_i32(tick.delay);
+            } else {
+                out.put_u8(tick.delay as u8);
+            }
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(tick.value.id);
         }
@@ -1120,7 +1133,7 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if version != 1 {
+        if !matches!(version, 1 | 2) {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unsupported pump chunk version {version}"
             )));
@@ -1261,8 +1274,9 @@ impl ChunkData {
                 "Unexpected EOF reading block tick count".into(),
             ));
         }
+        let tick_bytes = if version == 1 { 16 } else { 19 };
         let block_tick_count = buf.get_u32() as usize;
-        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * 16 {
+        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * tick_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid block tick count".into(),
             ));
@@ -1272,7 +1286,11 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
-            let delay = buf.get_u8();
+            let delay = if version == 1 {
+                i32::from(buf.get_u8())
+            } else {
+                buf.get_i32()
+            };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             if let Ok(priority) = TickPriority::try_from(priority)
@@ -1293,7 +1311,7 @@ impl ChunkData {
             ));
         }
         let fluid_tick_count = buf.get_u32() as usize;
-        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * 16 {
+        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * tick_bytes {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
                 "Invalid fluid tick count".into(),
             ));
@@ -1303,7 +1321,11 @@ impl ChunkData {
             let x = buf.get_i32();
             let y = buf.get_i32();
             let z = buf.get_i32();
-            let delay = buf.get_u8();
+            let delay = if version == 1 {
+                i32::from(buf.get_u8())
+            } else {
+                buf.get_i32()
+            };
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             if let Ok(priority) = TickPriority::try_from(priority)
@@ -1854,6 +1876,35 @@ mod tests {
                     BlockPos::new(1, -48, 1),
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn scheduled_delay_survives_anvil_and_both_pump_encodings() {
+        let position = Vector2::new(0, 0);
+        let bytes = test_chunk(vec![test_section(-4, "minecraft:stone", true)]).write();
+        for (delay, expected_version) in [(20, 1), (8_023, 2)] {
+            let chunk = ChunkData::internal_from_bytes(&bytes, position).unwrap();
+            chunk.block_ticks.schedule_tick(
+                &ScheduledTick {
+                    delay,
+                    priority: TickPriority::Normal,
+                    position: BlockPos::new(4, 4, 4),
+                    value: &Block::SNIFFER_EGG,
+                },
+                0,
+            );
+            let anvil =
+                ChunkData::internal_from_bytes(&chunk.internal_to_bytes(), position).unwrap();
+            let pump_bytes = chunk.internal_to_pump_bytes();
+            assert_eq!(pump_bytes[4], expected_version);
+            let pump = ChunkData::internal_from_pump_bytes(&pump_bytes, position).unwrap();
+            for reloaded in [anvil, pump] {
+                let ticks = reloaded.block_ticks.to_vec();
+                assert_eq!(ticks.len(), 1);
+                assert_eq!(ticks[0].delay, delay);
+                assert_eq!(ticks[0].value.id, Block::SNIFFER_EGG.id);
+            }
         }
     }
 
