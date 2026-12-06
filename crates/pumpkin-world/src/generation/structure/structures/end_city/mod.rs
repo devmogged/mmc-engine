@@ -1,8 +1,13 @@
 mod layout;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use pumpkin_data::{BlockDirection, Mirror, Rotation, item::Item, item_stack::ItemStack};
+use pumpkin_data::{
+    Block, BlockDirection, BlockState, Mirror, Rotation,
+    block_properties::{BlockProperties, ChestLikeProperties, HorizontalFacing},
+    item::Item,
+    item_stack::ItemStack,
+};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
@@ -25,6 +30,20 @@ use crate::{
 use self::layout::{EndCityLayout, PieceDescriptor};
 
 const LOOT_TABLE: &str = "minecraft:chests/end_city_treasure";
+
+/// How a registered generation provider handles the Elytra marker.
+pub enum ElytraMarker {
+    Frame,
+    Chest(String),
+}
+
+static ELYTRA_MARKER: OnceLock<ElytraMarker> = OnceLock::new();
+
+/// Install before worlds generate chunks. Frame markers carry provenance
+/// to entity admission so they can have a policy distinct from template frames.
+pub fn install_elytra_marker(marker: ElytraMarker) -> bool {
+    ELYTRA_MARKER.set(marker).is_ok()
+}
 
 pub struct EndCityGenerator;
 
@@ -193,6 +212,35 @@ impl EndCityTemplatePiece {
             }
             return;
         }
+        if marker.starts_with("Elytra")
+            && let Some(ElytraMarker::Chest(table)) = ELYTRA_MARKER.get()
+        {
+            let chest = Vector3::new(position.x, position.y - 1, position.z);
+            if chunk_box.contains_pos(&chest) {
+                let mut props = ChestLikeProperties::default(&Block::CHEST);
+                props.facing = match self.descriptor.rotation {
+                    Rotation::None => HorizontalFacing::South,
+                    Rotation::Clockwise90 => HorizontalFacing::West,
+                    Rotation::Rotate180 => HorizontalFacing::North,
+                    Rotation::CounterClockwise90 => HorizontalFacing::East,
+                };
+                chunk.set_block_state(
+                    chest.x,
+                    chest.y,
+                    chest.z,
+                    BlockState::from_id(props.to_state_id(&Block::CHEST)),
+                );
+                let mut nbt = NbtCompound::new();
+                nbt.put_string("id", "minecraft:chest".to_owned());
+                nbt.put_int("x", chest.x);
+                nbt.put_int("y", chest.y);
+                nbt.put_int("z", chest.z);
+                nbt.put_string("LootTable", table.clone());
+                nbt.put_long("LootTableSeed", random.next_i64());
+                chunk.add_block_entity(nbt);
+            }
+            return;
+        }
         if !chunk_box.contains_pos(&position) {
             return;
         }
@@ -227,6 +275,9 @@ impl EndCityTemplatePiece {
             ),
         );
         nbt.put_byte("Facing", facing.to_index() as i8);
+        if matches!(ELYTRA_MARKER.get(), Some(ElytraMarker::Frame)) {
+            nbt.put_bool("PumpkinEndShipMarker", true);
+        }
         nbt.put(
             "block_pos",
             NbtTag::IntArray(vec![position.x, position.y, position.z]),

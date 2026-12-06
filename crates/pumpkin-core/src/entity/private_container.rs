@@ -33,6 +33,13 @@ pub struct Hooks {
     pub damage: DamageHook,
     /// Whether the reference item is visible to this particular player.
     pub frame_visible: fn(&dyn EntityBase, &str, &Player) -> bool,
+    /// Periodic cart lifecycle callback after the engine releases its tick mutation fence.
+    pub cart_tick: fn(&dyn EntityBase, &str),
+    /// A player or other source is about to destroy the private cart.
+    /// Providers may veto the normal destruction to settle their saved inventory.
+    pub cart_break: DamageHook,
+    /// True permits the provider's private frame to remain without a backing block.
+    pub frame_self_support: fn(&dyn EntityBase, &str) -> bool,
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -94,4 +101,49 @@ pub(crate) fn frame_visible(entity: &dyn EntityBase, owner: &str, player: &Playe
     HOOKS
         .get()
         .is_some_and(|hooks| (hooks.frame_visible)(entity, owner, player))
+}
+
+pub(crate) fn tick(entity: &dyn EntityBase, tick: i32) {
+    use pumpkin_data::entity::EntityType;
+    let base = entity.get_entity();
+    let phase = tick.wrapping_add(base.entity_id);
+    if base.is_removed() {
+        return;
+    }
+    if (base.entity_type == &EntityType::ITEM_FRAME
+        || base.entity_type == &EntityType::GLOW_ITEM_FRAME)
+        && phase.rem_euclid(100) == 0
+        && let Some(frame) = entity.cast_any().downcast_ref::<ItemFrameEntity>()
+        && let Some((owner, _)) = frame.private_source()
+    {
+        frame.check_private_support(&owner);
+    }
+    if base.entity_type != &EntityType::CHEST_MINECART || phase.rem_euclid(20) != 0 {
+        return;
+    }
+    if let (Some(hooks), Some(cart)) = (
+        HOOKS.get(),
+        entity.cast_any().downcast_ref::<AbstractMinecart>(),
+    ) && let Some((owner, _, _)) = cart.private_source()
+    {
+        (hooks.cart_tick)(entity, &owner);
+    }
+}
+
+pub(crate) fn cart_break(
+    entity: &dyn EntityBase,
+    owner: &str,
+    kind: DamageType,
+    source: Option<&dyn EntityBase>,
+    cause: Option<&dyn EntityBase>,
+) -> bool {
+    HOOKS
+        .get()
+        .is_some_and(|hooks| (hooks.cart_break)(entity, owner, 0.0, kind, source, cause))
+}
+
+pub(crate) fn frame_self_support(frame: &ItemFrameEntity, owner: &str) -> bool {
+    HOOKS
+        .get()
+        .is_some_and(|hooks| (hooks.frame_self_support)(frame, owner))
 }

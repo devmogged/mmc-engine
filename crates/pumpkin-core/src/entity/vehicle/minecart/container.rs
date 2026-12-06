@@ -117,6 +117,20 @@ impl MinecartInventory {
         Some((owner.as_ref()?.clone(), table.clone(), *seed))
     }
 
+    pub(super) fn clear_private(&self) {
+        let mut loot = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut owner = self
+            .private_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *loot = None;
+        *owner = None;
+        self.access.store(0, Ordering::Release);
+    }
+
     pub fn read_nbt(&self, nbt: &NbtCompound) {
         let loot_table = nbt.get_string("LootTable").map(|loot_table| {
             (
