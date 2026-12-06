@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI32};
+use std::sync::{Arc, OnceLock};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tracked_data::TrackedData;
@@ -10,6 +10,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use crate::entity::mob::Mob;
 use crate::entity::r#type::from_type;
 use crate::entity::{Entity, EntityBase};
+use crate::world::World;
 
 #[derive(Clone, Copy)]
 pub struct ConversionParams {
@@ -25,6 +26,14 @@ impl ConversionParams {
             preserve_can_pick_up_loot,
         }
     }
+}
+
+type EquipmentConversionHook = fn(&World, &dyn EntityBase, &dyn EntityBase);
+static EQUIPMENT_CONVERSION_HOOK: OnceLock<EquipmentConversionHook> = OnceLock::new();
+
+/// Observe a one-to-one conversion after equipment moves and before publication.
+pub fn install_equipment_conversion_hook(hook: EquipmentConversionHook) -> bool {
+    EQUIPMENT_CONVERSION_HOOK.set(hook).is_ok()
 }
 
 pub fn convert_to(
@@ -47,6 +56,11 @@ pub fn convert_to(
     let to = converted.get_mob()?;
     convert_single(from, to, params);
     after_conversion(to);
+    if params.keep_equipment
+        && let Some(hook) = EQUIPMENT_CONVERSION_HOOK.get()
+    {
+        hook(&world, from, converted.as_ref());
+    }
     let leash_holder = from_entity.get_leash_holder();
     super::spawn::mark_spawn(
         converted.as_ref(),
