@@ -3468,8 +3468,33 @@ impl World {
         bounding_box: BoundingBox,
         entity: &dyn EntityBase,
     ) -> (Vec<BoundingBox>, Vec<(usize, BlockPos)>) {
-        let mut collisions = Vec::new();
+        self.collect_block_collisions(bounding_box, entity, false, |_| false)
+            .unwrap_or_default()
+    }
 
+    /// Gather movement shapes using the entity's context without reading unloaded terrain.
+    pub fn loaded_block_collisions(
+        &self,
+        bounds: BoundingBox,
+        entity: &dyn EntityBase,
+        ignore: impl Fn(&Block) -> bool,
+    ) -> Option<Vec<BoundingBox>> {
+        if !std::ptr::eq(self, &**entity.get_entity().world.load()) {
+            return None;
+        }
+        self.loaded_scan_bounds(&bounds)?;
+        self.collect_block_collisions(bounds, entity, true, ignore)
+            .map(|(shapes, _)| shapes)
+    }
+
+    fn collect_block_collisions(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+        require_loaded: bool,
+        ignore: impl Fn(&Block) -> bool,
+    ) -> Option<(Vec<BoundingBox>, Vec<(usize, BlockPos)>)> {
+        let mut collisions = Vec::new();
         let mut positions = Vec::new();
 
         let (vanilla, search) = Self::block_collision_search_boxes(&bounding_box);
@@ -3481,7 +3506,14 @@ impl World {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                 continue;
             }
-            let state = self.get_block_state(&pos);
+            if !self.is_in_build_limit(pos) {
+                continue;
+            }
+            let state = if require_loaded {
+                self.get_block_state_if_loaded(&pos)?
+            } else {
+                self.get_block_state(&pos)
+            };
 
             if state.is_air() {
                 continue;
@@ -3491,6 +3523,9 @@ impl World {
             }
 
             let block = Block::from_state_id(state.id);
+            if ignore(block) {
+                continue;
+            }
             let mut collided = false;
             if entity.get_entity().pass_through_block.load() == Some(block.id.as_u16()) {
                 continue;
@@ -3560,7 +3595,7 @@ impl World {
             }
         }
 
-        (collisions, positions)
+        Some((collisions, positions))
     }
 
     fn liquid_collision_shape_for_entity(

@@ -135,7 +135,7 @@ impl World {
         Some(result)
     }
 
-    fn loaded_scan_bounds(&self, bounds: &BoundingBox) -> Option<(BlockPos, BlockPos)> {
+    pub(super) fn loaded_scan_bounds(&self, bounds: &BoundingBox) -> Option<(BlockPos, BlockPos)> {
         let (min, max) = scan_bounds(bounds)?;
         if bounds.min.y < f64::from(self.get_bottom_y())
             || bounds.max.y > f64::from(self.get_top_y()) + 1.0

@@ -651,6 +651,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
     }
 
+    /// The allowed stable seats for a new mount or seat switch.
+    fn passenger_seats(&self, _passenger: &dyn EntityBase) -> Option<u64> {
+        None
+    }
+
     /// Maximum number of passengers this entity can carry.
     fn max_passengers(&self) -> usize {
         1
@@ -1763,14 +1768,22 @@ impl StableSeats {
         )
     }
 
-    fn available_to(&self, requested: Option<usize>, class: u8) -> Option<usize> {
-        if self.policies.is_empty() {
+    fn available_to(
+        &self,
+        requested: Option<usize>,
+        class: u8,
+        allowed: Option<u64>,
+    ) -> Option<usize> {
+        if self.policies.is_empty() && allowed.is_none() {
             return self.available(requested);
         }
         let admits = |index: &usize| {
-            self.policies
-                .get(*index)
-                .is_some_and(|policy| policy.allowed & class != 0)
+            (self.policies.is_empty()
+                || self
+                    .policies
+                    .get(*index)
+                    .is_some_and(|policy| policy.allowed & class != 0))
+                && seat_allowed(allowed, *index)
                 && self.available(Some(*index)).is_some()
         };
         requested.map_or_else(
@@ -1803,6 +1816,10 @@ impl StableSeats {
         self.riders.insert(rider, index);
         true
     }
+}
+
+fn seat_allowed(allowed: Option<u64>, index: usize) -> bool {
+    allowed.is_none_or(|mask| index < 64 && mask & (1 << index) != 0)
 }
 
 #[cfg(test)]
@@ -1853,20 +1870,38 @@ mod stable_seat_tests {
             ..Default::default()
         };
         assert_eq!(
-            seats.available_to(None, super::riding_policy::PLAYER),
+            seats.available_to(None, super::riding_policy::PLAYER, None),
             Some(0)
         );
-        assert_eq!(seats.available_to(None, super::riding_policy::LIVING), None);
         assert_eq!(
-            seats.available_to(Some(0), super::riding_policy::EQUINE),
+            seats.available_to(None, super::riding_policy::LIVING, None),
             None
         );
         assert_eq!(
-            seats.available_to(None, super::riding_policy::EQUINE),
+            seats.available_to(Some(0), super::riding_policy::EQUINE, None),
+            None
+        );
+        assert_eq!(
+            seats.available_to(None, super::riding_policy::EQUINE, None),
             Some(1)
         );
         assert!(seats.reserve(10, Some(1)));
-        assert_eq!(seats.available_to(None, super::riding_policy::EQUINE), None);
+        assert_eq!(
+            seats.available_to(None, super::riding_policy::EQUINE, None),
+            None
+        );
+    }
+
+    #[test]
+    fn seat_admission_skips_denied_seats_and_respects_specific_requests() {
+        let seats = StableSeats {
+            count: 3,
+            ..Default::default()
+        };
+        let class = super::riding_policy::LIVING;
+        assert_eq!(seats.available_to(None, class, Some(0b110)), Some(1));
+        assert_eq!(seats.available_to(Some(0), class, Some(0b110)), None);
+        assert_eq!(seats.available_to(None, class, Some(0)), None);
     }
 
     #[tokio::test]
@@ -6625,18 +6660,26 @@ impl Entity {
         passenger: i32,
         index: usize,
     ) -> bool {
-        let rider = {
+        let rider = self
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|rider| rider.get_entity().entity_id == passenger)
+            .cloned();
+        let Some(rider) = rider else { return false };
+        if !seat_allowed(vehicle.passenger_seats(rider.as_ref()), index) {
+            return false;
+        }
+        {
             let _mutation = self.checkpoint_mutation();
             let passengers = self
                 .passengers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(rider) = passengers
-                .iter()
-                .find(|rider| rider.get_entity().entity_id == passenger)
-            else {
+            if !passengers.iter().any(|entry| Arc::ptr_eq(entry, &rider)) {
                 return false;
-            };
+            }
             let mut seats = self
                 .stable_seats
                 .lock()
@@ -6651,8 +6694,7 @@ impl Entity {
             }) {
                 return false;
             }
-            rider.clone()
-        };
+        }
         position_rider(vehicle, rider.as_ref());
         if let Some(player) = rider.get_player() {
             let id = player.teleport_id_count.fetch_add(1, Relaxed) + 1;
@@ -6695,6 +6737,7 @@ impl Entity {
         passenger: &dyn EntityBase,
         requested: Option<usize>,
         check_policy: bool,
+        allowed: Option<u64>,
     ) -> bool {
         let id = passenger.get_entity().entity_id;
         let class = riding_policy::class(passenger);
@@ -6705,7 +6748,7 @@ impl Entity {
         match seats.as_mut() {
             Some(seats) if seats.count != 0 && !check_policy => seats.reserve(id, requested),
             Some(seats) if seats.count != 0 => seats
-                .available_to(requested, class)
+                .available_to(requested, class, allowed)
                 .is_some_and(|index| seats.reserve(id, Some(index))),
             _ => requested.is_none(),
         }
@@ -6715,15 +6758,16 @@ impl Entity {
         &self,
         passenger: &dyn EntityBase,
         requested: Option<usize>,
+        allowed: Option<u64>,
     ) -> bool {
         self.stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .filter(|seats| seats.count != 0)
-            .map_or(requested.is_none(), |seats| {
+            .map_or(requested.is_none() && allowed.is_none(), |seats| {
                 seats
-                    .available_to(requested, riding_policy::class(passenger))
+                    .available_to(requested, riding_policy::class(passenger), allowed)
                     .is_some()
             })
     }
@@ -6928,7 +6972,8 @@ impl Entity {
         force: bool,
         seat: Option<usize>,
     ) -> bool {
-        if !self.passenger_seat_available(passenger.as_ref(), seat)
+        let allowed = vehicle.passenger_seats(passenger.as_ref());
+        if !self.passenger_seat_available(passenger.as_ref(), seat, allowed)
             || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
             || vehicle.forced_passenger_limit().is_some_and(|limit| {
                 self.passengers
@@ -6997,7 +7042,7 @@ impl Entity {
         {
             return false;
         }
-        if !self.reserve_passenger_seat(passenger.as_ref(), seat, true) {
+        if !self.reserve_passenger_seat(passenger.as_ref(), seat, true, allowed) {
             return false;
         }
 
@@ -7135,7 +7180,7 @@ impl Entity {
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !self.reserve_passenger_seat(passenger.as_ref(), None, false) {
+        if !self.reserve_passenger_seat(passenger.as_ref(), None, false, None) {
             return;
         }
         *passenger_entity
