@@ -410,6 +410,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     /// Who shot or threw this, for projectiles.
+    fn is_arrow_projectile(&self) -> bool {
+        projectile::abstract_arrow::is_abstract_arrow(self.get_entity().entity_type)
+    }
+
     fn get_projectile_owner(&self) -> Option<&projectile::owner::ProjectileOwner> {
         None
     }
