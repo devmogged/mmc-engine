@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::block::entities::hopper::HopperBlockEntity;
+use crate::block::entities::hopper::{
+    ActorTransferSource, HopperBlockEntity, transfer_actor_inventory,
+};
 use crate::entity::{EntityBase, player::Player};
 use pumpkin_data::translation;
 use pumpkin_nbt::compound::NbtCompound;
@@ -74,6 +76,15 @@ impl HopperMinecart {
                     let drop_pos = source_pos.to_centered_f64();
                     world.scatter_stack(drop_pos.x, drop_pos.y, drop_pos.z, leftover);
                 }
+            }
+        } else if let Some(pulled) = transfer_actor_inventory(
+            &world,
+            ActorTransferSource::Minecart(actor),
+            source_pos,
+            Vector3::new(pos.x, pos.y + 1.5, pos.z),
+        ) {
+            if pulled {
+                return;
             }
         } else {
             // `Hopper.SUCK_AABB` around the cart; never blocked, the cart isn't grid aligned.

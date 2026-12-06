@@ -24,6 +24,25 @@ impl BlockEntity for DropperBlockEntity {
         self.metadata.write_nbt(nbt);
     }
 
+    fn try_inventory_checkpoint(
+        &self,
+        edit: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
+        persist: &mut dyn FnMut(&NbtCompound, &NbtCompound) -> bool,
+    ) -> bool {
+        self.try_update_inventory(&mut |current, trial| {
+            if !edit(current, trial) {
+                return false;
+            }
+            let mut before = NbtCompound::new();
+            self.write_identity(&mut before);
+            self.metadata.write_nbt(&mut before);
+            super::write_checkpoint_items(current, &mut before);
+            let mut after = before.clone();
+            super::write_checkpoint_items(trial, &mut after);
+            persist(&before, &after)
+        })
+    }
+
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized,

@@ -12,7 +12,9 @@ use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
 
 use crate::block::entities::dropper::DropperBlockEntity;
-use crate::block::entities::hopper::HopperBlockEntity;
+use crate::block::entities::hopper::{
+    ActorTransferSource, HopperBlockEntity, transfer_actor_inventory,
+};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::Facing;
 use pumpkin_data::entity::EntityType;
@@ -180,6 +182,17 @@ impl BlockBehaviour for DropperBlock {
                     {
                         args.world.drop_stack(args.position, leftover);
                     }
+                    return;
+                }
+
+                if transfer_actor_inventory(
+                    args.world,
+                    ActorTransferSource::Dropper(dropper, slot_index, &item),
+                    target_pos,
+                    target_pos.to_centered_f64(),
+                )
+                .is_some()
+                {
                     return;
                 }
 
