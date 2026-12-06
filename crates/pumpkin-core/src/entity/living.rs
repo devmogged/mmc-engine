@@ -3433,7 +3433,18 @@ impl LivingEntity {
                 )
             });
         let world = self.entity.world.load();
-        if let Some(loot_table) = world.get_loot_table(&key) {
+        let extra = mob.map_or_else(Vec::new, |mob| {
+            std::mem::take(
+                &mut *mob
+                    .extra_death_loot_tables
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        });
+        for key in std::iter::once(key).chain(extra) {
+            let Some(loot_table) = world.get_loot_table(&key) else {
+                continue;
+            };
             let seed = mob
                 .map(|mob| mob.death_loot_table_seed.load(Relaxed))
                 .filter(|seed| *seed != 0)
