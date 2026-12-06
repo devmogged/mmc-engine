@@ -1,6 +1,6 @@
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId, block_properties::OakLeavesLikeProperties,
-    tag, tag::Taggable,
+    content::physical_state, tag, tag::Taggable,
 };
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
@@ -26,7 +26,7 @@ pub fn get_distance_at(block: &Block, state_id: BlockStateId) -> u8 {
     if block.has_tag(&tag::Block::MINECRAFT_PREVENTS_NEARBY_LEAF_DECAY) {
         0
     } else if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
-        OakLeavesLikeProperties::from_state_id(state_id).distance
+        OakLeavesLikeProperties::from_state_id(physical_state(state_id)).distance
     } else {
         DECAY_DISTANCE
     }
@@ -52,20 +52,35 @@ pub fn update_distance(
     props
 }
 
+fn leaf_state(
+    block: &Block,
+    physical: BlockStateId,
+    props: OakLeavesLikeProperties,
+) -> BlockStateId {
+    let template = physical.to_block();
+    let state = props.to_state_id(template);
+    if block == template {
+        state
+    } else {
+        block.with_properties_of(template, state)
+    }
+}
+
 impl BlockBehaviour for LeavesBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        let mut props = OakLeavesLikeProperties::from_state_id(args.block.default_state.id);
+        let physical = physical_state(args.block.default_state.id);
+        let mut props = OakLeavesLikeProperties::from_state_id(physical);
         props.persistent = true;
         props.waterlogged = args.replacing.water_source();
         props = update_distance(args.world, args.position, props);
-        props.to_state_id(args.block)
+        leaf_state(args.block, physical, props)
     }
 
     fn get_state_for_neighbor_update(
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        let current_props = OakLeavesLikeProperties::from_state_id(args.state_id);
+        let current_props = OakLeavesLikeProperties::from_state_id(physical_state(args.state_id));
         if current_props.waterlogged {
             args.world.schedule_fluid_tick(
                 &pumpkin_data::fluid::Fluid::WATER,
@@ -89,9 +104,10 @@ impl BlockBehaviour for LeavesBlock {
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         let state_id = args.world.get_block_state_id(args.position);
-        let props = OakLeavesLikeProperties::from_state_id(state_id);
+        let physical = physical_state(state_id);
+        let props = OakLeavesLikeProperties::from_state_id(physical);
         let updated_props = update_distance(&**args.world, args.position, props);
-        let new_state_id = updated_props.to_state_id(args.block);
+        let new_state_id = leaf_state(args.block, physical, updated_props);
         if new_state_id != state_id {
             args.world
                 .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_ALL);
@@ -100,7 +116,7 @@ impl BlockBehaviour for LeavesBlock {
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         let state_id = args.world.get_block_state_id(args.position);
-        let props = OakLeavesLikeProperties::from_state_id(state_id);
+        let props = OakLeavesLikeProperties::from_state_id(physical_state(state_id));
         if !props.persistent && props.distance == DECAY_DISTANCE {
             if let Some(server) = args.world.server.upgrade() {
                 let mut event =

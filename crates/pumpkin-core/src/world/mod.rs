@@ -940,9 +940,14 @@ impl World {
                 migrations.push(pos);
             }
         }
+        let mut content_chunk_changes = Vec::new();
+        let observes_content_chunks = crate::block::entities::content::observes_chunks();
         for change in self.level.loaded_chunk_changes() {
             match change {
                 pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+                    if observes_content_chunks {
+                        content_chunk_changes.push((pos, true));
+                    }
                     if self
                         .level
                         .read_chunk_sync(&pos, |chunk| chunk.has_pending_post_processing())
@@ -961,6 +966,9 @@ impl World {
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_active_chunks.remove(&pos);
+                        if observes_content_chunks {
+                            content_chunk_changes.push((pos, false));
+                        }
                     }
                 }
             }
@@ -998,6 +1006,9 @@ impl World {
         }
         for pos in migrations {
             self.migrate_pending_block_entities(pos);
+        }
+        for (pos, loaded) in content_chunk_changes {
+            crate::block::entities::content::notify_chunk(self, pos, loaded);
         }
 
         for pos in forced_chunks {
