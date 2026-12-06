@@ -452,7 +452,7 @@ pub enum PlayerBreakOutcome {
     Denied,
 }
 
-type PlayerBreakHook = fn(PlayerBreakRequest<'_>) -> PlayerBreakOutcome;
+type PlayerBreakHook = fn(&PlayerBreakRequest<'_>) -> PlayerBreakOutcome;
 type PlayerBreakFilter = fn(BlockStateId) -> bool;
 static PLAYER_BREAK_HOOK: std::sync::OnceLock<(PlayerBreakFilter, PlayerBreakHook)> =
     std::sync::OnceLock::new();
@@ -7719,7 +7719,7 @@ impl World {
             {
                 drop(mutation);
                 if globally_allowed && let Some(hook) = hook {
-                    hook(PlayerBreakRequest {
+                    hook(&PlayerBreakRequest {
                         world: self,
                         player,
                         position: *position,
@@ -7767,7 +7767,7 @@ impl World {
             // A journaled custom decision takes the world checkpoint gate.
             let (_, fluid) = self.get_fluid_and_fluid_state(position);
             drop(mutation);
-            match hook(PlayerBreakRequest {
+            match hook(&PlayerBreakRequest {
                 world: self,
                 player,
                 position: *position,

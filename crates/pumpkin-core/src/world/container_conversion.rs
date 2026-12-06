@@ -85,8 +85,6 @@ fn supported(state: BlockStateId, nbt: &NbtCompound) -> bool {
         && nbt
             .get_string("LootTable")
             .is_some_and(|key| !key.is_empty())
-        && nbt.get("Lock").is_none()
-        && nbt.get("lock").is_none()
         && (nbt.get("Items").is_none()
             || nbt
                 .get_list("Items")
@@ -344,6 +342,9 @@ fn replace(
     if data.get_string("LootTable") != source.get_string("LootTable")
         || data.get_long("LootTableSeed").unwrap_or(0)
             != source.get_long("LootTableSeed").unwrap_or(0)
+        || ["lock", "Lock"]
+            .into_iter()
+            .any(|key| data.get(key) != source.get(key))
     {
         return Outcome::Deferred;
     }
@@ -505,7 +506,7 @@ mod tests {
             nbt.put_string("id", id.to_owned());
             assert!(supported(block.default_state.id, &nbt));
             nbt.put_string("lock", "secret".to_owned());
-            assert!(!supported(block.default_state.id, &nbt));
+            assert!(supported(block.default_state.id, &nbt));
         }
         let other_half = Block::CHEST
             .states
@@ -531,7 +532,7 @@ mod tests {
         for key in ["Lock", "lock"] {
             let mut locked = base.clone();
             locked.put_string(key, "secret".to_owned());
-            assert!(!supported(single, &locked));
+            assert!(supported(single, &locked));
         }
         let mut no_table = base.clone();
         no_table.child_tags.remove("LootTable");
