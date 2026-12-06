@@ -503,6 +503,12 @@ impl ItemBehaviour for SpawnEggItem {
                 Some(player),
             );
 
+            if egg_kind(item).is_some()
+                && !world.no_collision(mob.as_ref(), mob.get_entity().bounding_box.load())
+            {
+                return BlockActionResult::Fail;
+            }
+
             if world.spawn_creature(
                 mob,
                 CreatureSpawnReason::SpawnerEgg,

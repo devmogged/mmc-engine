@@ -175,6 +175,15 @@ impl ItemFrameEntity {
         Some((contents.owner.as_ref()?.clone(), contents.item.clone()))
     }
 
+    /// Verify that the checkpointed entity still owns this exact reference.
+    /// Callers hold the world checkpoint and entity mutation gates.
+    pub fn private_source_matches_record(&self, record: &NbtCompound) -> bool {
+        self.private_source().is_some_and(|(owner, item)| {
+            record.get_string(PRIVATE_OWNER) == Some(owner.as_str())
+                && item.to_nbt().as_ref() == record.get_compound("Item")
+        })
+    }
+
     /// Re-project the immutable reference after a provider changes its claims.
     /// Never store this owner-specific value in the shared metadata tracker.
     pub fn refresh_private_views(&self) {
@@ -645,6 +654,13 @@ mod tests {
         assert_eq!(frame.get_pick_result().get_item().id, Item::ITEM_FRAME.id);
         let mut saved = NbtCompound::new();
         frame.write_custom_nbt(&mut saved);
+        assert!(frame.private_source_matches_record(&saved));
+        let mut wrong_item = saved.clone();
+        wrong_item.put_compound("Item", ItemStack::new(1, &Item::STONE).to_nbt().unwrap());
+        assert!(!frame.private_source_matches_record(&wrong_item));
+        let mut wrong_owner = saved.clone();
+        wrong_owner.put_string(PRIVATE_OWNER, "other".into());
+        assert!(!frame.private_source_matches_record(&wrong_owner));
         let restored = ItemFrameEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
