@@ -117,29 +117,34 @@ pub fn load_tags_from_dir<S1: std::hash::BuildHasher + Default, S2: std::hash::B
     total_loaded
 }
 
-/// Hands the loaded block and item tag memberships to [`pumpkin_data::tag_overlay`].
+/// Hands loaded gameplay tag memberships to [`pumpkin_data::tag_overlay`].
 ///
 /// Only memberships beyond the generated vanilla tags go there.
 pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::BuildHasher>(
     tags: &HashMap<String, HashMap<String, DynamicTagEntry, S1>, S2>,
+    damage_type_id: impl Fn(&str) -> Option<u16> + Copy,
 ) {
-    let registries: [(&str, RegistryKey, IdLookup); 3] = [
-        ("block", RegistryKey::Block, |name| {
-            Block::from_registry_key(name).map(|b| b.id.as_u16())
-        }),
-        ("item", RegistryKey::Item, |name| {
-            Item::from_registry_key(name).map(|i| i.id)
-        }),
-        ("enchantment", RegistryKey::Enchantment, |name| {
-            pumpkin_data::Enchantment::from_name(name).map(|enchantment| enchantment.id)
-        }),
+    let registries = [
+        ("block", RegistryKey::Block),
+        ("item", RegistryKey::Item),
+        ("enchantment", RegistryKey::Enchantment),
+        ("damage_type", RegistryKey::DamageType),
     ];
     let mut memberships: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();
     let mut removed: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();
     let mut item_tags = None;
     let mut block_tags = HashMap::new();
     let empty = HashMap::with_hasher(S1::default());
-    for (category, key, lookup) in registries {
+    for (category, key) in registries {
+        let lookup = |name: &str| match key {
+            RegistryKey::Block => Block::from_registry_key(name).map(|b| b.id.as_u16()),
+            RegistryKey::Item => Item::from_registry_key(name).map(|i| i.id),
+            RegistryKey::Enchantment => {
+                pumpkin_data::Enchantment::from_name(name).map(|enchantment| enchantment.id)
+            }
+            RegistryKey::DamageType => damage_type_id(name),
+            _ => None,
+        };
         let category_tags = match tags.get(category) {
             Some(tags) => tags,
             None if key == RegistryKey::Block => &empty,
@@ -182,8 +187,6 @@ pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::Buil
     pumpkin_data::tag_overlay::set_with_removals(memberships, block_tags, removed);
     pumpkin_data::tag_overlay::set_item_tags(item_tags);
 }
-
-type IdLookup = fn(&str) -> Option<u16>;
 
 /// Every tag a registry has once packs load: the loaded ones and the generated vanilla ones,
 /// which can gain members through a nested tag a pack extends.
@@ -621,6 +624,7 @@ mod tests {
 
     #[test]
     fn loaded_tags_reach_gameplay_tag_checks() {
+        use pumpkin_data::damage::DamageType;
         use pumpkin_data::tag::Taggable;
 
         let temp = tempfile::tempdir().expect("tempdir");
@@ -642,7 +646,21 @@ mod tests {
 
         let mut map: HashMap<String, HashMap<String, DynamicTagEntry>> = HashMap::new();
         load_tags_from_dir("custom", &tags_dir, &mut map);
-        publish_overlay(&map);
+        let damage_tags = tags_dir.join("damage_type");
+        fs::create_dir_all(&damage_tags).expect("create damage dir");
+        fs::write(
+            damage_tags.join("bypasses_armor.json"),
+            r#"{"values": ["custom:impale"]}"#,
+        )
+        .expect("write damage tag");
+        load_tags_from_dir("minecraft", &tags_dir, &mut map);
+        let impale = DamageType {
+            id: 100,
+            ..DamageType::GENERIC
+        };
+        publish_overlay(&map, |name| {
+            (name == "custom:impale").then_some(u16::from(impale.id))
+        });
 
         assert_eq!(
             Block::OAK_PLANKS.is_tagged_with("#custom:things"),
@@ -662,6 +680,11 @@ mod tests {
         assert_eq!(
             pumpkin_data::tag_overlay::block_tag_ids("custom:unknown"),
             None
+        );
+        assert!(impale.has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_BYPASSES_ARMOR));
+        assert!(impale.has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_BYPASSES_SHIELD));
+        assert!(
+            !DamageType::CACTUS.has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_BYPASSES_ARMOR)
         );
     }
 }
