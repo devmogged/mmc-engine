@@ -5475,11 +5475,9 @@ impl LivingEntity {
             player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
         }
         self.complete_consumption(caller, item);
-        Some(Self::apply_use_remainder(
+        Some(Self::detached_use_remainder(
             item,
-            item.clone(),
             player.is_some_and(super::player::Player::is_creative),
-            |_| {},
         ))
     }
 
@@ -5488,6 +5486,18 @@ impl LivingEntity {
             self.play_consume_sound(caller, item);
         }
         self.consume_food_and_effects(caller, item);
+        self.finish_consumption_events(caller, item);
+    }
+
+    /// Notify a successful external food checkpoint. Its hunger and effects
+    /// have already been published by the transaction.
+    pub fn publish_checkpointed_food(&self, player: &super::player::Player, item: &ItemStack) {
+        self.play_food_sounds(item);
+        player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
+        self.finish_consumption_events(player, item);
+    }
+
+    fn finish_consumption_events(&self, caller: &dyn EntityBase, item: &ItemStack) {
         if let Some(player) = caller.get_player() {
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
@@ -5611,6 +5621,11 @@ impl LivingEntity {
         }
     }
 
+    /// Compute the exact remainder of a detached, one-count use.
+    pub fn detached_use_remainder(item: &ItemStack, creative: bool) -> ItemStack {
+        Self::apply_use_remainder(item, item.clone(), creative, |_| {})
+    }
+
     pub(crate) fn apply_use_remainder(
         consumed_template: &ItemStack,
         mut stack: ItemStack,
@@ -5664,30 +5679,34 @@ impl LivingEntity {
             return;
         };
         if let Some(player) = caller.get_player() {
-            let world = self.entity.world.load();
-            let pos = self.entity.pos.load();
-            let mut rng = rand::rng();
-            if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
-                world.play_sound_event_fine(
-                    &consumable.sound_event,
-                    SoundCategory::Neutral,
-                    &pos,
-                    1.0,
-                    rng.triangle(1.0, 0.4) as f32,
-                );
-            }
             player
                 .hunger_manager
                 .eat(player, food.nutrition as u8, food.saturation);
-            world.play_sound_fine(
-                Sound::EntityPlayerBurp,
-                SoundCategory::Players,
-                &pos,
-                0.5,
-                rng.random_range(0.9..1.0),
-            );
-            world.play_bedrock_level_sound("burp", &pos, -1);
+            self.play_food_sounds(item);
         }
+    }
+
+    fn play_food_sounds(&self, item: &ItemStack) {
+        let world = self.entity.world.load();
+        let pos = self.entity.pos.load();
+        let mut rng = rand::rng();
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+            world.play_sound_event_fine(
+                &consumable.sound_event,
+                SoundCategory::Neutral,
+                &pos,
+                1.0,
+                rng.triangle(1.0, 0.4) as f32,
+            );
+        }
+        world.play_sound_fine(
+            Sound::EntityPlayerBurp,
+            SoundCategory::Players,
+            &pos,
+            0.5,
+            rng.random_range(0.9..1.0),
+        );
+        world.play_bedrock_level_sound("burp", &pos, -1);
     }
 
     /// Applies data-driven `apply_effects` consume effects after an item completes use.
