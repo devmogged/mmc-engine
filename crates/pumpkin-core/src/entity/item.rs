@@ -649,7 +649,7 @@ impl ItemEntity {
         velo
     }
 
-    fn update_no_physics_and_push_out(&self) {
+    fn update_no_physics_and_push_out(&self, caller: &dyn EntityBase) {
         let entity = &self.entity;
         let pos = entity.pos.load();
         let bounding_box = entity.bounding_box.load();
@@ -657,7 +657,7 @@ impl ItemEntity {
         let no_physics = !entity
             .world
             .load()
-            .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
+            .is_space_empty_for_entity(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7), caller);
 
         entity.no_physics.store(no_physics, Ordering::Relaxed);
 
@@ -930,7 +930,7 @@ impl EntityBase for ItemEntity {
             .velocity
             .store(self.apply_fluid_drag_or_gravity(original_velo));
 
-        self.update_no_physics_and_push_out();
+        self.update_no_physics_and_push_out(caller);
 
         let move_velo = entity.velocity.load(); // In case push_out_of_blocks modifies it
 
