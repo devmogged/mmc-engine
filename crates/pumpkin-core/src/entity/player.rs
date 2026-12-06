@@ -724,6 +724,8 @@ pub struct Player {
     pub breath_manager: BreathManager,
     /// Manages the player's hunger level.
     pub hunger_manager: HungerManager,
+    /// A committed consumption whose native effects still need to run.
+    pub(crate) pending_food_effects: std::sync::Mutex<Option<ItemStack>>,
     /// The ID of the currently open container (if any).
     pub open_container: AtomicCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
@@ -1118,6 +1120,7 @@ impl Player {
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
+            pending_food_effects: std::sync::Mutex::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
             current_block_breaking_speed: AtomicU32::new(0),
             synced_mining_efficiency_level: AtomicI32::new(-1),
@@ -3953,6 +3956,10 @@ impl Player {
         }
         self.last_attacked_ticks.fetch_add(1, Ordering::Relaxed);
 
+        if self.has_client_loaded() {
+            self.complete_checkpointed_food_effects();
+        }
+
         self.living_entity.tick(self, server);
 
         self.breath_manager.tick(self);
@@ -6128,6 +6135,29 @@ impl Player {
             .invulnerable
             || can_always_eat
             || self.hunger_manager.level.load() < 20
+    }
+
+    /// Acquired before inventory and entity locks by a food checkpoint.
+    pub fn try_food_effects_checkpoint(
+        &self,
+    ) -> Option<std::sync::MutexGuard<'_, Option<ItemStack>>> {
+        self.pending_food_effects.try_lock().ok()
+    }
+
+    /// Finish committed effects. Player snapshots must capture both their
+    /// result and removal of the pending record, so recovery can retry.
+    pub fn complete_checkpointed_food_effects(&self) {
+        let Ok(mut pending) = self.pending_food_effects.try_lock() else {
+            return;
+        };
+        if let Some(stack) = pending.as_ref()
+            && self
+                .living_entity
+                .supports_checkpointed_food_effects(self, stack)
+        {
+            self.living_entity.consume_effects_without_food(self, stack);
+            *pending = None;
+        }
     }
 
     pub fn can_food_heal(&self) -> bool {
@@ -9809,6 +9839,12 @@ impl EntityBase for Player {
         );
 
         self.hunger_manager.read_nbt_non_mut(nbt);
+        *self
+            .pending_food_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_compound(crate::data::player_server::PENDING_FOOD_EFFECTS)
+            .and_then(ItemStack::read_item_stack);
 
         if let Some(air) = nbt
             .get_short("Air")
