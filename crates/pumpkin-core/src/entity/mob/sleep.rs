@@ -10,6 +10,8 @@ use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::block::blocks::bed::BedBlock;
+use crate::entity::EntityBase;
+use crate::world::sleep;
 
 use super::MobEntity;
 
@@ -31,7 +33,7 @@ impl MobEntity {
     }
 
     /// Put a nearby, living mob to bed until it wakes, takes damage or daylight returns.
-    pub fn start_bed_sleep(&self, bed_pos: BlockPos) -> bool {
+    pub fn start_bed_sleep(&self, sleeper: &dyn EntityBase, bed_pos: BlockPos) -> bool {
         let entity = &self.living_entity.entity;
         let world = entity.world.load();
         if !world
@@ -46,10 +48,15 @@ impl MobEntity {
         if bed_pos.dist_to_center_sqr(pos.x, pos.y, pos.z) >= 4.0 {
             return false;
         }
-        self.start_sleeping(bed_pos, true)
+        self.start_sleeping(sleeper, bed_pos, true)
     }
 
-    pub(crate) fn start_sleeping(&self, bed_pos: BlockPos, forced: bool) -> bool {
+    pub(crate) fn start_sleeping(
+        &self,
+        sleeper: &dyn EntityBase,
+        bed_pos: BlockPos,
+        forced: bool,
+    ) -> bool {
         let entity = &self.living_entity.entity;
         if !self.living_entity.is_alive() || entity.has_vehicle() || entity.has_passengers() {
             return false;
@@ -97,7 +104,7 @@ impl MobEntity {
         drop(sleeping);
         entity.set_pose(EntityPose::Sleeping);
         if forced && entity.pose.load() != EntityPose::Sleeping {
-            self.stop_bed_sleep();
+            self.clear_bed_sleep();
             return false;
         }
         entity.set_synced_data(tracked_data::living_entity::SLEEPING_POS_ID, Some(bed_pos));
@@ -108,20 +115,27 @@ impl MobEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .stop();
         }
+        sleep::notify(&world, sleeper, bed_pos, true);
         true
     }
 
-    pub fn stop_bed_sleep(&self) -> bool {
+    pub fn stop_bed_sleep(&self, sleeper: &dyn EntityBase) -> bool {
+        let Some(bed_pos) = self.clear_bed_sleep() else {
+            return false;
+        };
+        let world = self.living_entity.entity.world.load();
+        sleep::notify(&world, sleeper, bed_pos, false);
+        true
+    }
+
+    fn clear_bed_sleep(&self) -> Option<BlockPos> {
         let entity = &self.living_entity.entity;
         let world = entity.world.load();
-        let Some(bed_pos) = self
+        let bed_pos = self
             .sleeping_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        else {
-            return false;
-        };
+            .take()?;
         self.forced_sleep.store(false, Relaxed);
         if let Some(state_id) = world.get_block_state_id_if_loaded(&bed_pos) {
             let block = Block::from_state_id(state_id);
@@ -172,7 +186,7 @@ impl MobEntity {
             tracked_data::living_entity::SLEEPING_POS_ID,
             None::<BlockPos>,
         );
-        true
+        Some(bed_pos)
     }
 
     #[must_use]
@@ -191,7 +205,7 @@ impl MobEntity {
         Block::from_state_id(state_id).has_tag(&BlockTag::MINECRAFT_BEDS)
     }
 
-    pub(super) fn tick_bed_sleep(&self) {
+    pub(super) fn tick_bed_sleep(&self, sleeper: &dyn EntityBase) {
         if !self.is_forced_sleeping() {
             return;
         }
@@ -202,7 +216,7 @@ impl MobEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_night();
         if !night || !self.check_bed_exists() || !self.living_entity.is_alive() {
-            self.stop_bed_sleep();
+            self.stop_bed_sleep(sleeper);
         }
     }
 }
