@@ -40,6 +40,54 @@ pub struct MobSoundOverrides {
     pub hurt: SoundOverride,
     pub death: SoundOverride,
     pub step: SoundOverride,
+    pub alternate: Option<AlternateMobSounds>,
+}
+
+pub struct AlternateMobSounds {
+    pub name_contains: String,
+    pub always: bool,
+    pub ambient_frequency: u32,
+    pub ambient: SoundOverride,
+    pub step: SoundOverride,
+}
+
+impl AlternateMobSounds {
+    pub fn name_matches(&self, entity: &Entity) -> bool {
+        if self.always {
+            return true;
+        }
+        !self.name_contains.is_empty()
+            && entity
+                .custom_name
+                .load()
+                .as_ref()
+                .as_ref()
+                .is_some_and(|name| {
+                    let name = name.clone().get_text();
+                    let mut chars = name.chars();
+                    let mut plain = String::with_capacity(name.len());
+                    while let Some(c) = chars.next() {
+                        if c == '\u{a7}' {
+                            chars.next();
+                        } else {
+                            plain.extend(c.to_lowercase());
+                        }
+                    }
+                    plain.contains(&self.name_contains)
+                })
+    }
+}
+
+impl MobSoundOverrides {
+    pub fn select_step(&self, entity: &Entity) -> &SoundOverride {
+        if let Some(alternate) = &self.alternate
+            && alternate.name_matches(entity)
+        {
+            &alternate.step
+        } else {
+            &self.step
+        }
+    }
 }
 
 #[cfg(test)]

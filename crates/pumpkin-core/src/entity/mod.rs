@@ -3969,12 +3969,15 @@ impl Entity {
             return false;
         }
         if should_sound {
-            if let Some(sounds) = self.mob_sounds.get() {
-                sounds.step.play(self, caller.sound_source(), 0.15, 1.0);
+            let play_additional_step_sound = if let Some(sounds) = self.mob_sounds.get() {
+                let step = sounds.select_step(self);
+                step.play(self, caller.sound_source(), 0.15, 1.0);
+                !matches!(step, sound_overrides::SoundOverride::Silent)
             } else {
                 caller.play_step_sound(pos, state);
-            }
-            if self.should_play_amethyst_step_sound(state) {
+                true
+            };
+            if play_additional_step_sound && self.should_play_amethyst_step_sound(state) {
                 self.play_amethyst_step_sound(caller);
             }
         }

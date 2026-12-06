@@ -2860,9 +2860,19 @@ pub trait Mob: EntityBase + Send + Sync {
             self.reset_ambient_sound_time();
             let living = &mob.living_entity;
             if let Some(sounds) = living.entity.mob_sounds.get() {
-                sounds
-                    .ambient
-                    .play(&living.entity, self.sound_source(), 1.0, living.get_pitch());
+                let ambient = if let Some(alternate) = &sounds.alternate
+                    && (alternate.name_matches(&living.entity)
+                        || (alternate.ambient_frequency != 0
+                            && self
+                                .get_random()
+                                .random_range(0..alternate.ambient_frequency)
+                                == 0))
+                {
+                    &alternate.ambient
+                } else {
+                    &sounds.ambient
+                };
+                ambient.play(&living.entity, self.sound_source(), 1.0, living.get_pitch());
             } else {
                 self.play_ambient_sound();
             }
