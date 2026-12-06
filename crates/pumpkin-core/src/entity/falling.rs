@@ -167,6 +167,34 @@ impl FallingEntity {
         block_state: BlockStateId,
         observed: BlockStateId,
     ) -> Option<Arc<Self>> {
+        let (falling, leftover) = Self::prepare_transition(world, position, block_state)?;
+
+        // Every registered custom block has a host-managed block entity, even
+        // stateless blocks such as corium. Allow the empty storage wrapper,
+        // but do not move arbitrary inventories or other persistent machines.
+        if !block_state.is_vanilla() && block_state.to_state().has_block_entity() {
+            let stored = world.get_block_entity(&position)?;
+            let mut data = NbtCompound::new();
+            stored.write_nbt(&mut data);
+            if !data.child_tags.is_empty() {
+                return None;
+            }
+        }
+
+        // An event handler may have run long enough for another task to change the source block.
+        world.set_block_state_if(&position, leftover, BlockFlags::NOTIFY_ALL, |current| {
+            current == observed
+        })?;
+        let falling = Arc::new(falling);
+        world.spawn_entity_non_save(falling.clone());
+        Some(falling)
+    }
+
+    fn prepare_transition(
+        world: &Arc<World>,
+        position: BlockPos,
+        block_state: BlockStateId,
+    ) -> Option<(Self, BlockStateId)> {
         let block = Block::from_state_id(block_state);
         // Vanilla copies the state with `WATERLOGGED` cleared onto the entity.
         // `None` means the state has no water to clear.
@@ -191,29 +219,22 @@ impl FallingEntity {
         }) {
             return None;
         }
-
-        // Every registered custom block has a host-managed block entity, even
-        // stateless blocks such as corium. Allow the empty storage wrapper,
-        // but do not move arbitrary inventories or other persistent machines.
-        if !block_state.is_vanilla() && block_state.to_state().has_block_entity() {
-            let stored = world.get_block_entity(&position)?;
-            let mut data = NbtCompound::new();
-            stored.write_nbt(&mut data);
-            if !data.child_tags.is_empty() {
-                return None;
-            }
-        }
-
-        // An event handler may have run long enough for another task to change the source block.
-        world.set_block_state_if(&position, leftover, BlockFlags::NOTIFY_ALL, |current| {
-            current == observed
-        })?;
         entity
             .data
             .store(falling_state.as_u32() as i32, Ordering::Relaxed);
-        let falling = Arc::new(Self::new(entity, falling_state));
-        world.spawn_entity_non_save(falling.clone());
-        Some(falling)
+        Some((Self::new(entity, falling_state), leftover))
+    }
+
+    /// Test support without loading chunks or inspecting block entity data.
+    #[must_use]
+    pub fn content_fall_is_unsupported(world: &World, position: BlockPos) -> bool {
+        world.is_in_build_limit(position)
+            && (position.0.y == world.min_y
+                || world
+                    .get_block_state_id_if_loaded(&position.down())
+                    .is_some_and(|below| {
+                        FallingBlock::can_fall_through(below.to_state(), below.to_block())
+                    }))
     }
 
     /// Stage an unsupported custom block with its complete saved block entity.
@@ -226,37 +247,12 @@ impl FallingEntity {
         data: NbtCompound,
     ) -> Option<(Self, BlockStateId)> {
         if content_source(state, &data)? != position
-            || !world.is_in_build_limit(position)
+            || !Self::content_fall_is_unsupported(world, position)
             || world.get_block_state_id_if_loaded(&position) != Some(state)
         {
             return None;
         }
-        let below = world.get_block_state_id_if_loaded(&position.down())?;
-        if !FallingBlock::can_fall_through(below.to_state(), below.to_block()) {
-            return None;
-        }
-        let block = state.to_block();
-        let falling_state = block.set_waterlogged(state, false).unwrap_or(state);
-        let leftover = if block.is_waterlogged(state) {
-            Block::WATER.default_state.id
-        } else {
-            BlockStateId::AIR
-        };
-        let entity = Entity::new(
-            world.clone(),
-            position.0.to_f64().add_raw(0.5, 0.0, 0.5),
-            &EntityType::FALLING_BLOCK,
-        );
-        if world.cancelled_by_plugin(|| {
-            EntityChangeBlockEvent::new(
-                entity.entity_id,
-                position,
-                leftover.to_block().to_resource_location(),
-            )
-        }) {
-            return None;
-        }
-        let mut falling = Self::new(entity, falling_state);
+        let (mut falling, leftover) = Self::prepare_transition(world, position, state)?;
         falling.drop_item = AtomicBool::new(false);
         falling.block_data = Mutex::new(Some(data));
         falling.journaled_content = AtomicBool::new(true);
@@ -264,6 +260,7 @@ impl FallingEntity {
     }
 
     /// Check the persisted record before it can enter the durable publication queue.
+    #[must_use]
     pub fn is_journaled_content_record(record: &NbtCompound) -> bool {
         record.get_string("id") == Some("minecraft:falling_block")
             && record.get_bool("PumpkinJournaledContent") == Some(true)
@@ -278,6 +275,9 @@ impl FallingEntity {
     /// The world runs this after releasing the shared entity tick fence.
     /// A journaled landing needs exclusive ownership of the actor record.
     pub(crate) fn finish_content_landing(&self) {
+        if !self.journaled_content.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(LandingSite {
             position,
             expected,
