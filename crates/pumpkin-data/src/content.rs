@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{self, Write},
     path::Path,
@@ -466,14 +466,19 @@ impl Registry {
             {
                 return Err(invalid("invalid custom block definition"));
             }
-            let sign = match def.entity.as_deref() {
+            let native = match def.entity.as_deref() {
                 Some("minecraft:sign") => Some(("minecraft:sign", &Block::SPRUCE_SIGN)),
                 Some("minecraft:hanging_sign") => {
                     Some(("minecraft:hanging_sign", &Block::SPRUCE_HANGING_SIGN))
                 }
+                Some("minecraft:chest") => Some(("minecraft:chest", &Block::CHEST)),
+                Some("minecraft:furnace") => Some(("minecraft:furnace", &Block::FURNACE)),
+                Some("minecraft:trapped_chest") => {
+                    Some(("minecraft:trapped_chest", &Block::TRAPPED_CHEST))
+                }
                 _ => None,
             };
-            let entity = if let Some((name, _)) = sign {
+            let entity = if let Some((name, _)) = native {
                 Some(name)
             } else if let Some(name) = &def.entity {
                 if !custom_name(name) {
@@ -506,6 +511,7 @@ impl Registry {
                     .ok_or_else(|| invalid("unknown custom block item alias"))?,
             };
             let mut states = Vec::with_capacity(def.states.len());
+            let mut state_numbers = HashSet::with_capacity(def.states.len());
             let outputs: Vec<_> = (0..def.states.len())
                 .map(|index| comparator_output(&def.name, index))
                 .collect();
@@ -521,10 +527,7 @@ impl Registry {
                 }
                 let suffix = serde_json::to_string(&state.properties).map_err(io::Error::other)?;
                 let raw = state_ids.reserve(&format!("{}{suffix}", def.name))?;
-                if states
-                    .iter()
-                    .any(|entry: &BlockState| entry.id.as_u32() == raw)
-                {
+                if !state_numbers.insert(raw) {
                     return Err(invalid("duplicate custom block state"));
                 }
                 let mut physical = state.physical.clone();
@@ -557,9 +560,9 @@ impl Registry {
                 if output.is_some() {
                     physical.state_flags |= HAS_ANALOG_OUTPUT_SIGNAL;
                 }
-                physical.block_entity_type = if let Some((_, template)) = sign {
+                physical.block_entity_type = if let Some((_, template)) = native {
                     if physical.block_entity_type != template.default_state.block_entity_type {
-                        return Err(invalid("sign entity does not match the physical state"));
+                        return Err(invalid("native entity does not match the physical state"));
                     }
                     template.default_state.block_entity_type
                 } else if entity.is_some() {
@@ -1071,6 +1074,15 @@ pub fn state_map_color(state: BlockStateId) -> Option<u8> {
         return None;
     }
     CONTENT.get()?.state_map_colors.get(&state).copied()
+}
+
+/// Return the vanilla physical template for a registered state.
+#[must_use]
+pub fn physical_state(id: BlockStateId) -> BlockStateId {
+    if id.is_vanilla() {
+        return id;
+    }
+    state(id.as_u32()).map_or(id, |entry| entry.physical_state)
 }
 
 /// Return the registered native axe stripping target for a custom block.

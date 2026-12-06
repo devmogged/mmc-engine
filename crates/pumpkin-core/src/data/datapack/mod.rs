@@ -565,6 +565,44 @@ impl DatapackManager {
         self.get_tag(category, tag_id).map(|entry| entry.values)
     }
 
+    /// Test a mob-effect tag from the loaded datapacks, including nested entries and removals.
+    pub fn status_effect_tag_contains(
+        &self,
+        tag: &str,
+        effect: &pumpkin_data::effect::StatusEffect,
+    ) -> bool {
+        let tags = self
+            .tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tags) = tags.get("mob_effect") else {
+            return false;
+        };
+        fn contains(
+            tags: &HashMap<String, tag_loader::DynamicTagEntry>,
+            tag: &str,
+            effect: &pumpkin_data::effect::StatusEffect,
+            depth: u8,
+        ) -> bool {
+            if depth > 32 {
+                return false;
+            }
+            let name = (!tag.contains(':')).then(|| format!("minecraft:{tag}"));
+            let Some(tag) = tags.get(name.as_deref().unwrap_or(tag)) else {
+                return false;
+            };
+            tag.operations().fold(false, |present, (value, remove)| {
+                let matches = if let Some(nested) = value.strip_prefix('#') {
+                    contains(tags, nested, effect, depth + 1)
+                } else {
+                    crate::entity::effect::resolve_status_effect(value) == Some(effect)
+                };
+                if matches { !remove } else { present }
+            })
+        }
+        contains(tags, tag, effect, 0)
+    }
+
     #[must_use]
     pub fn get_tags_for_category(&self, category: &str) -> HashMap<String, Vec<String>> {
         let guard = self

@@ -344,6 +344,7 @@ pub struct World {
     // wait behind a queued writer while holding a shared guard.
     block_checkpoint_gate: RwLock<()>,
     block_entity_tick_gate: std::sync::Mutex<()>,
+    large_explosions: explosion::ExplosionQueue,
     multipart_entities: DashMap<i32, Weak<dyn EntityBase>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
@@ -507,6 +508,32 @@ static PLAYER_BREAK_HOOK: std::sync::OnceLock<(PlayerBreakFilter, PlayerBreakHoo
 
 pub fn install_player_break_hook(filter: PlayerBreakFilter, hook: PlayerBreakHook) -> bool {
     PLAYER_BREAK_HOOK.set((filter, hook)).is_ok()
+}
+
+type ProtectedBreakWithContext =
+    fn(&World, BlockPos, BlockStateId, Option<&Arc<Player>>, bool) -> bool;
+static PROTECTED_BREAK_CONTEXT: std::sync::OnceLock<ProtectedBreakWithContext> =
+    std::sync::OnceLock::new();
+
+/// Install protection for break handlers that need the caller and native drop policy.
+pub fn install_protected_break_context(hook: ProtectedBreakWithContext) -> bool {
+    PROTECTED_BREAK_CONTEXT.set(hook).is_ok()
+}
+
+fn dispatch_protected_break(
+    world: &World,
+    pos: BlockPos,
+    state: BlockStateId,
+    player: Option<&Arc<Player>>,
+    drop_items: bool,
+) -> bool {
+    if let Some(callback) = PROTECTED_BREAK_CONTEXT.get() {
+        callback(world, pos, state, player, drop_items)
+    } else {
+        PROTECTED_CELL
+            .get()
+            .is_some_and(|(_, callback)| callback(world, pos, state))
+    }
 }
 
 pub fn is_protected_cell(state: BlockStateId) -> bool {
@@ -741,6 +768,7 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             block_checkpoint_gate: RwLock::new(()),
             block_entity_tick_gate: std::sync::Mutex::new(()),
+            large_explosions: explosion::ExplosionQueue::default(),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
@@ -968,9 +996,14 @@ impl World {
                 migrations.push(pos);
             }
         }
+        let mut content_chunk_changes = Vec::new();
+        let observes_content_chunks = crate::block::entities::content::observes_chunks();
         for change in self.level.loaded_chunk_changes() {
             match change {
                 pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+                    if observes_content_chunks {
+                        content_chunk_changes.push((pos, true));
+                    }
                     if self
                         .level
                         .read_chunk_sync(&pos, |chunk| chunk.has_pending_post_processing())
@@ -989,6 +1022,9 @@ impl World {
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_active_chunks.remove(&pos);
+                        if observes_content_chunks {
+                            content_chunk_changes.push((pos, false));
+                        }
                     }
                 }
             }
@@ -1026,6 +1062,9 @@ impl World {
         }
         for pos in migrations {
             self.migrate_pending_block_entities(pos);
+        }
+        for (pos, loaded) in content_chunk_changes {
+            crate::block::entities::content::notify_chunk(self, pos, loaded);
         }
 
         for pos in forced_chunks {
@@ -2387,6 +2426,7 @@ impl World {
         });
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
+        self.large_explosions.tick(self);
         self.tick_environment();
         self.tick_raids();
 
@@ -3439,8 +3479,33 @@ impl World {
         bounding_box: BoundingBox,
         entity: &dyn EntityBase,
     ) -> (Vec<BoundingBox>, Vec<(usize, BlockPos)>) {
-        let mut collisions = Vec::new();
+        self.collect_block_collisions(bounding_box, entity, false, |_| false)
+            .unwrap_or_default()
+    }
 
+    /// Gather movement shapes using the entity's context without reading unloaded terrain.
+    pub fn loaded_block_collisions(
+        &self,
+        bounds: BoundingBox,
+        entity: &dyn EntityBase,
+        ignore: impl Fn(&Block) -> bool,
+    ) -> Option<Vec<BoundingBox>> {
+        if !std::ptr::eq(self, &**entity.get_entity().world.load()) {
+            return None;
+        }
+        self.loaded_scan_bounds(&bounds)?;
+        self.collect_block_collisions(bounds, entity, true, ignore)
+            .map(|(shapes, _)| shapes)
+    }
+
+    fn collect_block_collisions(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+        require_loaded: bool,
+        ignore: impl Fn(&Block) -> bool,
+    ) -> Option<(Vec<BoundingBox>, Vec<(usize, BlockPos)>)> {
+        let mut collisions = Vec::new();
         let mut positions = Vec::new();
 
         let (vanilla, search) = Self::block_collision_search_boxes(&bounding_box);
@@ -3452,7 +3517,14 @@ impl World {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                 continue;
             }
-            let state = self.get_block_state(&pos);
+            if !self.is_in_build_limit(pos) {
+                continue;
+            }
+            let state = if require_loaded {
+                self.get_block_state_if_loaded(&pos)?
+            } else {
+                self.get_block_state(&pos)
+            };
 
             if state.is_air() {
                 continue;
@@ -3462,6 +3534,9 @@ impl World {
             }
 
             let block = Block::from_state_id(state.id);
+            if ignore(block) {
+                continue;
+            }
             let mut collided = false;
             if entity.get_entity().pass_through_block.load() == Some(block.id.as_u16()) {
                 continue;
@@ -3531,7 +3606,7 @@ impl World {
             }
         }
 
-        (collisions, positions)
+        Some((collisions, positions))
     }
 
     fn liquid_collision_shape_for_entity(
@@ -5417,7 +5492,26 @@ impl World {
         }
     }
 
+    /// Queue one large MOB blast in this world's serial tick.
+    pub fn queue_mob_explosion(
+        self: &Arc<Self>,
+        position: Vector3<f64>,
+        power: f32,
+        fire: bool,
+        source: Option<&Arc<dyn EntityBase>>,
+    ) -> bool {
+        self.large_explosions
+            .queue(self, position, power, fire, source)
+    }
+
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
+        if self.allow_explosion(explosion) {
+            let block_count = explosion.explode(self);
+            self.send_explosion(explosion, block_count);
+        }
+    }
+
+    fn allow_explosion(&self, explosion: &Explosion<'_>) -> bool {
         let position = explosion.center();
         let power = explosion.power();
         let mut event = crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
@@ -5430,11 +5524,12 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
-            return;
-        }
+        !event.cancelled
+    }
 
-        let block_count = explosion.explode(self);
+    fn send_explosion(&self, explosion: &Explosion<'_>, block_count: u32) {
+        let position = explosion.center();
+        let power = explosion.power();
         let particle = explosion.particle();
         let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
         for player in self.players.load().iter() {
@@ -5977,6 +6072,10 @@ impl World {
                 record.get_string("id"),
                 Some("minecraft:item" | "minecraft:interaction")
             ) || is_durable_controlled_projectile(record)
+                || (record.get_string("id") == Some("minecraft:splash_potion")
+                    && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
+                        record,
+                    ))
                 || crate::entity::falling::FallingEntity::is_journaled_content_record(record)
                 || (entity.get_living_entity().is_some()
                     && entity.get_player().is_none()
@@ -8108,9 +8207,8 @@ impl World {
             // enter the mod while holding the ordinary mutation read gate.
             drop(mutation);
             let (_, fluid) = self.get_fluid_and_fluid_state(position);
-            let handled = PROTECTED_CELL
-                .get()
-                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
+            let handled =
+                dispatch_protected_break(self, *position, broken_block_state.id, cause, event.drop);
             if handled {
                 self.broadcast_destroy_block_particles(
                     position,
@@ -8375,9 +8473,13 @@ impl World {
         }
 
         if is_protected_cell(broken_block_state.id) {
-            return PROTECTED_CELL
-                .get()
-                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
+            return dispatch_protected_break(
+                self,
+                *position,
+                broken_block_state.id,
+                None,
+                !flags.contains(BlockFlags::SKIP_DROPS),
+            );
         }
 
         let can_harvest = !broken_block_state.tool_required()
@@ -11722,6 +11824,17 @@ fn replace_root_record(
     if matching.next().is_some() || existing.map(|(_, record)| record) != before {
         return Err("stale or duplicate entity record".into());
     }
+    // The transaction may change a root record but does not own its riders.
+    // Keep the same serialized tree across both live apply and startup replay.
+    let before_passengers = before
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    let after_passengers = after
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    if before_passengers != after_passengers {
+        return Err("entity checkpoint cannot change the passenger tree".into());
+    }
     match (existing.map(|(index, _)| index), after) {
         (Some(index), Some(after)) => records[index] = after.clone(),
         (Some(index), None) => {
@@ -11799,6 +11912,34 @@ mod tests {
             Some(&before),
             Some(&root(&rider))
         ));
+    }
+
+    #[test]
+    fn checkpoint_can_replace_a_root_with_the_same_passenger_tree() {
+        use pumpkin_nbt::tag::NbtTag;
+
+        let id = Uuid::new_v4();
+        let mut passenger = NbtCompound::new();
+        passenger.put_uuid("UUID", Uuid::new_v4());
+        passenger.put_string("id", "minecraft:pig".into());
+        let mut before = NbtCompound::new();
+        before.put_uuid("UUID", id);
+        before.put_list("Passengers", vec![NbtTag::Compound(passenger.clone())]);
+        let mut after = before.clone();
+        after.put_int("CargoRevision", 2);
+        let mut records = vec![before.clone()];
+        assert!(super::replace_root_record(&mut records, id, Some(&before), Some(&after)).is_ok());
+        assert_eq!(records, [after.clone()]);
+
+        let mut changed = after.clone();
+        passenger.put_int("Age", 10);
+        changed.put_list("Passengers", vec![NbtTag::Compound(passenger)]);
+        assert!(
+            super::replace_root_record(&mut records, id, Some(&after), Some(&changed)).is_err()
+        );
+        assert!(super::replace_root_record(&mut records, id, Some(&after), None).is_err());
+        assert!(super::replace_root_record(&mut Vec::new(), id, None, Some(&after)).is_err());
+        assert_eq!(records, [after]);
     }
 
     #[test]
@@ -12027,7 +12168,7 @@ mod tests {
             super::stage_durable_records(&mut disk, &mut cache, &records),
             Some(true)
         );
-        assert_eq!(disk, [second, first]);
+        assert_eq!(disk.iter().collect::<Vec<_>>(), [&second, &first]);
         assert_eq!(cache, disk);
 
         assert_eq!(

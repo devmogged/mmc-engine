@@ -9,7 +9,10 @@ use crate::world::World;
 use pumpkin_data::block_properties::HorizontalFacing;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, HorizontalFacingExt, tag};
+use pumpkin_data::{
+    Block, BlockDirection, BlockState, BlockStateId, HorizontalFacingExt, content::physical_state,
+    tag,
+};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
@@ -21,7 +24,8 @@ pub struct FenceBlock;
 
 impl BlockBehaviour for FenceBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        let mut fence_props = FenceProperties::default(args.block);
+        let mut fence_props =
+            FenceProperties::from_state_id(physical_state(args.block.default_state.id));
         fence_props.waterlogged = args.replacing.water_source();
 
         compute_fence_state(fence_props, args.world, args.block, args.position)
@@ -31,7 +35,7 @@ impl BlockBehaviour for FenceBlock {
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        let fence_props = FenceProperties::from_state_id(args.state_id);
+        let fence_props = FenceProperties::from_state_id(physical_state(args.state_id));
         if fence_props.waterlogged {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
@@ -76,7 +80,13 @@ pub fn compute_fence_state(
         }
     }
 
-    fence_props.to_state_id(block)
+    let template = physical_state(block.default_state.id).to_block();
+    let state = fence_props.to_state_id(template);
+    if block == template {
+        state
+    } else {
+        block.with_properties_of(template, state)
+    }
 }
 
 fn is_same_fence(from: &Block, to: &Block) -> bool {
