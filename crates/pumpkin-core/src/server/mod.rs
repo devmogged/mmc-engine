@@ -921,7 +921,20 @@ impl Server {
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
-        let level_data = self.level_info.load();
+        let mut level_data = (**self.level_info.load()).clone();
+        if let Some(overworld) = self
+            .worlds
+            .load()
+            .iter()
+            .find(|world| world.dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name)
+        {
+            let time = overworld
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            level_data.day_time = time.time_of_day;
+            level_data.game_time = time.world_age;
+        }
         self.scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
