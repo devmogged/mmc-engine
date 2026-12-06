@@ -3,7 +3,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
-use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier, end::TheEndBiomeSupplier};
+use crate::biome::BiomeSupplier;
 use crate::generation::biome_coords;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
@@ -63,17 +63,14 @@ fn find_in_noise_world(
     // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
     // so asking for a biome that cannot generate in this dimension returns
     // immediately instead of scanning the whole search radius.
-    if targets.is_disjoint(&possible_biomes(&generator.dimension)) {
+    if !targets
+        .iter()
+        .any(|target| generator.possible_biomes.contains(&u16::from(*target)))
+    {
         return None;
     }
 
-    let supplier: &dyn BiomeSupplier = if generator.dimension == Dimension::THE_END {
-        &TheEndBiomeSupplier
-    } else if generator.dimension == Dimension::THE_NETHER {
-        &MultiNoiseBiomeSupplier::NETHER
-    } else {
-        &MultiNoiseBiomeSupplier::OVERWORLD
-    };
+    let supplier = &generator.biome_supplier;
 
     let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
 
