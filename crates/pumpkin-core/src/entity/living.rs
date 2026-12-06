@@ -3139,7 +3139,7 @@ impl LivingEntity {
 
     /// Select delayed publication from the initial native death callback.
     pub fn defer_death_loot(&self, options: DeathDropOptions) -> bool {
-        if !self.dead.load(Relaxed) || self.death_time.load(Relaxed) != 0 {
+        if self.health.load() > 0.0 || self.death_time.load(Relaxed) != 0 {
             return false;
         }
         let mut loot = self
