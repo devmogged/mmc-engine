@@ -17,6 +17,8 @@ use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
 mod generation;
 mod predicates;
 
+pub use predicates::matches_nbt_compound;
+
 /// Additional independent loot pools supplied by registered native mods.
 pub struct LootAppendPool {
     pub item: &'static Item,

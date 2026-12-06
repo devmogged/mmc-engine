@@ -412,6 +412,9 @@ pub(super) fn matches_nbt(expected: &NbtTag, actual: &NbtTag) -> bool {
             matches_nbt_compound(expected_comp, actual_comp)
         }
         (NbtTag::List(expected_list), NbtTag::List(actual_list)) => {
+            if expected_list.is_empty() {
+                return actual_list.is_empty();
+            }
             for expected_val in expected_list {
                 if !actual_list
                     .iter()
@@ -426,7 +429,8 @@ pub(super) fn matches_nbt(expected: &NbtTag, actual: &NbtTag) -> bool {
     }
 }
 
-pub(super) fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
+/// Compare an expected NBT pattern to the keys present in an actual value.
+pub fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
     for (key, expected_val) in &expected.child_tags {
         if let Some(actual_val) = actual.child_tags.get(key) {
             if !matches_nbt(expected_val, actual_val) {
