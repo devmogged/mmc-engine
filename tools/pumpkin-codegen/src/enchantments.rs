@@ -1741,20 +1741,22 @@ pub fn build() -> TokenStream {
             }
 
             pub fn can_enchant(&self, item: &'static Item) -> bool {
-                crate::tag_overlay::enchantment_admits(
+                crate::tag_overlay::effective_enchantment_admission(
                     self.name,
-                    &item.identifier(),
+                    item,
                     false,
                     crate::enchantment_registry::item_in(self.supported_items, item.id),
+                    || false,
                 )
             }
             pub fn is_primary_item(&self, item: &'static Item) -> bool {
                 let primary = self.primary_items.unwrap_or(self.supported_items);
-                crate::tag_overlay::enchantment_admits(
+                crate::tag_overlay::effective_enchantment_admission(
                     self.name,
-                    &item.identifier(),
+                    item,
                     true,
                     crate::enchantment_registry::item_in(primary, item.id),
+                    || crate::enchantment_registry::item_in(self.supported_items, item.id),
                 )
             }
             pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
