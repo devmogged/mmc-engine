@@ -621,6 +621,12 @@ impl CRecipeBookAdd<'_> {
             .iter()
             .filter(|r| {
                 matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_))
+                    && !matches!(
+                        r,
+                        DynamicRecipe::Crafting(
+                            crate::codec::recipe::OwnedCraftingRecipe::Native { .. }
+                        )
+                    )
                     && recipe_selected(selection, r.recipe_id())
             })
             .count();
@@ -731,6 +737,7 @@ impl CRecipeBookAdd<'_> {
             match recipe {
                 DynamicRecipe::Crafting(crafting) => {
                     let (group, flags) = match crafting {
+                        crate::codec::recipe::OwnedCraftingRecipe::Native { .. } => continue,
                         crate::codec::recipe::OwnedCraftingRecipe::Shaped {
                             group,
                             show_notification,
@@ -1001,6 +1008,7 @@ fn write_dynamic_crafting_entry(
             write_dynamic_requirements(write, slots, version)?;
             write.write_u8(flags)?;
         }
+        crate::codec::recipe::OwnedCraftingRecipe::Native { .. } => {}
         crate::codec::recipe::OwnedCraftingRecipe::Dye {
             category,
             target,
