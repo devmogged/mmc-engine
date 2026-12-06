@@ -320,6 +320,38 @@ where
     })
 }
 
+fn terrain_status(status: &str) -> Option<ChunkStatus> {
+    Some(match status.strip_prefix("minecraft:").unwrap_or(status) {
+        "empty" => ChunkStatus::Empty,
+        "structure_starts" => ChunkStatus::StructureStarts,
+        "structure_references" => ChunkStatus::StructureReferences,
+        "biomes" => ChunkStatus::Biomes,
+        "terrain" | "noise" | "surface" | "carvers" => ChunkStatus::Terrain,
+        "features" => ChunkStatus::Features,
+        "initialize_light" => ChunkStatus::InitializeLight,
+        "light" => ChunkStatus::Light,
+        "spawn" => ChunkStatus::Spawn,
+        "full" => ChunkStatus::Full,
+        _ => return None,
+    })
+}
+
+const fn pump_terrain_status(status: u8) -> Option<ChunkStatus> {
+    Some(match status {
+        0 => ChunkStatus::Empty,
+        1 => ChunkStatus::StructureStarts,
+        2 => ChunkStatus::StructureReferences,
+        3 => ChunkStatus::Biomes,
+        4 => ChunkStatus::Terrain,
+        5 => ChunkStatus::Features,
+        6 => ChunkStatus::InitializeLight,
+        7 => ChunkStatus::Light,
+        8 => ChunkStatus::Spawn,
+        9 => ChunkStatus::Full,
+        _ => return None,
+    })
+}
+
 impl ChunkData {
     pub fn internal_from_bytes(
         chunk_data: &[u8],
@@ -336,6 +368,34 @@ impl ChunkData {
     }
 
     #[allow(clippy::too_many_lines)]
+    pub(crate) fn stored_status(data: &[u8], pos: Vector2<i32>) -> Option<ChunkStatus> {
+        if data.starts_with(&pump::PUMP_CHUNK_MAGIC) {
+            let mut header = data.get(4..31)?;
+            if header.get_u8() != 1 {
+                return None;
+            }
+            let _data_version = header.get_i32();
+            if header.get_i32() != pos.x || header.get_i32() != pos.y {
+                return None;
+            }
+            let _min_y = header.get_i32();
+            return pump_terrain_status(header.get_u8());
+        }
+        let mut cursor = std::io::Cursor::new(data);
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let nbt = if data.starts_with(&[0x0a, 0, 0]) {
+            pumpkin_nbt::Nbt::read(&mut reader)
+        } else {
+            pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+        }
+        .ok()?;
+        let root = nbt.root_tag;
+        if root.get_int("xPos")? != pos.x || root.get_int("zPos")? != pos.y {
+            return None;
+        }
+        terrain_status(root.get_string("Status")?)
+    }
+
     fn decode(
         chunk_data: &[u8],
         position: Vector2<i32>,
@@ -644,21 +704,10 @@ impl ChunkData {
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
-        let status_str = root_tag.get_string("Status").unwrap_or("minecraft:empty");
-        let status = match status_str {
-            "minecraft:structure_starts" => ChunkStatus::StructureStarts,
-            "minecraft:structure_references" => ChunkStatus::StructureReferences,
-            "minecraft:biomes" => ChunkStatus::Biomes,
-            "minecraft:terrain" | "minecraft:noise" | "minecraft:surface" | "minecraft:carvers" => {
-                ChunkStatus::Terrain
-            }
-            "minecraft:features" => ChunkStatus::Features,
-            "minecraft:initialize_light" => ChunkStatus::InitializeLight,
-            "minecraft:light" => ChunkStatus::Light,
-            "minecraft:spawn" => ChunkStatus::Spawn,
-            "minecraft:full" => ChunkStatus::Full,
-            _ => ChunkStatus::Empty,
-        };
+        let status = root_tag
+            .get_string("Status")
+            .and_then(terrain_status)
+            .unwrap_or(ChunkStatus::Empty);
 
         let post_processing =
             PostProcessing::from_nbt(root_tag.get_list("PostProcessing"), section.count);
@@ -1157,18 +1206,7 @@ impl ChunkData {
         let flags = buf.get_u8();
         let inhabited_time = buf.get_u64();
 
-        let status = match status_u8 {
-            1 => ChunkStatus::StructureStarts,
-            2 => ChunkStatus::StructureReferences,
-            3 => ChunkStatus::Biomes,
-            4 => ChunkStatus::Terrain,
-            5 => ChunkStatus::Features,
-            6 => ChunkStatus::InitializeLight,
-            7 => ChunkStatus::Light,
-            8 => ChunkStatus::Spawn,
-            9 => ChunkStatus::Full,
-            _ => ChunkStatus::Empty,
-        };
+        let status = pump_terrain_status(status_u8).unwrap_or(ChunkStatus::Empty);
         let light_correct = (flags & 1) != 0;
 
         let read_heightmap =
@@ -1782,6 +1820,27 @@ impl Default for LightContainer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stored_pump_status_checks_identity_and_accepts_partial_terrain() {
+        let mut data = Vec::from(pump::PUMP_CHUNK_MAGIC);
+        data.push(1);
+        data.extend_from_slice(&0_i32.to_be_bytes());
+        data.extend_from_slice(&(-3_i32).to_be_bytes());
+        data.extend_from_slice(&7_i32.to_be_bytes());
+        data.extend_from_slice(&(-64_i32).to_be_bytes());
+        data.extend_from_slice(&[5, 0]);
+        data.extend_from_slice(&0_u64.to_be_bytes());
+        assert_eq!(
+            ChunkData::stored_status(&data, Vector2::new(-3, 7)),
+            Some(ChunkStatus::Features)
+        );
+        assert_eq!(ChunkData::stored_status(&data, Vector2::new(3, 7)), None);
+        assert_eq!(
+            ChunkData::stored_status(&data[..21], Vector2::new(-3, 7)),
+            None
+        );
+    }
+
     use super::*;
     use pumpkin_data::Block;
     use pumpkin_nbt::compound::NbtCompound;

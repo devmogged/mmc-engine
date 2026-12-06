@@ -143,9 +143,15 @@ pub struct ResultSlot {
     /// A menu-local choice is valid only for the exact grid that was presented
     /// when the player selected it. Never persist an ordinal across grid edits.
     selection: Mutex<Option<CraftingChoice>>,
+    recipe_owner: Option<Arc<PlayerInventory>>,
     /// Zero means either no reliable recipe revision or a cache that must be
     /// regenerated. The server's recipe catalog starts with revision one.
     cached_recipe_revision: AtomicU64,
+}
+
+enum PreferredRecipe {
+    Matched(usize, RecipeResult),
+    Fallback(Option<String>, RecipeResult),
 }
 
 struct CraftingChoice {
@@ -1503,8 +1509,14 @@ impl ResultSlot {
             result: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
             recipe_provider: provider,
             selection: Mutex::new(None),
+            recipe_owner: None,
             cached_recipe_revision: AtomicU64::new(0),
         }
+    }
+
+    fn with_recipe_owner(mut self, owner: Option<&Arc<PlayerInventory>>) -> Self {
+        self.recipe_owner = owner.cloned();
+        self
     }
 
     fn recipe_revision(&self) -> Option<u64> {
@@ -1573,6 +1585,27 @@ impl ResultSlot {
             return false;
         }
         let output = recipe.to_item_stack();
+        if let Some(owner) = &self.recipe_owner {
+            owner.set_crafting_recipe_preference(recipe_id.clone());
+        }
+        self.pin_recipe(ordinal, grid, recipe_id, &recipe, output.clone());
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = output;
+        self.cached_recipe_revision
+            .store(revision_after.unwrap_or(0), Ordering::Release);
+        true
+    }
+
+    fn pin_recipe(
+        &self,
+        ordinal: usize,
+        grid: Vec<ItemStack>,
+        recipe_id: Option<String>,
+        recipe: &RecipeResult,
+        output: ItemStack,
+    ) {
         let remainders = grid
             .iter()
             .enumerate()
@@ -1585,16 +1618,34 @@ impl ResultSlot {
             ordinal,
             grid,
             recipe_id,
-            output: output.clone(),
+            output,
             remainders,
         });
-        *self
-            .result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = output;
-        self.cached_recipe_revision
-            .store(revision_after.unwrap_or(0), Ordering::Release);
-        true
+    }
+
+    fn resolve_preference(&self, grid: Vec<ItemStack>) -> Option<RecipeResult> {
+        let Some(owner) = &self.recipe_owner else {
+            return match_crafting_recipe(&*self.inventory, self.recipe_provider.as_deref());
+        };
+        let Some(preferred) = owner.crafting_recipe_preference() else {
+            return match_crafting_recipe(&*self.inventory, self.recipe_provider.as_deref());
+        };
+        match self.find_preferred_recipe(&preferred)? {
+            PreferredRecipe::Matched(ordinal, recipe) => {
+                self.pin_recipe(
+                    ordinal,
+                    grid,
+                    Some(preferred),
+                    &recipe,
+                    recipe.to_item_stack(),
+                );
+                Some(recipe)
+            }
+            PreferredRecipe::Fallback(id, recipe) => {
+                owner.set_crafting_recipe_preference(id);
+                Some(recipe)
+            }
+        }
     }
 
     /// Advance the visible result to the next genuinely matching definition,
@@ -1625,6 +1676,47 @@ impl ResultSlot {
         self.select_recipe((current + 1) % count)
     }
 
+    fn validated_recipe_position(
+        &self,
+        ordinal: usize,
+        recipe_id: Option<&str>,
+    ) -> Option<(usize, RecipeResult)> {
+        if let Some((id, recipe)) = self.recipe_at(ordinal)
+            && id.as_deref() == recipe_id
+        {
+            return Some((ordinal, recipe));
+        }
+        self.recipe_owner.as_ref()?;
+        let recipe_id = recipe_id?;
+        match self.find_preferred_recipe(recipe_id)? {
+            PreferredRecipe::Matched(ordinal, recipe) => Some((ordinal, recipe)),
+            PreferredRecipe::Fallback(_, _) => None,
+        }
+    }
+
+    fn find_preferred_recipe(&self, preferred: &str) -> Option<PreferredRecipe> {
+        let mut first = None;
+        let mut matched = None;
+        let mut ordinal = 0;
+        for_each_matching_crafting_recipe(
+            &*self.inventory,
+            self.recipe_provider.as_deref(),
+            |definition, recipe| {
+                let id = crafting_recipe_identity(definition);
+                if id.as_deref() == Some(preferred) {
+                    matched = Some(PreferredRecipe::Matched(ordinal, recipe));
+                    return false;
+                }
+                if first.is_none() {
+                    first = Some(PreferredRecipe::Fallback(id, recipe));
+                }
+                ordinal += 1;
+                ordinal < 64
+            },
+        );
+        matched.or(first)
+    }
+
     fn match_recipe(&self) -> Option<RecipeResult> {
         let grid = self.grid_snapshot();
         let selected = {
@@ -1649,35 +1741,39 @@ impl ResultSlot {
         };
         match selected {
             Some((ordinal, recipe_id, pinned_output, pinned_remainders)) => self
-                .recipe_at(ordinal)
-                .and_then(|(current_id, result)| {
+                .validated_recipe_position(ordinal, recipe_id.as_deref())
+                .and_then(|(current_ordinal, result)| {
                     let output = result.to_item_stack();
                     let remainders = grid
                         .iter()
                         .enumerate()
                         .map(|(slot, item)| result.remaining_item_for_slot(slot, item))
                         .collect::<Vec<_>>();
-                    (recipe_id == current_id
-                        && pinned_output.item_count == output.item_count
+                    let same_result = pinned_output.item_count == output.item_count
                         && pinned_output.are_items_and_components_equal(&output)
                         && pinned_remainders.len() == remainders.len()
                         && pinned_remainders
                             .iter()
                             .zip(&remainders)
-                            .all(|(a, b)| equal_optional_stack(a.as_ref(), b.as_ref())))
-                    .then_some(result)
+                            .all(|(a, b)| equal_optional_stack(a.as_ref(), b.as_ref()));
+                    if same_result && current_ordinal != ordinal {
+                        self.pin_recipe(current_ordinal, grid.clone(), recipe_id, &result, output);
+                    }
+                    same_result.then_some(result)
                 })
                 .or_else(|| {
-                    // A datapack reload may remove or reorder matches while the
-                    // grid remains unchanged. Revert to default, never silently
-                    // continue with an unrelated recipe or mismatched remainders.
+                    // A changed definition invalidates the exact result that was shown.
+                    // Do not reselect it before publishing a freshly matched result.
                     *self
                         .selection
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                    if let Some(owner) = &self.recipe_owner {
+                        owner.set_crafting_recipe_preference(None);
+                    }
                     match_crafting_recipe(&*self.inventory, self.recipe_provider.as_deref())
                 }),
-            None => match_crafting_recipe(&*self.inventory, self.recipe_provider.as_deref()),
+            None => self.resolve_preference(grid),
         }
     }
 
@@ -1830,8 +1926,11 @@ pub trait CraftingScreenHandler<I: RecipeInputInventory>:
         &mut self,
         crafing_inventory: Arc<dyn RecipeInputInventory>,
         provider: Option<Arc<dyn RecipeProvider>>,
+        player_inventory: &Arc<PlayerInventory>,
     ) -> Arc<ResultSlot> {
-        let result_slot = Arc::new(ResultSlot::new(crafing_inventory.clone(), provider));
+        let owner = recipe_result_cycling_enabled().then_some(player_inventory);
+        let result_slot =
+            Arc::new(ResultSlot::new(crafing_inventory.clone(), provider).with_recipe_owner(owner));
         self.add_slot(result_slot.clone());
         let width = crafing_inventory.get_width();
         let height = crafing_inventory.get_height();
@@ -1865,7 +1964,8 @@ impl CraftingTableScreenHandler {
             crafting_inventory: crafting_inventory.clone(),
             result_slot: None,
         };
-        let result = crafting_table_handler.add_recipe_slots(crafting_inventory, provider);
+        let result =
+            crafting_table_handler.add_recipe_slots(crafting_inventory, provider, player_inventory);
         crafting_table_handler.result_slot = Some(result);
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
         crafting_table_handler.add_player_slots(&player_inventory);
@@ -2426,10 +2526,11 @@ mod tests {
         use pumpkin_data::recipes::RecipeCategoryTypes;
         use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
 
-        struct Conflicts;
+        #[derive(Default)]
+        struct Conflicts(AtomicBool);
         impl RecipeProvider for Conflicts {
             fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-                ["minecraft:diamond", "minecraft:emerald"]
+                let mut recipes: Vec<_> = ["minecraft:diamond", "minecraft:emerald"]
                     .into_iter()
                     .enumerate()
                     .map(|(ordinal, id)| {
@@ -2447,7 +2548,11 @@ mod tests {
                             },
                         })
                     })
-                    .collect()
+                    .collect();
+                if self.0.load(Ordering::Relaxed) {
+                    recipes.reverse();
+                }
+                recipes
             }
         }
         let inventory = Arc::new(PlayerInventory::new(
@@ -2455,7 +2560,8 @@ mod tests {
             Arc::new(rustc_hash::FxHashMap::default()),
         ));
         let player = TestPlayer::new(inventory.clone());
-        let mut menu = CraftingTableScreenHandler::new(1, &inventory, Some(Arc::new(Conflicts)));
+        let mut menu =
+            CraftingTableScreenHandler::new(1, &inventory, Some(Arc::new(Conflicts::default())));
         set_slot(&menu, 1, ItemStack::new(3, &Item::STONE));
         refresh_result(&menu);
         assert_eq!(grid_stack(&menu, 0).item.id, Item::STONE_BUTTON.id);
@@ -2484,6 +2590,27 @@ mod tests {
             3
         );
         assert!(player.drops.lock().unwrap().is_empty());
+
+        let fresh_grid = Arc::new(CraftingInventory::new(2, 2));
+        let source = Arc::new(Conflicts::default());
+        let fresh_slot = ResultSlot::new(fresh_grid.clone(), Some(source.clone()))
+            .with_recipe_owner(Some(&inventory));
+        inventory.set_crafting_recipe_preference(Some("test:choice_1".to_owned()));
+        assert!(fresh_slot.refill_output().is_empty());
+        assert_eq!(
+            inventory.crafting_recipe_preference().as_deref(),
+            Some("test:choice_1")
+        );
+        fresh_grid.set_stack(0, ItemStack::new(1, &Item::STONE));
+        assert_eq!(fresh_slot.refill_output().item.id, Item::EMERALD.id);
+        source.0.store(true, Ordering::Relaxed);
+        assert_eq!(fresh_slot.refill_output().item.id, Item::EMERALD.id);
+        assert!(fresh_slot.cycle_recipe());
+        assert_eq!(fresh_slot.refill_output().item.id, Item::DIAMOND.id);
+        assert_ne!(
+            inventory.crafting_recipe_preference().as_deref(),
+            Some("test:choice_1")
+        );
 
         // A genuinely different ingredient invalidates the previously chosen
         // recipe and the generated result, even when the old menu remains open.

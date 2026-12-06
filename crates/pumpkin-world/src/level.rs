@@ -882,6 +882,56 @@ impl Level {
         f(&chunk)
     }
 
+    /// List regions of the active terrain storage format. This performs blocking directory I/O.
+    pub fn saved_regions(&self) -> std::io::Result<Vec<Vector2<i32>>> {
+        use crate::chunk::io::converter::{RegionFormat, parse_region_file_name};
+        let format = match self.chunk_saver.as_ref() {
+            LevelFileIO::Anvil(_) => RegionFormat::Anvil,
+            LevelFileIO::Linear(_) => RegionFormat::Linear,
+            LevelFileIO::Pump(_) => RegionFormat::Pump,
+        };
+        let entries = match std::fs::read_dir(&self.level_folder.region_folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut regions = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if let Some((region, candidate)) =
+                entry.file_name().to_str().and_then(parse_region_file_name)
+                && candidate == format
+                && entry.file_type()?.is_file()
+            {
+                regions.push(region);
+            }
+        }
+        regions.sort_unstable_by_key(|pos| (pos.x, pos.y));
+        Ok(regions)
+    }
+
+    /// Observe terrain statuses without loading, generating, or activating chunks.
+    /// The outer option is unknown, the inner option is absent.
+    pub async fn region_chunk_statuses(
+        &self,
+        region: Vector2<i32>,
+    ) -> [Option<Option<pumpkin_data::chunk::ChunkStatus>>; 1024] {
+        use crate::chunk::io::region_chunk_index;
+        let mut statuses = self
+            .chunk_saver
+            .region_chunk_statuses(&self.level_folder, region)
+            .await;
+        for z in 0..32 {
+            for x in 0..32 {
+                let pos = Vector2::new(region.x * 32 + x, region.y * 32 + z);
+                if let Some(chunk) = self.loaded_chunks.get(&pos) {
+                    statuses[region_chunk_index(pos)] = Some(Some(chunk.status));
+                }
+            }
+        }
+        statuses
+    }
+
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
     pub async fn is_chunk_generated(&self, pos: Vector2<i32>) -> bool {
         if self.is_chunk_loaded(&pos) {
