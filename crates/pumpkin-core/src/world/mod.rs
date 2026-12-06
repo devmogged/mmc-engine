@@ -464,6 +464,34 @@ pub fn is_durable_controlled_projectile(record: &NbtCompound) -> bool {
                 })
         })
 }
+/// Native projectile types that can be launched from their default factory
+/// and reloaded without a live target or player attachment.
+#[must_use]
+pub fn journaled_projectile_type(id: &str) -> Option<&'static EntityType> {
+    let name = id.strip_prefix("minecraft:")?;
+    match name {
+        "arrow" | "spectral_arrow" | "trident" | "snowball" | "egg" | "ender_pearl"
+        | "experience_bottle" | "llama_spit" | "fireball" | "small_fireball"
+        | "dragon_fireball" | "wither_skull" | "wind_charge" | "breeze_wind_charge"
+        | "firework_rocket" => EntityType::from_name(name).filter(|ty| ty.saveable),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn is_durable_native_projectile(record: &NbtCompound) -> bool {
+    record.get_string("id").and_then(journaled_projectile_type).is_some()
+        && record.get_bool("PumpkinControlledProjectile") != Some(true)
+        && record.get("Passengers").is_none()
+        && record.get_uuid("Owner").is_some_and(|owner| !owner.is_nil())
+        && record.get_list("Motion").is_some_and(|motion| {
+            motion.len() == 3
+                && motion.iter().all(|value| {
+                    matches!(value, NbtTag::Double(speed) if speed.abs() <= crate::entity::MAX_LOADED_MOTION)
+                })
+        })
+}
+
 type DurableEntityPending = fn(&World, Uuid) -> bool;
 static DURABLE_ENTITY_PENDING: std::sync::OnceLock<DurableEntityPending> =
     std::sync::OnceLock::new();
@@ -6072,6 +6100,9 @@ impl World {
                 record.get_string("id"),
                 Some("minecraft:item" | "minecraft:interaction")
             ) || is_durable_controlled_projectile(record)
+                || (is_durable_native_projectile(record)
+                    && entity.get_projectile_owner().and_then(|owner| owner.uuid())
+                        == record.get_uuid("Owner"))
                 || (record.get_string("id") == Some("minecraft:splash_potion")
                     && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
                         record,
@@ -12624,10 +12655,12 @@ mod tests {
             .await?;
         chunk.live.store(true, Release);
         let owner = Uuid::new_v4();
-        for kind in [
-            &EntityType::SNOWBALL,
-            &EntityType::FIREBALL,
-            &EntityType::ARROW,
+        for (kind, controlled) in [
+            (&EntityType::SNOWBALL, true),
+            (&EntityType::FIREBALL, true),
+            (&EntityType::ARROW, true),
+            (&EntityType::EGG, false),
+            (&EntityType::SPECTRAL_ARROW, false),
         ] {
             let id = Uuid::new_v4();
             let projectile = from_type(kind, pos, &world, id);
@@ -12637,8 +12670,10 @@ mod tests {
                 .set_uuid(Some(owner));
             let base = projectile.get_entity();
             base.set_velocity(velocity);
-            base.set_has_no_gravity(true);
-            base.controlled_projectile_lease.store(3, Relaxed);
+            if controlled {
+                base.set_has_no_gravity(true);
+                base.controlled_projectile_lease.store(3, Relaxed);
+            }
             let mut image = NbtCompound::new();
             projectile.write_nbt(&mut image);
             image.put_bool(super::DURABLE_ENTITY_MARKER, true);
@@ -12655,8 +12690,11 @@ mod tests {
             assert_eq!(base.entity_uuid, id);
             assert_eq!(base.velocity.load(), velocity);
             assert_eq!(base.pos.load(), pos);
-            assert_eq!(base.controlled_projectile_lease.load(Relaxed), 3);
-            assert!(base.has_no_gravity());
+            assert_eq!(
+                base.controlled_projectile_lease.load(Relaxed),
+                if controlled { 3 } else { 0 }
+            );
+            assert_eq!(base.has_no_gravity(), controlled);
             assert_eq!(
                 live.get_projectile_owner().and_then(|slot| slot.uuid()),
                 Some(owner)
