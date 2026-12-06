@@ -11634,8 +11634,8 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             raids.next_id = 1;
-            raids.raid_map.insert(1, raid);
-        }
+            raids.raid_map.insert(1, raid)
+        };
         initial.shutdown().await;
 
         let world = test_world(&folder);
@@ -11664,20 +11664,7 @@ mod tests {
         assert_eq!(unwatched, [pos]);
         world.remove_entities_in_chunks(&unwatched).await;
         assert!(world.get_entity_by_uuid(uuid).is_none());
-        {
-            let mut raids = world
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let raid = raids.get_mut(1).ok_or("missing restored raid")?;
-            raid.update_living_raiders(&world);
-            assert_eq!(raid.get_total_raiders_alive(), 1);
-            assert!(raid.get_all_raiders().contains(&uuid));
-            assert_eq!(raid.group_to_leader_map.get(&1), Some(&uuid));
-            assert_eq!(raid.total_health.to_bits(), total_health.to_bits());
-            assert_eq!(raid.raid_cooldown_ticks, 0);
-            raid.stop(&world);
-        }
+        stop_raid_with_unloaded_member(&world, uuid, total_health)?;
         world.shutdown().await;
 
         let world = test_world(&folder);
@@ -11703,9 +11690,29 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert!(matches!(&records[..], [record]
-                if record.get_uuid("UUID") == Some(uuid) && record.get_int("RaidId").is_none()));
-        }
+                if record.get_uuid("UUID") == Some(uuid) && record.get_int("RaidId").is_none()))
+        };
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    fn stop_raid_with_unloaded_member(
+        world: &super::World,
+        uuid: Uuid,
+        total_health: f32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let raid = raids.get_mut(1).ok_or("missing restored raid")?;
+        raid.update_living_raiders(world);
+        assert_eq!(raid.get_total_raiders_alive(), 1);
+        assert!(raid.get_all_raiders().contains(&uuid));
+        assert_eq!(raid.group_to_leader_map.get(&1), Some(&uuid));
+        assert_eq!(raid.total_health.to_bits(), total_health.to_bits());
+        assert_eq!(raid.raid_cooldown_ticks, 0);
+        raid.stop(world);
         Ok(())
     }
 
