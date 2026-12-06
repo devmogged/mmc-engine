@@ -775,6 +775,7 @@ impl<'a> Explosion<'a> {
 
             // No exposure still deals the formula's flat 1 damage, like vanilla.
             if should_damage
+                && entity.entity_type != &EntityType::ENDER_DRAGON
                 && self
                     .source
                     .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref()))
