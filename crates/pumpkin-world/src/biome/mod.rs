@@ -348,7 +348,7 @@ pub struct NativeMultiNoiseSupplier {
 }
 
 impl NativeMultiNoiseSupplier {
-    fn base(self) -> ActiveBiomeSupplier {
+    const fn base(self) -> ActiveBiomeSupplier {
         match self.base {
             MultiNoiseSource::Preset(supplier) => ActiveBiomeSupplier::MultiNoise(supplier),
             MultiNoiseSource::Direct(tree) => ActiveBiomeSupplier::DirectMultiNoise(tree),
@@ -414,7 +414,7 @@ impl ActiveBiomeSupplier {
         selection.into_iter().flat_map(Selection::candidates)
     }
 
-    pub(crate) fn base(self) -> Self {
+    pub(crate) const fn base(self) -> Self {
         match self {
             Self::NativeMultiNoise(supplier) => supplier.base(),
             _ => self,

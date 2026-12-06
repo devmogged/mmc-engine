@@ -51,6 +51,7 @@ impl Sample<'_, '_> {
 }
 
 impl Selector {
+    #[must_use]
     pub const fn new(
         id: String,
         dimensions: Vec<String>,
