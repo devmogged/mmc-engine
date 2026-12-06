@@ -49,16 +49,19 @@ fn for_input(input: &ItemStack) -> impl Iterator<Item = &'static Recipe> {
         .filter(|recipe| recipe.input.are_items_and_components_equal(input))
 }
 
+#[must_use]
 pub fn is_input(input: &ItemStack) -> bool {
     for_input(input).next().is_some()
 }
 
+#[must_use]
 pub fn is_ingredient(item: u16) -> bool {
     RECIPES
         .get()
         .is_some_and(|recipes| recipes.ingredients.contains(&item))
 }
 
+#[must_use]
 pub fn result(input: &ItemStack, ingredient: u16) -> Option<&'static ItemStack> {
     for_input(input)
         .find(|recipe| recipe.ingredient == ingredient)
