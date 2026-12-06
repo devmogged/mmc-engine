@@ -1,6 +1,7 @@
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
+pub mod mining_overflow;
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
@@ -2363,6 +2364,13 @@ impl Player {
             amount
         };
 
+        let breaks = allow_break
+            && stack
+                .get_max_damage()
+                .is_some_and(|max| stack.get_damage().saturating_add(amount) >= max);
+        let cargo = breaks
+            .then(|| mining_overflow::break_contents(stack))
+            .flatten();
         let result = if allow_break {
             stack.damage_item(amount)
         } else {
@@ -2380,6 +2388,14 @@ impl Player {
                     vehicle_type,
                 },
             );
+        }
+        if result == DamageResult::Broken
+            && let Some(cargo) = cargo
+        {
+            let position = self.get_entity().block_pos.load();
+            for stack in cargo {
+                world.drop_stack(&position, stack);
+            }
         }
         if result == DamageResult::Broken
             && let Some((server, player)) = player_context
@@ -7268,6 +7284,7 @@ impl Player {
     }
 
     fn tick_inventory_item_components(&self, server: &Server) {
+        mining_overflow::inventory_tick(self);
         use pumpkin_data::data_component_impl::{LodestoneTrackerImpl, MapPostProcessingImpl};
         use pumpkin_inventory::Inventory;
 

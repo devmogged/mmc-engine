@@ -7781,6 +7781,7 @@ impl World {
                 true,
                 &params,
                 loot_preimage,
+                cause.map(AsRef::as_ref),
             );
         }
 

@@ -737,7 +737,7 @@ pub fn drop_loot(
             .block_state
             .map_or_else(|| world.get_block_state_id(pos), |state| state.id),
     );
-    drop_loot_with_preimage(world, block, pos, experience, params, preimage);
+    drop_loot_with_preimage(world, block, pos, experience, params, preimage, None);
 }
 
 pub(crate) fn drop_loot_with_preimage(
@@ -747,8 +747,15 @@ pub(crate) fn drop_loot_with_preimage(
     experience: bool,
     params: &LootContextParameters,
     preimage: Option<BlockLootPreimage>,
+    player: Option<&Player>,
 ) {
-    for stack in collect_loot_with_preimage(world, block, pos, params, preimage) {
+    let mut loot = collect_loot_with_preimage(world, block, pos, params, preimage);
+    if let Some(player) = player
+        && let Some(tool) = &params.tool
+    {
+        loot = crate::entity::player::mining_overflow::capture(player, tool, loot);
+    }
+    for stack in loot {
         world.drop_stack(pos, stack);
     }
 
