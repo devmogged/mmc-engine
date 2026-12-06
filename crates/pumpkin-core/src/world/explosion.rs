@@ -1,5 +1,6 @@
+use std::collections::VecDeque;
 use std::sync::{
-    Arc,
+    Arc, Mutex, Weak,
     atomic::{AtomicU32, Ordering::Relaxed},
 };
 
@@ -301,6 +302,19 @@ impl<'w> ExplosionChunks<'w> {
         }
     }
 
+    /// Large explosions sample only the chunks each ray reaches.
+    const fn sparse(world: &'w World) -> Self {
+        Self {
+            world,
+            min_x: 0,
+            min_z: 0,
+            width: 0,
+            depth: 0,
+            chunks: Vec::new(),
+            cache: None,
+        }
+    }
+
     /// Starts a pass: blocks may have changed since the previous one, so none of its reads
     /// are reused.
     fn next_pass(&self) {
@@ -595,87 +609,82 @@ impl<'a> Explosion<'a> {
         mut ray_roll: impl FnMut() -> f32,
     ) -> FxHashSet<BlockPos> {
         let mut positions = FxHashSet::default();
-        let mut resistance = FxHashMap::default();
-        if let Some(hook) = EXPLOSION_RESISTANCE.get() {
-            hook(world, &mut resistance);
-        }
-
+        let resistance = explosion_resistance(world);
         let default_calc = DefaultExplosionDamageCalculator;
-        let calc: &dyn ExplosionDamageCalculator = match &self.damage_calculator {
-            Some(c) => c.as_ref(),
-            None => &default_calc,
-        };
+        let calc = self.damage_calculator.as_deref().unwrap_or(&default_calc);
         blocks.next_pass();
+        for dir in explosion_rays() {
+            self.march_ray(
+                world,
+                blocks,
+                calc,
+                &resistance,
+                dir,
+                ray_roll(),
+                &mut positions,
+            );
+        }
+        positions
+    }
 
-        for x in 0..16 {
-            for y in 0..16 {
-                for z in 0..16 {
-                    if x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15 {
-                        continue;
-                    }
+    #[allow(clippy::too_many_arguments)]
+    fn march_ray(
+        &self,
+        world: &World,
+        blocks: &ExplosionChunks<'_>,
+        calc: &dyn ExplosionDamageCalculator,
+        resistance: &FxHashMap<BlockPos, f32>,
+        [dir_x, dir_y, dir_z]: [f64; 3],
+        roll: f32,
+        positions: &mut FxHashSet<BlockPos>,
+    ) {
+        let mut pos_x = self.pos.x;
+        let mut pos_y = self.pos.y;
+        let mut pos_z = self.pos.z;
 
-                    let mut dir_x = f64::from(x) / 7.5 - 1.0;
-                    let mut dir_y = f64::from(y) / 7.5 - 1.0;
-                    let mut dir_z = f64::from(z) / 7.5 - 1.0;
+        let mut h = self.power * roll.mul_add(0.6, 0.7);
+        let mut cell: Option<RayCell> = None;
 
-                    let length = (dir_x * dir_x + dir_y * dir_y + dir_z * dir_z).sqrt();
-                    dir_x /= length;
-                    dir_y /= length;
-                    dir_z /= length;
+        while h > 0.0 {
+            let block_pos = BlockPos::floored(pos_x, pos_y, pos_z);
 
-                    let mut pos_x = self.pos.x;
-                    let mut pos_y = self.pos.y;
-                    let mut pos_z = self.pos.z;
+            if !world.is_in_build_limit(block_pos) {
+                break;
+            }
 
-                    let random_val = ray_roll();
-                    let mut h = self.power * random_val.mul_add(0.6, 0.7);
-                    let mut cell: Option<RayCell> = None;
+            if cell.as_ref().is_some_and(|cell| cell.pos != block_pos) {
+                cell = None;
+            }
+            let cell = cell.get_or_insert_with(|| {
+                self.explosion_cell(
+                    world,
+                    blocks,
+                    calc,
+                    block_pos,
+                    resistance.get(&block_pos).copied(),
+                )
+            });
 
-                    while h > 0.0 {
-                        let block_pos = BlockPos::floored(pos_x, pos_y, pos_z);
+            if self.fire || !matches!(cell.resistance, RayResistance::Empty) {
+                if let RayResistance::Resists(resistance) = cell.resistance {
+                    h -= (resistance + 0.3) * 0.3;
+                }
 
-                        if !world.is_in_build_limit(block_pos) {
-                            break;
-                        }
-
-                        if cell.as_ref().is_some_and(|cell| cell.pos != block_pos) {
-                            cell = None;
-                        }
-                        let cell = cell.get_or_insert_with(|| {
-                            self.explosion_cell(
-                                world,
-                                blocks,
-                                calc,
-                                block_pos,
-                                resistance.get(&block_pos).copied(),
-                            )
-                        });
-
-                        if self.fire || !matches!(cell.resistance, RayResistance::Empty) {
-                            if let RayResistance::Resists(resistance) = cell.resistance {
-                                h -= (resistance + 0.3) * 0.3;
-                            }
-
-                            if h > 0.0
-                                && !cell.added
-                                && !cell.protects_rail
-                                && calc.should_block_explode(self, world, &block_pos, cell.block, h)
-                            {
-                                positions.insert(block_pos);
-                                cell.added = true;
-                            }
-                        }
-
-                        pos_x += dir_x * 0.3;
-                        pos_y += dir_y * 0.3;
-                        pos_z += dir_z * 0.3;
-                        h -= 0.225_000_01;
-                    }
+                if h > 0.0
+                    && !cell.added
+                    && !cell.protects_rail
+                    && calc.should_block_explode(self, world, &block_pos, cell.block, h)
+                {
+                    positions.insert(block_pos);
+                    cell.added = true;
                 }
             }
-        }
 
-        positions
+            pos_x += dir_x * 0.3;
+            pos_y += dir_y * 0.3;
+            pos_z += dir_z * 0.3;
+            h -= 0.225_000_01;
+        }
     }
 
     /// Reads the block a ray step is in: its resistance to this explosion and whether the
@@ -729,16 +738,7 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "ordinary and multipart damage share an explosion pass"
-    )]
-    fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
-        // Explosion is too small
-        if self.power < 1.0e-5 {
-            return;
-        }
-
+    fn entity_bounds(&self) -> BoundingBox {
         let radius = self.power as f64 * 2.0;
         let min_x = (self.pos.x - radius - 1.0).floor() as i32;
         let max_x = (self.pos.x + radius + 1.0).floor() as i32;
@@ -747,13 +747,35 @@ impl<'a> Explosion<'a> {
         let min_z = (self.pos.z - radius - 1.0).floor() as i32;
         let max_z = (self.pos.z + radius + 1.0).floor() as i32;
 
-        let search_box = BoundingBox::new(
+        BoundingBox::new(
             Vector3::new(min_x as f64, min_y as f64, min_z as f64),
             Vector3::new(max_x as f64, max_y as f64, max_z as f64),
+        )
+    }
+
+    fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
+        if self.power < 1.0e-5 {
+            return;
+        }
+        let bounds = self.entity_bounds();
+        self.damage_entities_in(
+            world,
+            blocks,
+            &bounds,
+            world.get_all_at_box(&bounds),
+            world.multipart_entities_at_box(&bounds),
         );
+    }
 
-        let entities = world.get_all_at_box(&search_box);
-
+    fn damage_entities_in(
+        &self,
+        world: &Arc<World>,
+        blocks: &ExplosionChunks<'_>,
+        search_box: &BoundingBox,
+        entities: impl IntoIterator<Item = Arc<dyn EntityBase>>,
+        multipart: impl IntoIterator<Item = Arc<dyn EntityBase>>,
+    ) {
+        let radius = f64::from(self.power) * 2.0;
         let default_calc = DefaultExplosionDamageCalculator;
         let calc: &dyn ExplosionDamageCalculator = match &self.damage_calculator {
             Some(c) => c.as_ref(),
@@ -853,10 +875,21 @@ impl<'a> Explosion<'a> {
             self.on_explosion_hit(entity_base.as_ref());
         }
 
+        self.damage_multipart(world, search_box, radius, calc, multipart);
+    }
+
+    fn damage_multipart(
+        &self,
+        world: &Arc<World>,
+        search_box: &BoundingBox,
+        radius: f64,
+        calc: &dyn ExplosionDamageCalculator,
+        multipart: impl IntoIterator<Item = Arc<dyn EntityBase>>,
+    ) {
         // Generic entity queries in the original multipart implementation append
         // the independently damageable parts after ordinary entities. They are
         // not pushable; forward only damage to the parent with the part multiplier.
-        for parent in world.multipart_entities_at_box(&search_box) {
+        for parent in multipart {
             let entity = parent.get_entity();
             if !entity.is_alive()
                 || self
@@ -880,7 +913,7 @@ impl<'a> Explosion<'a> {
                     break;
                 }
                 let bounds = BoundingBox::new(relative.min + position, relative.max + position);
-                if !bounds.intersects(&search_box) {
+                if !bounds.intersects(search_box) {
                     continue;
                 }
                 let part_pos = Vector3::new(
@@ -1016,10 +1049,43 @@ impl<'a> Explosion<'a> {
             filter(world, self.source(), &mut blocks);
         }
 
-        let count = match self.block_interaction {
+        if !self.allow_block_damage(world) {
+            return 0;
+        }
+        let count = self.interact_with_blocks(world, &blocks);
+        if self.fire {
+            Self::create_fire(world, &blocks);
+        }
+        count
+    }
+
+    fn allow_block_damage(&self, world: &World) -> bool {
+        if matches!(
+            self.block_interaction,
+            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
+        ) {
+            let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
+            let yield_rate = if self.power > 0.0 {
+                1.0 / self.power
+            } else {
+                1.0
+            };
+            if world.cancelled_by_plugin(|| {
+                crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
+                    center_pos, yield_rate,
+                )
+            }) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn interact_with_blocks(&self, world: &Arc<World>, blocks: &[BlockPos]) -> u32 {
+        match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
             BlockInteraction::TriggerBlock => {
-                for pos in &blocks {
+                for pos in blocks {
                     // Vanilla `interactWithBlocks` reads the live state.
                     let block = world.get_block(pos);
                     if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
@@ -1034,20 +1100,6 @@ impl<'a> Explosion<'a> {
                 blocks.len() as u32
             }
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
-                let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
-                let yield_rate = if self.power > 0.0 {
-                    1.0 / self.power
-                } else {
-                    1.0
-                };
-                if world.cancelled_by_plugin(|| {
-                    crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
-                        center_pos, yield_rate,
-                    )
-                }) {
-                    return 0;
-                }
-
                 let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
                 let base_params = LootContextParameters {
                     explosion_radius: decay_drops.then_some(self.power),
@@ -1060,7 +1112,7 @@ impl<'a> Explosion<'a> {
                 };
                 let mut drops: Vec<(BlockPos, ItemStack)> = Vec::new();
 
-                for pos in &blocks {
+                for pos in blocks {
                     // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
                     let (block, state) = world.get_block_and_state(pos);
                     if state.is_air() {
@@ -1102,11 +1154,7 @@ impl<'a> Explosion<'a> {
                 }
                 blocks.len() as u32
             }
-        };
-        if self.fire {
-            Self::create_fire(world, &blocks);
         }
-        count
     }
 
     /// Vanilla ServerExplosion.createFire: one roll per affected position,
@@ -1135,6 +1183,257 @@ impl<'a> Explosion<'a> {
             };
             world.set_block_state_if(pos, fire, BlockFlags::NOTIFY_ALL, |now| now == state);
         }
+    }
+}
+
+fn explosion_resistance(world: &World) -> FxHashMap<BlockPos, f32> {
+    let mut resistance = FxHashMap::default();
+    if let Some(hook) = EXPLOSION_RESISTANCE.get() {
+        hook(world, &mut resistance);
+    }
+    resistance
+}
+
+fn explosion_rays() -> impl Iterator<Item = [f64; 3]> {
+    (0..16).flat_map(|x| {
+        (0..16).flat_map(move |y| {
+            (0..16).filter_map(move |z| {
+                if x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15 {
+                    return None;
+                }
+                let [x, y, z] = [x, y, z].map(|axis| f64::from(axis) / 7.5 - 1.0);
+                let length = (x * x + y * y + z * z).sqrt();
+                Some([x / length, y / length, z / length])
+            })
+        })
+    })
+}
+
+const MAX_QUEUED_POWER: f32 = 1453.0;
+const LARGE_EXPLOSION_QUEUE_LIMIT: usize = 4;
+const RAY_STEP_BUDGET: usize = 48_000;
+const ENTITY_BUDGET: usize = 12;
+const BLOCK_BUDGET: usize = 256;
+const RAY_COUNT: usize = 16 * 16 * 16 - 14 * 14 * 14;
+
+#[derive(Default)]
+pub(super) struct ExplosionQueue(Mutex<VecDeque<QueuedExplosion>>);
+
+struct QueuedExplosion {
+    center: Vector3<f64>,
+    power: f32,
+    interaction: BlockInteraction,
+    fire: bool,
+    source: Option<Weak<dyn EntityBase>>,
+    phase: BlastPhase,
+}
+
+enum BlastPhase {
+    Rays {
+        next: usize,
+        resistance: FxHashMap<BlockPos, f32>,
+        positions: FxHashSet<BlockPos>,
+    },
+    Entities {
+        positions: Vec<BlockPos>,
+        ordinary: VecDeque<Arc<dyn EntityBase>>,
+        multipart: VecDeque<Arc<dyn EntityBase>>,
+    },
+    Terrain {
+        positions: Vec<BlockPos>,
+        next: usize,
+    },
+    Fire {
+        positions: Vec<BlockPos>,
+        next: usize,
+    },
+}
+
+impl ExplosionQueue {
+    pub fn queue(
+        &self,
+        world: &Arc<World>,
+        center: Vector3<f64>,
+        power: f32,
+        fire: bool,
+        source: Option<&Arc<dyn EntityBase>>,
+    ) -> bool {
+        if !power.is_finite() || !(64.0..=MAX_QUEUED_POWER).contains(&power) {
+            return false;
+        }
+        let mut queue = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if queue.len() >= LARGE_EXPLOSION_QUEUE_LIMIT {
+            return false;
+        }
+        let interaction = world.get_block_interaction(ExplosionInteraction::Mob);
+        queue.push_back(QueuedExplosion {
+            center,
+            power,
+            interaction,
+            fire,
+            source: source.map(Arc::downgrade),
+            phase: BlastPhase::Rays {
+                next: 0,
+                resistance: FxHashMap::default(),
+                positions: FxHashSet::default(),
+            },
+        });
+        true
+    }
+
+    pub fn tick(&self, world: &Arc<World>) {
+        let mut guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut job) = guard.pop_front() else {
+            return;
+        };
+        drop(guard);
+        if !job.step(world) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push_front(job);
+        }
+    }
+}
+
+fn rays_per_tick(power: f32) -> usize {
+    let worst_case = (power * 1.3 / 0.225_000_01).ceil() as usize + 1;
+    RAY_STEP_BUDGET / worst_case
+}
+
+impl QueuedExplosion {
+    fn collect_entities(
+        world: &World,
+        blast: &Explosion<'_>,
+        positions: FxHashSet<BlockPos>,
+    ) -> BlastPhase {
+        let mut positions: Vec<_> = positions.into_iter().collect();
+        positions.shuffle(&mut rand::rng());
+        let bounds = blast.entity_bounds();
+        BlastPhase::Entities {
+            positions,
+            ordinary: world.get_all_at_box(&bounds).into(),
+            multipart: world.multipart_entities_at_box(&bounds).into(),
+        }
+    }
+
+    /// True once all phases have completed or the native event canceled the operation.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match defines the four ordered blast phases"
+    )]
+    fn step(&mut self, world: &Arc<World>) -> bool {
+        let source = self
+            .source
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .filter(|source| Arc::ptr_eq(&source.get_entity().world.load_full(), world));
+        let blast = Explosion::new(self.power, self.center, self.interaction).with_fire(self.fire);
+        let blast = match source.as_deref() {
+            Some(source) => blast.with_source(source),
+            None => blast,
+        };
+        let blocks = ExplosionChunks::sparse(world);
+        match &mut self.phase {
+            BlastPhase::Rays {
+                next,
+                resistance,
+                positions,
+            } => {
+                if *next == 0 {
+                    if !world.allow_explosion(&blast) {
+                        return true;
+                    }
+                    world.emit_game_event(
+                        pumpkin_data::game_event::GameEvent::Explode.name(),
+                        self.center,
+                    );
+                    *resistance = explosion_resistance(world);
+                }
+                let count = rays_per_tick(self.power).min(RAY_COUNT - *next);
+                for dir in explosion_rays().skip(*next).take(count) {
+                    blast.march_ray(
+                        world,
+                        &blocks,
+                        &DefaultExplosionDamageCalculator,
+                        resistance,
+                        dir,
+                        rand::random(),
+                        positions,
+                    );
+                }
+                *next += count;
+                if *next == RAY_COUNT {
+                    self.phase = Self::collect_entities(world, &blast, std::mem::take(positions));
+                }
+            }
+            BlastPhase::Entities {
+                positions,
+                ordinary,
+                multipart,
+            } => {
+                let ordinary_count = ENTITY_BUDGET.min(ordinary.len());
+                let multipart_count = (ENTITY_BUDGET - ordinary_count).min(multipart.len());
+                blast.damage_entities_in(
+                    world,
+                    &blocks,
+                    &blast.entity_bounds(),
+                    ordinary.drain(..ordinary_count).filter(|entity| {
+                        entity.get_entity().is_alive()
+                            && Arc::ptr_eq(&entity.get_entity().world.load_full(), world)
+                    }),
+                    multipart.drain(..multipart_count),
+                );
+                if ordinary.is_empty() && multipart.is_empty() {
+                    if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
+                        filter(world, blast.source(), positions);
+                    }
+                    if !blast.allow_block_damage(world) {
+                        world.send_explosion(&blast, 0);
+                        return true;
+                    }
+                    self.phase = BlastPhase::Terrain {
+                        positions: std::mem::take(positions),
+                        next: 0,
+                    };
+                }
+            }
+            BlastPhase::Terrain { positions, next } => {
+                if blast.block_interaction != BlockInteraction::Keep {
+                    let end = (*next + BLOCK_BUDGET).min(positions.len());
+                    let _ = blast.interact_with_blocks(world, &positions[*next..end]);
+                    *next = end;
+                    if end < positions.len() {
+                        return false;
+                    }
+                }
+                if self.fire {
+                    self.phase = BlastPhase::Fire {
+                        positions: std::mem::take(positions),
+                        next: 0,
+                    };
+                } else {
+                    world.send_explosion(&blast, positions.len() as u32);
+                    return true;
+                }
+            }
+            BlastPhase::Fire { positions, next } => {
+                let end = (*next + BLOCK_BUDGET).min(positions.len());
+                Explosion::create_fire(world, &positions[*next..end]);
+                *next = end;
+                if end == positions.len() {
+                    world.send_explosion(&blast, positions.len() as u32);
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -1170,6 +1469,18 @@ mod tests {
     use pumpkin_data::item_stack::ItemStack;
     use pumpkin_data::{Block, fluid::Fluid, particle::Particle, sound::Sound, tag};
     use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+
+    #[test]
+    fn queued_blast_ray_budget_covers_the_release_power_range() {
+        use super::{MAX_QUEUED_POWER, RAY_COUNT, RAY_STEP_BUDGET, explosion_rays, rays_per_tick};
+        assert_eq!(explosion_rays().count(), RAY_COUNT);
+        for power in [64.01, 100.0, 512.0, MAX_QUEUED_POWER] {
+            let count = rays_per_tick(power);
+            assert!(count > 0 && count < RAY_COUNT);
+            assert!(count * ((power * 1.3 / 0.225_000_01).ceil() as usize + 1) <= RAY_STEP_BUDGET);
+        }
+        assert!(rays_per_tick(65.0) > rays_per_tick(MAX_QUEUED_POWER));
+    }
 
     #[tokio::test]
     async fn immune_dropped_stack_skips_damage_and_knockback()

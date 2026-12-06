@@ -4,16 +4,16 @@ use std::sync::{Arc, Mutex};
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::{Block, BlockDirection};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 
 const PRIVATE_OWNER: &str = "PumpkinPrivateContainerOwner";
 
@@ -39,6 +39,7 @@ pub struct ItemFrameEntity {
     item_drop_chance: AtomicCell<f32>,
     invisible: AtomicBool,
     fixed: AtomicBool,
+    end_ship_marker: AtomicBool,
 }
 
 impl ItemFrameEntity {
@@ -61,6 +62,7 @@ impl ItemFrameEntity {
             item_drop_chance: AtomicCell::new(1.0),
             invisible: AtomicBool::new(false),
             fixed: AtomicBool::new(false),
+            end_ship_marker: AtomicBool::new(false),
         }
     }
 
@@ -125,6 +127,47 @@ impl ItemFrameEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .item
             .clone()
+    }
+
+    pub fn is_end_ship_marker(&self) -> bool {
+        self.end_ship_marker.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn check_private_support(&self, owner: &str) {
+        if self.is_fixed() || crate::entity::private_container::frame_self_support(self, owner) {
+            return;
+        }
+        let world = self.entity.world.load();
+        let facing = self.get_facing();
+        let offset = facing.to_offset();
+        let anchor = self.entity.block_pos.load();
+        let support = anchor.offset(facing.opposite().to_offset());
+        let Some(state) = world.get_block_state_id_if_loaded(&support) else {
+            return;
+        };
+        let state = state.to_state();
+        let diode = facing.is_horizontal()
+            && (state.id.to_block_id() == Block::REPEATER.id
+                || state.id.to_block_id() == Block::COMPARATOR.id);
+        let center = self.entity.pos.load();
+        let thickness = |axis| if axis == 0 { 0.375 } else { 0.03125 };
+        let half = Vector3::new(
+            thickness(offset.x),
+            thickness(offset.y),
+            thickness(offset.z),
+        );
+        let bounds = BoundingBox {
+            min: center - half,
+            max: center + half,
+        };
+        if (state.is_solid() || diode) && world.is_space_empty(bounds) {
+            return;
+        }
+        world.discard_entity_with(self, || {
+            if world.level_info.load().game_rules.entity_drops {
+                self.drop_item(None, true);
+            }
+        });
     }
 
     /// Snapshot an eligible reference item before this frame is published.
@@ -415,9 +458,16 @@ impl EntityBase for ItemFrameEntity {
         nbt.put_byte("Facing", self.facing.load(Ordering::Relaxed) as i8);
         nbt.put_bool("Invisible", self.invisible.load(Ordering::Relaxed));
         nbt.put_bool("Fixed", self.fixed.load(Ordering::Relaxed));
+        if self.is_end_ship_marker() {
+            nbt.put_bool("PumpkinEndShipMarker", true);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.end_ship_marker.store(
+            nbt.get_bool("PumpkinEndShipMarker").unwrap_or(false),
+            Ordering::Relaxed,
+        );
         {
             let mut contents = self
                 .contents

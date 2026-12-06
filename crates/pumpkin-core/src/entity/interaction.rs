@@ -4,7 +4,7 @@ use std::sync::{
 };
 use uuid::Uuid;
 
-use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
+use pumpkin_data::{damage::DamageType, entity::EntityType, item::Item, item_stack::ItemStack};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     Hand,
@@ -12,7 +12,10 @@ use pumpkin_util::{
 };
 
 use crate::{
-    entity::{Entity, EntityBase, RemovalReason, living::LivingEntity, player::Player},
+    entity::{
+        Entity, EntityBase, RemovalReason, living::LivingEntity, player::Player,
+        projectile::owner::ProjectileOwner,
+    },
     server::Server,
 };
 
@@ -51,12 +54,43 @@ pub struct InteractionEntity {
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
     passenger_limit: AtomicUsize,
+    projectile: OnceLock<ProjectileOwner>,
+    arrow: AtomicBool,
     rider_input: Mutex<Option<(i32, i64, i32)>>,
+    consumption: OnceLock<QueuedConsumption>,
+}
+
+const QUEUED_CONSUMPTION: &str = "moddedmc:queued_consumption";
+
+struct QueuedConsumption {
+    target: Uuid,
+    item: ItemStack,
+}
+
+impl QueuedConsumption {
+    fn read(nbt: &NbtCompound) -> Option<Self> {
+        let record = nbt.get_compound(QUEUED_CONSUMPTION)?;
+        let item = ItemStack::read_item_stack(record.get_compound("item")?)?;
+        LivingEntity::checkpointed_consumable_info(&item)?;
+        Some(Self {
+            target: record.get_uuid("target")?,
+            item,
+        })
+    }
 }
 
 /// Optional server-side behavior for an interaction entity. The vanilla
 /// carrier handles its spawn packet, saved hitbox and reach checks.
 pub trait InteractionBehavior: Send + Sync {
+    /// The allowed stable seats for this rider, if the behavior restricts them.
+    fn passenger_seats(
+        &self,
+        _carrier: &InteractionEntity,
+        _passenger: &dyn EntityBase,
+    ) -> Option<u64> {
+        None
+    }
+
     fn loaded(&self, carrier: &InteractionEntity);
     fn tick(&self, carrier: &InteractionEntity);
     fn interact(&self, carrier: &InteractionEntity, player: &Player) -> bool;
@@ -119,8 +153,50 @@ impl InteractionEntity {
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
             passenger_limit: AtomicUsize::new(0),
+            projectile: OnceLock::new(),
+            arrow: AtomicBool::new(false),
             rider_input: Mutex::new(None),
+            consumption: OnceLock::new(),
         })
+    }
+
+    /// Persist an admitted detached item until the original living recipient can run native use.
+    pub fn queued_consumption_record(
+        world: &Arc<crate::world::World>,
+        target: &dyn EntityBase,
+        item: ItemStack,
+    ) -> Option<NbtCompound> {
+        let actor = target.get_entity();
+        if !target.get_living_entity()?.is_alive()
+            || target.is_spectator()
+            || !Arc::ptr_eq(world, &actor.world.load_full())
+        {
+            return None;
+        }
+        LivingEntity::checkpointed_consumable_info(&item)?;
+        let carrier = Self::new(Entity::new(
+            world.clone(),
+            actor.pos.load(),
+            &EntityType::INTERACTION,
+        ));
+        *carrier.width.lock().unwrap_or_else(PoisonError::into_inner) = 0.0;
+        *carrier
+            .height
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = 0.0;
+        let mut nbt = NbtCompound::new();
+        carrier.write_nbt(&mut nbt);
+        let mut use_record = NbtCompound::new();
+        use_record.put_uuid("target", actor.entity_uuid);
+        use_record.put_compound("item", item.to_nbt()?);
+        nbt.put_compound(QUEUED_CONSUMPTION, use_record);
+        Some(nbt)
+    }
+
+    pub fn is_queued_consumption_record(nbt: &NbtCompound) -> bool {
+        nbt.get_float("width") == Some(0.0)
+            && nbt.get_float("height") == Some(0.0)
+            && QueuedConsumption::read(nbt).is_some()
     }
 
     /// Store transient input for a particular rider; never persisted.
@@ -195,6 +271,15 @@ impl InteractionEntity {
         {
             behavior.removed(self, reason);
         }
+    }
+
+    /// Attach owner attribution for a mod-controlled projectile's native effects.
+    pub fn set_projectile_context(&self, owner: Option<Uuid>, arrow: bool) {
+        let context = self.projectile.get_or_init(ProjectileOwner::none);
+        if context.uuid() != owner {
+            context.set_uuid(owner);
+        }
+        self.arrow.store(arrow, Ordering::Relaxed);
     }
 
     pub fn get_width(&self) -> f32 {
@@ -277,6 +362,20 @@ impl EntityBase for InteractionEntity {
         self.named_entity_type.get().map(String::as_str)
     }
 
+    fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
+        self.projectile.get()
+    }
+
+    fn is_arrow_projectile(&self) -> bool {
+        self.arrow.load(Ordering::Relaxed)
+    }
+
+    fn passenger_seats(&self, passenger: &dyn EntityBase) -> Option<u64> {
+        self.behavior
+            .get()
+            .and_then(|behavior| behavior.passenger_seats(self, passenger))
+    }
+
     fn max_passengers(&self) -> usize {
         self.passenger_limit.load(Ordering::Relaxed).max(1)
     }
@@ -318,6 +417,14 @@ impl EntityBase for InteractionEntity {
         if let Some(interaction) = interaction {
             nbt.put("interaction", NbtTag::Compound(interaction.to_nbt()));
         }
+        if let Some(use_) = self.consumption.get()
+            && let Some(item) = use_.item.to_nbt()
+        {
+            let mut record = NbtCompound::new();
+            record.put_uuid("target", use_.target);
+            record.put_compound("item", item);
+            nbt.put_compound(QUEUED_CONSUMPTION, record);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -336,6 +443,9 @@ impl EntityBase for InteractionEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = height;
         self.response.store(response, Ordering::Relaxed);
         self.update_dimensions();
+        if let Some(pending) = QueuedConsumption::read(nbt) {
+            let _ = self.consumption.set(pending);
+        }
 
         if let Some(attack_compound) = nbt.get_compound("attack") {
             *self
@@ -364,7 +474,28 @@ impl EntityBase for InteractionEntity {
         }
     }
 
-    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
+        let Some(use_) = self.consumption.get() else {
+            return;
+        };
+        let world = self.entity.world.load();
+        let target = world
+            .get_player_by_uuid(use_.target)
+            .map(|player| player as Arc<dyn EntityBase>)
+            .or_else(|| world.get_entity_by_uuid(use_.target));
+        let Some(target) = target else {
+            return;
+        };
+        if use_.item.item == &Item::GOLDEN_APPLE
+            && let Some(villager) = target.cast_any().downcast_ref::<crate::entity::mob::zombie::zombie_villager::ZombieVillagerEntity>()
+        {
+            villager.cure_without_player();
+        } else if let Some(living) = target.get_living_entity() {
+            // The source has already exchanged the item and its native remainder.
+            living.finish_detached_consumable(target.as_ref(), &use_.item);
+        }
+        self.entity.remove();
+    }
 
     fn init_data_tracker(&self) {
         let width = *self
@@ -453,6 +584,8 @@ impl EntityBase for InteractionEntity {
         {
             return amount.is_finite()
                 && amount > 0.0
+                && (self.entity.no_physics.load(Ordering::Relaxed)
+                    || !self.entity.is_invulnerable_to(&damage_type, cause))
                 && self.run(false, |behavior| {
                     behavior.damage_region(
                         self,
@@ -658,6 +791,29 @@ mod tests {
             *combat.hits.lock().unwrap_or_else(PoisonError::into_inner),
             vec![(3.0, Some(0)), (7.0, Some(4)), (2.0, None)]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn physical_combat_actors_obey_base_damage_immunity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let carrier = InteractionEntity::new(Entity::new(
+            world(&folder),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::INTERACTION,
+        ));
+        carrier.entity.no_physics.store(false, Ordering::Relaxed);
+        carrier.attach(Arc::new(RegionCombat::default()));
+        let actor = carrier.as_ref();
+        let hit = |damage| actor.damage_with_context(actor, 3.0, damage, None, None, None);
+        carrier.entity.set_invulnerable(true);
+        assert!(!hit(DamageType::ARROW));
+        assert!(hit(DamageType::GENERIC_KILL));
+        carrier.entity.set_invulnerable(false);
+        carrier.entity.fire_immune.store(true, Ordering::Relaxed);
+        assert!(!hit(DamageType::LAVA));
+        assert!(hit(DamageType::ARROW));
         Ok(())
     }
 

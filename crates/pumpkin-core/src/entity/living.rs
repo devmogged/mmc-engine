@@ -71,6 +71,7 @@ use rand::RngExt;
 use std::sync::RwLock;
 
 mod potion_checkpoint;
+pub use potion_checkpoint::{ConsumptionFeedback, PreparedConsumption};
 
 /// A hit that passed native active-item, direction, damage-type and piercing checks.
 pub struct ItemBlockingHit<'a> {
@@ -123,6 +124,14 @@ pub fn install_armor_wear_hook(hook: ArmorWearHook) -> bool {
 
 type DeathTickHook = fn(&dyn EntityBase, u8);
 static DEATH_TICK_HOOK: std::sync::OnceLock<DeathTickHook> = std::sync::OnceLock::new();
+
+type EquipmentDropPolicy = fn(&ItemStack, bool, u32) -> Option<f32>;
+static EQUIPMENT_DROP_POLICY: std::sync::OnceLock<EquipmentDropPolicy> = std::sync::OnceLock::new();
+
+/// A content item can override the default equipment drop chance and preserve its full stack.
+pub fn install_equipment_drop_policy(hook: EquipmentDropPolicy) -> bool {
+    EQUIPMENT_DROP_POLICY.set(hook).is_ok()
+}
 
 /// Observe the native death animation counter before entity removal.
 pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
@@ -336,7 +345,8 @@ impl EffectParticle {
     }
 }
 
-pub(crate) fn is_allowed_by_team_rules(
+/// Apply the native entity-pushing rules for the two scoreboard teams.
+pub fn is_allowed_by_team_rules(
     own_team: Option<&crate::world::scoreboard::Team>,
     their_team: Option<&crate::world::scoreboard::Team>,
 ) -> bool {
@@ -1405,22 +1415,30 @@ impl LivingEntity {
         if self.health.load() <= 0.0 || additional_health == 0.0 {
             return;
         }
-        let mut event =
-            crate::plugin::api::events::entity::entity_regain_health::EntityRegainHealthEvent::new(
-                self.entity.entity_id,
-                additional_health,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
+        if !self.allows_heal(additional_health) {
+            return;
         }
         // A handler may have changed health, or killed the entity.
         let health = self.health.load();
         if health > 0.0 {
             self.set_health(health + additional_health);
         }
+    }
+
+    fn allows_heal(&self, amount: f32) -> bool {
+        use crate::plugin::api::events::entity::entity_regain_health::EntityRegainHealthEvent;
+        self.entity
+            .world
+            .load()
+            .server
+            .upgrade()
+            .is_none_or(|server| {
+                let event = EntityRegainHealthEvent::new(self.entity.entity_id, amount);
+                !server
+                    .plugin_manager
+                    .fire_blocking(&server, event)
+                    .cancelled
+            })
     }
 
     pub fn set_health(&self, health: f32) {
@@ -1790,21 +1808,7 @@ impl LivingEntity {
 
     pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
         let _mutation = self.entity.checkpoint_mutation();
-        if !self.can_be_affected(&effect) {
-            return false;
-        }
-
-        let mut effect_event =
-            crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent::new(
-                self.entity.entity_id,
-                effect.effect_type.translation_key.to_string(),
-                effect.duration,
-                effect.amplifier,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            effect_event = server.plugin_manager.fire_blocking(&server, effect_event);
-        }
-        if effect_event.cancelled {
+        if !self.allows_effect(&effect) {
             return false;
         }
 
@@ -1855,6 +1859,29 @@ impl LivingEntity {
         self.sync_effect_particles();
 
         true
+    }
+
+    fn allows_effect(&self, effect: &Effect) -> bool {
+        use crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent;
+        self.can_be_affected(effect)
+            && self
+                .entity
+                .world
+                .load()
+                .server
+                .upgrade()
+                .is_none_or(|server| {
+                    let event = EntityPotionEffectEvent::new(
+                        self.entity.entity_id,
+                        effect.effect_type.translation_key.to_string(),
+                        effect.duration,
+                        effect.amplifier,
+                    );
+                    !server
+                        .plugin_manager
+                        .fire_blocking(&server, event)
+                        .cancelled
+                })
     }
 
     fn merge_effect(&self, effect: Effect) -> MergedEffect {
@@ -3379,6 +3406,7 @@ impl LivingEntity {
             if should_drop_loot && self.entity.entity_type != &EntityType::PLAYER {
                 self.drop_equipment(
                     cause.and_then(EntityBase::get_player).is_some(),
+                    killer.is_some_and(|base| base.get_player().is_some()),
                     looting_level,
                     crate::world::loot::looting_bonus(&params),
                     &mut drop_stack,
@@ -3422,10 +3450,12 @@ impl LivingEntity {
     fn drop_equipment(
         &self,
         caused_by_player: bool,
+        player_kill: bool,
         looting_level: u32,
         native_looting: u32,
         mut drop_stack: impl FnMut(ItemStack),
     ) {
+        let total_looting = looting_level.saturating_add(native_looting);
         let drop_chances = self
             .equipment_drop_chances
             .lock()
@@ -3450,19 +3480,31 @@ impl LivingEntity {
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let decision = EQUIPMENT_DROP_HOOK.get().and_then(|hook| {
-                let stack = equipment
-                    .equipment
-                    .get(slot)
-                    .filter(|stack| !stack.is_empty())?;
-                hook(
-                    stack,
-                    slot,
-                    caused_by_player,
-                    looting_level,
-                    &mut rand::random,
-                )
-            });
+            let Some(stack) = equipment
+                .equipment
+                .get(slot)
+                .filter(|stack| !stack.is_empty())
+            else {
+                continue;
+            };
+            let decision = EQUIPMENT_DROP_HOOK
+                .get()
+                .and_then(|hook| {
+                    hook(
+                        stack,
+                        slot,
+                        caused_by_player,
+                        looting_level,
+                        &mut rand::random,
+                    )
+                })
+                .or_else(|| {
+                    if stack.item.id < pumpkin_data::item::Item::VANILLA_COUNT {
+                        return None;
+                    }
+                    EQUIPMENT_DROP_POLICY.get()?(stack, player_kill, total_looting)
+                        .map(|chance| rand::random::<f32>() < chance.clamp(0.0, 1.0))
+                });
             let preserved = if let Some(drop) = decision {
                 if !drop {
                     continue;
@@ -3475,7 +3517,7 @@ impl LivingEntity {
                 // A chance above 1.0 marks a guaranteed, undamaged drop.
                 let preserved = chance > 1.0;
                 // Vanilla approximation of EnchantmentHelper.processEquipmentDropChance.
-                let chance = chance + looting_level.saturating_add(native_looting) as f32 * 0.01;
+                let chance = chance + total_looting as f32 * 0.01;
                 if !preserved && rand::random::<f32>() >= chance.min(1.0) {
                     continue;
                 }
@@ -4658,13 +4700,17 @@ impl LivingEntity {
         let toughness = self.get_attribute_value(&Attributes::ARMOR_TOUGHNESS) as f32;
 
         let breach_level = attacker
-            .and_then(|att| {
-                let player = att.get_player()?;
-                let hand_stack = player
-                    .inventory()
-                    .get_stack_in_hand(pumpkin_util::Hand::Right);
-                let level = hand_stack.get_enchantment_level(&Enchantment::BREACH);
-                (level > 0).then_some(level as u32)
+            .and_then(|attacker| {
+                let hand_stack = if let Some(player) = attacker.get_player() {
+                    player
+                        .inventory()
+                        .get_stack_in_hand(pumpkin_util::Hand::Right)
+                } else if *damage_type == DamageType::MOB_ATTACK {
+                    attacker.get_living_entity()?.held_item(attacker)
+                } else {
+                    return None;
+                };
+                u32::try_from(hand_stack.get_enchantment_level(&Enchantment::BREACH)).ok()
             })
             .unwrap_or(0);
 
@@ -6059,13 +6105,20 @@ impl LivingEntity {
                 ConsumeEffect::ClearAllEffects => {
                     self.reset_effects_and_attributes();
                 }
-                ConsumeEffect::RemoveEffects(idset) => {
-                    if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {
+                ConsumeEffect::RemoveEffects(idset) => match idset {
+                    pumpkin_data::data_component_impl::IDSet::IDs(ids) => {
                         for effect_type in ids.iter() {
                             self.remove_effect(effect_type);
                         }
                     }
-                }
+                    pumpkin_data::data_component_impl::IDSet::Tag(tag) => {
+                        if let Some(server) = self.entity.world.load().server.upgrade() {
+                            for effect_type in self.active_effects_in_tag(&server, tag) {
+                                self.remove_effect(effect_type);
+                            }
+                        }
+                    }
+                },
                 ConsumeEffect::TeleportRandomly(diameter) => {
                     // Java Edition dismounts the consumer before random teleport attempts.
                     if let Some(vehicle) = caller.get_entity().get_vehicle() {
@@ -6078,7 +6131,7 @@ impl LivingEntity {
                     }
 
                     let center = self.entity.pos.load();
-                    let Some(pos) = self.find_random_teleport_target(*diameter) else {
+                    let Some(pos) = self.find_random_teleport_target(center, *diameter) else {
                         continue;
                     };
                     let (yaw, pitch) = (self.entity.yaw.load(), self.entity.pitch.load());
@@ -6089,20 +6142,7 @@ impl LivingEntity {
                     if destination != center {
                         self.entity.fall_distance.store(0.0);
                         self.reset_current_impulse_context();
-                        // Vanilla broadcasts entity event 46 (teleport particles) on success.
-                        world.send_entity_status(
-                            &self.entity,
-                            EntityStatus::Teleport,
-                            ActorEventID::None,
-                        );
-                        world.emit_game_event("teleport", center);
-                        let (sound, category) =
-                            if caller.get_entity().entity_type == &EntityType::FOX {
-                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
-                            } else {
-                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
-                            };
-                        world.play_sound(sound, category, &destination);
+                        self.publish_consume_teleport(caller, &world, center, destination);
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {
@@ -6116,6 +6156,41 @@ impl LivingEntity {
                 }
             }
         }
+    }
+
+    fn active_effects_in_tag(&self, server: &Server, tag: &str) -> Vec<&'static StatusEffect> {
+        let active: Vec<_> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+        active
+            .into_iter()
+            .filter(|effect| {
+                server
+                    .datapack_manager
+                    .status_effect_tag_contains(tag, effect)
+            })
+            .collect()
+    }
+
+    fn publish_consume_teleport(
+        &self,
+        caller: &dyn EntityBase,
+        world: &crate::world::World,
+        from: Vector3<f64>,
+        to: Vector3<f64>,
+    ) {
+        world.send_entity_status(&self.entity, EntityStatus::Teleport, ActorEventID::None);
+        world.emit_game_event("teleport", from);
+        let (sound, category) = if caller.get_entity().entity_type == &EntityType::FOX {
+            (Sound::EntityFoxTeleport, SoundCategory::Neutral)
+        } else {
+            (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
+        };
+        world.play_sound(sound, category, &to);
     }
 
     /// Teleports to the first standable block at or below the target, when the spot is free.
@@ -6201,8 +6276,11 @@ impl LivingEntity {
         true
     }
 
-    fn find_random_teleport_target(&self, diameter: f32) -> Option<Vector3<f64>> {
-        let center = self.entity.pos.load();
+    fn find_random_teleport_target(
+        &self,
+        center: Vector3<f64>,
+        diameter: f32,
+    ) -> Option<Vector3<f64>> {
         let world = self.entity.world.load();
         let bottom_y = world.get_bottom_y();
         let top_y = world.get_top_y();

@@ -366,6 +366,13 @@ pub struct ChunkFileManager<R: RegionFile, D> {
 
 type RegionCache<R, D> = FxHashMap<Vector2<i32>, Arc<RegionEntry<R, D>>>;
 
+fn region_file_position(name: &str) -> Option<Vector2<i32>> {
+    let mut parts = name.strip_prefix("r.")?.split('.');
+    let x = parts.next()?.parse().ok()?;
+    let z = parts.next()?.parse().ok()?;
+    Some(Vector2::new(x, z))
+}
+
 impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     pub fn new(config: R::Config) -> Self {
         Self {
@@ -387,6 +394,74 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         self.entity_uuids = Some(index);
         self.encode_entities = Some(encode);
         self
+    }
+
+    /// Enumerate saved or staged chunks without reading chunk payloads.
+    async fn generated_positions(
+        &self,
+        folder: &LevelFolder,
+    ) -> Result<Vec<Vector2<i32>>, ChunkReadingError>
+    where
+        D: PathFromLevelFolder,
+    {
+        let mut regions = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        match tokio::fs::read_dir(&folder.region_folder).await {
+            Ok(mut files) => {
+                while let Some(entry) = files
+                    .next_entry()
+                    .await
+                    .map_err(ChunkReadingError::IoError)?
+                {
+                    let name = entry.file_name();
+                    if let Some(region) = name.to_str().and_then(region_file_position)
+                        && name == R::file_name(region).as_str()
+                    {
+                        regions.push(region);
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ChunkReadingError::IoError(error)),
+        }
+        regions.sort_unstable_by_key(|region| (region.x, region.y));
+        regions.dedup();
+        let mut generated = Vec::new();
+        for region in regions {
+            let Some((x, z)) = region.x.checked_mul(32).zip(region.y.checked_mul(32)) else {
+                continue;
+            };
+            let entry = self.entry(region, D::file_path(folder, &R::file_name(region)));
+            entry.open().await?;
+            let save = entry.save_lock.lock().await;
+            let pending = entry
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(state) = entry.state() {
+                let state = state
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (index, offsets) in (0..32)
+                    .flat_map(|dz| (0..32).map(move |dx| (dx, dz)))
+                    .enumerate()
+                {
+                    if pending.contains_key(&index) || state.file.has_chunk(index) {
+                        generated.push(Vector2::new(x + offsets.0, z + offsets.1));
+                    }
+                }
+            }
+            drop(pending);
+            drop(save);
+            drop(entry);
+            self.evict();
+        }
+        Ok(generated)
     }
 
     fn now(&self) -> u64 {
@@ -942,6 +1017,20 @@ impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((reached, paused));
         (resume, waiting)
+    }
+
+    pub(crate) async fn generated_positions(
+        &self,
+        folder: &LevelFolder,
+    ) -> Result<Vec<Vector2<i32>>, ChunkReadingError>
+    where
+        D: PathFromLevelFolder,
+    {
+        match self {
+            Self::Linear(io) => io.generated_positions(folder).await,
+            Self::Anvil(io) => io.generated_positions(folder).await,
+            Self::Pump(io) => io.generated_positions(folder).await,
+        }
     }
 
     pub(crate) async fn fetch_chunks_with(
