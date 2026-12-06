@@ -30,6 +30,7 @@ thread_local! {
 
 mod active_chunks;
 mod block_checkpoint;
+mod block_support;
 pub mod brightness;
 pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
 pub mod chunker;
@@ -2752,6 +2753,24 @@ impl World {
                 }
             }
 
+            // The vanilla update is queued first, followed by the logical identity.
+            // Send zero for vanilla replacements, including the same wire carrier.
+            let mut logical_payload = None;
+            for player in self.players.load().iter() {
+                if player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+                    && let ClientPlatform::Java(client) = player.client.as_ref()
+                    && client.logical_shapes
+                {
+                    let data = logical_payload.get_or_insert_with(|| {
+                        crate::net::java::logical_shapes::delta(chunk_section, &updates)
+                    });
+                    crate::net::java::logical_shapes::send(client, data);
+                }
+            }
+
             let mut bedrock_water_packets = Vec::new();
             for (block_pos, block_state_id) in &updates {
                 let water_state = bedrock_water_state(*block_state_id);
@@ -5416,6 +5435,7 @@ impl World {
 
                         // Detach from the old world before publishing into the new one, so no
                         // observer sees the player in a world whose chunk manager doesn't match.
+                        player.suspend_chunk_batches();
                         self.remove_player(player, false).await;
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
@@ -5558,6 +5578,9 @@ impl World {
 
         player.request_teleport(position, yaw, pitch);
 
+        if target_world.uuid != self.uuid {
+            player.resume_chunk_batches();
+        }
         target_world.refresh_java_player_for_bedrock(player).await;
     }
 

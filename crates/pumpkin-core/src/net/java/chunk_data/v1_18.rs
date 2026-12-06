@@ -11,11 +11,21 @@ use pumpkin_world::chunk::palette::NetworkPalette;
 use std::io::Write;
 
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
-#[expect(clippy::too_many_lines)]
 pub fn write_chunk_data(
     chunk: &ChunkData,
-    mut write: impl Write,
+    write: impl Write,
     version: &JavaMinecraftVersion,
+) -> Result<(), WritingError> {
+    write_chunk_data_with_shapes(chunk, write, *version, None)
+}
+
+/// Collect the sidecar from the exact same locked block palettes as the wire chunk.
+#[expect(clippy::too_many_lines)]
+pub(crate) fn write_chunk_data_with_shapes(
+    chunk: &ChunkData,
+    mut write: impl Write,
+    version: JavaMinecraftVersion,
+    mut shapes: Option<&mut Vec<Vec<u8>>>,
 ) -> Result<(), WritingError> {
     write.write_i32_be(chunk.x)?;
     write.write_i32_be(chunk.z)?;
@@ -24,7 +34,7 @@ pub fn write_chunk_data(
         .heightmap
         .lock()
         .map_err(|_| WritingError::Message("heightmap lock poisoned".into()))?;
-    if version >= &JavaMinecraftVersion::V_1_21_5 {
+    if version >= JavaMinecraftVersion::V_1_21_5 {
         write.write_var_int(&VarInt(3))?; // Map size
 
         let mut write_heightmap = |index: i32, data: &[i64]| -> Result<(), WritingError> {
@@ -65,7 +75,7 @@ pub fn write_chunk_data(
                 pumpkin_nbt::tag::NbtTag::LongArray(mbnl.to_vec()),
             );
         }
-        write_compound_nbt(&mut write, &comp, *version)?;
+        write_compound_nbt(&mut write, &comp, version)?;
     }
     drop(heightmaps);
 
@@ -84,10 +94,41 @@ pub fn write_chunk_data(
 
         let mut zero_bytes_count = 0;
 
-        for (block_palette, biome_palette) in block_sections.iter().zip(biome_sections.iter()) {
+        for (section_index, (block_palette, biome_palette)) in
+            block_sections.iter().zip(biome_sections.iter()).enumerate()
+        {
+            if let Some(sidecar) = shapes.as_deref_mut()
+                && block_palette.contains_matching(|state| !state.is_vanilla())
+            {
+                let mut entries = Vec::new();
+                for y in 0..16 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let state = block_palette.get(x, y, z);
+                            if !state.is_vanilla() {
+                                entries.push((
+                                    super::super::logical_shapes::index(
+                                        x as i32, y as i32, z as i32,
+                                    ),
+                                    state.as_u32(),
+                                ));
+                            }
+                        }
+                    }
+                }
+                sidecar.push(super::super::logical_shapes::payload(
+                    pumpkin_util::math::vector3::Vector3::new(
+                        chunk.x,
+                        chunk.section.min_y.div_euclid(16) + section_index as i32,
+                        chunk.z,
+                    ),
+                    true,
+                    &entries,
+                ));
+            }
             let non_empty_block_count = block_palette.non_air_block_count() as i16;
             blocks_and_biomes_buf.write_i16_be(non_empty_block_count)?;
-            if version >= &JavaMinecraftVersion::V_26_1 {
+            if version >= JavaMinecraftVersion::V_26_1 {
                 // New in 26.1, fluid count
                 let liquid_count = block_palette.liquid_block_count() as i16;
                 blocks_and_biomes_buf.write_i16_be(liquid_count)?;
@@ -116,7 +157,7 @@ pub fn write_chunk_data(
                 NetworkPalette::Direct => {}
             }
 
-            if version <= &JavaMinecraftVersion::V_1_21_4 {
+            if version <= JavaMinecraftVersion::V_1_21_4 {
                 blocks_and_biomes_buf.write_list(&block_network.packed_data, |buf, &packed| {
                     buf.write_i64_be(packed)
                 })?;
@@ -149,7 +190,7 @@ pub fn write_chunk_data(
                 NetworkPalette::Direct => {}
             }
 
-            if version <= &JavaMinecraftVersion::V_1_21_4 {
+            if version <= JavaMinecraftVersion::V_1_21_4 {
                 blocks_and_biomes_buf.write_list(&biome_network.packed_data, |buf, &packed| {
                     buf.write_i64_be(packed)
                 })?;
@@ -159,7 +200,7 @@ pub fn write_chunk_data(
                 }
             }
 
-            if version == &JavaMinecraftVersion::V_1_21_5 {
+            if version == JavaMinecraftVersion::V_1_21_5 {
                 let block_storage_len = block_network.packed_data.len() as i32;
                 let biome_storage_len = biome_network.packed_data.len() as i32;
                 zero_bytes_count += VarInt(block_storage_len).written_size()
@@ -167,7 +208,7 @@ pub fn write_chunk_data(
             }
         }
 
-        if version == &JavaMinecraftVersion::V_1_21_5 && zero_bytes_count > 0 {
+        if version == JavaMinecraftVersion::V_1_21_5 && zero_bytes_count > 0 {
             blocks_and_biomes_buf.resize(blocks_and_biomes_buf.len() + zero_bytes_count, 0);
         }
 
@@ -209,7 +250,7 @@ pub fn write_chunk_data(
         client_nbt.child_tags.remove("LootTableSeed");
         client_nbt.child_tags.remove("PumpkinCustomData");
         client_nbt.child_tags.remove("BukkitValues");
-        write_compound_nbt(&mut write, &client_nbt, *version)?;
+        write_compound_nbt(&mut write, &client_nbt, version)?;
     }
 
     {
@@ -252,19 +293,20 @@ pub fn write_chunk_data(
         block_light_empty_mask |= 1 << (num_sections + 1);
 
         // Trust edges (1.18 - 1.19.4; removed in 1.20)
-        if version < &JavaMinecraftVersion::V_1_20 {
+        if version < JavaMinecraftVersion::V_1_20 {
             write.write_bool(true)?;
         }
 
         // Write Sky Light Mask
-        BitSet(Box::new([sky_light_mask as i64])).encode_with_version(&mut write, version)?;
+        BitSet(Box::new([sky_light_mask as i64])).encode_with_version(&mut write, &version)?;
         // Write Block Light Mask
-        BitSet(Box::new([block_light_mask as i64])).encode_with_version(&mut write, version)?;
+        BitSet(Box::new([block_light_mask as i64])).encode_with_version(&mut write, &version)?;
         // Write Empty Sky Light Mask
-        BitSet(Box::new([sky_light_empty_mask as i64])).encode_with_version(&mut write, version)?;
+        BitSet(Box::new([sky_light_empty_mask as i64]))
+            .encode_with_version(&mut write, &version)?;
         // Write Empty Block Light Mask
         BitSet(Box::new([block_light_empty_mask as i64]))
-            .encode_with_version(&mut write, version)?;
+            .encode_with_version(&mut write, &version)?;
 
         let light_data_size: VarInt = VarInt(LightContainer::ARRAY_SIZE as i32);
 
