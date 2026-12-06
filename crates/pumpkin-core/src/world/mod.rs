@@ -6589,13 +6589,12 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        {
-            let _transfer = player.dimension_transfer.lock().await;
-            if !self.detach_player(player) {
-                return None;
-            }
-            self.publish_player_departure(player)
-        };
+        let transfer = player.dimension_transfer.lock().await;
+        if !self.detach_player(player) {
+            return None;
+        }
+        self.publish_player_departure(player);
+        drop(transfer);
         if fire_event {
             self.announce_player_leave(player).await;
         }
