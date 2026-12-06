@@ -185,6 +185,7 @@ pub struct RecipeResult {
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
     pub assembled_stack: Option<ItemStack>,
     pub remaining_items: Option<Vec<Option<ItemStack>>>,
+    explicit_remainders: bool,
 }
 
 impl RecipeResult {
@@ -201,6 +202,7 @@ impl RecipeResult {
             components,
             assembled_stack: None,
             remaining_items: None,
+            explicit_remainders: false,
         }
     }
 
@@ -213,6 +215,16 @@ impl RecipeResult {
             components: &[],
             assembled_stack: Some(stack),
             remaining_items,
+            explicit_remainders: false,
+        }
+    }
+
+    /// Apply supplied finisher remainders before an ingredient's built-in remainder.
+    #[must_use]
+    pub fn from_finished_stack(stack: ItemStack, remainders: Vec<Option<ItemStack>>) -> Self {
+        Self {
+            explicit_remainders: true,
+            ..Self::from_stack(stack, Some(remainders))
         }
     }
 
@@ -247,13 +259,34 @@ impl RecipeResult {
         slot: usize,
         ingredient: &ItemStack,
     ) -> Option<ItemStack> {
-        ingredient.crafting_remainder_or_else(|| {
-            self.remaining_items
-                .as_ref()
-                .and_then(|rems| rems.get(slot))
-                .and_then(Clone::clone)
-        })
+        let remainder = self
+            .remaining_items
+            .as_ref()
+            .and_then(|remainders| remainders.get(slot))
+            .and_then(Option::as_ref);
+        if self.explicit_remainders && remainder.is_some() {
+            return remainder.cloned();
+        }
+        ingredient.crafting_remainder_or_else(|| remainder.cloned())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn finisher_can_keep_water_in_one_of_two_bucket_slots() {
+    let water = ItemStack::new(1, &Item::WATER_BUCKET);
+    let result = RecipeResult::from_finished_stack(
+        ItemStack::new(1, &Item::PAPER),
+        vec![Some(water.clone()), None],
+    );
+    assert_eq!(
+        result.remaining_item_for_slot(0, &water).unwrap().item,
+        &Item::WATER_BUCKET
+    );
+    assert_eq!(
+        result.remaining_item_for_slot(1, &water).unwrap().item,
+        &Item::BUCKET
+    );
 }
 
 #[cfg(test)]
@@ -1068,6 +1101,7 @@ fn recipe_matches(
                 components: &[],
                 assembled_stack: None,
                 remaining_items: None,
+                explicit_remainders: false,
             })
         }
         GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingSpecial(special)) => {

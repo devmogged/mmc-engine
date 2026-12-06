@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::{OnceLock, RwLock};
 use tracing::warn;
 
+use crate::command::argument_types::resource::install_custom_mob_effects;
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
 use crate::entity::player::Player;
@@ -74,7 +75,10 @@ pub fn resolve_status_effect(name: &str) -> Option<&'static StatusEffect> {
 /// allocates an internal ID; persistent identity is the namespaced string.
 pub fn register_custom_effect(mut definition: StatusEffect) -> Option<&'static StatusEffect> {
     let mut effects = CUSTOM_EFFECTS
-        .get_or_init(RwLock::default)
+        .get_or_init(|| {
+            install_custom_mob_effects(resolve_status_effect, custom_effect_names);
+            RwLock::default()
+        })
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !definition.minecraft_name.contains(':')
@@ -88,6 +92,17 @@ pub fn register_custom_effect(mut definition: StatusEffect) -> Option<&'static S
     let definition: &'static StatusEffect = Box::leak(Box::new(definition));
     effects.insert(definition.minecraft_name, definition);
     Some(definition)
+}
+
+fn custom_effect_names() -> Vec<String> {
+    CUSTOM_EFFECTS.get().map_or_else(Vec::new, |effects| {
+        effects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .map(|name| (*name).to_owned())
+            .collect()
+    })
 }
 
 pub(crate) fn tick_custom_effect(caller: &dyn EntityBase, effect: &Effect) -> bool {
@@ -391,6 +406,29 @@ mod tests {
         assert_eq!(restored.effect_type, registered);
         assert_eq!(restored.duration, 400);
         assert_eq!(restored.amplifier, 2);
+    }
+
+    #[test]
+    fn effect_command_resolves_custom_and_vanilla_ids_separately() {
+        use crate::command::argument_types::resource::MOB_EFFECT_ARGUMENT;
+        use pumpkin_util::identifier::Identifier;
+
+        let custom = super::register_custom_effect(super::StatusEffect {
+            minecraft_name: "fixture:slowness",
+            ..super::StatusEffect::SLOWNESS.clone()
+        })
+        .unwrap();
+        let resolve = |id| (MOB_EFFECT_ARGUMENT.1)(id)?.downcast_ref::<super::StatusEffect>();
+
+        assert_eq!(
+            resolve(Identifier::from_static("fixture", "slowness")),
+            Some(custom)
+        );
+        assert_eq!(
+            resolve(Identifier::vanilla_static("slowness")),
+            Some(&super::StatusEffect::SLOWNESS)
+        );
+        assert!(resolve(Identifier::from_static("missing", "slowness")).is_none());
     }
 
     #[test]
