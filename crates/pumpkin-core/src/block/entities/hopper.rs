@@ -36,6 +36,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 const SUCK_AABB: BoundingBox = BoundingBox::new_array([0.0, 11.0 / 16.0, 0.0], [1.0, 2.0, 1.0]);
 
 /// A journaled entity inventory fallback for servers with additional container types.
+#[derive(Clone, Copy)]
 pub enum ActorTransferSource<'a> {
     Hopper(&'a HopperBlockEntity, bool),
     Dropper(
