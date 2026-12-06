@@ -15,7 +15,7 @@ use pumpkin_util::resource_location::ToResourceLocation;
 use pumpkin_world::block::BlockStateCodec;
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, AtomicI32};
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{Arc, Mutex, OnceLock, atomic::Ordering};
 
 use crate::{
     block::{
@@ -46,6 +46,53 @@ fn state_from_nbt(nbt: &NbtCompound) -> BlockStateId {
         .unwrap_or(Block::SAND.default_state.id)
 }
 
+/// Exact landing proposed by a journaled falling entity. The host must
+/// consume the actor and set the cell together before returning true.
+pub struct ContentLanding<'a> {
+    pub actor: &'a FallingEntity,
+    pub source: BlockPos,
+    pub position: BlockPos,
+    pub expected: BlockStateId,
+    pub state: BlockStateId,
+    pub block_data: NbtCompound,
+}
+
+type ContentLandingHook = fn(&World, ContentLanding<'_>) -> bool;
+static CONTENT_LANDING: OnceLock<ContentLandingHook> = OnceLock::new();
+
+pub fn install_content_landing(hook: ContentLandingHook) -> bool {
+    CONTENT_LANDING.set(hook).is_ok()
+}
+
+fn content_source(state: BlockStateId, data: &NbtCompound) -> Option<BlockPos> {
+    let kind = pumpkin_data::content::state(state.as_u32())?.entity?;
+    if data.get_string("id") != Some(kind)
+        || data.get("PumpkinCustomData").is_some()
+        || data.get("BukkitValues").is_some()
+    {
+        return None;
+    }
+    Some(BlockPos::new(
+        data.get_int("x")?,
+        data.get_int("y")?,
+        data.get_int("z")?,
+    ))
+}
+
+fn relocate(mut data: NbtCompound, pos: BlockPos) -> NbtCompound {
+    data.put_int("x", pos.0.x);
+    data.put_int("y", pos.0.y);
+    data.put_int("z", pos.0.z);
+    data
+}
+
+#[derive(Clone, Copy)]
+struct LandingSite {
+    position: BlockPos,
+    expected: BlockStateId,
+    state: BlockStateId,
+}
+
 pub struct FallingEntity {
     entity: Entity,
     block_state_id: AtomicCell<BlockStateId>,
@@ -56,6 +103,8 @@ pub struct FallingEntity {
     cancel_drop: AtomicBool,
     /// Vanilla `FallingBlockEntity.blockData`, NBT `TileEntityData`.
     block_data: Mutex<Option<NbtCompound>>,
+    journaled_content: AtomicBool,
+    pending_landing: AtomicCell<Option<LandingSite>>,
 }
 
 impl FallingEntity {
@@ -68,6 +117,8 @@ impl FallingEntity {
             drop_item: AtomicBool::new(true),
             cancel_drop: AtomicBool::new(false),
             block_data: Mutex::new(None),
+            journaled_content: AtomicBool::new(false),
+            pending_landing: AtomicCell::new(None),
         }
     }
 
@@ -165,6 +216,126 @@ impl FallingEntity {
         Some(falling)
     }
 
+    /// Stage an unsupported custom block with its complete saved block entity.
+    /// The caller must compare the exact source cell and durably publish the
+    /// returned actor together with the source replacement.
+    pub fn prepare_content_fall(
+        world: &Arc<World>,
+        position: BlockPos,
+        state: BlockStateId,
+        data: NbtCompound,
+    ) -> Option<(Self, BlockStateId)> {
+        if content_source(state, &data)? != position
+            || !world.is_in_build_limit(position)
+            || world.get_block_state_id_if_loaded(&position) != Some(state)
+        {
+            return None;
+        }
+        let below = world.get_block_state_id_if_loaded(&position.down())?;
+        if !FallingBlock::can_fall_through(below.to_state(), below.to_block()) {
+            return None;
+        }
+        let block = state.to_block();
+        let falling_state = block.set_waterlogged(state, false).unwrap_or(state);
+        let leftover = if block.is_waterlogged(state) {
+            Block::WATER.default_state.id
+        } else {
+            BlockStateId::AIR
+        };
+        let entity = Entity::new(
+            world.clone(),
+            position.0.to_f64().add_raw(0.5, 0.0, 0.5),
+            &EntityType::FALLING_BLOCK,
+        );
+        if world.cancelled_by_plugin(|| {
+            EntityChangeBlockEvent::new(
+                entity.entity_id,
+                position,
+                leftover.to_block().to_resource_location(),
+            )
+        }) {
+            return None;
+        }
+        let mut falling = Self::new(entity, falling_state);
+        falling.drop_item = AtomicBool::new(false);
+        falling.block_data = Mutex::new(Some(data));
+        falling.journaled_content = AtomicBool::new(true);
+        Some((falling, leftover))
+    }
+
+    /// Check the persisted record before it can enter the durable publication queue.
+    pub fn is_journaled_content_record(record: &NbtCompound) -> bool {
+        record.get_string("id") == Some("minecraft:falling_block")
+            && record.get_bool("PumpkinJournaledContent") == Some(true)
+            && record.get_bool("DropItem") == Some(false)
+            && record.get_bool("CancelDrop") == Some(false)
+            && record
+                .get_compound("TileEntityData")
+                .and_then(|data| content_source(state_from_nbt(record), data))
+                .is_some()
+    }
+
+    /// The world runs this after releasing the shared entity tick fence.
+    /// A journaled landing needs exclusive ownership of the actor record.
+    pub(crate) fn finish_content_landing(&self) {
+        let Some(LandingSite {
+            position,
+            expected,
+            state,
+        }) = self.pending_landing.take()
+        else {
+            return;
+        };
+        let world = self.entity.world.load();
+        if self.commit_content_landing(&world, position, expected, state) {
+            self.send_landing_update(&world, position);
+            self.entity.remove();
+        }
+    }
+
+    fn send_landing_update(&self, world: &World, position: BlockPos) {
+        // Send the block update before despawn to avoid a visible gap.
+        let placed = world.get_block_state_id(&position);
+        world.send_to_tracking_players_editioned(
+            &self.entity,
+            &CBlockUpdate::new(position, (placed.as_u32() as i32).into()),
+            &CUpdateBlock::new(position, BlockState::to_be_network_id(placed)),
+        );
+    }
+
+    fn commit_content_landing(
+        &self,
+        world: &World,
+        position: BlockPos,
+        expected: BlockStateId,
+        state: BlockStateId,
+    ) -> bool {
+        let data = self
+            .block_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some((data, source)) = data.and_then(|data| {
+            let source = content_source(state, &data)?;
+            Some((data, source))
+        }) else {
+            return false;
+        };
+        CONTENT_LANDING.get().is_some_and(|hook| {
+            hook(
+                world,
+                ContentLanding {
+                    actor: self,
+                    source,
+                    position,
+                    expected,
+                    state,
+                    block_data: relocate(data, position),
+                },
+            )
+        })
+    }
+
     /// Vanilla merges `TileEntityData` over the landed block's block entity.
     fn apply_block_data(&self, world: &Arc<World>, pos: BlockPos) {
         let block_data = self
@@ -193,7 +364,8 @@ impl FallingEntity {
     // TODO: vanilla also calls `Fallable.onBrokenAfterFall` before the drop.
     fn drop_as_item(&self) {
         let world = self.entity.world.load();
-        if self.drop_item.load(Ordering::Relaxed)
+        if !self.journaled_content.load(Ordering::Relaxed)
+            && self.drop_item.load(Ordering::Relaxed)
             && world.level_info.load().game_rules.entity_drops
             && let Some(item) =
                 Item::from_id(Block::from_state_id(self.block_state_id.load()).item_id)
@@ -275,23 +447,30 @@ impl EntityBase for FallingEntity {
                             landing_pos,
                             Block::from_state_id(state_id).to_resource_location(),
                         )
-                    }) || world
+                    }) {
+                        self.drop_as_item();
+                    } else if self.journaled_content.load(Ordering::Relaxed) {
+                        self.pending_landing.store(Some(LandingSite {
+                            position: landing_pos,
+                            expected: current_state.id,
+                            state: state_id,
+                        }));
+                        // If the checkpoint is busy, retry from rest next tick.
+                        entity
+                            .velocity
+                            .store(pumpkin_util::math::vector3::Vector3::default());
+                        return;
+                    } else if world
                         .set_block_state_if(&landing_pos, state_id, BlockFlags::NOTIFY_ALL, |now| {
                             now == current_state.id
                         })
                         .is_none()
                     {
-                        // Vanilla drops the block when `setBlock` refuses; here also when the cell changed under the event.
+                        // The destination changed while the event was running.
                         self.drop_as_item();
                     } else {
                         self.apply_block_data(&world, landing_pos);
-                        // block updates to watchers before the despawn, else a invisible block gap until the tick flush.
-                        let placed = world.get_block_state_id(&landing_pos);
-                        world.send_to_tracking_players_editioned(
-                            entity,
-                            &CBlockUpdate::new(landing_pos, (placed.as_u32() as i32).into()),
-                            &CUpdateBlock::new(landing_pos, BlockState::to_be_network_id(placed)),
-                        );
+                        self.send_landing_update(&world, landing_pos);
                     }
                 } else {
                     self.drop_as_item();
@@ -321,6 +500,9 @@ impl EntityBase for FallingEntity {
         nbt.put_int("Time", self.time.load(Ordering::Relaxed));
         nbt.put_bool("DropItem", self.drop_item.load(Ordering::Relaxed));
         nbt.put_bool("CancelDrop", self.cancel_drop.load(Ordering::Relaxed));
+        if self.journaled_content.load(Ordering::Relaxed) {
+            nbt.put_bool("PumpkinJournaledContent", true);
+        }
         if let Some(data) = self
             .block_data
             .lock()
@@ -334,6 +516,10 @@ impl EntityBase for FallingEntity {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         let state_id = state_from_nbt(nbt);
         self.block_state_id.store(state_id);
+        self.journaled_content.store(
+            nbt.get_bool("PumpkinJournaledContent").unwrap_or(false),
+            Ordering::Relaxed,
+        );
         self.entity
             .data
             .store(state_id.as_u32() as i32, Ordering::Relaxed);
@@ -353,9 +539,18 @@ impl EntityBase for FallingEntity {
     }
 
     fn init_data_tracker(&self) {
+        let source = if self.journaled_content.load(Ordering::Relaxed) {
+            self.block_data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(|data| content_source(self.block_state_id.load(), data))
+        } else {
+            None
+        };
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::falling_block::START_POS,
-            self.entity.block_pos.load(),
+            source.unwrap_or_else(|| self.entity.block_pos.load()),
         );
     }
 
@@ -400,7 +595,7 @@ impl EntityBase for FallingEntity {
 
 #[cfg(test)]
 mod tests {
-    use super::{state_from_nbt, state_to_nbt};
+    use super::{relocate, state_from_nbt, state_to_nbt};
     use pumpkin_data::Block;
     use pumpkin_data::block_properties::Facing;
     use pumpkin_nbt::compound::NbtCompound;
@@ -409,6 +604,25 @@ mod tests {
         let mut nbt = NbtCompound::new();
         nbt.put_compound("BlockState", state_to_nbt(state));
         nbt
+    }
+
+    #[test]
+    fn relocated_data_keeps_identity_and_payload() {
+        let mut source = NbtCompound::new();
+        source.put_string("id", "example:block_entity".to_owned());
+        source.put_int("x", 1);
+        source.put_int("y", 64);
+        source.put_int("z", 2);
+        source.put_long("seed", 42);
+        let moved = relocate(
+            source,
+            pumpkin_util::math::position::BlockPos::new(1, 60, 2),
+        );
+        assert_eq!(moved.get_string("id"), Some("example:block_entity"));
+        assert_eq!(moved.get_long("seed"), Some(42));
+        assert_eq!(moved.get_int("x"), Some(1));
+        assert_eq!(moved.get_int("y"), Some(60));
+        assert_eq!(moved.get_int("z"), Some(2));
     }
 
     #[test]

@@ -2504,6 +2504,13 @@ impl World {
         // Native interaction callbacks may touch any entity or block. Run them in entity
         // order on the world thread after the independent islands have joined.
         for (entity, _) in &tickable {
+            if entity.get_entity().entity_type == &EntityType::FALLING_BLOCK
+                && let Some(falling) = entity
+                    .cast_any()
+                    .downcast_ref::<crate::entity::falling::FallingEntity>()
+            {
+                falling.finish_content_landing();
+            }
             crate::entity::interaction::tick_behavior(entity.as_ref());
         }
         let entity_elapsed = t_entities.elapsed();
@@ -5750,10 +5757,10 @@ impl World {
             return false;
         };
         if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !matches!(
+            || !(matches!(
                 record.get_string("id"),
                 Some("minecraft:item" | "minecraft:interaction")
-            )
+            ) || crate::entity::falling::FallingEntity::is_journaled_content_record(record))
         {
             return false;
         }
