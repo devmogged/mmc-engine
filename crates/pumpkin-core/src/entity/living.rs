@@ -84,7 +84,14 @@ pub struct ItemBlockingHit<'a> {
     pub disable_ticks: i32,
 }
 
-type ItemBlockingHook = fn(&ItemBlockingHit<'_>) -> (f32, i32);
+/// Native block adjustment and an optional separate hit without a source entity.
+pub struct ItemBlockingResult {
+    pub blocked: f32,
+    pub wear: i32,
+    pub secondary: Option<(DamageType, f32)>,
+}
+
+type ItemBlockingHook = fn(&ItemBlockingHit<'_>) -> ItemBlockingResult;
 static ITEM_BLOCKING_HOOK: std::sync::OnceLock<ItemBlockingHook> = std::sync::OnceLock::new();
 
 /// Register policy for a natively resolved blocking hit.
@@ -3718,32 +3725,33 @@ impl LivingEntity {
         let wear = blocks_attacks.item_damage.apply(damage_blocked);
         let disable_ticks = blocks_attacks
             .disable_blocking_for_ticks(Self::attacker_shield_disable_seconds(damage_type, source));
-        let (damage_blocked, durability_damage) =
-            ITEM_BLOCKING_HOOK
-                .get()
-                .map_or((damage_blocked, wear), |hook| {
-                    let hit = ItemBlockingHit {
-                        defender: caller,
-                        attacker: cause.or(source),
-                        direct: source,
-                        item: held.item,
-                        hand,
-                        damage_type,
-                        incoming: amount,
-                        blocked: damage_blocked,
-                        wear,
-                        disable_ticks,
-                    };
-                    let (blocked, wear_override) = hook(&hit);
-                    if blocked.is_finite()
-                        && (0.0..=damage_blocked).contains(&blocked)
-                        && wear_override >= 0
-                    {
-                        (blocked, wear_override)
-                    } else {
-                        (damage_blocked, wear)
-                    }
-                });
+        let mut resolution = ItemBlockingResult {
+            blocked: damage_blocked,
+            wear,
+            secondary: None,
+        };
+        if let Some(hook) = ITEM_BLOCKING_HOOK.get() {
+            let candidate = hook(&ItemBlockingHit {
+                defender: caller,
+                attacker: cause.or(source),
+                direct: source,
+                item: held.item,
+                hand,
+                damage_type,
+                incoming: amount,
+                blocked: damage_blocked,
+                wear,
+                disable_ticks,
+            });
+            if (0.0..=damage_blocked).contains(&candidate.blocked) && candidate.wear >= 0 {
+                resolution = candidate;
+            }
+        }
+        let ItemBlockingResult {
+            blocked: damage_blocked,
+            wear: durability_damage,
+            secondary,
+        } = resolution;
         if let Some(ref block_sound) = blocks_attacks.block_sound {
             world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
         }
@@ -3822,6 +3830,17 @@ impl LivingEntity {
                 world.play_sound_event(disabled_sound, SoundCategory::Players, &player_pos);
             }
             world.play_bedrock_level_sound("item.shield.break", &player_pos, 0);
+        }
+
+        // Only a hit with a source position can start a follow-up. The follow-up
+        // itself has no position or entities, so it cannot start another chain.
+        if source_position.is_some()
+            && let Some((damage_type, extra)) = secondary
+            && extra > 0.0
+            && extra.is_finite()
+            && extra <= amount
+        {
+            caller.damage_with_context(caller, extra, damage_type, None, None, None);
         }
 
         damage_blocked
