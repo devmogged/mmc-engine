@@ -79,18 +79,21 @@ pub struct Placement<'a> {
 }
 
 impl Placement<'_> {
-    pub fn origin(&self) -> Vector3<i32> {
+    #[must_use]
+    pub const fn origin(&self) -> Vector3<i32> {
         self.origin
     }
 
+    #[must_use]
     pub fn bottom_y(&self) -> i32 {
         i32::from(self.cache.bottom_y())
     }
 
-    fn within_radius(&self, x: i32, z: i32) -> bool {
+    const fn within_radius(&self, x: i32, z: i32) -> bool {
         x.abs_diff(self.origin.x) <= self.radius && z.abs_diff(self.origin.z) <= self.radius
     }
 
+    #[must_use]
     pub fn read(&self, pos: Vector3<i32>) -> Option<BlockStateId> {
         if !self.within_radius(pos.x, pos.z) {
             return None;
@@ -98,11 +101,13 @@ impl Placement<'_> {
         self.cache.native_feature_state(&pos)
     }
 
+    #[must_use]
     pub fn face_sturdy(&self, pos: Vector3<i32>, face: BlockDirection) -> bool {
         self.read(pos)
             .is_some_and(|state| state.to_state().is_side_solid(face))
     }
 
+    #[must_use]
     pub fn replaceable(&self, pos: Vector3<i32>) -> bool {
         self.read(pos).is_some_and(|state| {
             let state = state.to_state();
@@ -110,10 +115,12 @@ impl Placement<'_> {
         })
     }
 
+    #[must_use]
     pub fn has_water(&self, pos: Vector3<i32>) -> bool {
         self.read(pos).is_some() && self.cache.get_fluid_and_fluid_state(&pos).0 == &Fluid::WATER
     }
 
+    #[must_use]
     pub fn ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
         if !self.within_radius(x, z) {
             return None;
