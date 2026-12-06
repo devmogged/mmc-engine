@@ -4129,7 +4129,11 @@ impl Entity {
         if should_sound {
             let play_additional_step_sound = if let Some(sounds) = self.mob_sounds.get() {
                 let step = sounds.select_step(self);
-                step.play(self, caller.sound_source(), 0.15, 1.0);
+                if *step == sound_overrides::SoundOverride::BlockStep {
+                    caller.play_block_step_sound(state);
+                } else {
+                    step.play(self, caller.sound_source(), 0.15, 1.0);
+                }
                 !matches!(step, sound_overrides::SoundOverride::Silent)
             } else {
                 caller.play_step_sound(pos, state);
