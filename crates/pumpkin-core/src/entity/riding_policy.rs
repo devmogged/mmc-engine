@@ -51,11 +51,14 @@ pub(super) fn class(passenger: &dyn EntityBase) -> u8 {
     if passenger.get_player().is_some() {
         PLAYER
     } else if passenger.get_living_entity().is_some() {
-        match passenger.get_entity().entity_type.resource_name {
-            "horse" | "donkey" | "mule" | "camel" | "skeleton_horse" | "zombie_horse" => {
-                LIVING | EQUINE
-            }
-            _ => LIVING,
+        if passenger
+            .get_mob()
+            .and_then(crate::entity::mob::Mob::as_abstract_horse)
+            .is_some()
+        {
+            LIVING | EQUINE
+        } else {
+            LIVING
         }
     } else {
         OTHER

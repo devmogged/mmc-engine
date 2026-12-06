@@ -509,6 +509,12 @@ pub fn tick_behavior(entity: &dyn EntityBase) {
     if let Some(carrier) = as_interaction(entity)
         && carrier.behavior.get().is_some()
     {
+        // Damage callbacks may re-enter the carrier. Run native environmental
+        // checks on the serial world thread before taking its behavior lock.
+        if carrier.can_be_hit_by_projectile() {
+            carrier.entity.base_tick(entity);
+            carrier.entity.tick_block_collisions(entity);
+        }
         carrier.run((), |behavior| behavior.tick(carrier));
     }
 }
