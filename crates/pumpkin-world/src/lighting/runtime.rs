@@ -374,13 +374,11 @@ impl DynamicLightEngine {
                 removed_light.saturating_sub(1).saturating_sub(opacity)
             };
 
-            if neighbor_light == expected || neighbor_light < removed_light {
-                // This neighbor was lit by us, darken it
+            if neighbor_light <= expected {
                 self.set_sky_light_level(level, &neighbor_pos, 0).ok();
                 self.queue_sky_light_decrease(neighbor_pos, neighbor_light);
-            } else if neighbor_light > removed_light {
-                // Neighbor has brighter light from another source
-                // Re-propagate from it to fill in the gap we left
+            } else {
+                // An adjacent column can keep full sunlight after this column is covered.
                 self.queue_sky_light_increase(neighbor_pos, neighbor_light);
             }
         }
