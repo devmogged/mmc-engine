@@ -6439,7 +6439,8 @@ impl World {
                     || entity_record_chunk(after) != Some(pos)
                     || before.get_string("id") != after.get_string("id")
             })
-            || !same_checkpoint_passengers(Some(before), after)
+            || (!same_checkpoint_passengers(Some(before), after)
+                && !checkpoint_preserves_passengers(Some(before), after))
         {
             return Err("stale or unsupported live entity record".into());
         }
@@ -6489,7 +6490,9 @@ impl World {
         {
             return Err("invalid replacement identity or chunk".into());
         }
-        if !same_checkpoint_passengers(before, after) {
+        if !same_checkpoint_passengers(before, after)
+            && !checkpoint_preserves_passengers(before, after)
+        {
             return Err("passenger trees require a separate transfer".into());
         }
         let chunk = self
