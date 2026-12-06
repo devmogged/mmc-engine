@@ -363,9 +363,9 @@ pub fn run_late_peaceful_wither_test(
                 })
                 .map(|entity| entity.entity_type.resource_name)
                 .collect();
+            let discarded = entity.removal_reason.load() == Some(RemovalReason::Discarded);
             return Err(format!(
-                "The observer did not see the Wither during the planned island tick. Fixture ticks: {fixture_ticks:?}, Wither removal: {:?}, other entities: {other_entities:?}",
-                entity.removal_reason.load()
+                "The observer did not see the Wither during the planned island tick. Fixture ticks: {fixture_ticks:?}, Wither discarded: {discarded}, other entities: {other_entities:?}"
             ));
         }
         if world.level_info.load().difficulty != Difficulty::Peaceful
