@@ -50,6 +50,8 @@ pub struct EmbedderSpawn {
     pub max_count: i32,
     /// Also apply the carrier's vanilla spawn rules before `check`.
     pub carrier_rules: bool,
+    /// Use a newly registered mob's default ON_GROUND terrain rules.
+    pub default_ground_placement: bool,
 }
 
 pub type EmbedderSpawnFactory =
@@ -133,6 +135,13 @@ impl SpawnEntry {
         match self {
             Self::Vanilla(_, entity_type) => &entity_type.spawn_restriction.location,
             Self::Embedder(spawn) => spawn.location,
+        }
+    }
+
+    fn placement_type(self) -> Option<&'static EntityType> {
+        match self {
+            Self::Embedder(spawn) if spawn.default_ground_placement => None,
+            _ => Some(self.entity_type()),
         }
     }
 
@@ -895,13 +904,36 @@ pub fn spawn_mobs_for_chunk_generation(
             let mut candidates = Vec::new();
 
             for _ in 0..4 {
-                let pos = get_top_non_colliding_pos(world, cache, entity_type, x, z);
+                let pos = if entry.placement_type().is_some() {
+                    get_top_non_colliding_pos(world, cache, entity_type, x, z)
+                } else {
+                    top_non_colliding_pos(
+                        world,
+                        cache,
+                        &pumpkin_util::HeightMap::MotionBlockingNoLeaves,
+                        entry.location(),
+                        x,
+                        z,
+                    )
+                };
 
                 let summonable = matches!(entry, SpawnEntry::Embedder(_)) || entity_type.summonable;
                 if summonable
-                    && is_spawn_position_ok_cache_at(cache, &pos, entity_type, entry.location())
+                    && is_spawn_position_ok_cache_at(
+                        cache,
+                        &pos,
+                        entry.placement_type(),
+                        entry.location(),
+                    )
                 {
-                    let width = f64::from(entity_type.dimension[0]);
+                    let width = match entry {
+                        SpawnEntry::Embedder(spawn) if spawn.default_ground_placement => spawn
+                            .dimensions
+                            .map_or(f64::from(entity_type.dimension[0]), |d| {
+                                f64::from(d.width.min(8.0))
+                            }),
+                        _ => f64::from(entity_type.dimension[0]),
+                    };
                     let fx =
                         (f64::from(x)).clamp(f64::from(xo) + width, f64::from(xo) + 16.0 - width);
                     let fz =
@@ -943,7 +975,25 @@ pub fn get_top_non_colliding_pos(
     x: i32,
     z: i32,
 ) -> BlockPos {
-    let mut y = cache.get_top_y(&entity_type.spawn_restriction.heightmap, x, z);
+    top_non_colliding_pos(
+        world,
+        cache,
+        &entity_type.spawn_restriction.heightmap,
+        &entity_type.spawn_restriction.location,
+        x,
+        z,
+    )
+}
+
+fn top_non_colliding_pos(
+    world: &World,
+    cache: &dyn GenerationCache,
+    heightmap: &pumpkin_util::HeightMap,
+    location: &SpawnLocation,
+    x: i32,
+    z: i32,
+) -> BlockPos {
+    let mut y = cache.get_top_y(heightmap, x, z);
     let mut pos_vec = Vector3::new(x, y, z);
     let min_y = world.min_y;
 
@@ -975,7 +1025,7 @@ pub fn get_top_non_colliding_pos(
 
     let pos = BlockPos::new(x, y, z);
 
-    adjust_spawn_position_cache(cache, pos, entity_type)
+    adjust_spawn_pos_for_location(cache, pos, location)
 }
 
 pub fn adjust_spawn_position_cache(
@@ -983,10 +1033,15 @@ pub fn adjust_spawn_position_cache(
     pos: BlockPos,
     entity_type: &'static EntityType,
 ) -> BlockPos {
-    if matches!(
-        entity_type.spawn_restriction.location,
-        SpawnLocation::OnGround
-    ) {
+    adjust_spawn_pos_for_location(cache, pos, &entity_type.spawn_restriction.location)
+}
+
+fn adjust_spawn_pos_for_location(
+    cache: &dyn GenerationCache,
+    pos: BlockPos,
+    location: &SpawnLocation,
+) -> BlockPos {
+    if matches!(location, SpawnLocation::OnGround) {
         let below = pos.down();
         let state = GenerationCache::get_block_state(cache, &below.0).to_state();
 
@@ -1359,7 +1414,13 @@ pub fn is_valid_spawn_position_for_entry(
     if !in_pool {
         return false;
     }
-    if !is_spawn_position_ok_at(world, block_pos, entity_type, entry.location()) {
+    let valid_placement = match entry.placement_type() {
+        Some(placement_type) => {
+            is_spawn_position_ok_at(world, block_pos, placement_type, entry.location())
+        }
+        None => on_ground_placement(world, block_pos, None),
+    };
+    if !valid_placement {
         return false;
     }
     if !entry.check_rules(world, block_pos, is_thundering, EntitySpawnReason::Natural) {
@@ -1431,6 +1492,10 @@ pub fn is_on_ground_spawn_position_ok_loaded(
     pos: &BlockPos,
     entity_type: &'static EntityType,
 ) -> bool {
+    on_ground_placement(world, pos, Some(entity_type))
+}
+
+fn on_ground_placement(world: &World, pos: &BlockPos, placement_type: Option<&EntityType>) -> bool {
     if !world.is_in_build_limit(*pos)
         || !world
             .worldborder
@@ -1443,13 +1508,13 @@ pub fn is_on_ground_spawn_position_ok_loaded(
     let Some(floor) = world.get_block_state_if_loaded(&pos.down()) else {
         return false;
     };
-    if !is_valid_spawn_floor(floor, entity_type) {
+    if !valid_spawn_floor(floor, placement_type) {
         return false;
     }
     let Some(current) = world.get_block_state_if_loaded(pos) else {
         return false;
     };
-    if !is_valid_empty_spawn_block(current, entity_type) {
+    if !valid_spawn_cell(current, placement_type) {
         return false;
     }
     // Vanilla reads void air above the build ceiling, but missing in-range
@@ -1459,7 +1524,7 @@ pub fn is_on_ground_spawn_position_ok_loaded(
     }
     world
         .get_block_state_if_loaded(&pos.up())
-        .is_some_and(|above| is_valid_empty_spawn_block(above, entity_type))
+        .is_some_and(|above| valid_spawn_cell(above, placement_type))
 }
 
 #[must_use]
@@ -1471,7 +1536,7 @@ pub fn is_spawn_position_ok_cache(
     is_spawn_position_ok_cache_at(
         cache,
         block_pos,
-        entity_type,
+        Some(entity_type),
         &entity_type.spawn_restriction.location,
     )
 }
@@ -1479,7 +1544,7 @@ pub fn is_spawn_position_ok_cache(
 fn is_spawn_position_ok_cache_at(
     cache: &dyn GenerationCache,
     block_pos: &BlockPos,
-    entity_type: &'static EntityType,
+    placement_type: Option<&EntityType>,
     location: &SpawnLocation,
 ) -> bool {
     let pos_vec = block_pos.0;
@@ -1504,11 +1569,10 @@ fn is_spawn_position_ok_cache_at(
             let down = GenerationCache::get_block_state(cache, &down_pos).to_state();
             let up = GenerationCache::get_block_state(cache, &up_pos).to_state();
 
-            let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
+            let is_valid_spawn_below = valid_spawn_floor(down, placement_type);
 
             if is_valid_spawn_below {
-                is_valid_empty_spawn_block(state, entity_type)
-                    && is_valid_empty_spawn_block(up, entity_type)
+                valid_spawn_cell(state, placement_type) && valid_spawn_cell(up, placement_type)
             } else {
                 false
             }
@@ -1522,13 +1586,17 @@ pub fn is_valid_empty_spawn_block(
     state: &'static BlockState,
     entity_type: &'static EntityType,
 ) -> bool {
+    valid_spawn_cell(state, Some(entity_type))
+}
+
+fn valid_spawn_cell(state: &'static BlockState, placement_type: Option<&EntityType>) -> bool {
     if state.is_full_cube() {
         return false;
     }
     let block = Block::from_state_id(state.id);
     if is_signal_source(block.id)
         || state.is_liquid()
-        || (!state.id.is_vanilla()
+        || ((placement_type.is_none() || !state.id.is_vanilla())
             && !pumpkin_data::fluid::Fluid::fluid_state_of(state.id)
                 .1
                 .is_empty)
@@ -1538,7 +1606,7 @@ pub fn is_valid_empty_spawn_block(
     if block.has_tag(&MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE) {
         return false;
     }
-    !is_block_dangerous(entity_type, state)
+    !is_block_dangerous(placement_type, state)
 }
 
 /// Java's block-class isSignalSource overrides. Every state of these vanilla
@@ -1612,6 +1680,10 @@ pub(crate) fn is_valid_spawn_floor(
     state: &'static BlockState,
     entity_type: &'static EntityType,
 ) -> bool {
+    valid_spawn_floor(state, Some(entity_type))
+}
+
+fn valid_spawn_floor(state: &'static BlockState, placement_type: Option<&EntityType>) -> bool {
     match Block::from_state_id(state.id).spawn_floor_predicate() {
         SpawnFloorPredicate::Default => {
             state.is_side_solid(BlockDirection::Up) && state.luminance < 14
@@ -1619,19 +1691,19 @@ pub(crate) fn is_valid_spawn_floor(
         SpawnFloorPredicate::Never => false,
         SpawnFloorPredicate::Always => true,
         SpawnFloorPredicate::OcelotOrParrot => {
-            entity_type == &EntityType::OCELOT || entity_type == &EntityType::PARROT
+            matches!(placement_type, Some(t) if t == &EntityType::OCELOT || t == &EntityType::PARROT)
         }
-        SpawnFloorPredicate::PolarBear => entity_type == &EntityType::POLAR_BEAR,
-        SpawnFloorPredicate::FireImmune => entity_type.fire_immune,
+        SpawnFloorPredicate::PolarBear => placement_type == Some(&EntityType::POLAR_BEAR),
+        SpawnFloorPredicate::FireImmune => placement_type.is_some_and(|t| t.fire_immune),
     }
 }
 
-fn is_block_dangerous(entity_type: &'static EntityType, state: &'static BlockState) -> bool {
+fn is_block_dangerous(placement_type: Option<&EntityType>, state: &'static BlockState) -> bool {
     let block = Block::from_state_id(state.id);
-    if block.has_tag(entity_type.immune_to) {
+    if placement_type.is_some_and(|t| block.has_tag(t.immune_to)) {
         return false;
     }
-    if !entity_type.fire_immune && is_burning_block(block, state) {
+    if !placement_type.is_some_and(|t| t.fire_immune) && is_burning_block(block, state) {
         return true;
     }
     block.id == Block::WITHER_ROSE.id
@@ -1702,6 +1774,27 @@ mod tests {
 
             assert_eq!(change, 1.0 / distance, "wrong potential for {far:?}");
         }
+    }
+
+    #[test]
+    fn custom_ground_mob_ignores_carrier_terrain_affinities() {
+        assert!(valid_spawn_floor(Block::STONE.default_state, None));
+        assert!(!valid_spawn_floor(Block::OAK_LEAVES.default_state, None));
+        assert!(!valid_spawn_floor(Block::ICE.default_state, None));
+        assert!(!valid_spawn_floor(Block::MAGMA_BLOCK.default_state, None));
+        assert!(!valid_spawn_cell(Block::FIRE.default_state, None));
+    }
+
+    #[test]
+    fn custom_ground_mob_rejects_waterlogged_vanilla_cells() {
+        use pumpkin_data::block_properties::OakFenceLikeProperties;
+
+        let dry = Block::OAK_FENCE.default_state;
+        let mut props = OakFenceLikeProperties::from_state_id(dry.id);
+        props.waterlogged = true;
+        let wet = props.to_state_id(&Block::OAK_FENCE).to_state();
+        assert!(valid_spawn_cell(dry, None));
+        assert!(!valid_spawn_cell(wet, None));
     }
 
     #[test]

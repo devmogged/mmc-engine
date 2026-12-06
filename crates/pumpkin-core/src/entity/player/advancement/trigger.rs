@@ -302,6 +302,23 @@ impl Player {
         });
     }
 
+    /// Evaluates breeding criteria with live participants and the player's position as origin.
+    pub fn trigger_bred_animals(
+        &self,
+        parent: &dyn crate::entity::EntityBase,
+        partner: &dyn crate::entity::EntityBase,
+        child: Option<&dyn crate::entity::EntityBase>,
+    ) {
+        let origin = self.position();
+        self.trigger_criterion_event("minecraft:bred_animals", |cond| match cond {
+            CriterionConditions::BredAnimals(pred) => {
+                pred.matches_entities(parent, partner, child, origin)
+            }
+            CriterionConditions::Tick | CriterionConditions::Custom { .. } => true,
+            _ => false,
+        });
+    }
+
     /// Evaluates data-driven advancement triggers for the player.
     #[expect(
         clippy::too_many_lines,
