@@ -676,6 +676,21 @@ impl TurtleLayEggGoal {
         let entity = turtle.get_entity();
         let world = entity.world.load();
         let turtle_pos = entity.block_pos.load();
+        let egg_pos = self.move_to_target_pos_goal.target_pos.up();
+        let mut properties = TurtleEggLikeProperties::default(&Block::TURTLE_EGG);
+        properties.eggs = turtle
+            .get_random()
+            .random_range(TurtleEggBlock::MIN_EGGS..=TurtleEggBlock::MAX_EGGS);
+        let egg_state = properties.to_state_id(&Block::TURTLE_EGG);
+        if !crate::block::registry::entity_block_placement_allowed(
+            &world,
+            Some(turtle),
+            egg_pos,
+            egg_state,
+        ) {
+            turtle.set_laying_egg(false);
+            return;
+        }
         let pitch = rand::random::<f32>().mul_add(0.2, 0.9);
         world.play_sound_raw(
             Sound::EntityTurtleLayEgg as u16,
@@ -684,12 +699,6 @@ impl TurtleLayEggGoal {
             LAY_EGG_SOUND_VOLUME,
             pitch,
         );
-        let egg_pos = self.move_to_target_pos_goal.target_pos.up();
-        let mut properties = TurtleEggLikeProperties::default(&Block::TURTLE_EGG);
-        properties.eggs = turtle
-            .get_random()
-            .random_range(TurtleEggBlock::MIN_EGGS..=TurtleEggBlock::MAX_EGGS);
-        let egg_state = properties.to_state_id(&Block::TURTLE_EGG);
         world.set_block_state(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL);
         let source: &dyn EntityBase = turtle;
         world.emit_game_event_with_context(

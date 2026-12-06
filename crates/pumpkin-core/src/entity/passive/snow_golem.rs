@@ -259,6 +259,14 @@ impl Mob for SnowGolemEntity {
                 if pumpkin_data::BlockState::from_id(new_state).is_air() {
                     continue;
                 }
+                if !crate::block::registry::entity_block_placement_allowed(
+                    &world,
+                    Some(self),
+                    snow_pos,
+                    new_state,
+                ) {
+                    continue;
+                }
                 world.set_block_state(&snow_pos, new_state, BlockFlags::NOTIFY_ALL);
                 world.emit_game_event_with_context(
                     GameEvent::BlockPlace.name(),

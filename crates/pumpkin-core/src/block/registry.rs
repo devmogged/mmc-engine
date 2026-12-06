@@ -593,7 +593,29 @@ pub fn install_global_player_block_permission_hook(hook: PlayerBlockPermissionHo
     GLOBAL_PLAYER_BLOCK_PERMISSION.set(hook).is_ok()
 }
 
-pub(crate) fn player_block_allowed(
+/// Authorize a non-player placement with the actual entity when one exists.
+pub type EntityBlockPlacementHook =
+    fn(&World, Option<&dyn EntityBase>, BlockPos, BlockStateId) -> bool;
+static ENTITY_BLOCK_PLACEMENT: std::sync::OnceLock<EntityBlockPlacementHook> =
+    std::sync::OnceLock::new();
+
+pub fn install_entity_block_placement_hook(hook: EntityBlockPlacementHook) -> bool {
+    ENTITY_BLOCK_PLACEMENT.set(hook).is_ok()
+}
+
+pub fn entity_block_placement_allowed(
+    world: &World,
+    source: Option<&dyn EntityBase>,
+    position: BlockPos,
+    state: BlockStateId,
+) -> bool {
+    ENTITY_BLOCK_PLACEMENT
+        .get()
+        .is_none_or(|hook| hook(world, source, position, state))
+}
+
+/// Apply the registered final player admission rules to a proposed change.
+pub fn player_block_allowed(
     world: &World,
     player: &Player,
     position: BlockPos,
@@ -733,6 +755,14 @@ impl BlockRegistry {
             || resource_name.ends_with("_minecart")
             || resource_name.ends_with("_boat")
             || resource_name.ends_with("_raft")
+    }
+
+    /// Check the candidate state's collision shapes against live building obstructions.
+    pub fn placement_unobstructed(world: &World, position: BlockPos, state: BlockStateId) -> bool {
+        !state
+            .to_state()
+            .get_block_collision_shapes_at(&position)
+            .any(|shape| Self::has_blocking_entity_in_box(world, &shape.at_pos(position)))
     }
 
     fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
@@ -1419,7 +1449,10 @@ impl BlockRegistry {
             buildable = false;
         }
 
-        if !player_block_allowed(&world, player, final_block_pos, new_state, true) {
+        if (exact_target
+            && !entity_block_placement_allowed(&world, None, final_block_pos, new_state))
+            || !player_block_allowed(&world, player, final_block_pos, new_state, true)
+        {
             if let Ok(hand) = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0) {
                 resync_denied_block_action(&world, player, final_block_pos, hand);
             }
@@ -1486,7 +1519,10 @@ impl BlockRegistry {
             ) else {
                 return Ok(None);
             };
-            if !commit(&plan) {
+            if plan.iter().skip(1).any(|cell| {
+                !entity_block_placement_allowed(&world, None, cell.position, cell.after)
+            }) || !commit(&plan)
+            {
                 return Ok(None);
             }
         } else if let Some(cells) = pair {
