@@ -105,6 +105,14 @@ pub fn install_armor_wear_hook(hook: ArmorWearHook) -> bool {
 type DeathTickHook = fn(&dyn EntityBase, u8);
 static DEATH_TICK_HOOK: std::sync::OnceLock<DeathTickHook> = std::sync::OnceLock::new();
 
+type EquipmentDropPolicy = fn(&ItemStack, bool, u32) -> Option<f32>;
+static EQUIPMENT_DROP_POLICY: std::sync::OnceLock<EquipmentDropPolicy> = std::sync::OnceLock::new();
+
+/// A content item can override the default equipment drop chance and preserve its full stack.
+pub fn install_equipment_drop_policy(hook: EquipmentDropPolicy) -> bool {
+    EQUIPMENT_DROP_POLICY.set(hook).is_ok()
+}
+
 /// Observe the native death animation counter before entity removal.
 pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
     DEATH_TICK_HOOK.set(hook).is_ok()
@@ -3200,6 +3208,7 @@ impl LivingEntity {
             if should_drop_loot && self.entity.entity_type != &EntityType::PLAYER {
                 self.drop_equipment(
                     looting_level.saturating_add(crate::world::loot::looting_bonus(&params)),
+                    killer.is_some_and(|base| base.get_player().is_some()),
                 );
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
@@ -3230,7 +3239,7 @@ impl LivingEntity {
         }
     }
 
-    fn drop_equipment(&self, looting_level: u32) {
+    fn drop_equipment(&self, looting_level: u32, player_kill: bool) {
         let world = self.entity.world.load();
         let block_pos = self.entity.block_pos.load();
 
@@ -3250,29 +3259,37 @@ impl LivingEntity {
         };
 
         for slot in &slots_to_drop {
-            let mut chance = drop_chances
+            let chance = drop_chances
                 .get(slot)
                 .copied()
                 .unwrap_or(DEFAULT_EQUIPMENT_DROP_CHANCE);
-            if chance == 0.0 {
-                continue;
-            }
-            // A chance above 1.0 marks a guaranteed, undamaged drop.
-            let preserved = chance > 1.0;
-            // Vanilla approximation: EnchantmentHelper.processEquipmentDropChance
-            // adds lootingLevel * 0.01 to the per-slot equipment drop chance.
-            chance += looting_level as f32 * 0.01;
-            chance = chance.min(1.0);
-            if !preserved && rand::random::<f32>() >= chance {
-                continue;
-            }
-            let mut item = self
+            let mut equipment = self
                 .entity_equipment
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let policy = equipment.equipment.get(slot).and_then(|stack| {
+                if stack.item.id < pumpkin_data::item::Item::VANILLA_COUNT {
+                    return None;
+                }
+                EQUIPMENT_DROP_POLICY.get()?(stack, player_kill, looting_level)
+            });
+            let (threshold, preserved) = match policy {
+                Some(chance) => (chance.clamp(0.0, 1.0), true),
+                // Vanilla adds a Looting bonus only to equipment with a nonzero chance.
+                None if chance > 0.0 => (
+                    (chance + looting_level as f32 * 0.01).min(1.0),
+                    chance > 1.0,
+                ),
+                None => continue,
+            };
+            if threshold < 1.0 && rand::random::<f32>() >= threshold {
+                continue;
+            }
+            let mut item = equipment
                 .equipment
                 .remove(slot)
                 .unwrap_or_else(|| ItemStack::EMPTY.clone());
+            drop(equipment);
             if item.is_empty() {
                 continue;
             }
