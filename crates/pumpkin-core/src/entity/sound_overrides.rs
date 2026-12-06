@@ -91,7 +91,6 @@ impl MobSoundOverrides {
         self.step.as_ref()
     }
 
-
     #[must_use]
     pub fn hurt_sound(&self, blocking: impl FnOnce() -> bool) -> Option<&SoundOverride> {
         if let Some(hurt) = &self.blocking_hurt

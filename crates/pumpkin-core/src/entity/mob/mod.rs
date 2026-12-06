@@ -2867,7 +2867,10 @@ pub trait Mob: EntityBase + Send + Sync {
                 let ambient = if let Some(alternate) = &sounds.alternate
                     && (alternate.name_matches(&living.entity)
                         || (alternate.ambient_frequency != 0
-                            && self.get_random().random_range(0..alternate.ambient_frequency) == 0))
+                            && self
+                                .get_random()
+                                .random_range(0..alternate.ambient_frequency)
+                                == 0))
                 {
                     Some(&alternate.ambient)
                 } else {
