@@ -50,6 +50,7 @@ pub enum AdvancementTrigger {
     TwoBirdsOneArrow,
     Arbalistic,
     EnterDimension {
+        from: String,
         dimension: String,
     },
     SleptInBed,
@@ -429,9 +430,11 @@ impl Player {
                 self.trigger_criterion_event("minecraft:killed_by_arrow", |_cond| true);
             }
 
-            AdvancementTrigger::EnterDimension { dimension } => {
+            AdvancementTrigger::EnterDimension { from, dimension } => {
                 self.trigger_criterion_event("minecraft:changed_dimension", |cond| match cond {
-                    CriterionConditions::ChangedDimension(pred) => pred.matches(None, &dimension),
+                    CriterionConditions::ChangedDimension(pred) => {
+                        pred.matches(Some(&from), &dimension)
+                    }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
                 });

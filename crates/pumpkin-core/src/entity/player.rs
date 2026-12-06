@@ -743,6 +743,7 @@ pub struct Player {
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
     /// Starting position when riding a vehicle in lava (for advancement tracking).
     pub entered_lava_pos: AtomicCell<Option<Vector3<f64>>>,
+    entered_nether_position: AtomicCell<Option<Vector3<f64>>>,
     /// The item currently being held by the player.
     pub carried_item: Mutex<Option<ItemStack>>,
     /// The player's abilities and special powers.
@@ -1139,6 +1140,7 @@ impl Player {
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
+            entered_nether_position: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
@@ -5407,19 +5409,38 @@ impl Player {
         ));
     }
 
-    fn trigger_entered_dimension(&self, new_world: &World) {
-        if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                    dimension: "the_nether".to_string(),
-                },
-            );
-        } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                    dimension: "the_end".to_string(),
-                },
-            );
+    fn record_nether_entry(&self, source: &World, destination: &World) {
+        if source.dimension == Dimension::OVERWORLD
+            && destination.dimension == Dimension::THE_NETHER
+        {
+            self.entered_nether_position.store(Some(self.position()));
+        }
+    }
+
+    fn trigger_dimension_change(&self, old_world: &World, new_world: &World) {
+        use crate::entity::player::advancement::trigger::AdvancementTrigger;
+
+        let from = &old_world.dimension;
+        let to = &new_world.dimension;
+        if from == to {
+            return;
+        }
+        self.trigger_advancement(AdvancementTrigger::EnterDimension {
+            from: from.minecraft_name.to_owned(),
+            dimension: to.minecraft_name.to_owned(),
+        });
+        if *from == Dimension::THE_NETHER
+            && *to == Dimension::OVERWORLD
+            && let Some(origin) = self.entered_nether_position.load()
+        {
+            self.trigger_advancement(AdvancementTrigger::NetherTravel {
+                distance_horizontal: (self.position() - origin)
+                    .horizontal_length_squared()
+                    .sqrt(),
+            });
+        }
+        if *to != Dimension::THE_NETHER {
+            self.entered_nether_position.store(None);
         }
     }
 
@@ -5476,6 +5497,7 @@ impl Player {
         source: &World,
         destination: &Arc<World>,
     ) -> Vec<Vector2<i32>> {
+        self.record_nether_entry(source, destination);
         self.suspend_chunk_batches();
         self.reset_mining();
         let needs_close = self
@@ -5518,7 +5540,7 @@ impl Player {
         self.send_permission_lvl_update();
     }
 
-    pub(crate) fn sync_dimension_change(self: &Arc<Self>, destination: &World) {
+    pub(crate) fn sync_dimension_change(self: &Arc<Self>, source: &World, destination: &World) {
         self.send_abilities_update();
         self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
             self.get_inventory().get_selected_slot() as i8,
@@ -5526,7 +5548,7 @@ impl Player {
         self.on_screen_handler_opened(&self.player_screen_handler);
         self.send_health();
         destination.send_arrival_world_info(self);
-        self.trigger_entered_dimension(destination);
+        self.trigger_dimension_change(source, destination);
     }
 
     /// Teleports the player to a different world or dimension with an optional position, yaw, and pitch.
@@ -5584,6 +5606,7 @@ impl Player {
         self.reset_mining();
         self.set_client_loaded(false);
         self.suspend_chunk_batches();
+        self.record_nether_entry(&event.previous_world, &event.new_world);
         let entity = self.get_entity();
         entity.set_world(event.new_world.clone());
         entity.set_pos(event.position);
@@ -5628,8 +5651,6 @@ impl Player {
 
         self.change_world_chunks(&current_world.level, &new_world);
 
-        self.trigger_entered_dimension(&new_world);
-
         match self.client.as_ref() {
             ClientPlatform::Java(java) => {
                 let packet = self.dimension_respawn_packet(&new_world);
@@ -5671,6 +5692,7 @@ impl Player {
         } else {
             self.request_teleport(position, yaw, pitch);
         }
+        self.trigger_dimension_change(&current_world, &new_world);
 
         // The client switches its section layout on respawn, before the new world's batches.
         self.resume_chunk_batches();
@@ -9823,6 +9845,15 @@ impl EntityBase for Player {
         {
             write_last_death_location(nbt, dimension, pos);
         }
+        if let Some(origin) = self.entered_nether_position.load() {
+            nbt.put_list(
+                "entered_nether_pos",
+                [origin.x, origin.y, origin.z]
+                    .into_iter()
+                    .map(NbtTag::Double)
+                    .collect(),
+            );
+        }
 
         let vehicle_uuid = self
             .living_entity
@@ -10055,6 +10086,16 @@ impl EntityBase for Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = read_last_death_location(nbt);
+        let nether_origin = nbt.get_list("entered_nether_pos").and_then(|coords| {
+            let [x, y, z] = coords else { return None };
+            let origin = Vector3::new(
+                x.extract_double()?,
+                y.extract_double()?,
+                z.extract_double()?,
+            );
+            (origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite()).then_some(origin)
+        });
+        self.entered_nether_position.store(nether_origin);
         self.root_vehicle_uuid.store(read_root_vehicle(nbt));
         self.stats
             .lock()

@@ -7339,7 +7339,7 @@ impl World {
                 present
             });
             for player in &players {
-                player.sync_dimension_change(destination);
+                player.sync_dimension_change(self, destination);
             }
         }
 
