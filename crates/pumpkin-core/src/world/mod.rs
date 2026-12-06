@@ -648,8 +648,8 @@ impl World {
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
         let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
-        let raids = raid::Raids::read(&level.level_folder.dim_folder);
         let world = Arc::new(Self {
+            raids: std::sync::Mutex::new(raid::Raids::read(&level.level_folder.dim_folder)),
             uuid: Uuid::new_v4(),
             gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
             level,
@@ -684,7 +684,6 @@ impl World {
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
-            raids: std::sync::Mutex::new(raids),
             raid_snapshot_gate: std::sync::Mutex::default(),
             loaded_raid_members: crossbeam::queue::SegQueue::new(),
             dragon_fight,
