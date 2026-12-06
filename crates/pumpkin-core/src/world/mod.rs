@@ -3778,7 +3778,7 @@ impl World {
         if max_y != f64::NEG_INFINITY {
             return max_y;
         }
-        // No collision at pos — check block below
+        // No collision at pos â€” check block below
         let below = BlockPos(Vector3::new(pos.0.x, pos.0.y - 1, pos.0.z));
         let below_state = self.get_block_state(&below);
         let below_max_y = below_state
@@ -4114,7 +4114,7 @@ impl World {
     /// already advanced to this number in `ClientLevel.tickTime()`. Sending the
     /// post-increment value, or a clock snapshot, makes `getGameTime()` hold
     /// for two client ticks, so `Entity.limitPistonMovement` does not reset
-    /// `pistonDeltas` and clips the second honey/piston step at ±0.51.
+    /// `pistonDeltas` and clips the second honey/piston step at Â±0.51.
     pub fn force_game_time_synchronization(&self, server: &Server) {
         let level_time = self
             .level_time
