@@ -3260,7 +3260,8 @@ impl LivingEntity {
 
     /// Opt a dying entity into native table and equipment loot publication at its final tick.
     pub fn defer_death_drops(&self, experience_reward: Option<u32>) -> bool {
-        if !self.dead.load(Relaxed) || self.entity.entity_type == &EntityType::PLAYER {
+        // The lethal-damage event runs before on_death sets `dead` and rolls loot.
+        if self.health.load() > 0.0 || self.entity.entity_type == &EntityType::PLAYER {
             return false;
         }
         let mut pending = self
