@@ -9,7 +9,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomGenerator, RandomImpl};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -250,6 +250,7 @@ struct Placer {
     max_depth: i32,
     pieces: Vec<Box<PoolElementStructurePiece>>,
     placing: PlacingQueue,
+    preferred_pools: HashSet<String>,
 }
 
 impl Placer {
@@ -259,6 +260,7 @@ impl Placer {
             max_depth,
             pieces: vec![center_piece],
             placing: PlacingQueue::new(),
+            preferred_pools: HashSet::new(),
         }
     }
 
@@ -330,11 +332,19 @@ impl Placer {
             };
 
             let mut target_pieces = Vec::new();
-            if depth != self.max_depth {
-                target_pieces.extend(target_pool.get_shuffled_elements(random));
-            }
-            if let Some(fb) = &fallback_pool {
-                target_pieces.extend(fb.get_shuffled_elements(random));
+            let use_preferred = !target_pool.preferred().is_empty()
+                && self.preferred_pools.insert(target_pool.id.clone());
+            if use_preferred {
+                if depth != self.max_depth {
+                    target_pieces.extend(target_pool.preferred().iter().cloned());
+                }
+            } else {
+                if depth != self.max_depth {
+                    target_pieces.extend(target_pool.get_shuffled_elements(random));
+                }
+                if let Some(fallback) = &fallback_pool {
+                    target_pieces.extend(fallback.get_shuffled_elements(random));
+                }
             }
 
             let placement_priority = source_jigsaw.placement_priority;
