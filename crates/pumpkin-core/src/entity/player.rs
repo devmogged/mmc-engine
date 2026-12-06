@@ -2418,12 +2418,41 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
+        let contents = (stack.item_count == 1)
+            .then(|| stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>())
+            .flatten()
+            .filter(|container| !container.items.is_empty())
+            .and_then(|container| {
+                let saved = pumpkin_nbt::Nbt::from(stack.to_nbt()?).write_canonical();
+                Some((stack.uid, saved, container.items.clone()))
+            });
         let result = self.damage_item_stack(&mut stack, amount);
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            if let Some((uid, saved, _)) = &contents {
+                if !self
+                    .inventory
+                    .set_slot_if(slot_index, updated_stack.clone(), |live| {
+                        live.uid == *uid
+                            && live.to_nbt().is_some_and(|live| {
+                                pumpkin_nbt::Nbt::from(live).write_canonical() == *saved
+                            })
+                    })
+                {
+                    return false;
+                }
+            } else {
+                self.inventory.set_slot(slot_index, updated_stack.clone());
+            }
             if result == DamageResult::Broken {
+                if let Some((_, _, contents)) = contents {
+                    let world = self.world();
+                    let position = self.get_entity().pos.load();
+                    for (_, item) in contents {
+                        world.spawn_item_at(position, item);
+                    }
+                }
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
                     original_item.id as i32,
