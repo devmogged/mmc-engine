@@ -4641,13 +4641,17 @@ impl LivingEntity {
         let toughness = self.get_attribute_value(&Attributes::ARMOR_TOUGHNESS) as f32;
 
         let breach_level = attacker
-            .and_then(|att| {
-                let player = att.get_player()?;
-                let hand_stack = player
-                    .inventory()
-                    .get_stack_in_hand(pumpkin_util::Hand::Right);
-                let level = hand_stack.get_enchantment_level(&Enchantment::BREACH);
-                (level > 0).then_some(level as u32)
+            .and_then(|attacker| {
+                let hand_stack = if let Some(player) = attacker.get_player() {
+                    player
+                        .inventory()
+                        .get_stack_in_hand(pumpkin_util::Hand::Right)
+                } else if *damage_type == DamageType::MOB_ATTACK {
+                    attacker.get_living_entity()?.held_item(attacker)
+                } else {
+                    return None;
+                };
+                u32::try_from(hand_stack.get_enchantment_level(&Enchantment::BREACH)).ok()
             })
             .unwrap_or(0);
 
