@@ -12,7 +12,10 @@ use pumpkin_util::{
 };
 
 use crate::{
-    entity::{Entity, EntityBase, RemovalReason, living::LivingEntity, player::Player},
+    entity::{
+        Entity, EntityBase, RemovalReason, living::LivingEntity, player::Player,
+        projectile::owner::ProjectileOwner,
+    },
     server::Server,
 };
 
@@ -50,6 +53,8 @@ pub struct InteractionEntity {
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
     passenger_limit: AtomicUsize,
+    projectile: OnceLock<ProjectileOwner>,
+    arrow: AtomicBool,
     rider_input: Mutex<Option<(i32, i64, i32)>>,
 }
 
@@ -117,6 +122,8 @@ impl InteractionEntity {
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
             passenger_limit: AtomicUsize::new(0),
+            projectile: OnceLock::new(),
+            arrow: AtomicBool::new(false),
             rider_input: Mutex::new(None),
         })
     }
@@ -189,6 +196,15 @@ impl InteractionEntity {
         {
             behavior.removed(self, reason);
         }
+    }
+
+    /// Attach owner attribution for a mod-controlled projectile's native effects.
+    pub fn set_projectile_context(&self, owner: Option<Uuid>, arrow: bool) {
+        let context = self.projectile.get_or_init(ProjectileOwner::none);
+        if context.uuid() != owner {
+            context.set_uuid(owner);
+        }
+        self.arrow.store(arrow, Ordering::Relaxed);
     }
 
     pub fn get_width(&self) -> f32 {
@@ -267,6 +283,14 @@ impl InteractionEntity {
 }
 
 impl EntityBase for InteractionEntity {
+    fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
+        self.projectile.get()
+    }
+
+    fn is_arrow_projectile(&self) -> bool {
+        self.arrow.load(Ordering::Relaxed)
+    }
+
     fn max_passengers(&self) -> usize {
         self.passenger_limit.load(Ordering::Relaxed).max(1)
     }
