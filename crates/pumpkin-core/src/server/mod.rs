@@ -748,33 +748,32 @@ impl Server {
                 if queued.stop_token.is_cancelled() || !validate(&player, &source, &destination) {
                     return;
                 }
-                let Ok(transfer) = player.dimension_transfer.clone().try_lock_owned() else {
+                let Ok(mut transfer) = player.dimension_transfer.clone().try_lock_owned() else {
                     return;
                 };
                 if !guarded_transfer_available(&player, &source, &destination) {
                     return;
                 }
-                let mut moved = false;
+                let mut chunk_batch_epoch = None;
                 let accepted = settle(&player, &source, &destination, &mut || {
-                    if moved {
+                    if chunk_batch_epoch.is_some() {
                         return;
                     }
                     // All removal paths for this player hold the same transfer lock.
                     source.detach_player(&player);
                     player.get_entity().reset_portal_cooldown();
-                    player.attach_to_world(&event);
-                    moved = true;
+                    chunk_batch_epoch = Some(player.attach_to_world(&event, &mut transfer));
                 });
-                debug_assert_eq!(accepted, moved);
-                if !moved {
+                debug_assert_eq!(accepted, chunk_batch_epoch.is_some());
+                let Some(chunk_batch_epoch) = chunk_batch_epoch else {
                     return;
-                }
+                };
                 completion.report(true);
                 let sync = queued.clone();
                 queued.spawn_task(async move {
                     let _ticket = ticket;
                     player
-                        .finish_world_teleport(&sync, event, transfer, true)
+                        .finish_world_teleport(&sync, event, transfer, chunk_batch_epoch, true)
                         .await;
                 });
             }));

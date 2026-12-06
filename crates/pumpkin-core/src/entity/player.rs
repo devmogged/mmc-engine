@@ -56,6 +56,7 @@ use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -769,7 +770,9 @@ pub struct Player {
     pub pending_riding_jump: AtomicCell<Option<(i32, i32, i32)>>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
-    pub(crate) dimension_transfer: Arc<tokio::sync::Mutex<()>>,
+    /// The current transition token is cancelled when a newer transition takes ownership.
+    pub(crate) dimension_transfer: Arc<tokio::sync::Mutex<CancellationToken>>,
+    pub(crate) respawn_in_progress: tokio::sync::Mutex<()>,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
@@ -1135,7 +1138,8 @@ impl Player {
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
-            dimension_transfer: Arc::new(tokio::sync::Mutex::new(())),
+            dimension_transfer: Arc::new(tokio::sync::Mutex::default()),
+            respawn_in_progress: tokio::sync::Mutex::new(()),
             mining: AtomicBool::new(false),
             mining_pos: Mutex::new(BlockPos::ZERO),
             mining_face: AtomicU8::new(0),
@@ -5368,6 +5372,10 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) {
+        // Packet and chunk hooks can reenter while another transition is publishing.
+        if self.dimension_transfer.try_lock().is_err() {
+            return;
+        }
         let previous_world = self.world();
         let yaw = yaw.unwrap_or(new_world.level_info.load().spawn_yaw);
         let pitch = pitch.unwrap_or(new_world.level_info.load().spawn_pitch);
@@ -5386,7 +5394,7 @@ impl Player {
         if event.cancelled {
             return;
         }
-        let Ok(transfer) = self.dimension_transfer.clone().try_lock_owned() else {
+        let Ok(mut transfer) = self.dimension_transfer.clone().try_lock_owned() else {
             return;
         };
         if !self.can_change_world(&previous_world, &event.new_world)
@@ -5394,8 +5402,8 @@ impl Player {
         {
             return;
         }
-        self.attach_to_world(&event);
-        self.finish_world_teleport(&server, event, transfer, false)
+        let chunk_batch_epoch = self.attach_to_world(&event, &mut transfer);
+        self.finish_world_teleport(&server, event, transfer, chunk_batch_epoch, false)
             .await;
     }
 
@@ -5411,32 +5419,56 @@ impl Player {
                 || target.get_player_by_uuid(self.gameprofile.id).is_none())
     }
 
-    pub(crate) fn attach_to_world(self: &Arc<Self>, event: &PlayerChangeWorldEvent) {
+    pub(crate) async fn lock_respawn_transition(
+        &self,
+        transition: &CancellationToken,
+    ) -> Option<tokio::sync::MutexGuard<'_, CancellationToken>> {
+        // A newer owner can run hooks of its own while holding the lock. Abandon
+        // superseded work without waiting for that owner to finish publication.
+        tokio::select! {
+            biased;
+            () = transition.cancelled() => None,
+            guard = self.dimension_transfer.lock() => (!transition.is_cancelled()).then_some(guard),
+        }
+    }
+
+    pub(crate) fn attach_to_world(
+        self: &Arc<Self>,
+        event: &PlayerChangeWorldEvent,
+        transition: &mut CancellationToken,
+    ) -> u32 {
+        std::mem::take(transition).cancel();
         self.reset_mining();
         self.set_client_loaded(false);
-        self.suspend_chunk_batches();
+        let chunk_batch_epoch = self.suspend_chunk_batches();
         let entity = self.get_entity();
         entity.set_world(event.new_world.clone());
         entity.set_pos(event.position);
         entity.set_rotation(event.yaw, event.pitch);
         entity.last_pos.store(event.position);
         event.new_world.attach_transferred_player(self);
+        chunk_batch_epoch
     }
 
-    pub(crate) fn suspend_chunk_batches(&self) {
+    pub(crate) fn suspend_chunk_batches(&self) -> u32 {
         let mut sender = self
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sender.waiting_for_world_change = true;
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        // Packet epochs also advance during reset and teleport, so retain this one as the fence owner.
+        let epoch = self
+            .chunk_send_epoch
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        sender.suspend_for_world_change(epoch);
+        epoch
     }
 
-    pub(crate) fn resume_chunk_batches(&self) {
+    pub(crate) fn resume_chunk_batches(&self, epoch: u32) {
         self.chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .waiting_for_world_change = false;
+            .resume_after_world_change(epoch);
     }
 
     #[expect(clippy::too_many_lines)]
@@ -5444,7 +5476,8 @@ impl Player {
         self: &Arc<Self>,
         server: &Arc<Server>,
         event: PlayerChangeWorldEvent,
-        transfer: tokio::sync::OwnedMutexGuard<()>,
+        transfer: tokio::sync::OwnedMutexGuard<CancellationToken>,
+        chunk_batch_epoch: u32,
         preflighted: bool,
     ) {
         let PlayerChangeWorldEvent {
@@ -5553,7 +5586,7 @@ impl Player {
         }
 
         // The client switches its section layout on respawn, before the new world's batches.
-        self.resume_chunk_batches();
+        self.resume_chunk_batches(chunk_batch_epoch);
         drop(transfer);
         let changed_world_event =
             crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
@@ -6486,13 +6519,15 @@ impl Player {
 
     pub async fn respawn(self: &Arc<Self>) {
         self.reset_mining();
-        self.world().respawn_player(self, false).await;
-        // The client rebuilt its attribute state on respawn, so send the held
-        // weapon modifiers again.
-        crate::entity::attributes::send_attribute_updates_for_living(
-            &self.living_entity,
-            vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
-        );
+        self.world()
+            .respawn_player_with(self, false, || {
+                // The client rebuilt its attributes on respawn. Resend the held weapon modifiers.
+                crate::entity::attributes::send_attribute_updates_for_living(
+                    &self.living_entity,
+                    vec![Attributes::ATTACK_SPEED, Attributes::ATTACK_DAMAGE],
+                );
+            })
+            .await;
     }
 
     pub fn ban(&self, server: &Server, reason: Option<TextComponent>) {

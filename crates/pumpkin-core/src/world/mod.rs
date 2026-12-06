@@ -5262,8 +5262,27 @@ impl World {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+        self.respawn_player_with(player, alive, || {}).await;
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn respawn_player_with(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        alive: bool,
+        complete: impl FnOnce(),
+    ) {
+        let Ok(_respawn) = player.respawn_in_progress.try_lock() else {
+            return;
+        };
+        let Ok(transfer) = player.dimension_transfer.try_lock() else {
+            return;
+        };
+        if !player.can_change_world(self, self) {
+            return;
+        }
+        let source_transition = transfer.clone();
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5350,6 +5369,7 @@ impl World {
             )
         };
 
+        drop(transfer);
         let mut spawn_loc_event = crate::plugin::api::events::player::player_spawn_location::PlayerSpawnLocationEvent::new(
             player.clone(),
             position,
@@ -5396,33 +5416,12 @@ impl World {
                 if event.cancelled {
                     (None, position, yaw, pitch)
                 } else {
-                    let destination = event.new_world;
-                    let position = event.position;
-                    let yaw = event.yaw;
-                    let pitch = event.pitch;
-
-                    // Skip the transfer if redirected back to the current world.
-                    if destination.uuid != self.uuid {
-                        debug!(
-                            "Cross-dimension respawn: {} -> {}",
-                            self.dimension.minecraft_name, destination.dimension.minecraft_name
-                        );
-
-                        // Detach from the old world before publishing into the new one, so no
-                        // observer sees the player in a world whose chunk manager doesn't match.
-                        player.suspend_chunk_batches();
-                        self.remove_player(player, false).await;
-                        player.unload_watched_chunks(self).await;
-                        player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                    }
-
-                    (Some(destination), position, yaw, pitch)
+                    (
+                        Some(event.new_world),
+                        event.position,
+                        event.yaw,
+                        event.pitch,
+                    )
                 }
             } else {
                 warn!("Server dropped during cross-dimension respawn");
@@ -5444,8 +5443,42 @@ impl World {
             || (self.clone(), position, yaw, pitch),
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
+        let same_world = target_world.uuid == self.uuid;
+        let target_world = if same_world {
+            self.clone()
+        } else {
+            target_world
+        };
+        let Some(mut transfer) = player.lock_respawn_transition(&source_transition).await else {
+            return;
+        };
+        if !player.can_change_world(self, &target_world) {
+            return;
+        }
+        std::mem::take(&mut *transfer).cancel();
+        let transition = transfer.clone();
+        let chunk_batch_epoch = if same_world {
+            None
+        } else {
+            debug!(
+                "Cross-dimension respawn: {} -> {}",
+                self.dimension.minecraft_name, target_world.dimension.minecraft_name
+            );
+            let epoch = player.suspend_chunk_batches();
+            // Detach under the transfer lock already held here. The public removal path
+            // takes that same lock before publishing departure.
+            let detached = self.detach_player(player);
+            debug_assert!(detached);
+            self.publish_player_departure(player, false).await;
+            player.unload_watched_chunks(self).await;
+            player.change_world_chunks(&self.level, &target_world);
+            player.get_entity().set_world(target_world.clone());
+            target_world.attach_transferred_player(player);
+            Some(epoch)
+        };
 
-        // Notify plugins that the player has respawned (non-cancellable).
+        // A hook can finish a newer transfer or disconnect the player before it returns.
+        drop(transfer);
         if let Some(server) = self.server.upgrade() {
             server
                 .plugin_manager
@@ -5462,6 +5495,12 @@ impl World {
                     ),
                 )
                 .await;
+        }
+        let Some(transfer) = player.lock_respawn_transition(&transition).await else {
+            return;
+        };
+        if !player.can_change_world(&target_world, &target_world) {
+            return;
         }
 
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
@@ -5535,7 +5574,7 @@ impl World {
         // TODO: difficulty, exp bar, status effect
 
         // Registered after positioning; a same-dimension respawn keeps its client entities.
-        if target_world.uuid == self.uuid {
+        if same_world {
             // Clients never remove a dead entity themselves, so viewers would keep the corpse.
             target_world
                 .entity_tracker
@@ -5553,10 +5592,12 @@ impl World {
 
         player.request_teleport(position, yaw, pitch);
 
-        if target_world.uuid != self.uuid {
-            player.resume_chunk_batches();
+        if let Some(epoch) = chunk_batch_epoch {
+            player.resume_chunk_batches(epoch);
         }
         target_world.refresh_java_player_for_bedrock(player).await;
+        complete();
+        drop(transfer);
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.
@@ -11140,6 +11181,109 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+    }
+
+    #[tokio::test]
+    async fn respawn_hook_transfer_away_and_back_supersedes_respawn()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            data::VanillaData,
+            entity::{EntityBase, player::Player},
+            net::{ClientPlatform, GameProfile, PlayerConfig},
+            plugin::{
+                BoxFuture, EventPriority, EventRwHandler,
+                player::player_respawn::PlayerRespawnEvent,
+            },
+            server::Server,
+        };
+        use arc_swap::ArcSwap;
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::{GameMode, math::vector3::Vector3};
+        use pumpkin_world::chunk::ChunkData;
+        use std::{sync::Arc, time::Duration};
+
+        struct TransferDuringRespawn(Vector3<f64>);
+
+        impl EventRwHandler<PlayerRespawnEvent> for TransferDuringRespawn {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PlayerRespawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    assert!(Arc::ptr_eq(&event.player.world(), &event.respawned_world));
+                    for world in [&event.previous_world, &event.respawned_world] {
+                        event
+                            .player
+                            .teleport_world(world.clone(), self.0, Some(0.0), Some(0.0))
+                            .await;
+                        assert!(Arc::ptr_eq(&event.player.world(), world));
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            allow_nether: true,
+            allow_end: false,
+            allow_chat_reports: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.update_checker.enabled = false;
+        advanced.networking.bedrock.enabled = false;
+        advanced.networking.bedrock.authentication.enabled = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert!(!Arc::ptr_eq(&nether, &overworld));
+        let spawn = overworld.level_info.load();
+        let spawn_chunk = Vector2::new(spawn.spawn_x >> 4, spawn.spawn_z >> 4);
+        drop(spawn);
+        overworld.level.loaded_chunks.insert(
+            spawn_chunk,
+            ChunkData::empty_sync(spawn_chunk.x, spawn_chunk.y),
+        );
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::simulated_player(false)),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "RespawnTransfer".into(),
+                properties: ArcSwap::from_pointee(vec![]),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &nether,
+            GameMode::Survival,
+        ));
+        nether.add_player(&player)?;
+        let newer_position = Vector3::new(81.5, 72.0, -32.5);
+        server.plugin_manager.register_blocking(
+            Arc::new(TransferDuringRespawn(newer_position)),
+            EventPriority::Normal,
+            None,
+        );
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            nether.respawn_player(&player, false),
+        )
+        .await?;
+
+        assert!(Arc::ptr_eq(&player.world(), &overworld));
+        assert_eq!(player.get_entity().pos.load(), newer_position);
+        assert!(nether.get_player_by_uuid(player.gameprofile.id).is_none());
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
