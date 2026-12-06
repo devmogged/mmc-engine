@@ -40,6 +40,7 @@ pub struct PlayerInventory {
     selected_slot: AtomicU8,
     selection_gate: Mutex<()>,
     crafting_recipe_preference: Mutex<Option<String>>,
+    smithing_recipe_preference: Mutex<Option<String>>,
     /// The entity equipment storage for armor and off-hand items.
     ///
     /// This is separate from the main inventory and is rendered on the player model.
@@ -70,6 +71,7 @@ impl PlayerInventory {
             selected_slot: AtomicU8::new(0),
             selection_gate: Mutex::new(()),
             crafting_recipe_preference: Mutex::new(None),
+            smithing_recipe_preference: Mutex::new(None),
             entity_equipment,
         }
     }
@@ -86,6 +88,22 @@ impl PlayerInventory {
     pub fn set_crafting_recipe_preference(&self, recipe: Option<String>) {
         *self
             .crafting_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            recipe.filter(|id| !id.is_empty() && id.len() <= 256);
+    }
+
+    #[must_use]
+    pub fn smithing_recipe_preference(&self) -> Option<String> {
+        self.smithing_recipe_preference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_smithing_recipe_preference(&self, recipe: Option<String>) {
+        *self
+            .smithing_recipe_preference
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             recipe.filter(|id| !id.is_empty() && id.len() <= 256);

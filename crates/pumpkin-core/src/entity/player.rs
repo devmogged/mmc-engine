@@ -9115,6 +9115,9 @@ impl NBTStorage for PlayerInventory {
         if let Some(recipe) = self.crafting_recipe_preference() {
             nbt.put_string("moddedmc:selected_crafting_recipe", recipe);
         }
+        if let Some(recipe) = self.smithing_recipe_preference() {
+            nbt.put_string("moddedmc:selected_smithing_recipe", recipe);
+        }
 
         // Create inventory list with the correct capacity (inventory size)
         let mut items: Vec<NbtTag> = Vec::with_capacity(41);
@@ -9179,6 +9182,10 @@ impl NBTStorage for PlayerInventory {
         self.set_selected_slot(nbt.get_int("SelectedItemSlot").unwrap_or(0) as u8);
         self.set_crafting_recipe_preference(
             nbt.get_string("moddedmc:selected_crafting_recipe")
+                .map(str::to_owned),
+        );
+        self.set_smithing_recipe_preference(
+            nbt.get_string("moddedmc:selected_smithing_recipe")
                 .map(str::to_owned),
         );
         // Process inventory list
