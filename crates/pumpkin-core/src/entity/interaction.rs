@@ -57,6 +57,15 @@ pub struct InteractionEntity {
 /// Optional server-side behavior for an interaction entity. The vanilla
 /// carrier handles its spawn packet, saved hitbox and reach checks.
 pub trait InteractionBehavior: Send + Sync {
+    /// The allowed stable seats for this rider, if the behavior restricts them.
+    fn passenger_seats(
+        &self,
+        _carrier: &InteractionEntity,
+        _passenger: &dyn EntityBase,
+    ) -> Option<u64> {
+        None
+    }
+
     fn loaded(&self, carrier: &InteractionEntity);
     fn tick(&self, carrier: &InteractionEntity);
     fn interact(&self, carrier: &InteractionEntity, player: &Player) -> bool;
@@ -275,6 +284,12 @@ impl InteractionEntity {
 impl EntityBase for InteractionEntity {
     fn named_entity_type(&self) -> Option<&str> {
         self.named_entity_type.get().map(String::as_str)
+    }
+
+    fn passenger_seats(&self, passenger: &dyn EntityBase) -> Option<u64> {
+        self.behavior
+            .get()
+            .and_then(|behavior| behavior.passenger_seats(self, passenger))
     }
 
     fn max_passengers(&self) -> usize {

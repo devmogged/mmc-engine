@@ -3411,8 +3411,33 @@ impl World {
         bounding_box: BoundingBox,
         entity: &dyn EntityBase,
     ) -> (Vec<BoundingBox>, Vec<(usize, BlockPos)>) {
-        let mut collisions = Vec::new();
+        self.collect_block_collisions(bounding_box, entity, false, |_| false)
+            .unwrap_or_default()
+    }
 
+    /// Gather movement shapes using the entity's context without reading unloaded terrain.
+    pub fn loaded_block_collisions(
+        &self,
+        bounds: BoundingBox,
+        entity: &dyn EntityBase,
+        ignore: impl Fn(&Block) -> bool,
+    ) -> Option<Vec<BoundingBox>> {
+        if !std::ptr::eq(self, &**entity.get_entity().world.load()) {
+            return None;
+        }
+        self.loaded_scan_bounds(&bounds)?;
+        self.collect_block_collisions(bounds, entity, true, ignore)
+            .map(|(shapes, _)| shapes)
+    }
+
+    fn collect_block_collisions(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+        require_loaded: bool,
+        ignore: impl Fn(&Block) -> bool,
+    ) -> Option<(Vec<BoundingBox>, Vec<(usize, BlockPos)>)> {
+        let mut collisions = Vec::new();
         let mut positions = Vec::new();
 
         let (vanilla, search) = Self::block_collision_search_boxes(&bounding_box);
@@ -3424,7 +3449,14 @@ impl World {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                 continue;
             }
-            let state = self.get_block_state(&pos);
+            if !self.is_in_build_limit(pos) {
+                continue;
+            }
+            let state = if require_loaded {
+                self.get_block_state_if_loaded(&pos)?
+            } else {
+                self.get_block_state(&pos)
+            };
 
             if state.is_air() {
                 continue;
@@ -3434,6 +3466,9 @@ impl World {
             }
 
             let block = Block::from_state_id(state.id);
+            if ignore(block) {
+                continue;
+            }
             let mut collided = false;
             if entity.get_entity().pass_through_block.load() == Some(block.id.as_u16()) {
                 continue;
@@ -3503,7 +3538,7 @@ impl World {
             }
         }
 
-        (collisions, positions)
+        Some((collisions, positions))
     }
 
     fn liquid_collision_shape_for_entity(
@@ -11609,6 +11644,17 @@ fn replace_root_record(
     if matching.next().is_some() || existing.map(|(_, record)| record) != before {
         return Err("stale or duplicate entity record".into());
     }
+    // The transaction may change a root record but does not own its riders.
+    // Keep the same serialized tree across both live apply and startup replay.
+    let before_passengers = before
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    let after_passengers = after
+        .and_then(|record| record.get_list("Passengers"))
+        .filter(|list| !list.is_empty());
+    if before_passengers != after_passengers {
+        return Err("entity checkpoint cannot change the passenger tree".into());
+    }
     match (existing.map(|(index, _)| index), after) {
         (Some(index), Some(after)) => records[index] = after.clone(),
         (Some(index), None) => {
@@ -11686,6 +11732,34 @@ mod tests {
             Some(&before),
             Some(&root(&rider))
         ));
+    }
+
+    #[test]
+    fn checkpoint_can_replace_a_root_with_the_same_passenger_tree() {
+        use pumpkin_nbt::tag::NbtTag;
+
+        let id = Uuid::new_v4();
+        let mut passenger = NbtCompound::new();
+        passenger.put_uuid("UUID", Uuid::new_v4());
+        passenger.put_string("id", "minecraft:pig".into());
+        let mut before = NbtCompound::new();
+        before.put_uuid("UUID", id);
+        before.put_list("Passengers", vec![NbtTag::Compound(passenger.clone())]);
+        let mut after = before.clone();
+        after.put_int("CargoRevision", 2);
+        let mut records = vec![before.clone()];
+        assert!(super::replace_root_record(&mut records, id, Some(&before), Some(&after)).is_ok());
+        assert_eq!(records, [after.clone()]);
+
+        let mut changed = after.clone();
+        passenger.put_int("Age", 10);
+        changed.put_list("Passengers", vec![NbtTag::Compound(passenger)]);
+        assert!(
+            super::replace_root_record(&mut records, id, Some(&after), Some(&changed)).is_err()
+        );
+        assert!(super::replace_root_record(&mut records, id, Some(&after), None).is_err());
+        assert!(super::replace_root_record(&mut Vec::new(), id, None, Some(&after)).is_err());
+        assert_eq!(records, [after]);
     }
 
     #[test]
