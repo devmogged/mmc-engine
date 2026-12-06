@@ -11644,15 +11644,8 @@ fn replace_root_record(
     if matching.next().is_some() || existing.map(|(_, record)| record) != before {
         return Err("stale or duplicate entity record".into());
     }
-    // The transaction may change a root record but does not own its riders.
-    // Keep the same serialized tree across both live apply and startup replay.
-    let before_passengers = before
-        .and_then(|record| record.get_list("Passengers"))
-        .filter(|list| !list.is_empty());
-    let after_passengers = after
-        .and_then(|record| record.get_list("Passengers"))
-        .filter(|list| !list.is_empty());
-    if before_passengers != after_passengers {
+    if !same_checkpoint_passengers(before, after) && !checkpoint_preserves_passengers(before, after)
+    {
         return Err("entity checkpoint cannot change the passenger tree".into());
     }
     match (existing.map(|(index, _)| index), after) {

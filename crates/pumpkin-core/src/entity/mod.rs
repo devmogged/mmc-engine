@@ -6669,7 +6669,14 @@ impl Entity {
         }
         {
             let _mutation = self.checkpoint_mutation();
-            if !self.has_passenger(passenger) {
+            let passengers = self
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !passengers
+                .iter()
+                .any(|current| Arc::ptr_eq(current, &rider))
+            {
                 return false;
             }
             let mut seats = self
