@@ -6,6 +6,7 @@ use super::Entity;
 #[derive(Debug, PartialEq, Eq)]
 pub enum SoundOverride {
     Silent,
+    BlockStep,
     Vanilla(Sound),
     Custom(String),
 }
@@ -28,7 +29,7 @@ impl SoundOverride {
         let world = entity.world.load();
         let pos = entity.pos.load();
         match self {
-            Self::Silent => {}
+            Self::Silent | Self::BlockStep => {}
             Self::Vanilla(sound) => world.play_sound_fine(*sound, category, &pos, volume, pitch),
             Self::Custom(key) => world.play_custom_sound(key, category, &pos, volume, pitch),
         }

@@ -64,6 +64,7 @@ pub mod carrier_behavior {
     pub const TICK: u8 = 8;
     pub const TRAVEL: u8 = 16;
     pub const REPLACE_TRAVEL: u8 = 32;
+    pub const HOPPING: u8 = 64;
 }
 
 pub type EmbeddedMobTick = fn(&dyn EntityBase);
@@ -502,7 +503,14 @@ impl MobEntity {
 
     /// Configure transient carrier overrides when a managed mob joins the world.
     pub fn set_carrier_overrides(&self, flags: u8) {
-        self.carrier_overrides.store(flags, Relaxed);
+        let previous = self.carrier_overrides.swap(flags, Relaxed);
+        if flags & carrier_behavior::HOPPING != 0 && previous & carrier_behavior::HOPPING == 0 {
+            *self
+                .move_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Box::new(MoveControl::default());
+        }
     }
 
     pub fn carrier_behavior_disabled(&self, flag: u8) -> bool {
