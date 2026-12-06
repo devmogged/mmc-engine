@@ -15,13 +15,9 @@ from typing import Any
 
 PACKAGE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
-PR_TEST_MATRIX = {
-    "include": [
-        {"name": "Linux x64", "os": "ubuntu-latest"},
-        {"name": "Windows x64", "os": "windows-latest"},
-        {"name": "macOS", "os": "macos-latest"},
-    ]
-}
+# Pull requests test on Linux only: the free runners are shared by every repository in the org.
+# Pushes to moddedmc run the full matrix.
+PR_TEST_MATRIX = {"include": [{"name": "Linux x64", "os": "ubuntu-latest"}]}
 
 FULL_TEST_MATRIX = {
     "include": [
@@ -258,7 +254,7 @@ def plan(args: argparse.Namespace) -> None:
         }.get(args.event, f"Triggered by {args.event.replace('_', ' ')}")
 
     has_code = bool(selected)
-    test_matrix = FULL_TEST_MATRIX if run_full else PR_TEST_MATRIX
+    test_matrix = FULL_TEST_MATRIX if run_full and args.event != "pull_request" else PR_TEST_MATRIX
     outputs = {
         "affected_packages": json.dumps(selected, separators=(",", ":")),
         "has_code": str(has_code).lower(),

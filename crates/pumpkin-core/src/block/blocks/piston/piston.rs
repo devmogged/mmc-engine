@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::block::entities::{has_block_block_entity, piston::PistonBlockEntity};
+use crate::block::entities::piston::PistonBlockEntity;
 use crate::entity::EntityBase;
 use pumpkin_data::BlockId;
 use pumpkin_data::{
@@ -27,6 +27,14 @@ use super::PistonHandler;
 pub(crate) type PistonProps = pumpkin_data::block_properties::StickyPistonLikeProperties;
 
 pub struct PistonBlock;
+
+pub type PistonBlockEntityPolicy = fn(&BlockState) -> bool;
+static BLOCK_ENTITY_MOVEMENT: OnceLock<PistonBlockEntityPolicy> = OnceLock::new();
+
+/// Opt into moving block entities that pass the ordinary piston checks.
+pub fn install_piston_block_entity_policy(policy: PistonBlockEntityPolicy) -> bool {
+    BLOCK_ENTITY_MOVEMENT.set(policy).is_ok()
+}
 
 impl BlockMetadata for PistonBlock {
     fn ids() -> Box<[BlockId]> {
@@ -73,7 +81,10 @@ impl PistonBlock {
             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
             _ => {}
         }
-        !has_block_block_entity(block)
+        state.block_entity_type == u16::MAX
+            || BLOCK_ENTITY_MOVEMENT
+                .get()
+                .is_some_and(|policy| policy(state))
     }
 }
 
@@ -223,6 +234,8 @@ impl PistonBlock {
             last_progress: 0.0.into(),
             extending: false,
             source: true,
+            carried_entity: None,
+            payload_claimed: false.into(),
         }));
 
         world.update_neighbors(pos, None);
@@ -391,6 +404,32 @@ fn move_piston(
         affected_block_states.push(block_state);
     }
 
+    let mut carried_entities = FxHashMap::default();
+    if let Some(policy) = BLOCK_ENTITY_MOVEMENT.get() {
+        for (&pos, &state) in moved_blocks.iter().zip(&moved_block_states) {
+            if state.block_entity_type != u16::MAX && policy(state) {
+                world.close_container_screens_at(&pos);
+                if let Some(payload) = world.piston_block_entity_image(&pos) {
+                    carried_entities.insert(pos, payload);
+                }
+            }
+        }
+    }
+    if !carried_entities.is_empty()
+        && moved_blocks
+            .iter()
+            .zip(&moved_block_states)
+            .any(|(&pos, &state)| {
+                let target = pos.offset(move_direction.to_offset());
+                world.get_block_state_id_if_loaded(&pos) != Some(state.id)
+                    || world
+                        .get_block_state_id_if_loaded(&target)
+                        .is_none_or(crate::world::is_protected_cell)
+            })
+    {
+        return false;
+    }
+
     for (index, &moved_block_pos) in moved_blocks.iter().rev().enumerate() {
         let block_state = world.get_block_state(&moved_block_pos);
         let target_pos = moved_block_pos.offset(move_direction.to_offset());
@@ -407,6 +446,14 @@ fn move_piston(
         );
 
         if let Some(moved_state) = moved_block_states.get(moved_blocks.len() - 1 - index) {
+            let carried_entity = carried_entities.remove(&moved_block_pos);
+            if carried_entity.is_some() {
+                if world.get_block_state_id_if_loaded(&target_pos) != Some(state) {
+                    return false;
+                }
+                // Detach the source without running its inventory drop callback.
+                world.remove_block_entity(&moved_block_pos);
+            }
             world.add_block_entity(Arc::new(PistonBlockEntity {
                 position: target_pos,
                 facing: dir.to_facing().to_block_direction(),
@@ -415,6 +462,8 @@ fn move_piston(
                 last_progress: 0.0.into(),
                 extending: extend,
                 source: false,
+                carried_entity,
+                payload_claimed: false.into(),
             }));
         }
         affected_block_states.push(block_state);
@@ -446,6 +495,8 @@ fn move_piston(
             last_progress: 0.0.into(),
             extending: true,
             source: true,
+            carried_entity: None,
+            payload_claimed: false.into(),
         }));
     }
 

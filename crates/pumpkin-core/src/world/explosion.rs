@@ -20,7 +20,7 @@ use pumpkin_util::math::{
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::world::BlockAccessor;
 use rand::{RngExt, seq::SliceRandom};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     block::{
@@ -41,6 +41,15 @@ static EXPLOSION_BLOCK_FILTER: std::sync::OnceLock<ExplosionBlockFilter> =
 
 pub fn install_explosion_block_filter(hook: ExplosionBlockFilter) -> bool {
     EXPLOSION_BLOCK_FILTER.set(hook).is_ok()
+}
+
+/// Snapshot additional block resistance once before each explosion ray march.
+pub type ExplosionResistanceHook = fn(&World, &mut FxHashMap<BlockPos, f32>);
+static EXPLOSION_RESISTANCE: std::sync::OnceLock<ExplosionResistanceHook> =
+    std::sync::OnceLock::new();
+
+pub fn install_explosion_resistance_hook(hook: ExplosionResistanceHook) -> bool {
+    EXPLOSION_RESISTANCE.set(hook).is_ok()
 }
 
 /// Defines the type of explosion interaction with the world.
@@ -586,6 +595,10 @@ impl<'a> Explosion<'a> {
         mut ray_roll: impl FnMut() -> f32,
     ) -> FxHashSet<BlockPos> {
         let mut positions = FxHashSet::default();
+        let mut resistance = FxHashMap::default();
+        if let Some(hook) = EXPLOSION_RESISTANCE.get() {
+            hook(world, &mut resistance);
+        }
 
         let default_calc = DefaultExplosionDamageCalculator;
         let calc: &dyn ExplosionDamageCalculator = match &self.damage_calculator {
@@ -629,7 +642,13 @@ impl<'a> Explosion<'a> {
                             cell = None;
                         }
                         let cell = cell.get_or_insert_with(|| {
-                            self.explosion_cell(world, blocks, calc, block_pos)
+                            self.explosion_cell(
+                                world,
+                                blocks,
+                                calc,
+                                block_pos,
+                                resistance.get(&block_pos).copied(),
+                            )
                         });
 
                         if self.fire || !matches!(cell.resistance, RayResistance::Empty) {
@@ -667,6 +686,7 @@ impl<'a> Explosion<'a> {
         blocks: &ExplosionChunks<'_>,
         calc: &dyn ExplosionDamageCalculator,
         block_pos: BlockPos,
+        additional_resistance: Option<f32>,
     ) -> RayCell {
         let state_id = blocks.state_id(&block_pos);
         let (block, state) = BlockState::from_id_with_block(state_id);
@@ -697,6 +717,9 @@ impl<'a> Explosion<'a> {
             }
             _ => resistance,
         };
+        let resistance = additional_resistance.map_or(resistance, |additional| {
+            Some(resistance.map_or(additional, |native| native.max(additional)))
+        });
         RayCell {
             pos: block_pos,
             block,
@@ -775,6 +798,7 @@ impl<'a> Explosion<'a> {
 
             // No exposure still deals the formula's flat 1 damage, like vanilla.
             if should_damage
+                && entity.entity_type != &EntityType::ENDER_DRAGON
                 && self
                     .source
                     .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref()))

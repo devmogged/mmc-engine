@@ -185,6 +185,7 @@ pub struct RecipeResult {
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
     pub assembled_stack: Option<ItemStack>,
     pub remaining_items: Option<Vec<Option<ItemStack>>>,
+    explicit_remainders: bool,
 }
 
 impl RecipeResult {
@@ -201,6 +202,7 @@ impl RecipeResult {
             components,
             assembled_stack: None,
             remaining_items: None,
+            explicit_remainders: false,
         }
     }
 
@@ -213,6 +215,16 @@ impl RecipeResult {
             components: &[],
             assembled_stack: Some(stack),
             remaining_items,
+            explicit_remainders: false,
+        }
+    }
+
+    /// Apply supplied finisher remainders before an ingredient's built-in remainder.
+    #[must_use]
+    pub fn from_finished_stack(stack: ItemStack, remainders: Vec<Option<ItemStack>>) -> Self {
+        Self {
+            explicit_remainders: true,
+            ..Self::from_stack(stack, Some(remainders))
         }
     }
 
@@ -247,13 +259,34 @@ impl RecipeResult {
         slot: usize,
         ingredient: &ItemStack,
     ) -> Option<ItemStack> {
-        ingredient.crafting_remainder_or_else(|| {
-            self.remaining_items
-                .as_ref()
-                .and_then(|rems| rems.get(slot))
-                .and_then(Clone::clone)
-        })
+        let remainder = self
+            .remaining_items
+            .as_ref()
+            .and_then(|remainders| remainders.get(slot))
+            .and_then(Option::as_ref);
+        if self.explicit_remainders && remainder.is_some() {
+            return remainder.cloned();
+        }
+        ingredient.crafting_remainder_or_else(|| remainder.cloned())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn finisher_can_keep_water_in_one_of_two_bucket_slots() {
+    let water = ItemStack::new(1, &Item::WATER_BUCKET);
+    let result = RecipeResult::from_finished_stack(
+        ItemStack::new(1, &Item::PAPER),
+        vec![Some(water.clone()), None],
+    );
+    assert_eq!(
+        result.remaining_item_for_slot(0, &water).unwrap().item,
+        &Item::WATER_BUCKET
+    );
+    assert_eq!(
+        result.remaining_item_for_slot(1, &water).unwrap().item,
+        &Item::BUCKET
+    );
 }
 
 #[cfg(test)]
@@ -1068,6 +1101,7 @@ fn recipe_matches(
                 components: &[],
                 assembled_stack: None,
                 remaining_items: None,
+                explicit_remainders: false,
             })
         }
         GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingSpecial(special)) => {
@@ -1678,6 +1712,17 @@ impl ResultSlot {
 }
 
 impl Slot for ResultSlot {
+    fn is_recipe_result(&self) -> bool {
+        true
+    }
+
+    fn can_take_items(&self, player: &dyn InventoryPlayer) -> bool {
+        let inputs: Vec<_> = (0..self.inventory.size())
+            .map(|i| self.inventory.get_stack(i))
+            .collect();
+        player.can_take_recipe_result(&inputs, &self.current_result())
+    }
+
     fn get_inventory(&self) -> Arc<dyn Inventory> {
         self.inventory.clone()
     }
@@ -1893,7 +1938,7 @@ impl ScreenHandler for CraftingTableScreenHandler {
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        if slot.has_stack() {
+        if slot.has_stack() && slot.can_take_items(player) {
             let mut slot_stack = slot.get_stack();
             let stack_prev = slot_stack.clone();
             if slot_index == 0 {
@@ -1964,6 +2009,8 @@ mod tests {
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,
         drops: Mutex<Vec<ItemStack>>,
+        recipe_drops: Mutex<Vec<ItemStack>>,
+        allow_recipes: bool,
     }
 
     impl TestPlayer {
@@ -1971,6 +2018,8 @@ mod tests {
             Self {
                 inventory,
                 drops: Mutex::new(Vec::new()),
+                recipe_drops: Mutex::new(Vec::new()),
+                allow_recipes: true,
             }
         }
     }
@@ -1985,6 +2034,14 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(item);
+        }
+
+        fn drop_recipe_result(&self, item: ItemStack, _retain_ownership: bool) {
+            self.recipe_drops.lock().unwrap().push(item);
+        }
+
+        fn can_take_recipe_result(&self, _inputs: &[ItemStack], _result: &ItemStack) -> bool {
+            self.allow_recipes
         }
 
         fn get_inventory(&self) -> Arc<PlayerInventory> {
@@ -2090,6 +2147,40 @@ mod tests {
             ItemStack::new(1, &Item::BREEZE_ROD),
         );
         match_crafting_recipe(&inventory, None).map(|result| result.item_id)
+    }
+
+    #[test]
+    fn throwing_a_recipe_result_consumes_one_recipe_and_drops_its_exact_output() {
+        let (mut handler, _, player) = test_handler();
+        set_slot(&handler, 1, ItemStack::new(2, &Item::OAK_LOG));
+        refresh_result(&handler);
+        assert_eq!(grid_stack(&handler, 0).item.id, Item::OAK_PLANKS.id);
+        handler.on_slot_click(0, 0, SlotActionType::Throw, &player);
+        assert_eq!(grid_stack(&handler, 1).item_count, 1);
+        let drops = player.recipe_drops.lock().unwrap();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].item.id, Item::OAK_PLANKS.id);
+        assert_eq!(drops[0].item_count, 4);
+        assert!(player.drops.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn denied_recipe_cannot_be_taken_by_any_standard_result_click() {
+        let (mut handler, _, mut player) = test_handler();
+        player.allow_recipes = false;
+        set_slot(&handler, 1, ItemStack::new(2, &Item::OAK_LOG));
+        refresh_result(&handler);
+        for action in [
+            SlotActionType::Pickup,
+            SlotActionType::QuickMove,
+            SlotActionType::Swap,
+            SlotActionType::Throw,
+        ] {
+            handler.on_slot_click(0, 0, action, &player);
+            assert_eq!(grid_stack(&handler, 1).item_count, 2);
+        }
+        assert!(player.recipe_drops.lock().unwrap().is_empty());
+        assert!(player.drops.lock().unwrap().is_empty());
     }
 
     #[test]

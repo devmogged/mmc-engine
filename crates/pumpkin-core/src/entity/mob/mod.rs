@@ -2682,6 +2682,24 @@ pub trait Mob: EntityBase + Send + Sync {
         None
     }
 
+    fn mob_hurt_region(
+        &self,
+        _region: usize,
+        _amount: f32,
+        _damage_type: DamageType,
+        _position: Option<Vector3<f64>>,
+        _source: Option<&dyn EntityBase>,
+        _cause: Option<&dyn EntityBase>,
+    ) -> Option<bool> {
+        None
+    }
+
+    fn mob_handle_killing_blow(&self) {}
+
+    fn mob_kill(&self) -> bool {
+        false
+    }
+
     /// Lets a mob replace the default knockback; true when it applied its own.
     fn mob_knockback(
         &self,
@@ -3744,6 +3762,25 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             return self.on_damage_with_context(damage_type, source, cause);
         }
         damaged
+    }
+
+    fn damage_with_region(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        region: Option<usize>,
+    ) -> bool {
+        if let Some(region) = region
+            && let Some(hurt) =
+                self.mob_hurt_region(region, amount, damage_type, position, source, cause)
+        {
+            return hurt;
+        }
+        self.damage_with_context(caller, amount, damage_type, position, source, cause)
     }
 
     fn interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {

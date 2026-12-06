@@ -118,6 +118,11 @@ impl FeatureFiles<'_> {
         placed: &mut impl FnMut(&Value) -> Result<PlacedFeatureWrapper, String>,
     ) -> Result<ConfiguredFeature, String> {
         let FeatureJson { kind, config } = FeatureJson::parse(json)?;
+        if let Some(feature) =
+            super::native_features::configured::ConfiguredFeature::lookup(kind, config)?
+        {
+            return Ok(ConfiguredFeature::Native(feature));
+        }
         Ok(match kind {
             "no_op" => ConfiguredFeature::NoOp,
             "tree" => ConfiguredFeature::Tree(Box::new(super::worldgen_tree::compile(

@@ -212,7 +212,7 @@ pub fn build() -> TokenStream {
         }
 
         pub struct ExclusionZone {
-            pub other_set: &'static str,
+            pub other_sets: &'static [&'static str],
             pub chunk_count: i32,
         }
 
