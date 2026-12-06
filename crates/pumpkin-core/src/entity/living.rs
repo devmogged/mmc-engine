@@ -70,6 +70,8 @@ use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 use std::sync::RwLock;
 
+mod potion_checkpoint;
+
 /// A hit that passed native active-item, direction, damage-type and piercing checks.
 pub struct ItemBlockingHit<'a> {
     pub defender: &'a dyn EntityBase,
@@ -5519,6 +5521,10 @@ impl LivingEntity {
             self.play_consume_sound(caller, item);
         }
         self.consume_food_and_effects(caller, item);
+        self.notify_consumption(caller, item);
+    }
+
+    fn notify_consumption(&self, caller: &dyn EntityBase, item: &ItemStack) {
         if let Some(player) = caller.get_player() {
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
