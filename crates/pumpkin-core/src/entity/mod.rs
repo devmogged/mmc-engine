@@ -134,6 +134,7 @@ type LeashShearCommit = fn(&mut NbtCompound, &Entity) -> bool;
 static INTERACTION_LEASH_SHEAR_COMMIT: OnceLock<LeashShearCommit> = OnceLock::new();
 
 /// Commit an interaction entity's saved data when shears cut its live leash.
+///
 /// Runs after cancellation and under the leash and data guards. The hook may
 /// edit only the supplied data and must leave it intact when rejecting the cut.
 pub fn install_interaction_leash_shear_commit(hook: LeashShearCommit) -> bool {
@@ -5468,9 +5469,9 @@ impl Entity {
         expected_holder_id: i32,
         holder: &Arc<dyn EntityBase>,
     ) -> bool {
-        if !self
+        if self
             .get_leash_holder()
-            .is_some_and(|current| current.get_entity().entity_id == expected_holder_id)
+            .is_none_or(|current| current.get_entity().entity_id != expected_holder_id)
             || !self.fire_leash_event(holder)
             || !self.leave_vehicle_for_leash()
         {
@@ -5482,20 +5483,18 @@ impl Entity {
     }
 
     pub(crate) fn attach_leash_if_free(&self, holder: &Arc<dyn EntityBase>) -> bool {
-        self.leave_vehicle_for_leash() && self.change_leash(holder, Option::is_none)
+        self.leave_vehicle_for_leash()
+            && self.change_leash(holder, |current| Self::matches_leash(current, None))
     }
 
-    fn matches_leash(current: &Option<Weak<dyn EntityBase>>, expected: Option<i32>) -> bool {
+    fn matches_leash(current: Option<&Weak<dyn EntityBase>>, expected: Option<i32>) -> bool {
         expected.map_or_else(
             || current.is_none(),
             |id| {
-                current
-                    .as_ref()
-                    .and_then(Weak::upgrade)
-                    .is_some_and(|holder| {
-                        let holder = holder.get_entity();
-                        holder.entity_id == id && !holder.is_removed()
-                    })
+                current.and_then(Weak::upgrade).is_some_and(|holder| {
+                    let holder = holder.get_entity();
+                    holder.entity_id == id && !holder.is_removed()
+                })
             },
         )
     }
@@ -5528,12 +5527,12 @@ impl Entity {
     fn change_leash(
         &self,
         holder: &Arc<dyn EntityBase>,
-        condition: impl FnOnce(&Option<Weak<dyn EntityBase>>) -> bool,
+        condition: impl FnOnce(Option<&Weak<dyn EntityBase>>) -> bool,
     ) -> bool {
-        let Some(old_holder) = self.swap_leash(holder, condition) else {
+        let Ok(old_holder) = self.swap_leash(holder, condition) else {
             return false;
         };
-        self.publish_leash_change(holder, old_holder);
+        self.publish_leash_change(holder, old_holder.as_ref());
         true
     }
 
@@ -5542,11 +5541,11 @@ impl Entity {
     fn swap_leash(
         &self,
         holder: &Arc<dyn EntityBase>,
-        condition: impl FnOnce(&Option<Weak<dyn EntityBase>>) -> bool,
-    ) -> Option<Option<Weak<dyn EntityBase>>> {
+        condition: impl FnOnce(Option<&Weak<dyn EntityBase>>) -> bool,
+    ) -> Result<Option<Weak<dyn EntityBase>>, ()> {
         let target = holder.get_entity();
         let _knot = if target.entity_type == &EntityType::LEASH_KNOT {
-            Some(target.try_checkpoint_mutation()?)
+            Some(target.try_checkpoint_mutation().ok_or(())?)
         } else {
             None
         };
@@ -5554,19 +5553,19 @@ impl Entity {
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.is_removed() || target.is_removed() || !condition(&current) {
-            return None;
+        if self.is_removed() || target.is_removed() || !condition(current.as_ref()) {
+            return Err(());
         }
-        Some(current.replace(Arc::downgrade(holder)))
+        Ok(current.replace(Arc::downgrade(holder)))
     }
 
     fn publish_leash_change(
         &self,
         holder: &Arc<dyn EntityBase>,
-        old_holder: Option<Weak<dyn EntityBase>>,
+        old_holder: Option<&Weak<dyn EntityBase>>,
     ) {
         self.send_leash_attached(holder);
-        if let Some(old_holder) = old_holder.as_ref().and_then(Weak::upgrade)
+        if let Some(old_holder) = old_holder.and_then(Weak::upgrade)
             && old_holder.get_entity().entity_id != holder.get_entity().entity_id
         {
             old_holder.notify_leashee_removed();

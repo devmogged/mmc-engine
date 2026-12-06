@@ -144,6 +144,7 @@ pub struct FenceKnot<'a> {
 }
 
 impl FenceKnot<'_> {
+    #[must_use]
     pub fn entity(&self) -> &dyn EntityBase {
         self.entity.as_ref()
     }
