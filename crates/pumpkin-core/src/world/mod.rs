@@ -7204,15 +7204,21 @@ impl World {
             .await;
         drop(unloading_uuids);
 
-        for entity in entities_to_remove {
+        let mut unloaded_knots = false;
+        for entity in &entities_to_remove {
             let base = entity.get_entity();
+            let is_knot = base.entity_type == &EntityType::LEASH_KNOT;
+            // Serialize the unload claim with attachments to this knot.
+            let knot_mutation = is_knot.then(|| base.checkpoint_mutation());
             let unloaded = base.removal_reason.load() == Some(RemovalReason::UnloadedToChunk)
                 || base
                     .removal_reason
                     .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
                     .is_ok();
+            drop(knot_mutation);
             if unloaded {
                 base.removed.store(true, Ordering::Release);
+                unloaded_knots |= is_knot;
             }
             self.entity_tracker.remove_entity(entity.as_ref(), self);
             self.spawn_state.load().remove_entity(self, entity.as_ref());
@@ -7226,6 +7232,16 @@ impl World {
                 );
             }
         }
+
+        if unloaded_knots {
+            // Keep the removed knots alive while neighbouring mobs convert matching weak links.
+            for entity in self.entities.load().iter() {
+                if entity.get_mob().is_some() {
+                    entity.get_entity().suspend_unloading_knot_leash();
+                }
+            }
+        }
+        drop(entities_to_remove);
 
         for chunk_pos in &chunks_set {
             self.save_block_entities(*chunk_pos);

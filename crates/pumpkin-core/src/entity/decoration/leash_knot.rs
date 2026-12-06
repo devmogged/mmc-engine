@@ -1,5 +1,8 @@
 use crate::entity::player::Player;
-use crate::entity::{Entity, EntityBase, can_have_a_leash_attached_to, living::LivingEntity};
+use crate::entity::{
+    Entity, EntityBase, LeashLink, SuspendedKnotLeash, can_have_a_leash_attached_to,
+    living::LivingEntity,
+};
 use crate::world::World;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
@@ -10,8 +13,8 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Weak};
 use tokio::sync::MutexGuard;
 
 const CHECK_INTERVAL: i32 = 100;
@@ -143,6 +146,11 @@ pub struct FenceKnot<'a> {
     entity: Arc<dyn EntityBase>,
 }
 
+enum LeashSource {
+    Holder(Option<i32>),
+    Suspended(SuspendedKnotLeash),
+}
+
 impl FenceKnot<'_> {
     #[must_use]
     pub fn entity(&self) -> &dyn EntityBase {
@@ -163,7 +171,24 @@ impl FenceKnot<'_> {
         expected: Option<i32>,
         commit: impl FnOnce() -> bool,
     ) -> bool {
-        if expected == Some(self.entity.get_entity().entity_id)
+        self.attach_from(leashee, LeashSource::Holder(expected), commit)
+    }
+
+    pub(in crate::entity) fn attach_suspended(
+        &self,
+        leashee: &Entity,
+        suspended: SuspendedKnotLeash,
+    ) -> bool {
+        self.attach_from(leashee, LeashSource::Suspended(suspended), || true)
+    }
+
+    fn attach_from(
+        &self,
+        leashee: &Entity,
+        source: LeashSource,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        if matches!(source, LeashSource::Holder(Some(id)) if id == self.entity.get_entity().entity_id)
             || !Arc::ptr_eq(
                 &leashee.world.load(),
                 &self.entity.get_entity().world.load(),
@@ -181,13 +206,17 @@ impl FenceKnot<'_> {
                 let _mutation = leashee.checkpoint_mutation();
                 let mut transfer = None;
                 let old = leashee.swap_leash(&self.entity, |current| {
-                    if !LeashKnotEntity::is_at(self.entity.get_entity(), self.pos)
-                        || !Entity::matches_leash(current, expected)
-                    {
+                    let matches = match source {
+                        LeashSource::Holder(expected) => Entity::matches_leash(current, expected),
+                        LeashSource::Suspended(expected) => {
+                            matches!(current, Some(LeashLink::SuspendedKnot(knot)) if *knot == expected)
+                        }
+                    };
+                    if !LeashKnotEntity::is_at(self.entity.get_entity(), self.pos) || !matches {
                         return false;
                     }
-                    if expected.is_some() {
-                        let Some(holder) = current.and_then(Weak::upgrade) else {
+                    if let LeashSource::Holder(Some(_)) = source {
+                        let Some(holder) = current.and_then(LeashLink::holder) else {
                             return false;
                         };
                         if let Some(player) = holder.get_player() {
@@ -673,12 +702,20 @@ mod tests {
         let restored = world
             .get_entity_by_uuid(knot_uuid)
             .ok_or("original knot did not reactivate")?;
-        for _ in 0..2 {
-            let LeashTick::CloseRange(holder) = base.tick_leash(cow.as_ref()) else {
-                panic!("cow did not resume its leash");
-            };
-            assert!(Arc::ptr_eq(&holder, &restored));
-        }
+        let LeashTick::CloseRange(holder) = base.tick_leash(cow.as_ref()) else {
+            panic!("cow did not resume its leash");
+        };
+        assert!(Arc::ptr_eq(&holder, &restored));
+        drop(holder);
+        drop(restored);
+
+        // Publishing a new attachment resets the leash's angular momentum.
+        base.leash_angular_momentum.store(0.25);
+        assert!(matches!(
+            base.tick_leash(cow.as_ref()),
+            LeashTick::CloseRange(_)
+        ));
+        assert!(base.leash_angular_momentum.load() > 0.0);
         assert_eq!(
             world
                 .entities
@@ -695,6 +732,17 @@ mod tests {
                 .iter()
                 .any(|entity| { entity.get_entity().entity_type == &EntityType::ITEM })
         );
+
+        world
+            .remove_entities_in_chunks([post.chunk_position()])
+            .await;
+        assert!(base.remove_leash());
+        assert!(world.activate_entity_chunk(&post_chunk).await.is_some());
+        assert!(matches!(
+            base.tick_leash(cow.as_ref()),
+            LeashTick::NotLeashed
+        ));
+        assert!(!base.has_leash_data());
         world.level.shutdown().await;
         Ok(())
     }
