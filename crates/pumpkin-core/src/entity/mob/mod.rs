@@ -1804,6 +1804,7 @@ impl MobEntity {
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
         if has_target_veto_hook()
+            || living.health.load() <= 0.0
             || self.carrier_behavior_disabled(
                 carrier_behavior::TICK
                     | carrier_behavior::TRAVEL
