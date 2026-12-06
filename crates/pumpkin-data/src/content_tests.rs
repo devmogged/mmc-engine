@@ -408,6 +408,39 @@ fn definition(name: &str) -> BlockDefinition {
 }
 
 #[test]
+fn native_stripping_rejects_unknown_self_and_duplicate_targets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let world = tempfile::tempdir()?;
+    let mut registry = Registry::open(
+        &world.path().join("registry.dat"),
+        &[
+            definition("test:log"),
+            definition("test:stripped_log"),
+            definition("test:stripped_wood"),
+        ],
+        &[],
+    )?;
+    assert!(
+        registry
+            .add_stripping_pair("test:log", "test:missing")
+            .is_err()
+    );
+    assert!(registry.add_stripping_pair("test:log", "test:log").is_err());
+    registry.add_stripping_pair("test:log", "test:stripped_log")?;
+    assert!(
+        registry
+            .add_stripping_pair("test:log", "test:stripped_wood")
+            .is_err()
+    );
+    let log = registry.block("test:log").ok_or("missing log")?;
+    let stripped = registry
+        .block("test:stripped_log")
+        .ok_or("missing stripped log")?;
+    assert_eq!(registry.stripped.get(&log.id), Some(&stripped.id));
+    Ok(())
+}
+
+#[test]
 fn native_blocks_use_only_their_registered_mining_experience()
 -> Result<(), Box<dyn std::error::Error>> {
     use pumpkin_util::{

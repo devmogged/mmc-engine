@@ -258,6 +258,7 @@ pub struct Registry {
     item_names: HashMap<&'static str, &'static Item>,
     entity_names: HashMap<&'static str, &'static str>,
     copper: HashMap<BlockId, ([BlockId; 8], usize)>,
+    stripped: HashMap<BlockId, BlockId>,
     pots_by_item: HashMap<u16, BlockId>,
     plants_by_pot: HashMap<BlockId, &'static Item>,
     client_climbable: Vec<u16>,
@@ -828,6 +829,25 @@ impl Registry {
         Ok(())
     }
 
+    /// Register the native axe stripping target of a content block.
+    pub fn add_stripping_pair(&mut self, source: &str, target: &str) -> io::Result<()> {
+        let source = self
+            .block(source)
+            .ok_or_else(|| invalid("unknown strippable block"))?;
+        let target = self
+            .block(target)
+            .ok_or_else(|| invalid("unknown stripped block"))?;
+        if source.id == target.id {
+            return Err(invalid("stripping target must differ from its source"));
+        }
+        let std::collections::hash_map::Entry::Vacant(entry) = self.stripped.entry(source.id)
+        else {
+            return Err(invalid("duplicate strippable block"));
+        };
+        entry.insert(target.id);
+        Ok(())
+    }
+
     /// Register four oxidation stages followed by the matching four waxed stages.
     pub fn add_copper_family(&mut self, names: [&str; 8]) -> io::Result<()> {
         let mut family = [BlockId::AIR; 8];
@@ -999,6 +1019,12 @@ pub fn flower_pot_plant(block: BlockId) -> Option<&'static Item> {
 #[must_use]
 pub fn crafting_remainder(id: u16) -> Option<&'static Item> {
     CONTENT.get()?.crafting_remainders.get(&id).copied()
+}
+
+/// Return the registered axe stripping target.
+#[must_use]
+pub fn stripped_block(id: BlockId) -> Option<BlockId> {
+    CONTENT.get()?.stripped.get(&id).copied()
 }
 
 /// Look up a custom copper block as a member of an installed family.
