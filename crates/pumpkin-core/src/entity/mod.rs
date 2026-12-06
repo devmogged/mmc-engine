@@ -7177,32 +7177,43 @@ impl Entity {
 
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
         let mutation = self.checkpoint_mutation();
+        let detached = self.detach_passenger_fenced(passenger_id);
+        drop(mutation);
+        if let Some(detached) = detached {
+            self.notify_detached_passenger(passenger_id, detached);
+        }
+    }
+
+    fn detach_passenger_fenced(
+        &self,
+        passenger_id: i32,
+    ) -> Option<(Arc<dyn EntityBase>, Vec<VarInt>)> {
         let mut passengers = self
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let removed_passenger = passengers
+        let index = passengers
             .iter()
-            .position(|passenger| passenger.get_entity().entity_id == passenger_id)
-            .map(|index| {
-                let passenger = passengers.remove(index);
-                let _ = self.release_passenger_seat(passenger_id);
-                *passenger
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                passenger
-            });
-        let is_last_passenger = passengers.is_empty();
-
+            .position(|passenger| passenger.get_entity().entity_id == passenger_id)?;
+        let passenger = passengers.remove(index);
+        let _ = self.release_passenger_seat(passenger_id);
+        *passenger
+            .get_entity()
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let passenger_ids: Vec<VarInt> = passengers
             .iter()
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
             .collect();
-        drop(passengers);
-        drop(mutation);
+        Some((passenger, passenger_ids))
+    }
 
+    fn notify_detached_passenger(
+        &self,
+        passenger_id: i32,
+        (passenger, passenger_ids): (Arc<dyn EntityBase>, Vec<VarInt>),
+    ) {
         let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
                 ridden_unique_id: VarLong(i64::from(self.entity_id)),
@@ -7220,10 +7231,8 @@ impl Entity {
             &be_unlink,
         );
 
-        if let Some(passenger) = removed_passenger
-            && let Some(this) = self.world.load().get_entity_by_id(self.entity_id)
-        {
-            this.on_passenger_removed(passenger.as_ref(), is_last_passenger);
+        if let Some(this) = self.world.load().get_entity_by_id(self.entity_id) {
+            this.on_passenger_removed(passenger.as_ref(), passenger_ids.is_empty());
         }
     }
 
