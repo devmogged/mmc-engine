@@ -278,6 +278,7 @@ pub enum GhostClickKind {
     Pickup,
     QuickMove,
     Drag,
+    SelectOne,
 }
 
 pub struct GhostClick {
@@ -312,7 +313,7 @@ impl GhostOwner {
 
 struct GhostView {
     key: (u64, u64),
-    owner: GhostOwner,
+    owner: Option<GhostOwner>,
     samples: u64,
     action: Arc<GhostAction>,
     drag: Option<(i32, u64)>,
@@ -486,7 +487,34 @@ impl NativeMenu {
         self.inner.get_behaviour_mut().slots[index] = Arc::new(locked);
         self.ghost = Some(GhostView {
             key,
-            owner: GhostOwner { slot, stack },
+            owner: Some(GhostOwner { slot, stack }),
+            samples,
+            action,
+            drag: None,
+        });
+        true
+    }
+
+    /// Dispatch stock clicks on read-only sample slots after releasing the menu lock.
+    /// Player inventory and cursor operations retain their normal handling.
+    pub fn set_catalogue_actions(
+        &mut self,
+        key: (u64, u64),
+        samples: u64,
+        action: Arc<GhostAction>,
+    ) -> bool {
+        if samples == 0
+            || samples >> self.inventory.size() != 0
+            || self
+                .access
+                .iter()
+                .any(|access| access.take || access.insert)
+        {
+            return false;
+        }
+        self.ghost = Some(GhostView {
+            key,
+            owner: None,
             samples,
             action,
             drag: None,
@@ -507,7 +535,9 @@ impl NativeMenu {
         let action = Arc::clone(&ghost.action);
         let validity = self.validity.clone();
         self.pending_action = Some(Arc::new(move |player| {
-            if owner.matches(&player.get_inventory())
+            if owner
+                .as_ref()
+                .is_none_or(|owner| owner.matches(&player.get_inventory()))
                 && validity.as_ref().is_none_or(|check| check(player))
             {
                 action(player, &click);
@@ -575,12 +605,14 @@ impl NativeMenu {
         };
         if ghost
             .owner
-            .blocks_click(self.inventory.size(), slot, button, action)
+            .as_ref()
+            .is_some_and(|owner| owner.blocks_click(self.inventory.size(), slot, button, action))
         {
             return true;
         }
         if *action == SlotActionType::QuickCraft {
-            return self.ghost_drag(slot, button, player.has_infinite_materials());
+            return ghost.owner.is_some()
+                && self.ghost_drag(slot, button, player.has_infinite_materials());
         }
         ghost.drag = None;
         self.inner.get_behaviour_mut().drag_slots.clear();
@@ -589,7 +621,13 @@ impl NativeMenu {
         };
         let container = index < self.inventory.size();
         let sample = container && ghost.samples & (1 << index) != 0;
+        if ghost.owner.is_none() && !sample {
+            return container;
+        }
         let kind = match action {
+            SlotActionType::Throw if sample && ghost.owner.is_none() && button == 0 => {
+                GhostClickKind::SelectOne
+            }
             SlotActionType::Pickup if container && matches!(button, 0 | 1) => {
                 GhostClickKind::Pickup
             }
@@ -829,7 +867,8 @@ impl ScreenHandler for NativeMenu {
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
         self.ghost
             .as_ref()
-            .is_none_or(|ghost| ghost.owner.matches(&self.player_inventory))
+            .and_then(|ghost| ghost.owner.as_ref())
+            .is_none_or(|owner| owner.matches(&self.player_inventory))
             && self.validity.as_ref().is_none_or(|check| check(player))
     }
     fn get_behaviour(&self) -> &ScreenHandlerBehaviour {
@@ -866,7 +905,9 @@ impl ScreenHandler for NativeMenu {
         };
         if self.ghost.as_ref().is_some_and(|ghost| {
             index < self.inventory.size()
-                || index == self.inventory.size() + 27 + usize::from(ghost.owner.slot)
+                || ghost.owner.as_ref().is_some_and(|owner| {
+                    index == self.inventory.size() + 27 + usize::from(owner.slot)
+                })
         }) {
             return;
         }
@@ -988,12 +1029,11 @@ impl ScreenHandler for NativeMenu {
             .then(|| player.prepare_menu_save(&old_cursor))
             .flatten();
         let owner_unchanged = self.ghost.as_ref().is_none_or(|ghost| {
-            after.selected == ghost.owner.slot
-                && same_stack(
-                    &after.main[usize::from(ghost.owner.slot)],
-                    &ghost.owner.stack,
-                )
-                && !changed
+            !changed
+                && ghost.owner.as_ref().is_none_or(|owner| {
+                    after.selected == owner.slot
+                        && same_stack(&after.main[usize::from(owner.slot)], &owner.stack)
+                })
         });
         let committed = owner_unchanged
             && after.commit(&self.player_inventory, &before, |after_player| {

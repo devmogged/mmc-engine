@@ -380,6 +380,42 @@ fn removed_slots_remain_reserved_after_restart() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+#[test]
+fn registered_sign_keeps_its_vanilla_block_entity_type() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut standing = definition("test:standing");
+    standing.entity = Some("minecraft:sign".into());
+    standing.states[0].physical = Block::SPRUCE_SIGN.default_state;
+    let mut hanging = definition("test:hanging");
+    hanging.entity = Some("minecraft:hanging_sign".into());
+    hanging.states[0].physical = Block::SPRUCE_HANGING_SIGN.default_state;
+
+    let registry = Registry::open(&dir.path().join("registry.dat"), &[standing, hanging], &[])?;
+    for (name, template, entity) in [
+        ("test:standing", &Block::SPRUCE_SIGN, "minecraft:sign"),
+        (
+            "test:hanging",
+            &Block::SPRUCE_HANGING_SIGN,
+            "minecraft:hanging_sign",
+        ),
+    ] {
+        let block = registry.block(name).ok_or("missing sign")?;
+        let state = block.default_state;
+        assert_eq!(
+            state.block_entity_type,
+            template.default_state.block_entity_type
+        );
+        assert_eq!(
+            registry
+                .state(state.id.as_u32())
+                .and_then(|state| state.entity),
+            Some(entity)
+        );
+        assert!(!registry.entity_names.contains_key(entity));
+    }
+    Ok(())
+}
+
 fn definition(name: &str) -> BlockDefinition {
     BlockDefinition {
         name: name.into(),

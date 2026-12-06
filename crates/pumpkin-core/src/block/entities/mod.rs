@@ -519,7 +519,8 @@ pub fn create_block_entity_for_state(
     use pumpkin_data::block_properties::StructureblockMode;
 
     let state = BlockState::from_id(state_id);
-    if let Some(entry) = pumpkin_data::content::state(state_id.as_u32()) {
+    if state.block_entity_type == pumpkin_data::content::CUSTOM_ENTITY_TYPE {
+        let entry = pumpkin_data::content::state(state_id.as_u32())?;
         return entry.entity.map(|id| {
             Arc::new(content::ContentBlockEntity::new(id, position)) as Arc<dyn BlockEntity>
         });
