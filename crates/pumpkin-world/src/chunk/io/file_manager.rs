@@ -910,12 +910,18 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
             return None;
         }
         entry.open().await.ok()?;
-        let state = entry.state()?;
-        state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .file
-            .saved_timestamp(index)
+        let reader = entry.clone();
+        run_blocking(move || {
+            let state = reader.state()?;
+            state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .file
+                .saved_timestamp(index)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn region_chunk_statuses(
@@ -986,7 +992,7 @@ impl LevelFileIO<ChunkData> {
         match self {
             Self::Linear(io) => io.saved_chunk_timestamp(folder, coord).await,
             Self::Anvil(io) => io.saved_chunk_timestamp(folder, coord).await,
-            Self::Pump(_) => None,
+            Self::Pump(io) => io.saved_chunk_timestamp(folder, coord).await,
         }
     }
 
