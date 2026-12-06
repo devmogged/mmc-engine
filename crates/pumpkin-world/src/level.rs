@@ -787,18 +787,11 @@ impl Level {
         for pos in scheduled_chunk_pos {
             if let Some(chunk) = self.loaded_chunks.get(&pos) {
                 let chunk = chunk.value();
-                let mut block = chunk.block_ticks.step_tick();
-                let mut fluid = chunk.fluid_ticks.step_tick();
-                let pending = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
-                if pending || !block.is_empty() || !fluid.is_empty() {
-                    // The remaining delays and the removal of dispatched ticks are save data.
-                    chunk.mark_dirty(true);
-                }
-                ticks.block_ticks.append(&mut block);
-                ticks.fluid_ticks.append(&mut fluid);
+                ticks.block_ticks.append(&mut chunk.block_ticks.step_tick());
+                ticks.fluid_ticks.append(&mut chunk.fluid_ticks.step_tick());
 
                 // Remove from set if it no longer has ticks
-                if !pending {
+                if !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks() {
                     self.chunks_with_scheduled_ticks.remove(&pos);
                 }
             } else {
@@ -1495,9 +1488,9 @@ impl Level {
         &self,
         block: &Block,
         block_pos: BlockPos,
-        delay: i32,
+        delay: u8,
         priority: TickPriority,
-    ) -> bool {
+    ) {
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
@@ -1509,16 +1502,14 @@ impl Level {
         };
 
         let chunk_pos = block_pos.chunk_position();
-        let loaded = self
+        if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
-                chunk.mark_dirty(true);
             })
-            .is_some();
-        if loaded {
+            .is_some()
+        {
             self.chunks_with_scheduled_ticks.insert(chunk_pos);
         }
-        loaded
     }
 
     pub fn schedule_fluid_tick(
@@ -1531,7 +1522,7 @@ impl Level {
         let tick_order = order::next_entity_order()
             .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
-            delay: i32::from(delay),
+            delay,
             position: block_pos,
             priority,
             value: fluid,
@@ -1541,7 +1532,6 @@ impl Level {
         if self
             .read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.fluid_ticks.schedule_tick(&scheduled_tick, tick_order);
-                chunk.mark_dirty(true);
             })
             .is_some()
         {

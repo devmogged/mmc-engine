@@ -209,63 +209,7 @@ impl Region<'_> {
         replace_native_state(self.chunk, &pos, old, new)
     }
 
-    /// Fill the biome palettes of chunk sections intersecting the inclusive Y interval.
-    pub fn fill_biome_sections(&mut self, min_y: i32, max_y: i32, biome: &'static Biome) -> bool {
-        let bottom = i32::from(self.chunk.bottom_y());
-        let height = i32::from(self.chunk.height());
-        if min_y < bottom || max_y >= bottom + height || min_y > max_y {
-            return false;
-        }
-
-        let first_quart = (min_y - bottom) / 16 * 4;
-        let last_quart = ((max_y - bottom) / 16 + 1) * 4;
-        let biome_height = height as usize / 4;
-        // Each X slice stores four contiguous Z cells per quart Y.
-        for column in self.chunk.flat_biome_map.chunks_exact_mut(biome_height * 4) {
-            column[first_quart as usize * 4..last_quart as usize * 4].fill(biome.id);
-        }
-        true
-    }
-
     pub fn next_int(&mut self, exclusive: i32) -> Option<i32> {
         (exclusive > 0).then(|| self.random.next_bounded_i32(exclusive))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_data::dimension::Dimension;
-    use pumpkin_util::{random::worldgen_random::WorldgenRandom, world_seed::Seed};
-
-    #[test]
-    fn filling_chunk_biomes_changes_complete_intersecting_sections() {
-        let generator = crate::generation::get_world_gen(
-            Seed(42),
-            Dimension::OVERWORLD,
-            false,
-            Vec::new(),
-            String::new(),
-        );
-        let mut chunk = ProtoChunk::new(0, 0, &generator);
-        let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(42));
-        let bounds = BlockBox::new(0, -3, 0, 15, 4, 15);
-        let mut region = Region {
-            chunk: &mut chunk,
-            bounds,
-            chunk_box: BlockBox::new(0, -64, 0, 15, 319, 15),
-            random: &mut random,
-            seed: 42,
-        };
-        assert!(!region.fill_biome_sections(-65, -15, &Biome::DESERT));
-        assert!(region.fill_biome_sections(-3, 4, &Biome::FOREST));
-        for x in 0..4 {
-            for z in 0..4 {
-                assert_eq!(chunk.get_biome_id(x, -5, z), Biome::PLAINS.id);
-                assert_eq!(chunk.get_biome_id(x, -4, z), Biome::FOREST.id);
-                assert_eq!(chunk.get_biome_id(x, 3, z), Biome::FOREST.id);
-                assert_eq!(chunk.get_biome_id(x, 4, z), Biome::PLAINS.id);
-            }
-        }
     }
 }

@@ -23,14 +23,12 @@ impl PendingConnection {
         let item_tags = server.datapack_manager.network_item_tags();
         let enchantment_tags = server.datapack_manager.network_enchantment_tags();
         let banner_pattern_tags = server.datapack_manager.network_banner_pattern_tags();
-        let damage_type_tags = server.datapack_manager.network_damage_type_tags();
         self.send_packet_now(
             &CUpdateTags::new(&tags)
                 .with_block_tags(&block_tags)
                 .with_item_tags(&item_tags)
                 .with_enchantment_tags(&enchantment_tags)
-                .with_banner_pattern_tags(&banner_pattern_tags)
-                .with_damage_type_tags(&damage_type_tags),
+                .with_banner_pattern_tags(&banner_pattern_tags),
         )
         .await;
         self.send_packet_now(&CFinishConfig).await;

@@ -1033,7 +1033,6 @@ mod content_tests {
                 item_components: Vec::new(),
                 material: None,
                 fire: None,
-                experience: None,
                 states: vec![StateDefinition {
                     random_ticks: false,
                     properties: std::collections::BTreeMap::new(),

@@ -2,7 +2,6 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, NormalUseArgs, PathComputationType, RandomTickArgs, UseWithItemArgs,
 };
-use pumpkin_data::content::{flower_pot_for, flower_pot_plant};
 use pumpkin_data::flower_pot_transformations::get_potted_item;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -16,9 +15,6 @@ use pumpkin_world::world::BlockFlags;
 pub struct FlowerPotBlock;
 
 fn get_plant_item_from_potted_block(block: &Block) -> Option<&'static Item> {
-    if let Some(plant) = flower_pot_plant(block.id) {
-        return Some(plant);
-    }
     let suffix = block.name.strip_prefix("potted_")?;
     let item_key = match suffix {
         "azalea_bush" => "azalea",
@@ -31,7 +27,7 @@ fn get_plant_item_from_potted_block(block: &Block) -> Option<&'static Item> {
 impl BlockBehaviour for FlowerPotBlock {
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         let item = args.item_stack.item;
-        let potted_block_id = flower_pot_for(item.id).unwrap_or_else(|| get_potted_item(item.id));
+        let potted_block_id = get_potted_item(item.id);
         if potted_block_id == BlockId::AIR {
             return BlockActionResult::PassToDefaultBlockAction;
         }

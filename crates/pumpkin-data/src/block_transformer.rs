@@ -1,7 +1,7 @@
 //! Vanilla block transformers and copper families registered by content mods.
 pub use crate::generated_block_transformer::*;
 
-use crate::{Block, BlockId, BlockStateId, content, sound::Sound, world::WorldEvent};
+use crate::{Block, BlockId, BlockStateId, content, world::WorldEvent};
 
 #[must_use]
 pub fn get_next_weathering(id: BlockId) -> Option<BlockId> {
@@ -35,7 +35,7 @@ pub fn get_unwaxed(id: BlockId) -> Option<BlockId> {
     })
 }
 
-/// Extend the vanilla axe's stripping, scraping and unwaxing rules to registered blocks.
+/// Extend the vanilla axe's scraping and unwaxing rules to registered copper families.
 #[must_use]
 pub fn content_axe_transform(
     transformer: &BlockTransformer,
@@ -44,18 +44,6 @@ pub fn content_axe_transform(
 ) -> Option<TransformResult> {
     if !std::ptr::eq(transformer, &AXE) {
         return None;
-    }
-    if let Some(target) = content::stripped_block(block.id) {
-        let target_block = target.to_block();
-        let entry = AXE
-            .entries
-            .iter()
-            .find(|entry| entry.sound == Some(Sound::ItemAxeStrip))?;
-        return Some(TransformResult {
-            new_state_id: target_block.with_properties_of(block, state),
-            target_block,
-            entry,
-        });
     }
     let (family, stage) = content::copper_family(block.id)?;
     let (target, particle) = match stage {

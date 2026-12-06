@@ -16,7 +16,6 @@ pub struct CUpdateTags<'a> {
     item_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
     enchantment_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
     banner_pattern_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
-    damage_type_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
     pub tags: &'a [pumpkin_data::tag::RegistryKey],
 }
 
@@ -29,7 +28,6 @@ impl<'a> CUpdateTags<'a> {
             item_tags: None,
             enchantment_tags: None,
             banner_pattern_tags: None,
-            damage_type_tags: None,
         }
     }
 
@@ -56,12 +54,6 @@ impl<'a> CUpdateTags<'a> {
         self.banner_pattern_tags = Some(tags);
         self
     }
-
-    #[must_use]
-    pub const fn with_damage_type_tags(mut self, tags: &'a BTreeMap<String, Vec<u16>>) -> Self {
-        self.damage_type_tags = Some(tags);
-        self
-    }
 }
 
 impl ClientPacket for CUpdateTags<'_> {
@@ -85,7 +77,6 @@ impl ClientPacket for CUpdateTags<'_> {
                 RegistryKey::Item => self.item_tags,
                 RegistryKey::Enchantment => self.enchantment_tags,
                 RegistryKey::BannerPattern => self.banner_pattern_tags,
-                RegistryKey::DamageType => self.damage_type_tags,
                 _ => None,
             };
             if *version >= JavaMinecraftVersion::V_26_3
@@ -125,24 +116,6 @@ mod tests {
     use super::*;
     use crate::ser::NetworkReadExt;
     use pumpkin_data::BlockId;
-
-    #[test]
-    fn writes_registered_damage_types_in_resolved_tags() -> Result<(), Box<dyn std::error::Error>> {
-        let tags = BTreeMap::from([("example:impales".to_owned(), vec![127, 128])]);
-        let mut packet = Vec::new();
-        CUpdateTags::new(&[RegistryKey::DamageType])
-            .with_damage_type_tags(&tags)
-            .write_packet_data(&mut packet, &JavaMinecraftVersion::V_26_3)?;
-
-        let mut input = packet.as_slice();
-        assert_eq!(input.get_var_int()?.0, 1);
-        assert_eq!(&*input.get_str()?, "minecraft:damage_type");
-        assert_eq!(input.get_var_int()?.0, 1);
-        assert_eq!(&*input.get_str()?, "example:impales");
-        assert_eq!(input.get_var_int()?.0, 2);
-        assert_eq!(input, &[0x7f, 0x80, 0x01]);
-        Ok(())
-    }
 
     #[test]
     fn writes_resolved_block_tags_to_the_client() -> Result<(), Box<dyn std::error::Error>> {

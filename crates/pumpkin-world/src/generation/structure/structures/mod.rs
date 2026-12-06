@@ -38,7 +38,6 @@ pub mod ruined_portal;
 pub mod shipwreck;
 pub mod stronghold;
 pub mod swamp_hut;
-pub(crate) mod template_layout;
 
 pub trait BlockRandomizer {
     fn get_block(&self, rng: &mut RandomGenerator, is_border: bool) -> &BlockState;

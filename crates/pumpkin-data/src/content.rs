@@ -9,7 +9,7 @@ use std::{
 mod fluids;
 pub use fluids::*;
 
-use pumpkin_util::math::{boundingbox::BoundingBox, experience::Experience};
+use pumpkin_util::math::boundingbox::BoundingBox;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -32,8 +32,6 @@ pub struct BlockDefinition {
     pub item_components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
     pub material: Option<BlockMaterial>,
     pub fire: Option<BlockFire>,
-    /// Mining experience on the normal eligible block-break path.
-    pub experience: Option<Experience>,
     /// The first state is the default.
     pub states: Vec<StateDefinition>,
 }
@@ -254,15 +252,10 @@ pub struct Registry {
     blocks: HashMap<u16, &'static Block>,
     names: HashMap<&'static str, &'static Block>,
     states: HashMap<u32, StateEntry>,
-    collision_padding: [[f64; 3]; 2],
     items: HashMap<u16, ItemEntry>,
     item_names: HashMap<&'static str, &'static Item>,
     entity_names: HashMap<&'static str, &'static str>,
     copper: HashMap<BlockId, ([BlockId; 8], usize)>,
-    pots_by_item: HashMap<u16, BlockId>,
-    plants_by_pot: HashMap<BlockId, &'static Item>,
-    state_map_colors: HashMap<BlockStateId, u8>,
-    stripped_blocks: HashMap<BlockId, BlockId>,
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
     fire: HashMap<BlockId, BlockFire>,
@@ -283,40 +276,6 @@ struct IdMap {
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
-
-/// Extra block search distances below and above a movement box for custom shapes.
-#[must_use]
-pub fn collision_padding() -> [[f64; 3]; 2] {
-    CONTENT
-        .get()
-        .map_or([[0.0; 3]; 2], |registry| registry.collision_padding)
-}
-
-fn shape_padding<'a>(shapes: impl Iterator<Item = &'a BoundingBox>) -> [[f64; 3]; 2] {
-    let mut padding: [[f64; 3]; 2] = [[0.0; 3]; 2];
-    for shape in shapes {
-        let max = [shape.max.x, shape.max.y, shape.max.z];
-        let min = [shape.min.x, shape.min.y, shape.min.z];
-        for axis in 0..3 {
-            padding[0][axis] = padding[0][axis].max(max[axis] - 1.0);
-            padding[1][axis] = padding[1][axis].max(-min[axis]);
-        }
-    }
-    padding
-}
-
-#[test]
-fn collision_search_includes_anchors_outside_the_entity_box() {
-    use pumpkin_util::math::vector3::Vector3;
-
-    let raised_boiler = BoundingBox::new(Vector3::new(-0.5, 0.0, 0.0), Vector3::new(1.5, 2.0, 1.0));
-    let slab = BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.5, 1.0));
-    assert_eq!(shape_padding(std::iter::once(&slab)), [[0.0; 3]; 2]);
-    assert_eq!(
-        shape_padding([&raised_boiler, &slab].into_iter()),
-        [[0.5, 1.0, 0.0], [0.5, 0.0, 0.0]]
-    );
-}
 
 /// Internal block-entity marker. Custom entities are named on disk and kept off the wire.
 pub const CUSTOM_ENTITY_TYPE: u16 = u16::MAX - 1;
@@ -466,16 +425,7 @@ impl Registry {
             {
                 return Err(invalid("invalid custom block definition"));
             }
-            let sign = match def.entity.as_deref() {
-                Some("minecraft:sign") => Some(("minecraft:sign", &Block::SPRUCE_SIGN)),
-                Some("minecraft:hanging_sign") => {
-                    Some(("minecraft:hanging_sign", &Block::SPRUCE_HANGING_SIGN))
-                }
-                _ => None,
-            };
-            let entity = if let Some((name, _)) = sign {
-                Some(name)
-            } else if let Some(name) = &def.entity {
+            let entity = if let Some(name) = &def.entity {
                 if !custom_name(name) {
                     return Err(invalid("invalid custom block entity name"));
                 }
@@ -557,12 +507,7 @@ impl Registry {
                 if output.is_some() {
                     physical.state_flags |= HAS_ANALOG_OUTPUT_SIGNAL;
                 }
-                physical.block_entity_type = if let Some((_, template)) = sign {
-                    if physical.block_entity_type != template.default_state.block_entity_type {
-                        return Err(invalid("sign entity does not match the physical state"));
-                    }
-                    template.default_state.block_entity_type
-                } else if entity.is_some() {
+                physical.block_entity_type = if entity.is_some() {
                     CUSTOM_ENTITY_TYPE
                 } else {
                     u16::MAX
@@ -598,7 +543,7 @@ impl Registry {
                 blast_resistance: override_physics
                     .map_or(block_template.blast_resistance, |p| p.blast_resistance),
                 flammable: None,
-                experience: def.experience.clone(),
+                experience: None,
                 // Vanilla's default block loot table id, so a mod's `data/` can supply drops.
                 loot_table: def.name.split_once(':').map(|(namespace, path)| {
                     &*Box::leak(format!("{namespace}:blocks/{path}").into_boxed_str())
@@ -788,8 +733,7 @@ impl Registry {
     }
 
     /// Publish the completed registry once, before opening the worlds.
-    pub fn install(mut self) -> io::Result<()> {
-        self.collision_padding = shape_padding(self.states.values().flat_map(|entry| &entry.shape));
+    pub fn install(self) -> io::Result<()> {
         CONTENT
             .set(self)
             .map_err(|_| invalid("custom content already installed"))
@@ -856,56 +800,6 @@ impl Registry {
     #[must_use]
     pub fn fire(&self, id: BlockId) -> Option<BlockFire> {
         self.fire.get(&id).copied()
-    }
-
-    /// Override the filled-map color of a registered custom state.
-    pub fn set_state_map_color(&mut self, state: BlockStateId, color: u8) -> io::Result<()> {
-        // Map pixels store the shade in their low two bits.
-        if color > u8::MAX >> 2 || !self.states.contains_key(&state.as_u32()) {
-            return Err(invalid("invalid custom state map color"));
-        }
-        if self.state_map_colors.contains_key(&state) {
-            return Err(invalid("duplicate custom state map color"));
-        }
-        self.state_map_colors.insert(state, color);
-        Ok(())
-    }
-
-    /// Register a custom block's native axe stripping target.
-    pub fn add_axe_stripping(&mut self, name: &str, stripped: &str) -> io::Result<()> {
-        let source = self
-            .block(name)
-            .ok_or_else(|| invalid("unknown axe stripping source"))?;
-        let target = self
-            .block(stripped)
-            .ok_or_else(|| invalid("unknown axe stripping target"))?;
-        if source.id == target.id || self.stripped_blocks.contains_key(&source.id) {
-            return Err(invalid("invalid or duplicate axe stripping binding"));
-        }
-        self.stripped_blocks.insert(source.id, target.id);
-        Ok(())
-    }
-
-    /// Associate a registered flower pot with the plant held by the player.
-    #[cfg(feature = "flower_pot")]
-    pub fn add_flower_pot(&mut self, name: &str, plant: &str) -> io::Result<()> {
-        let pot = self
-            .block(name)
-            .filter(|block| block.states.len() == 1)
-            .ok_or_else(|| invalid("flower pot must be a registered single-state block"))?;
-        let item = Item::from_registry_key(plant)
-            .or_else(|| self.item_names.get(plant).copied())
-            .filter(|item| item.id != Item::AIR.id)
-            .ok_or_else(|| invalid("unknown flower pot plant item"))?;
-        if crate::flower_pot_transformations::get_potted_item(item.id) != BlockId::AIR
-            || self.pots_by_item.contains_key(&item.id)
-            || self.plants_by_pot.contains_key(&pot.id)
-        {
-            return Err(invalid("duplicate flower pot binding"));
-        }
-        self.pots_by_item.insert(item.id, pot.id);
-        self.plants_by_pot.insert(pot.id, item);
-        Ok(())
     }
 
     /// Register four oxidation stages followed by the matching four waxed stages.
@@ -1062,33 +956,6 @@ pub fn has_equippable_block_items() -> bool {
 #[must_use]
 pub fn item(id: u16) -> Option<&'static ItemEntry> {
     CONTENT.get()?.items.get(&id)
-}
-
-/// Return the filled-map color override for a custom state.
-#[must_use]
-pub fn state_map_color(state: BlockStateId) -> Option<u8> {
-    if state.is_vanilla() {
-        return None;
-    }
-    CONTENT.get()?.state_map_colors.get(&state).copied()
-}
-
-/// Return the registered native axe stripping target for a custom block.
-#[must_use]
-pub fn stripped_block(block: BlockId) -> Option<BlockId> {
-    CONTENT.get()?.stripped_blocks.get(&block).copied()
-}
-
-/// Return the custom pot registered for the item.
-#[must_use]
-pub fn flower_pot_for(item: u16) -> Option<BlockId> {
-    CONTENT.get()?.pots_by_item.get(&item).copied()
-}
-
-/// Return the item contained in a registered custom flower pot.
-#[must_use]
-pub fn flower_pot_plant(block: BlockId) -> Option<&'static Item> {
-    CONTENT.get()?.plants_by_pot.get(&block).copied()
 }
 
 #[must_use]

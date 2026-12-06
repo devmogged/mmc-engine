@@ -18,25 +18,9 @@ pub struct StructureRegistry {
     overrides: HashMap<StructureKeys, &'static Structure>,
     biomes: HashMap<StructureKeys, &'static [u16]>,
     biome_tags: HashMap<String, &'static [u16]>,
-    template_layouts: HashMap<StructureKeys, TemplateLayout>,
     names: Vec<&'static str>,
     sets: Vec<&'static StructureSet>,
     set_names: Vec<&'static str>,
-}
-
-/// A fixed arrangement of templates rotated together around a chunk origin.
-#[derive(serde::Deserialize)]
-pub struct TemplateLayout {
-    pub y: i32,
-    pub pieces: Vec<TemplateLayoutPiece>,
-}
-
-/// One template and its offset from the unrotated layout origin.
-#[derive(serde::Deserialize)]
-pub struct TemplateLayoutPiece {
-    pub template: String,
-    pub offset: [i32; 3],
-    pub processors: Option<String>,
 }
 
 /// Adds `minecraft:` to an ID without a namespace.
@@ -99,11 +83,6 @@ impl StructureRegistry {
     pub fn set_biomes(&mut self, key: StructureKeys, biomes: Vec<u16>) {
         self.biomes
             .insert(key, Box::leak(biomes.into_boxed_slice()));
-    }
-
-    /// Stores a layout for a datapack structure.
-    pub fn set_template_layout(&mut self, key: StructureKeys, layout: TemplateLayout) {
-        self.template_layouts.insert(key, layout);
     }
 
     /// Keeps the merged biome tags (`namespace:path` to biome IDs) for placement lookups.
@@ -252,12 +231,6 @@ fn current() -> Option<&'static StructureRegistry> {
     *CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Returns the configured fixed layout for this structure, if any.
-#[must_use]
-pub fn template_layout(key: StructureKeys) -> Option<&'static TemplateLayout> {
-    current()?.template_layouts.get(&key)
 }
 
 pub(crate) fn custom_key(id: &str) -> Option<StructureKeys> {

@@ -138,18 +138,6 @@ impl DamageTypeEntry {
 
 pub type DamageTypeRegistry = HashMap<String, DamageTypeEntry>;
 
-pub(super) fn registry_id(registry: &DamageTypeRegistry, name: &str) -> Option<u16> {
-    let id = if name.contains(':') {
-        registry.get(name)
-    } else {
-        registry.get(&format!("minecraft:{name}"))
-    };
-    id.map(|entry| u16::from(entry.numeric_id)).or_else(|| {
-        DamageType::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
-            .map(|damage| u16::from(damage.id))
-    })
-}
-
 /// Encodes a `DamageTypeDefinition` into a `pumpkin_data::damage::DamageType`.
 #[must_use]
 pub fn to_damage_type(numeric_id: u8, def: &DamageTypeDefinition) -> DamageType {

@@ -145,7 +145,7 @@ pub struct PoolElement {
     pub weight: u32,
     pub projection: JigsawProjection,
     pub kind: PoolElementKind,
-    pub(super) placement: Option<PiecePlacement>,
+    placement: Option<PiecePlacement>,
 }
 
 pub enum PoolElementKind {

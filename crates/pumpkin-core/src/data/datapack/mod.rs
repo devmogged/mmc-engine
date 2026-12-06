@@ -393,9 +393,6 @@ impl DatapackManager {
             );
         }
 
-        tag_loader::publish_overlay(&all_tags, |name| {
-            damage_type_loader::registry_id(&damage_type_registry, name)
-        });
         *self
             .damage_types
             .write()
@@ -437,6 +434,7 @@ impl DatapackManager {
             .slot_sources
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_slot_sources;
+        tag_loader::publish_overlay(&all_tags);
         *self
             .tags
             .write()
@@ -685,18 +683,6 @@ impl DatapackManager {
             ids.dedup();
         }
         tags
-    }
-
-    pub(crate) fn network_damage_type_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {
-        let registry = self
-            .damage_types
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.worldgen_tags(
-            "damage_type",
-            pumpkin_data::tag::RegistryKey::DamageType,
-            |name| damage_type_loader::registry_id(&registry, name),
-        )
     }
 
     fn worldgen_tags(
@@ -1993,9 +1979,8 @@ fn build_damage_type_registry(
             continue;
         };
         let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
-        let numeric_id = id
-            .strip_prefix("minecraft:")
-            .and_then(DamageType::from_name)
+        let numeric_id = pumpkin_data::damage::DamageType::from_name(path)
+            .or_else(|| pumpkin_data::damage::DamageType::from_name(&id))
             .map_or_else(
                 || {
                     let nid = next_custom_id;
