@@ -569,6 +569,17 @@ impl World {
             )
     }
 
+    fn level_time_from_save(data: &LevelData, dimension: &Dimension) -> LevelTime {
+        let day_time = if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name {
+            data.day_time
+        } else {
+            0
+        };
+        let mut time = LevelTime::new();
+        time.load_from(day_time, data.game_time);
+        time
+    }
+
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
     pub(crate) fn load_before_activation(
@@ -619,6 +630,7 @@ impl World {
             .into_iter()
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
+        let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
         let world = Arc::new(Self {
             uuid: Uuid::new_v4(),
             level,
@@ -639,7 +651,7 @@ impl World {
                 5,
                 300,
             )),
-            level_time: std::sync::Mutex::new(LevelTime::new()),
+            level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             block_registry,
@@ -5805,6 +5817,28 @@ impl World {
         None
     }
 
+    /// The Java client assigns the dragon's parts the IDs immediately after the parent.
+    pub(crate) fn get_dragon_part_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
+        use crate::entity::boss::ender_dragon::{EnderDragonEntity, PART_COUNT};
+
+        let entities = self.entities.load_full();
+        for offset in 1..=PART_COUNT {
+            let Some(parent) = self
+                .entity_index
+                .by_id(&entities, id.wrapping_sub(offset as i32))
+            else {
+                continue;
+            };
+            if !parent.get_entity().is_removed()
+                && let Some(dragon) = parent.cast_any().downcast_ref::<EnderDragonEntity>()
+            {
+                entity_islands::check_reached(parent.get_entity().entity_id);
+                return Some(dragon.parts[offset - 1].clone());
+            }
+        }
+        None
+    }
+
     /// Gets a `Player` by a username
     pub fn get_player_by_name(&self, name: &str) -> Option<Arc<Player>> {
         for player in self.players.load().iter() {
@@ -6688,6 +6722,10 @@ impl World {
             new_entities.push(entity.clone());
             new_entities
         });
+        if entity.get_entity().entity_type == &EntityType::ENDER_DRAGON {
+            self.multipart_entities
+                .insert(entity.get_entity().entity_id, Arc::downgrade(&entity));
+        }
         self.record_tick_spawn(entity.get_entity().entity_id);
         self.add_pending_riders(&entity);
         if let Some(hook) = ENTITY_ADDED.get() {
@@ -6862,6 +6900,10 @@ impl World {
         });
         if !inserted {
             return false;
+        }
+        if base_entity.entity_type == &EntityType::ENDER_DRAGON {
+            self.multipart_entities
+                .insert(base_entity.entity_id, Arc::downgrade(&entity));
         }
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
