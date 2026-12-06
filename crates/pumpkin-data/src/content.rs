@@ -466,14 +466,18 @@ impl Registry {
             {
                 return Err(invalid("invalid custom block definition"));
             }
-            let sign = match def.entity.as_deref() {
+            let native = match def.entity.as_deref() {
                 Some("minecraft:sign") => Some(("minecraft:sign", &Block::SPRUCE_SIGN)),
                 Some("minecraft:hanging_sign") => {
                     Some(("minecraft:hanging_sign", &Block::SPRUCE_HANGING_SIGN))
                 }
+                Some("minecraft:chest") => Some(("minecraft:chest", &Block::CHEST)),
+                Some("minecraft:trapped_chest") => {
+                    Some(("minecraft:trapped_chest", &Block::TRAPPED_CHEST))
+                }
                 _ => None,
             };
-            let entity = if let Some((name, _)) = sign {
+            let entity = if let Some((name, _)) = native {
                 Some(name)
             } else if let Some(name) = &def.entity {
                 if !custom_name(name) {
@@ -555,9 +559,9 @@ impl Registry {
                 if output.is_some() {
                     physical.state_flags |= HAS_ANALOG_OUTPUT_SIGNAL;
                 }
-                physical.block_entity_type = if let Some((_, template)) = sign {
+                physical.block_entity_type = if let Some((_, template)) = native {
                     if physical.block_entity_type != template.default_state.block_entity_type {
-                        return Err(invalid("sign entity does not match the physical state"));
+                        return Err(invalid("native entity does not match the physical state"));
                     }
                     template.default_state.block_entity_type
                 } else if entity.is_some() {
