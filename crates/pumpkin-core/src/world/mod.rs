@@ -5790,7 +5790,7 @@ impl World {
         Some(entities)
     }
 
-    /// Persist a fenced item or interaction record, acknowledge its external transaction, and
+    /// Persist a fenced entity record, acknowledge its external transaction, and
     /// only then allow it to enter the live entity set. An unacknowledged
     /// record is preserved by chunk activation and ordinary snapshots.
     pub async fn publish_durable_entity(
@@ -5802,16 +5802,22 @@ impl World {
             return false;
         };
         if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !matches!(
-                record.get_string("id"),
-                Some("minecraft:item" | "minecraft:interaction")
-            )
+            || record.get("Passengers").is_some()
         {
             return false;
         }
         let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
             return false;
         };
+        if !matches!(
+            record.get_string("id"),
+            Some("minecraft:item" | "minecraft:interaction")
+        ) && (entity.get_living_entity().is_none()
+            || entity.get_player().is_some()
+            || !entity.get_entity().is_alive())
+        {
+            return false;
+        }
         let pos = entity.get_entity().chunk_pos.load();
         let _gate = self.entity_checkpoint_gate.lock().await;
         let _ticket = DurableEntityTicket::new(&self.level, pos);
@@ -5874,7 +5880,10 @@ impl World {
         // when a player watches it. For a live chunk, replace the fenced
         // record with its live counterpart under the same gate.
         if chunk.live.load(Ordering::Acquire) {
-            entity.init_data_tracker();
+            match entity.get_mob() {
+                Some(mob) => mob.mob_init_data_tracker(),
+                None => entity.init_data_tracker(),
+            }
             if !self.add_entity_silent(entity) {
                 return false;
             }
