@@ -13,7 +13,10 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomDeriverImpl, RandomImpl};
 use serde::Deserialize;
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JigsawProjection {
@@ -38,6 +41,41 @@ impl JigsawProjection {
 static DYNAMIC_POOLS: std::sync::LazyLock<dashmap::DashMap<String, Arc<TemplatePool>>> =
     std::sync::LazyLock::new(dashmap::DashMap::new);
 
+/// A native mod's additional legacy template for an existing jigsaw pool.
+pub struct PoolAddition {
+    pub pool: String,
+    pub template: String,
+    pub weight: u32,
+    /// Use preferred templates at the first connector to this pool in a structure.
+    pub prefer_once: bool,
+}
+
+static POOL_ADDITIONS: OnceLock<BTreeMap<String, Vec<PoolAddition>>> = OnceLock::new();
+
+/// Install ordered contributions before loading any pools or generating structures.
+pub fn install_pool_additions(mut additions: Vec<PoolAddition>) -> Result<(), &'static str> {
+    additions.sort_by(|a, b| (&a.pool, &a.template).cmp(&(&b.pool, &b.template)));
+    if additions
+        .iter()
+        .any(|addition| !(1..=150).contains(&addition.weight))
+        || additions
+            .windows(2)
+            .any(|pair| pair[0].pool == pair[1].pool && pair[0].template == pair[1].template)
+    {
+        return Err("invalid or duplicate jigsaw pool addition");
+    }
+    let mut entries = BTreeMap::<String, Vec<PoolAddition>>::new();
+    for addition in additions {
+        entries
+            .entry(addition.pool.clone())
+            .or_default()
+            .push(addition);
+    }
+    POOL_ADDITIONS
+        .set(entries)
+        .map_err(|_| "jigsaw pool additions already installed")
+}
+
 /// Registers a dynamically-loaded template pool from a runtime datapack.
 pub fn register_dynamic_template_pool(id: &str, pool: Arc<TemplatePool>) {
     let key = if id.contains(':') {
@@ -45,7 +83,7 @@ pub fn register_dynamic_template_pool(id: &str, pool: Arc<TemplatePool>) {
     } else {
         format!("minecraft:{id}")
     };
-    DYNAMIC_POOLS.insert(key, pool);
+    DYNAMIC_POOLS.insert(key, TemplatePool::with_additions(pool));
 }
 
 /// Registers a dynamically-loaded template pool from raw JSON string (e.g. from an on-disk datapack).
@@ -77,7 +115,9 @@ pub fn register_dynamic_template_pool_json(
         fallback: raw.fallback,
         elements,
         max_size: OnceLock::new(),
+        preferred: Vec::new(),
     });
+    let pool = TemplatePool::with_additions(pool);
     DYNAMIC_POOLS.insert(key, Arc::clone(&pool));
     Ok(pool)
 }
@@ -91,6 +131,7 @@ pub struct TemplatePool {
     pub id: String,
     pub fallback: String,
     elements: Vec<Arc<PoolElement>>,
+    preferred: Vec<Arc<PoolElement>>,
     max_size: OnceLock<i32>,
 }
 
@@ -531,6 +572,44 @@ impl PoolElement {
 }
 
 impl TemplatePool {
+    fn with_additions(pool: Arc<Self>) -> Arc<Self> {
+        let Some(additions) = POOL_ADDITIONS
+            .get()
+            .and_then(|entries| entries.get(&pool.id))
+        else {
+            return pool;
+        };
+        let mut elements = pool.elements.clone();
+        let mut preferred = Vec::new();
+        for addition in additions {
+            let entry = Arc::new(PoolElement {
+                weight: addition.weight,
+                projection: JigsawProjection::Rigid,
+                kind: PoolElementKind::Single {
+                    template: addition.template.clone(),
+                    resolved_template: None,
+                    processors: ProcessorListRef::Empty,
+                    legacy: true,
+                },
+            });
+            if addition.prefer_once {
+                preferred.push(Arc::clone(&entry));
+            }
+            elements.push(entry);
+        }
+        Arc::new(Self {
+            id: pool.id.clone(),
+            fallback: pool.fallback.clone(),
+            elements,
+            preferred,
+            max_size: OnceLock::new(),
+        })
+    }
+
+    pub(super) fn preferred(&self) -> &[Arc<PoolElement>] {
+        &self.preferred
+    }
+
     /// The pool's weighted elements, read-only since `get_max_size` caches a value from them.
     #[must_use]
     pub fn elements(&self) -> &[Arc<PoolElement>] {
@@ -595,6 +674,7 @@ impl TemplatePool {
             id: static_pool.id.to_string(),
             fallback: static_pool.fallback.to_string(),
             elements,
+            preferred: Vec::new(),
             max_size: OnceLock::new(),
         }
     }
@@ -661,6 +741,7 @@ impl TemplatePool {
                 id: "minecraft:empty".to_string(),
                 fallback: "minecraft:empty".to_string(),
                 elements: Vec::new(),
+                preferred: Vec::new(),
                 max_size: OnceLock::new(),
             });
             CACHE.insert(canonical_id, Arc::clone(&pool));
@@ -669,7 +750,7 @@ impl TemplatePool {
 
         // 4. Static codegen template pools from pumpkin-data
         if let Some(static_pool) = pumpkin_data::template_pool::get_template_pool(&canonical_id) {
-            let pool = Arc::new(Self::from_static(static_pool));
+            let pool = Self::with_additions(Arc::new(Self::from_static(static_pool)));
             CACHE.insert(canonical_id, Arc::clone(&pool));
             return Some(pool);
         }

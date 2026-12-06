@@ -120,6 +120,13 @@ impl Region<'_> {
             .map(|chunk| chunk.top_block_wg_height_exclusive(x, z))
     }
 
+    /// Frozen post-carver ocean-floor height (exclusive) for available columns.
+    #[must_use]
+    pub fn ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
+        self.sample_chunk(x, z)
+            .map(|chunk| chunk.ocean_floor_wg_height_exclusive(x, z))
+    }
+
     /// Exact state comparison, including native runtime IDs. Native content
     /// entities are initialized with default NBT; vanilla entities are protected.
     pub fn replace(&mut self, pos: Vector3<i32>, expected: u32, next: u32) -> bool {
@@ -353,7 +360,8 @@ mod tests {
                     .read(Vector3::new(start, placement.source.top_y, 8))
                     .is_none()
             );
-            assert_eq!(region.surface_height(start, 8), Some(11));
+            assert_eq!(region.surface_height(start, 8), Some(12));
+            assert_eq!(region.ocean_floor_height(start, 8), Some(11));
             for x in start..start + 16 {
                 let pos = Vector3::new(x, 10, 8);
                 assert!(!region.replace(pos, u32::MAX, self.next.as_u32()));
@@ -415,6 +423,7 @@ mod tests {
         let mut chunk = ProtoChunk::new(cx, 0, world);
         for x in (cx << 4)..(cx << 4) + 16 {
             chunk.set_block_state(x, 10, 8, Block::STONE.default_state);
+            chunk.set_block_state(x, 11, 8, Block::WATER.default_state);
         }
         chunk.prime_heightmaps();
         chunk.snapshot_wg_heightmaps();
@@ -515,6 +524,7 @@ mod tests {
                 Block::STONE.default_state.id
             );
         }
-        assert_eq!(chunk.top_block_wg_height_exclusive(0, 8), 11);
+        assert_eq!(chunk.top_block_wg_height_exclusive(0, 8), 12);
+        assert_eq!(chunk.ocean_floor_wg_height_exclusive(0, 8), 11);
     }
 }
