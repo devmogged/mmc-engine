@@ -1,4 +1,5 @@
 use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
 use pumpkin_protocol::codec::item_stack_seralizer::item_hover_event;
@@ -20,6 +21,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::entity::living::LivingEntity;
 
 const DESCRIPTION: &str = "Modifies items in block or entity inventories.";
 const PERMISSION: &str = "minecraft:command.item";
@@ -94,6 +96,29 @@ impl CommandExecutor for BlockReplaceExecutor {
         context.source.send_feedback(msg, true);
 
         Ok(1)
+    }
+}
+
+pub(super) fn replace_living_equipment(
+    living: &LivingEntity,
+    replacements: &[(EquipmentSlot, ItemStack)],
+) {
+    if replacements.is_empty() {
+        return;
+    }
+    {
+        let _mutation = living.entity.checkpoint_mutation();
+        let mut equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slot, stack) in replacements {
+            equipment.put(slot, stack.clone());
+        }
+    }
+    // Notifications can read equipment again and run enchantment effects.
+    for replacement in replacements {
+        living.send_equipment_changes(std::slice::from_ref(replacement));
     }
 }
 
@@ -204,12 +229,7 @@ impl CommandExecutor for EntityReplaceExecutor {
                 };
 
                 if let Some(eq) = mapped_eq {
-                    living
-                        .entity_equipment
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .put(&eq, item_stack.clone());
-                    living.send_equipment_changes(&[(eq, item_stack.clone())]);
+                    replace_living_equipment(living, &[(eq, item_stack.clone())]);
                     modified_count += 1;
                 }
             }

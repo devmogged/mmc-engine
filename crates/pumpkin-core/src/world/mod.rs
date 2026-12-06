@@ -32,7 +32,9 @@ mod active_chunks;
 mod block_checkpoint;
 mod block_support;
 pub mod brightness;
+mod passenger_checkpoint;
 pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
+pub use passenger_checkpoint::RootEntityCheckpoint;
 pub mod chunker;
 pub mod container_conversion;
 mod entity_index;
@@ -325,8 +327,6 @@ pub struct World {
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
-    // Serialize durable entity publication with activation and chunk snapshots.
-    entity_checkpoint_gate: tokio::sync::Mutex<()>,
     gameplay_random: std::sync::Mutex<LegacyRand>,
     // Ordinary block mutations take shared ownership. The journal adapter
     // only tries exclusive ownership, so nested vanilla callbacks never
@@ -701,7 +701,6 @@ impl World {
             level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
-            entity_checkpoint_gate: tokio::sync::Mutex::new(()),
             block_checkpoint_gate: RwLock::new(()),
             block_entity_tick_gate: std::sync::Mutex::new(()),
             multipart_entities: DashMap::new(),
@@ -1209,7 +1208,7 @@ impl World {
     pub async fn shutdown(&self) {
         self.save_forced_chunks().await;
         {
-            let _gate = self.entity_checkpoint_gate.lock().await;
+            let _gate = self.level.lock_entity_checkpoint().await;
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
@@ -1291,6 +1290,9 @@ impl World {
             chunk.mark_dirty(true);
             if unloading || !live {
                 self.level.replace_dormant_entity_uuids(pos, &data);
+                self.level.replace_active_entity_snapshot_uuids(pos, &[]);
+            } else {
+                self.level.replace_active_entity_snapshot_uuids(pos, &data);
             }
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
@@ -5853,7 +5855,7 @@ impl World {
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
-        let _gate = self.entity_checkpoint_gate.lock().await;
+        let _gate = self.level.lock_entity_checkpoint().await;
         let mut data = chunk
             .data
             .lock()
@@ -5901,8 +5903,9 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
-        self.level
-            .replace_dormant_entity_uuids(Vector2::new(chunk.x, chunk.z), &data);
+        let pos = Vector2::new(chunk.x, chunk.z);
+        self.level.replace_dormant_entity_uuids(pos, &data);
+        self.level.replace_active_entity_snapshot_uuids(pos, &data);
         Some(entities)
     }
 
@@ -6324,7 +6327,7 @@ impl World {
     /// Retain the guard across preimage capture, journal commit and live
     /// publication. This fences lifecycle I/O, not arbitrary entity writes.
     pub fn try_entity_checkpoint(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        self.entity_checkpoint_gate.try_lock().ok()
+        self.level.try_entity_checkpoint()
     }
 
     /// Persist the current entity population of a chunk under the lifecycle
@@ -6332,7 +6335,7 @@ impl World {
     /// Do not regenerate a chunk whose authoritative read failed.
     pub async fn flush_entity_checkpoint(
         &self,
-        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        gate: &tokio::sync::MutexGuard<'_, ()>,
         pos: Vector2<i32>,
     ) -> Result<(), String> {
         let chunk = self
@@ -6351,7 +6354,7 @@ impl World {
             .collect();
         self.save_entities_by_chunk(&local, [pos], false).await;
         self.level
-            .write_entity_chunk_durable(pos, chunk)
+            .write_entity_chunk_durable(gate, pos, chunk)
             .await
             .map_err(|err| err.to_string())
     }
@@ -6428,11 +6431,7 @@ impl World {
                     || entity_record_chunk(after) != Some(pos)
                     || before.get_string("id") != after.get_string("id")
             })
-            || std::iter::once(before).chain(after).any(|record| {
-                record
-                    .get_list("Passengers")
-                    .is_some_and(|list| !list.is_empty())
-            })
+            || !same_checkpoint_passengers(Some(before), after)
         {
             return Err("stale or unsupported live entity record".into());
         }
@@ -6447,9 +6446,10 @@ impl World {
                 .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
             replace_root_record(&mut data, id, Some(before), after)?;
             chunk.mark_dirty(true);
+            self.level.replace_active_entity_snapshot_uuids(pos, &data);
         };
         self.level
-            .write_entity_chunk_durable(pos, chunk)
+            .write_entity_chunk_durable(gate, pos, chunk)
             .await
             .map_err(|err| err.to_string())
     }
@@ -6463,7 +6463,7 @@ impl World {
         before: Option<&NbtCompound>,
         after: Option<&NbtCompound>,
     ) -> Result<(), String> {
-        let _gate = self.entity_checkpoint_gate.lock().await;
+        let gate = self.level.lock_entity_checkpoint().await;
         if self.dormant_entity_record(id).await?.as_ref() != before {
             return Err("stale entity record".into());
         }
@@ -6477,19 +6477,11 @@ impl World {
             entity_record_chunk(record).ok_or_else(|| "invalid entity position".to_owned())?
         };
         if let Some(after) = after
-            && (after.get_uuid("UUID") != Some(id)
-                || entity_record_chunk(after) != Some(pos)
-                || after
-                    .get_list("Passengers")
-                    .is_some_and(|list| !list.is_empty()))
+            && (after.get_uuid("UUID") != Some(id) || entity_record_chunk(after) != Some(pos))
         {
             return Err("invalid replacement identity or chunk".into());
         }
-        if before.is_some_and(|record| {
-            record
-                .get_list("Passengers")
-                .is_some_and(|list| !list.is_empty())
-        }) {
+        if !same_checkpoint_passengers(before, after) {
             return Err("passenger trees require a separate transfer".into());
         }
         let chunk = self
@@ -6509,7 +6501,7 @@ impl World {
             chunk.mark_dirty(true);
         };
         self.level
-            .write_entity_chunk_durable(pos, chunk.clone())
+            .write_entity_chunk_durable(&gate, pos, chunk.clone())
             .await
             .map_err(|err| err.to_string())?;
         let data = chunk
@@ -7486,7 +7478,7 @@ impl World {
         &self,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
-        let _gate = self.entity_checkpoint_gate.lock().await;
+        let _gate = self.level.lock_entity_checkpoint().await;
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
@@ -10891,7 +10883,7 @@ impl World {
     pub async fn save(&self) {
         self.save_forced_chunks().await;
         {
-            let _gate = self.entity_checkpoint_gate.lock().await;
+            let _gate = self.level.lock_entity_checkpoint().await;
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
@@ -11505,6 +11497,37 @@ fn stage_durable_records(data: &mut Vec<NbtCompound>, records: &[&NbtCompound]) 
     }
     data.extend(missing.into_iter().cloned());
     true
+}
+
+/// Root payload edits may carry an unchanged passenger tree. Transfers that
+/// create, remove or edit passengers use the dedicated passenger checkpoint.
+fn same_checkpoint_passengers(before: Option<&NbtCompound>, after: Option<&NbtCompound>) -> bool {
+    fn passengers(record: Option<&NbtCompound>) -> Option<&NbtTag> {
+        record
+            .and_then(|record| record.get("Passengers"))
+            .filter(|tag| !matches!(tag, NbtTag::List(list) if list.is_empty()))
+    }
+    match (passengers(before), passengers(after)) {
+        (None, None) => true,
+        (Some(left @ NbtTag::List(_)), Some(right @ NbtTag::List(_))) => left == right,
+        _ => false,
+    }
+}
+
+#[test]
+fn checkpoint_payload_edits_preserve_the_exact_passenger_tree() {
+    let mut rider = NbtCompound::new();
+    rider.put_uuid("UUID", Uuid::from_u128(1));
+    let mut before = NbtCompound::new();
+    before.put_list("Passengers", vec![NbtTag::Compound(rider.clone())]);
+    let mut after = before.clone();
+    after.put_int("Mode", 1);
+    assert!(same_checkpoint_passengers(Some(&before), Some(&after)));
+    rider.put_uuid("UUID", Uuid::from_u128(2));
+    after.put_list("Passengers", vec![NbtTag::Compound(rider)]);
+    assert!(!same_checkpoint_passengers(Some(&before), Some(&after)));
+    assert!(!same_checkpoint_passengers(Some(&before), None));
+    assert!(!same_checkpoint_passengers(None, Some(&after)));
 }
 
 fn replace_root_record(

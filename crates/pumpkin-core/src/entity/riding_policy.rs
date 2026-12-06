@@ -24,6 +24,7 @@ pub struct SeatPolicy {
 impl Entity {
     /// Set one policy for each configured stable seat. Empty clears the policies.
     pub fn set_seat_policies(&self, policies: Vec<SeatPolicy>) -> bool {
+        let _mutation = self.checkpoint_mutation();
         if policies.iter().any(|policy| {
             (policy.allowed | policy.rotate) & !ALL != 0
                 || !(0.0..=180.0).contains(&policy.yaw_limit)
@@ -50,11 +51,14 @@ pub(super) fn class(passenger: &dyn EntityBase) -> u8 {
     if passenger.get_player().is_some() {
         PLAYER
     } else if passenger.get_living_entity().is_some() {
-        match passenger.get_entity().entity_type.resource_name {
-            "horse" | "donkey" | "mule" | "camel" | "skeleton_horse" | "zombie_horse" => {
-                LIVING | EQUINE
-            }
-            _ => LIVING,
+        if passenger
+            .get_mob()
+            .and_then(crate::entity::mob::Mob::as_abstract_horse)
+            .is_some()
+        {
+            LIVING | EQUINE
+        } else {
+            LIVING
         }
     } else {
         OTHER

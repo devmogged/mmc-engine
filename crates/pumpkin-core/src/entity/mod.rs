@@ -1742,6 +1742,13 @@ struct StableSeats {
     vehicle_yaw: BTreeMap<i32, f32>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct PassengerDismount {
+    pub position: Vector3<f64>,
+    pose_before: EntityPose,
+    stand: bool,
+}
+
 impl StableSeats {
     fn available(&self, requested: Option<usize>) -> Option<usize> {
         let free = |index: &usize| *index < self.count && !self.riders.values().any(|i| i == index);
@@ -2787,6 +2794,10 @@ impl Entity {
     /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
         let _mutation = self.checkpoint_mutation();
+        self.set_pos_fenced(new_position);
+    }
+
+    fn set_pos_fenced(&self, new_position: Vector3<f64>) {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
@@ -5218,6 +5229,13 @@ impl Entity {
             return;
         }
 
+        if self.allows_pose_change(pose) {
+            let _mutation = self.checkpoint_mutation();
+            self.apply_pose(pose, true);
+        }
+    }
+
+    fn allows_pose_change(&self, pose: EntityPose) -> bool {
         let mut pose_event =
             crate::plugin::api::events::entity::entity_pose_change::EntityPoseChangeEvent::new(
                 self.entity_id,
@@ -5225,16 +5243,16 @@ impl Entity {
             );
         if let Some(server) = self.world.load().server.upgrade() {
             pose_event = server.plugin_manager.fire_blocking(&server, pose_event);
-            if pose_event.cancelled {
-                return;
-            }
         }
+        !pose_event.cancelled
+    }
 
+    fn apply_pose(&self, pose: EntityPose, adjust_position: bool) {
         self.pose.store(pose);
         let pose = pose as i32;
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(entity_data_key::POSE_INDEX, MetadataValue::Int(pose));
-        self.refresh_dimensions_into(&mut bedrock_meta);
+        self.refresh_dimensions_into(&mut bedrock_meta, adjust_position);
         self.set_synced_data(tracked_data::entity::DATA_POSE, VarInt(pose));
         self.send_bedrock_actor_data(&bedrock_meta);
     }
@@ -5270,11 +5288,11 @@ impl Entity {
     /// Vanilla `refreshDimensions`: size and bounding box for the current pose.
     pub fn refresh_dimensions(&self) {
         let mut metadata = SyncedActorDataList::new();
-        self.refresh_dimensions_into(&mut metadata);
+        self.refresh_dimensions_into(&mut metadata, true);
         self.send_bedrock_actor_data(&metadata);
     }
 
-    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList) {
+    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList, adjust_position: bool) {
         let _mutation = self.checkpoint_mutation();
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
@@ -5295,7 +5313,9 @@ impl Entity {
             entity_data_key::HEIGHT,
             MetadataValue::Float(dimensions.height),
         );
-        if !self.first_tick.load(Ordering::Relaxed)
+        drop(_mutation);
+        if adjust_position
+            && !self.first_tick.load(Ordering::Relaxed)
             && !self.no_physics.load(Ordering::Relaxed)
             && dimensions.width <= 4.0
             && dimensions.height <= 4.0
@@ -6508,6 +6528,7 @@ impl Entity {
 
     /// Override a passenger's default attachment using a yaw-relative offset in blocks.
     pub fn set_custom_seat(&self, index: usize, offset: [f64; 3]) {
+        let _mutation = self.checkpoint_mutation();
         let mut seats = self
             .custom_seats
             .lock()
@@ -6533,6 +6554,7 @@ impl Entity {
 
     /// Enable fixed seat indices, retaining existing assignments across configuration changes.
     pub fn configure_stable_seats(&self, count: usize) -> bool {
+        let _mutation = self.checkpoint_mutation();
         let passengers = self
             .passengers
             .lock()
@@ -6599,6 +6621,7 @@ impl Entity {
         index: usize,
     ) -> bool {
         let rider = {
+            let _mutation = self.checkpoint_mutation();
             let passengers = self
                 .passengers
                 .lock()
@@ -6647,6 +6670,7 @@ impl Entity {
 
     /// Optional exact local dismount point for each fixed seat.
     pub fn set_stable_seat_dismounts(&self, offsets: Vec<[f64; 3]>) -> bool {
+        let _mutation = self.checkpoint_mutation();
         let mut seats = self
             .stable_seats
             .lock()
@@ -6717,6 +6741,7 @@ impl Entity {
 
     /// Set preferred local dismount candidates; unsafe positions are skipped at dismount.
     pub fn set_custom_dismount(&self, offsets: Vec<[f64; 3]>) {
+        let _mutation = self.checkpoint_mutation();
         *self
             .custom_dismount
             .lock()
@@ -6726,6 +6751,7 @@ impl Entity {
 
     /// Use the native horse-style side search with live rider and vehicle bounds.
     pub fn set_ground_side_dismount(&self) {
+        let _mutation = self.checkpoint_mutation();
         self.ground_side_dismount.store(true, Relaxed);
     }
 
@@ -6949,6 +6975,8 @@ impl Entity {
         {
             return false;
         }
+        let vehicle_mutation = self.checkpoint_mutation();
+        let rider_mutation = passenger_entity.checkpoint_mutation();
         let mut passengers = self
             .passengers
             .lock()
@@ -7032,6 +7060,8 @@ impl Entity {
             .map(|p| VarInt(p.get_entity().entity_id))
             .collect();
         drop(passengers);
+        drop(rider_mutation);
+        drop(vehicle_mutation);
 
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
@@ -7146,6 +7176,7 @@ impl Entity {
     }
 
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
+        let mutation = self.checkpoint_mutation();
         let mut passengers = self
             .passengers
             .lock()
@@ -7170,6 +7201,7 @@ impl Entity {
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
             .collect();
         drop(passengers);
+        drop(mutation);
 
         let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
@@ -7207,8 +7239,7 @@ impl Entity {
         self.remove_passenger_internal(passenger_id, false);
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) {
+    fn allows_dismount(&self, passenger_id: i32) -> bool {
         let mut dismount_event =
             crate::plugin::api::events::entity::entity_dismount::EntityDismountEvent::new(
                 passenger_id,
@@ -7223,11 +7254,17 @@ impl Entity {
             dismount_event = server.plugin_manager.fire_blocking(&server, dismount_event);
             vehicle_exit = server.plugin_manager.fire_blocking(&server, vehicle_exit);
         }
-        if dismount_event.cancelled || vehicle_exit.cancelled {
+        !dismount_event.cancelled && !vehicle_exit.cancelled
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) {
+        if !self.allows_dismount(passenger_id) {
             return;
         }
 
         let (removed_passenger, passenger_ids, is_last_passenger, seat_dismount) = {
+            let _mutation = self.checkpoint_mutation();
             let mut passengers = self
                 .passengers
                 .lock()
@@ -7426,6 +7463,148 @@ impl Entity {
                 &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
             );
         }
+    }
+
+    fn exact_dismount_fits(passenger: &Self, world: &World, target: Vector3<f64>) -> bool {
+        let dimensions = passenger.get_dimensions(EntityPose::Standing);
+        let bounds = BoundingBox::new_from_pos(target.x, target.y, target.z, &dimensions);
+        dismount_helper::can_dismount_to(world, &bounds)
+    }
+
+    /// Plan without mutating the live rider. Fixed seats without floor search are
+    /// supported here so plugin events and native pose selection can precede I/O.
+    pub fn checkpoint_dismount_plan(
+        &self,
+        passenger: &Arc<dyn EntityBase>,
+    ) -> Option<PassengerDismount> {
+        let rider = passenger.get_entity();
+        let vehicle = rider.get_vehicle()?;
+        let world = self.world.load();
+        if self.is_removed()
+            || self.has_vehicle()
+            || rider.is_removed()
+            || !std::ptr::eq(self, vehicle.get_entity())
+            || rider.world.load().uuid != world.uuid
+            || !self.has_passenger(rider.entity_id)
+            || rider.has_passengers()
+            || passenger.get_player().is_some()
+            || passenger.get_living_entity().is_none()
+            || !passenger.saves_with_chunk()
+            || self.entity_type != &EntityType::INTERACTION
+            || self.ground_side_dismount.load(Relaxed)
+        {
+            return None;
+        }
+        let offset = {
+            let seats = self.stable_seats.lock().ok()?;
+            let seats = seats.as_ref()?;
+            let index = *seats.riders.get(&rider.entity_id)?;
+            if seats
+                .policies
+                .get(index)
+                .is_some_and(|policy| policy.floor_search)
+            {
+                return None;
+            }
+            *seats.dismounts.get(index)?
+        };
+        let target = self.pos.load() + attachment_point(offset, 1.0, self.yaw.load());
+        let stand = Self::exact_dismount_fits(rider, &world, target);
+        let position = if stand {
+            target
+        } else {
+            self.custom_dismount_position(rider, &world)
+                .unwrap_or_else(|| self.dismount_target(Some(vehicle), passenger))
+        };
+        if !(position.x.abs() <= MAX_HORIZONTAL_POSITION
+            && position.y.abs() <= MAX_VERTICAL_POSITION
+            && position.z.abs() <= MAX_HORIZONTAL_POSITION)
+        {
+            return None;
+        }
+        Some(PassengerDismount {
+            position,
+            pose_before: rider.pose.load(),
+            stand,
+        })
+    }
+
+    /// Fire cancellation callbacks before acquiring the exclusive checkpoint fences.
+    pub fn approve_checkpoint_dismount(&self, passenger: &Self, plan: PassengerDismount) -> bool {
+        self.allows_dismount(passenger.entity_id)
+            && (!plan.stand
+                || plan.pose_before == EntityPose::Standing
+                || passenger.allows_pose_change(EntityPose::Standing))
+    }
+
+    /// Publish after the native records are durable. The caller holds both
+    /// participant mutation fences and the world lifecycle fence.
+    pub fn publish_checkpoint_dismount(
+        &self,
+        passenger: &Arc<dyn EntityBase>,
+        plan: PassengerDismount,
+    ) -> bool {
+        let rider = passenger.get_entity();
+        let passenger_ids: Vec<_> = {
+            let mut passengers = self
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(index) = passengers
+                .iter()
+                .position(|entry| Arc::ptr_eq(entry, passenger))
+            else {
+                return false;
+            };
+            let mut vehicle = rider
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !vehicle
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|entry| std::ptr::eq(self, entry.get_entity()))
+            {
+                return false;
+            }
+            *vehicle = None;
+            passengers.remove(index);
+            self.release_passenger_seat(rider.entity_id);
+            passengers
+                .iter()
+                .map(|entry| VarInt(entry.get_entity().entity_id))
+                .collect()
+        };
+        rider.riding_cooldown.store(60, Relaxed);
+        rider
+            .bedrock_flags
+            .fetch_and(!(1i64 << entity_data_flag::RIDING), Relaxed);
+        let mut metadata = SyncedActorDataList::new();
+        metadata.set(
+            entity_data_key::FLAGS,
+            MetadataValue::Int64(rider.bedrock_flags.load(Relaxed)),
+        );
+        rider.send_bedrock_actor_data(&metadata);
+        let unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
+            link: pumpkin_protocol::bedrock::client::common::ActorLink {
+                ridden_unique_id: VarLong(i64::from(self.entity_id)),
+                rider_unique_id: VarLong(i64::from(rider.entity_id)),
+                link_type: 0,
+                immediate: true,
+                rider_initiated: false,
+                vehicle_angular_velocity: 0.0,
+            },
+        };
+        self.world.load().broadcast_to_chunk_editioned(
+            self.chunk_pos.load(),
+            &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
+            &unlink,
+        );
+        if plan.stand && plan.pose_before != EntityPose::Standing {
+            rider.apply_pose(EntityPose::Standing, false);
+        }
+        rider.set_pos_fenced(plan.position);
+        true
     }
 
     /// Vanilla `LivingEntity.dismountVehicle`: the vehicle's spot for the passenger, or a free
