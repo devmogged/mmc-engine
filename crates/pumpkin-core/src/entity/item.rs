@@ -119,7 +119,7 @@ fn item_tick_hook(stack: &ItemStack) -> Option<&'static ItemTickHook> {
 
 pub struct ItemEntity {
     entity: Entity,
-    // The item type is fixed except during NBT load. Cache misses as well as hits.
+    // Cache misses as well as hits. Refresh on stack replacement and NBT load.
     item_tick: crossbeam::atomic::AtomicCell<Option<&'static ItemTickHook>>,
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
@@ -866,12 +866,14 @@ impl EntityBase for ItemEntity {
             && hook.applies(entity.pos.load().y)
             && !entity.is_removed()
         {
-            let empty = self
-                .item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty();
-            if !empty {
+            let matches_stack = {
+                let stack = self
+                    .item_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                !stack.is_empty() && stack.item.id == hook.item_id
+            };
+            if matches_stack {
                 // Callbacks can acquire their own checkpoint and inventory locks.
                 (hook.run)(hook.item_id, self);
                 if entity.is_removed() {
@@ -932,14 +934,18 @@ impl EntityBase for ItemEntity {
     }
 
     fn init_data_tracker(&self) {
+        let stack = {
+            let stack = self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The host also calls this after replacing an item's stack.
+            self.item_tick.store(item_tick_hook(&stack));
+            stack.clone()
+        };
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::item::ITEM,
-            ItemStackSerializer::from(
-                self.item_stack
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone(),
-            ),
+            ItemStackSerializer::from(stack),
         );
     }
 
@@ -1330,6 +1336,39 @@ mod tests {
         assert!(hook.applies(-60.001));
         assert!(!hook.applies(-60.0));
         assert!(!hook.applies(0.0));
+    }
+
+    #[tokio::test]
+    async fn replacing_the_stack_refreshes_item_tick_subscription()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, EntityBase, ai::test_support};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        static HOOK: super::ItemTickHook = super::ItemTickHook {
+            item_id: Item::STONE.id,
+            max_y_exclusive: -60.0,
+            run: |_, _| {},
+        };
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let item = ItemEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(0.0, 64.0, 0.0),
+                &EntityType::ITEM,
+            ),
+            ItemStack::new(1, &Item::STONE),
+        );
+        item.item_tick.store(Some(&HOOK));
+        *item
+            .get_item_stack()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::new(1, &Item::PAPER);
+        item.init_data_tracker();
+        assert!(item.item_tick.load().is_none());
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[test]
