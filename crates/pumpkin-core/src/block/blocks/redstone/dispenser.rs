@@ -20,7 +20,7 @@ use crate::entity::mob::sulfur_cube::{SulfurCubeEntity, is_swallowable_item};
 use crate::entity::passive::abstract_horse::try_equip_dispenser_chest;
 use crate::entity::passive::armadillo::{ArmadilloEntity, BRUSH_DURABILITY_COST};
 use crate::entity::projectile::ThrownItemEntity;
-use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
+use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup, custom_arrow_ammo};
 use crate::entity::projectile::egg::EggEntity;
 use crate::entity::projectile::experience_bottle::ExperienceBottleEntity;
 use crate::entity::projectile::firework_rocket::FireworkRocketEntity;
@@ -448,7 +448,12 @@ impl DispenserBlock {
 
     fn try_dispense_projectile(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let id = item.item.id;
-        if id == Item::ARROW.id || id == Item::TIPPED_ARROW.id || id == Item::SPECTRAL_ARROW.id {
+        if id == Item::ARROW.id
+            || id == Item::TIPPED_ARROW.id
+            || id == Item::SPECTRAL_ARROW.id
+            || (custom_arrow_ammo(item.item).is_some()
+                && pumpkin_data::tag_overlay::item_tag_contains("moddedmc:dispensable_arrows", id))
+        {
             Self::fire_arrow(ctx, item);
         } else if id == Item::SNOWBALL.id {
             Self::dispense_snowball(ctx, item);
