@@ -7487,7 +7487,7 @@ impl Player {
         self.last_sent_xp.store(-1, Ordering::Relaxed);
     }
 
-    fn notify_experience(&self, old_level: i32, level: i32) {
+    pub fn notify_experience(&self, old_level: i32, level: i32) {
         if old_level != level
             && let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
@@ -7584,6 +7584,25 @@ impl Player {
             let next = experience::compare_balance(level, points, expected, delta)?;
             commit().then_some(next)
         })
+    }
+
+    /// Compare the live spendable balance while a caller commits a durable
+    /// player-file transaction. Notify only after its other locks are released.
+    pub fn try_checkpoint_experience<T>(
+        &self,
+        expected: i32,
+        replacement: i32,
+        persist: impl FnOnce() -> Option<T>,
+    ) -> Option<(T, (i32, i32))> {
+        let _guard = self.experience_mutation.try_lock().ok()?;
+        let old_level = self.experience_level.load(Ordering::Relaxed);
+        let old_points = self.experience_points.load(Ordering::Relaxed);
+        let delta = replacement.checked_sub(expected)?;
+        let (level, progress, points) =
+            experience::compare_balance(old_level, old_points, expected, delta)?;
+        let output = persist()?;
+        self.store_experience(level, progress, points);
+        Some((output, (old_level, level)))
     }
 
     /// Award XP directly after repeatedly repairing randomly chosen equipped
