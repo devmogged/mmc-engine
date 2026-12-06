@@ -48,6 +48,7 @@ pub mod poi_scan;
 pub mod portal;
 pub mod raid;
 pub mod random_sequences;
+pub mod sleep;
 pub mod stopwatches;
 pub mod time;
 pub mod village_siege;
@@ -346,6 +347,7 @@ pub struct World {
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
     raid_snapshot_gate: std::sync::Mutex<()>,
+    raid_events: crossbeam::queue::SegQueue<raid::RaidEvent>,
     loaded_raid_members: crossbeam::queue::SegQueue<Weak<dyn EntityBase>>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
@@ -685,6 +687,7 @@ impl World {
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
             raid_snapshot_gate: std::sync::Mutex::default(),
+            raid_events: crossbeam::queue::SegQueue::new(),
             loaded_raid_members: crossbeam::queue::SegQueue::new(),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
@@ -2217,7 +2220,7 @@ impl World {
 
     fn tick_raids(self: &Arc<Self>) {
         // Save must see the manager before or after a tick, including wave changes.
-        let _snapshot = self
+        let snapshot = self
             .raid_snapshot_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2245,6 +2248,8 @@ impl World {
             raids.next_id = raids.next_id.max(guard.next_id);
             *guard = raids;
         };
+        drop(snapshot);
+        raid::dispatch_events(self);
     }
 
     #[expect(clippy::too_many_lines)]
@@ -2859,30 +2864,36 @@ impl World {
                 && (weather.raining || weather.thundering)
         };
 
-        if self.should_skip_night() && is_night {
-            let level_time = {
-                let mut guard = self
-                    .level_time
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let time = time_of_day + 24000;
-                guard.set_time(time - time % 24000);
-                guard.clone()
-            };
-            level_time.send_time(self);
-
-            for player in self.players.load().iter() {
-                player.wake_up();
-            }
-
-            if should_reset_weather {
-                let mut weather = self
-                    .weather
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                weather.reset_weather_cycle(self);
-            }
+        if !is_night || !self.should_skip_night() {
+            return;
         }
+        let morning = time_of_day + 24000;
+        let morning = morning - morning % 24000;
+        if sleep::veto_night_skip(self, time_of_day, morning) {
+            return;
+        }
+        let level_time = {
+            let mut guard = self
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.set_time(morning);
+            guard.clone()
+        };
+        level_time.send_time(self);
+
+        for player in self.players.load().iter() {
+            player.wake_up();
+        }
+
+        if should_reset_weather {
+            let mut weather = self
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            weather.reset_weather_cycle(self);
+        }
+        sleep::night_skipped(self, time_of_day, morning);
     }
 
     #[expect(clippy::too_many_lines)]
@@ -11226,6 +11237,163 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::too_many_lines)] // The process-wide hooks share one fixture.
+    async fn world_lifecycle_observes_native_sleep_and_raids()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            ai::test_support::{java_sound_recipient, server},
+            player::Player,
+        };
+        use crate::world::{
+            raid::{self, RaidPhase, RaidStatus},
+            sleep,
+        };
+        use pumpkin_data::dimension::Dimension;
+        use std::cell::{Cell, RefCell};
+        use std::sync::PoisonError;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Event {
+            Sleep(BlockPos, bool),
+            Proposed(i64),
+            Skipped(i64),
+            Raid(RaidPhase, i32),
+        }
+        thread_local! {
+            static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+            static COLLECT: Cell<bool> = const { Cell::new(false) };
+            static VETO: Cell<bool> = const { Cell::new(false) };
+        }
+
+        fn check_mob_sleep(world: &std::sync::Arc<super::World>, bed: BlockPos) {
+            use crate::entity::{Entity, passive::villager::VillagerEntity};
+            use pumpkin_data::{
+                block_properties::{BedPart, WhiteBedLikeProperties},
+                entity::EntityType,
+            };
+            use pumpkin_world::world::BlockFlags;
+
+            let mut props =
+                WhiteBedLikeProperties::from_state_id(Block::WHITE_BED.default_state.id);
+            props.part = BedPart::Head;
+            props.occupied = false;
+            world.set_block_state(
+                &bed,
+                props.to_state_id(&Block::WHITE_BED),
+                BlockFlags::empty(),
+            );
+            let foot = bed.offset(props.facing.opposite().to_offset());
+            props.part = BedPart::Foot;
+            world.set_block_state(
+                &foot,
+                props.to_state_id(&Block::WHITE_BED),
+                BlockFlags::empty(),
+            );
+            let villager = VillagerEntity::new(Entity::new(
+                world.clone(),
+                bed.to_f64(),
+                &EntityType::VILLAGER,
+            ));
+            assert!(villager.start_sleeping(bed));
+            assert!(!villager.start_sleeping(bed));
+            villager.stop_sleeping();
+            villager.stop_sleeping();
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        force_test_chunk(&world);
+        let (player, _peer) = java_sound_recipient(&server, &world, "lifecycle")?;
+        assert!(sleep::install_sleep_observer(|_, _, bed, sleeping| {
+            if COLLECT.get() {
+                EVENTS.with_borrow_mut(|events| events.push(Event::Sleep(bed, sleeping)));
+            }
+        }));
+        assert!(sleep::install_night_skip_veto(|_, _, to| {
+            if COLLECT.get() {
+                EVENTS.with_borrow_mut(|events| events.push(Event::Proposed(to)));
+            }
+            VETO.get()
+        }));
+        assert!(sleep::install_night_skip_observer(|_, _, to| {
+            if COLLECT.get() {
+                EVENTS.with_borrow_mut(|events| events.push(Event::Skipped(to)));
+            }
+        }));
+        assert!(raid::install_raid_observer(|world, event| {
+            if !COLLECT.get() {
+                return;
+            }
+            assert!(world.raids.try_lock().is_ok());
+            assert!(world.raid_snapshot_gate.try_lock().is_ok());
+            EVENTS.with_borrow_mut(|events| {
+                events.push(Event::Raid(event.phase, event.waves_spawned));
+            });
+        }));
+
+        COLLECT.set(true);
+        let center = BlockPos::new(8, 64, 8);
+        check_mob_sleep(&world, center);
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_time(14000);
+        player.sleep(center);
+        player.sleeping_since.store(Some(Player::FULL_SLEEP_TICKS));
+        VETO.set(true);
+        world.tick_environment();
+        assert!(player.is_sleeping());
+        assert!(
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_night()
+        );
+        VETO.set(false);
+        world.tick_environment();
+        assert!(!player.is_sleeping());
+
+        {
+            let mut raids = world.raids.lock().unwrap_or_else(PoisonError::into_inner);
+            let (id, _) = raids
+                .create_or_extend_raid(&player, center, &world, Some(0))
+                .ok_or("raid creation failed")?;
+            assert_eq!(
+                raids
+                    .create_or_extend_raid(&player, center, &world, Some(0))
+                    .map(|(id, _)| id),
+                Some(id),
+            );
+            let raid = raids.get_mut(id).ok_or("raid missing")?;
+            raid.spawn_group(&world, center);
+            raid.stop(&world);
+            raid.stop(&world);
+        }
+        world.tick_raids();
+        COLLECT.set(false);
+        assert_eq!(
+            EVENTS.with_borrow_mut(std::mem::take),
+            [
+                Event::Sleep(center, true),
+                Event::Sleep(center, false),
+                Event::Sleep(center, true),
+                Event::Proposed(24000),
+                Event::Proposed(24000),
+                Event::Sleep(center, false),
+                Event::Skipped(24000),
+                Event::Raid(RaidPhase::Started, 0),
+                Event::Raid(RaidPhase::Wave, 1),
+                Event::Raid(RaidPhase::Ended(RaidStatus::Stopped), 1),
+            ],
+        );
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
