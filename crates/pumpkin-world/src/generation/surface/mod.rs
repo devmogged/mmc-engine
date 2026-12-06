@@ -41,7 +41,7 @@ pub struct MaterialRuleContext<'a> {
     pub block_pos_x: i32,
     pub block_pos_y: i32,
     pub block_pos_z: i32,
-    pub biome: Option<&'a Biome>,
+    pub biome: Option<&'static Biome>,
     pub(crate) surface_biomes:
         Option<&'a crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood>,
     pub run_depth: i32,
@@ -263,7 +263,7 @@ impl<'a> MaterialRuleContext<'a> {
         clippy::panic,
         reason = "surface scheduling guarantees a complete 3x3 biome neighborhood"
     )]
-    pub fn get_biome(&mut self, chunk: &ProtoChunk) -> &'a Biome {
+    pub fn get_biome(&mut self, chunk: &ProtoChunk) -> &'static Biome {
         if let Some(biome) = self.biome {
             return biome;
         }
