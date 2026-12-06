@@ -36,7 +36,34 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 const SUCK_AABB: BoundingBox = BoundingBox::new_array([0.0, 11.0 / 16.0, 0.0], [1.0, 2.0, 1.0]);
 
 /// A journaled entity inventory fallback for servers with additional container types.
-type ActorTransfer = fn(&Arc<World>, &HopperBlockEntity, BlockPos, bool) -> Option<bool>;
+#[derive(Clone, Copy)]
+pub enum ActorTransferSource<'a> {
+    Hopper(&'a HopperBlockEntity, bool),
+    Dropper(
+        &'a crate::block::entities::dropper::DropperBlockEntity,
+        usize,
+        &'a ItemStack,
+    ),
+    Minecart(&'a dyn crate::entity::EntityBase),
+}
+
+type ActorTransfer =
+    fn(&Arc<World>, ActorTransferSource<'_>, BlockPos, BoundingBox) -> Option<bool>;
+
+pub fn transfer_actor_inventory(
+    world: &Arc<World>,
+    source: ActorTransferSource<'_>,
+    target: BlockPos,
+    center: Vector3<f64>,
+) -> Option<bool> {
+    let offset = Vector3::new(0.5, 0.5, 0.5);
+    ACTOR_TRANSFER.get()?(
+        world,
+        source,
+        target,
+        BoundingBox::new(center - offset, center + offset),
+    )
+}
 static ACTOR_TRANSFER: OnceLock<ActorTransfer> = OnceLock::new();
 
 pub fn install_actor_transfer(transfer: ActorTransfer) -> bool {
@@ -768,10 +795,12 @@ impl HopperBlockEntity {
             }
             return false;
         }
-        if let Some(moved) = ACTOR_TRANSFER
-            .get()
-            .and_then(|transfer| transfer(world, self, *pos_up, false))
-        {
+        if let Some(moved) = transfer_actor_inventory(
+            world,
+            ActorTransferSource::Hopper(self, false),
+            *pos_up,
+            center,
+        ) {
             return moved;
         }
         if !state.is_full_cube() || block.has_tag(&tag::Block::MINECRAFT_DOES_NOT_BLOCK_HOPPERS) {
@@ -891,10 +920,13 @@ impl HopperBlockEntity {
         let opposite_dir = direction.opposite();
         let target_pos = self.position.offset(direction.to_offset());
         let Some(target) = Self::push_target(world, &target_pos) else {
-            return ACTOR_TRANSFER
-                .get()
-                .and_then(|transfer| transfer(world, self, target_pos, true))
-                .unwrap_or(false);
+            return transfer_actor_inventory(
+                world,
+                ActorTransferSource::Hopper(self, true),
+                target_pos,
+                target_pos.to_centered_f64(),
+            )
+            .unwrap_or(false);
         };
         if let PushTarget::Container(container) = &target
             && Self::is_full_container(container.as_ref(), opposite_dir)
