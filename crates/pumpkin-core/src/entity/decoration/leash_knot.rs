@@ -10,8 +10,9 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Weak};
+use tokio::sync::MutexGuard;
 
 const CHECK_INTERVAL: i32 = 100;
 
@@ -30,8 +31,54 @@ impl LeashKnotEntity {
         }
     }
 
-    pub fn get_or_create(world: &Arc<World>, pos: BlockPos) -> Arc<dyn EntityBase> {
-        Self::get_knot(world, pos).unwrap_or_else(|| Self::create_knot(world, pos))
+    /// Attach at an active post. The entity gate excludes activation and unload
+    /// while the canonical knot is resolved or created.
+    pub fn with_knot(
+        world: &Arc<World>,
+        pos: BlockPos,
+        expected: Option<i32>,
+        attach: impl FnOnce(&FenceKnot<'_>) -> bool,
+    ) -> Option<i32> {
+        let gate = world.try_entity_checkpoint()?;
+        if !world
+            .level
+            .get_entity_chunk_sync(&pos.chunk_position())
+            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+            || !world
+                .get_block_state_id_if_loaded(&pos)
+                .is_some_and(is_fence)
+        {
+            return None;
+        }
+        let existing = Self::get_knot(world, pos);
+        if let Some(id) = expected
+            && existing
+                .as_ref()
+                .is_none_or(|knot| knot.get_entity().entity_id != id)
+        {
+            return None;
+        }
+        let created = existing.is_none();
+        let entity = existing.or_else(|| Self::create_knot(world, pos))?;
+        let knot = FenceKnot {
+            world,
+            pos,
+            gate: &gate,
+            entity,
+        };
+        if attach(&knot) {
+            return Some(knot.entity.get_entity().entity_id);
+        }
+        if created {
+            knot.entity.notify_leashee_removed();
+        }
+        None
+    }
+
+    fn is_at(entity: &Entity, pos: BlockPos) -> bool {
+        !entity.is_removed()
+            && entity.entity_type == &EntityType::LEASH_KNOT
+            && entity.block_pos.load() == pos
     }
 
     pub fn get_knot(world: &Arc<World>, pos: BlockPos) -> Option<Arc<dyn EntityBase>> {
@@ -49,15 +96,12 @@ impl LeashKnotEntity {
 
         let search_box = BoundingBox::new_from_pos(center.x, center.y, center.z, &search_dim);
         world
-            .get_entities_at_box(&search_box)
+            .get_entities_of_type_at_box(&search_box, |kind| kind == &EntityType::LEASH_KNOT)
             .into_iter()
-            .find(|entity| {
-                let entity = entity.get_entity();
-                entity.entity_type == &EntityType::LEASH_KNOT && entity.block_pos.load() == pos
-            })
+            .find(|entity| Self::is_at(entity.get_entity(), pos))
     }
 
-    pub fn create_knot(world: &Arc<World>, pos: BlockPos) -> Arc<dyn EntityBase> {
+    fn create_knot(world: &Arc<World>, pos: BlockPos) -> Option<Arc<dyn EntityBase>> {
         let raw_pos = Vector3::new(
             f64::from(pos.0.x) + 0.5,
             f64::from(pos.0.y) + Self::OFFSET_Y,
@@ -66,8 +110,7 @@ impl LeashKnotEntity {
 
         let entity = Entity::new(world.clone(), raw_pos, &EntityType::LEASH_KNOT);
         let knot: Arc<dyn EntityBase> = Arc::new(Self::new(entity));
-        world.spawn_entity(knot.clone());
-        knot
+        world.spawn_entity(knot.clone()).then_some(knot)
     }
 
     pub fn play_placement_sound(entity: &Entity) {
@@ -87,6 +130,98 @@ impl LeashKnotEntity {
     }
 }
 
+fn is_fence(state: pumpkin_data::BlockStateId) -> bool {
+    state
+        .to_block()
+        .has_tag(&pumpkin_data::tag::Block::MINECRAFT_FENCES)
+}
+
+pub struct FenceKnot<'a> {
+    world: &'a World,
+    pos: BlockPos,
+    gate: &'a MutexGuard<'a, ()>,
+    entity: Arc<dyn EntityBase>,
+}
+
+impl FenceKnot<'_> {
+    pub fn entity(&self) -> &dyn EntityBase {
+        self.entity.as_ref()
+    }
+
+    /// Compare the leash while the exact knot and fence cell cannot be removed.
+    /// An absent expected holder admits a free leash, including saved restoration.
+    pub fn attach(&self, leashee: &Entity, expected: Option<i32>) -> bool {
+        self.attach_with(leashee, expected, || true)
+    }
+
+    /// Commit a host-owned data update immediately before replacing the live leash.
+    /// The update must only write the leashee's data and leave it untouched on failure.
+    pub fn attach_with(
+        &self,
+        leashee: &Entity,
+        expected: Option<i32>,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        if expected == Some(self.entity.get_entity().entity_id)
+            || !Arc::ptr_eq(
+                &leashee.world.load(),
+                &self.entity.get_entity().world.load(),
+            )
+            || !leashee.leave_vehicle_for_leash()
+        {
+            return false;
+        }
+        let Some((old, _)) = self
+            .world
+            .with_block_checkpoint(self.gate, self.pos, |cell| {
+                if !cell.state().is_some_and(is_fence) {
+                    return None;
+                }
+                let _mutation = leashee.checkpoint_mutation();
+                let mut transfer = None;
+                let old = leashee.swap_leash(&self.entity, |current| {
+                    if !LeashKnotEntity::is_at(self.entity.get_entity(), self.pos)
+                        || !Entity::matches_leash(current, expected)
+                    {
+                        return false;
+                    }
+                    if expected.is_some() {
+                        let Some(holder) = current.as_ref().and_then(Weak::upgrade) else {
+                            return false;
+                        };
+                        if let Some(player) = holder.get_player() {
+                            // Departure takes this lock, and transfer can also take chunk
+                            // gates. Only try the lock while the fence and leash are pinned.
+                            let Ok(guard) = player.dimension_transfer.clone().try_lock_owned()
+                            else {
+                                return false;
+                            };
+                            if !std::ptr::eq(player.world().as_ref(), self.world)
+                                || !self
+                                    .world
+                                    .players
+                                    .load()
+                                    .iter()
+                                    .any(|active| std::ptr::eq(active.as_ref(), player))
+                            {
+                                return false;
+                            }
+                            transfer = Some(guard);
+                        }
+                    }
+                    commit()
+                });
+                drop(transfer);
+                old
+            })
+        else {
+            return false;
+        };
+        leashee.publish_leash_change(&self.entity, old);
+        true
+    }
+}
+
 use crate::server::Server;
 
 impl EntityBase for LeashKnotEntity {
@@ -99,9 +234,10 @@ impl EntityBase for LeashKnotEntity {
     }
 
     fn notify_leashee_removed(&self) {
-        if self.entity.leashable_leashed_to().is_empty() {
-            self.entity.remove();
-        }
+        self.entity
+            .world
+            .load()
+            .discard_entity_if(self, || self.entity.leashable_leashed_to().is_empty());
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
@@ -121,14 +257,17 @@ impl EntityBase for LeashKnotEntity {
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
         let world = player.world();
 
-        let Some(knot) = Self::get_knot(&world, self.entity.block_pos.load()) else {
+        let Some(knot) = Self::get_knot(&world, self.entity.block_pos.load())
+            .filter(|knot| knot.get_entity().entity_id == self.entity.entity_id)
+        else {
             return false;
         };
 
         let player_entity = player.get_entity();
         let mut attached_mob = false;
         for leashable in player_entity.leashable_leashed_to() {
-            if can_have_a_leash_attached_to(leashable.as_ref(), knot.as_ref())
+            if leashable.get_entity().entity_type != &EntityType::INTERACTION
+                && can_have_a_leash_attached_to(leashable.as_ref(), knot.as_ref())
                 && leashable
                     .get_entity()
                     .leash_to_if_held_by(player_entity.entity_id, &knot)
@@ -141,7 +280,8 @@ impl EntityBase for LeashKnotEntity {
         if !attached_mob && !player_entity.is_sneaking() {
             let player_holder = player.clone() as Arc<dyn EntityBase>;
             for mob in self.entity.leashable_leashed_to() {
-                if can_have_a_leash_attached_to(mob.as_ref(), player.as_ref())
+                if mob.get_entity().entity_type != &EntityType::INTERACTION
+                    && can_have_a_leash_attached_to(mob.as_ref(), player.as_ref())
                     && mob
                         .get_entity()
                         .leash_to_if_held_by(self.entity.entity_id, &player_holder)
@@ -192,5 +332,392 @@ impl EntityBase for LeashKnotEntity {
 
     fn cast_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support, r#type::from_type};
+    use crate::world::DISCARD_LEASH_CONTENTION;
+    use pumpkin_data::Block;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use std::{sync::mpsc, time::Duration};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn fence_attachment_without_knot_id_rejects_the_current_knot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let post = BlockPos::new(8, 64, 8);
+        let other_post = BlockPos::new(10, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(post.chunk_position(), ChunkData::empty_sync(0, 0));
+        let chunk = world.level.get_entity_chunk(post.chunk_position()).await;
+        assert!(world.activate_entity_chunk(&chunk).await.is_some());
+        for pos in [post, other_post] {
+            world.set_block_state(&pos, Block::OAK_FENCE.default_state.id, BlockFlags::empty());
+        }
+
+        let actor = from_type(
+            &EntityType::INTERACTION,
+            Vector3::new(7.5, 64., 8.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(actor.clone()));
+        let leashee = actor.get_entity();
+        let id = LeashKnotEntity::with_knot(&world, post, None, |knot| knot.attach(leashee, None))
+            .ok_or("initial knot was not attached")?;
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, post, None, |knot| {
+                knot.attach_with(leashee, Some(id), || {
+                    panic!("the current knot must reject the data write")
+                })
+            }),
+            None
+        );
+        assert_eq!(
+            leashee
+                .get_leash_holder()
+                .map(|holder| holder.get_entity().entity_id),
+            Some(id)
+        );
+
+        let moved = LeashKnotEntity::with_knot(&world, other_post, None, |knot| {
+            knot.attach(leashee, Some(id))
+        })
+        .ok_or("leash did not move to the other post")?;
+        assert_ne!(moved, id);
+        assert_eq!(
+            leashee
+                .get_leash_holder()
+                .map(|holder| holder.get_entity().entity_id),
+            Some(moved)
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exact_fence_attachment_rejects_a_detached_player_with_a_live_weak_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let post = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(post.chunk_position(), ChunkData::empty_sync(0, 0));
+        let chunk = world.level.get_entity_chunk(post.chunk_position()).await;
+        assert!(world.activate_entity_chunk(&chunk).await.is_some());
+        world.set_block_state(
+            &post,
+            Block::OAK_FENCE.default_state.id,
+            BlockFlags::empty(),
+        );
+
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "LeashHolder")?;
+        let actor = from_type(
+            &EntityType::INTERACTION,
+            Vector3::new(7.5, 64., 8.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(actor.clone()));
+        let leashee = actor.get_entity();
+        let holder: Arc<dyn EntityBase> = player.clone();
+        assert!(leashee.attach_leash(&holder));
+        leashee.set_custom_data("test", "saved_post", NbtTag::Int(0));
+
+        assert!(world.remove_player(&player, false).await.is_some());
+        assert!(world.get_player_by_id(player.entity_id()).is_none());
+        assert!(!player.get_entity().is_removed());
+        assert!(leashee.get_leash_holder().is_some());
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, post, None, |knot| {
+                knot.attach_with(leashee, Some(player.entity_id()), || {
+                    leashee.set_custom_data("test", "saved_post", NbtTag::Int(post.0.x));
+                    true
+                })
+            }),
+            None
+        );
+        assert_eq!(
+            leashee.get_custom_data("test", "saved_post"),
+            Some(NbtTag::Int(0))
+        );
+        assert!(
+            leashee
+                .get_leash_holder()
+                .is_some_and(|current| Arc::ptr_eq(&current, &holder))
+        );
+        assert!(LeashKnotEntity::get_knot(&world, post).is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fence_attachment_serializes_saved_data_with_leashee_discard()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let post = BlockPos::new(8, 64, 8);
+        let other_post = BlockPos::new(10, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(post.chunk_position(), ChunkData::empty_sync(0, 0));
+        let chunk = world.level.get_entity_chunk(post.chunk_position()).await;
+        assert!(world.activate_entity_chunk(&chunk).await.is_some());
+        for pos in [post, other_post] {
+            world.set_block_state(&pos, Block::OAK_FENCE.default_state.id, BlockFlags::empty());
+        }
+
+        let actor = from_type(
+            &EntityType::INTERACTION,
+            Vector3::new(7.5, 64., 8.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(actor.clone()));
+        let leashee = actor.get_entity();
+        let id = std::thread::scope(|scope| {
+            LeashKnotEntity::with_knot(&world, post, None, |knot| {
+                knot.attach_with(leashee, None, || {
+                    // Discard starts after the liveness check, at the saved-data write.
+                    let (contended, contention) = mpsc::channel();
+                    let world = world.as_ref();
+                    let actor = actor.as_ref();
+                    scope.spawn(move || {
+                        DISCARD_LEASH_CONTENTION.set(Some(contended));
+                        assert!(world.discard_entity(actor));
+                    });
+                    assert!(
+                        contention.recv_timeout(Duration::from_secs(10)).is_ok(),
+                        "discard never waited at the leash lock"
+                    );
+                    assert!(!leashee.is_removed());
+                    leashee.set_custom_data("test", "saved_post", NbtTag::Int(post.0.x));
+                    true
+                })
+            })
+        })
+        .ok_or("attachment did not commit before discard")?;
+
+        assert!(leashee.is_removed());
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, other_post, None, |knot| {
+                knot.attach_with(leashee, Some(id), || {
+                    leashee.set_custom_data("test", "saved_post", NbtTag::Int(other_post.0.x));
+                    true
+                })
+            }),
+            None
+        );
+        assert_eq!(
+            leashee.get_custom_data("test", "saved_post"),
+            Some(NbtTag::Int(post.0.x))
+        );
+        assert_eq!(
+            leashee
+                .get_leash_holder()
+                .map(|knot| knot.get_entity().entity_id),
+            Some(id)
+        );
+        assert!(LeashKnotEntity::get_knot(&world, other_post).is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cross_chunk_attachment_waits_for_the_saved_knot_to_activate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let post = BlockPos::new(16, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(post.chunk_position(), ChunkData::empty_sync(1, 0));
+        world.set_block_state(
+            &post,
+            Block::OAK_FENCE.default_state.id,
+            BlockFlags::empty(),
+        );
+        let actor_chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+        assert!(world.activate_entity_chunk(&actor_chunk).await.is_some());
+
+        let holder_uuid = Uuid::new_v4();
+        let saved_knot = from_type(
+            &EntityType::LEASH_KNOT,
+            Vector3::new(16.5, 64.375, 8.5),
+            &world,
+            holder_uuid,
+        );
+        let mut record = NbtCompound::new();
+        saved_knot.write_nbt(&mut record);
+        let post_chunk = world.level.get_entity_chunk(post.chunk_position()).await;
+        post_chunk
+            .data
+            .lock()
+            .map_err(|_| "poisoned test chunk")?
+            .push(record);
+
+        let actor = from_type(
+            &EntityType::INTERACTION,
+            Vector3::new(15.5, 64., 8.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(actor.clone()));
+        let attach = |knot: &FenceKnot<'_>| knot.attach(actor.get_entity(), None);
+        assert_eq!(LeashKnotEntity::with_knot(&world, post, None, attach), None);
+        assert!(LeashKnotEntity::get_knot(&world, post).is_none());
+        assert!(!actor.get_entity().has_leash_data());
+
+        assert!(world.activate_entity_chunk(&post_chunk).await.is_some());
+        let knot = world
+            .get_entity_by_uuid(holder_uuid)
+            .ok_or("saved knot did not activate")?;
+        let id = knot.get_entity().entity_id;
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, post, None, attach),
+            Some(id)
+        );
+        let knots = world.get_entities_of_type_at_box(&BoundingBox::from_block(&post), |kind| {
+            kind == &EntityType::LEASH_KNOT
+        });
+        assert_eq!(knots.len(), 1);
+        assert_eq!(
+            actor
+                .get_entity()
+                .get_leash_holder()
+                .map(|knot| knot.get_entity().entity_id),
+            Some(id)
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_exact_fence_attachment_rejects_a_removed_knot_or_post()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let post = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(post.chunk_position(), ChunkData::empty_sync(0, 0));
+        let chunk = world.level.get_entity_chunk(post.chunk_position()).await;
+        assert!(world.activate_entity_chunk(&chunk).await.is_some());
+        world.set_block_state(
+            &post,
+            Block::OAK_FENCE.default_state.id,
+            BlockFlags::empty(),
+        );
+
+        let actor = || {
+            let actor = from_type(
+                &EntityType::INTERACTION,
+                Vector3::new(7.5, 64., 8.5),
+                &world,
+                Uuid::new_v4(),
+            );
+            assert!(world.spawn_entity(actor.clone()));
+            actor
+        };
+        let holder = actor();
+        let first = actor();
+        let second = actor();
+        let third = actor();
+        assert!(second.get_entity().attach_leash(&holder));
+        let expected = Some(holder.get_entity().entity_id);
+        let id = LeashKnotEntity::with_knot(&world, post, None, |knot| {
+            knot.attach(first.get_entity(), None)
+        })
+        .ok_or("initial knot was not attached")?;
+
+        // The last leashee comes loose after the destination was resolved.
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, post, Some(id), |knot| {
+                assert!(first.get_entity().remove_leash());
+                assert!(knot.entity().get_entity().is_removed());
+                knot.attach_with(second.get_entity(), expected, || {
+                    panic!("removed knot must reject the data write")
+                })
+            }),
+            None
+        );
+        assert!(LeashKnotEntity::get_knot(&world, post).is_none());
+
+        let replacement = LeashKnotEntity::with_knot(&world, post, None, |knot| {
+            knot.attach(first.get_entity(), None)
+        })
+        .ok_or("replacement knot was not attached")?;
+        assert_ne!(id, replacement);
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, post, Some(id), |_| {
+                panic!("stale ID matched the replacement knot")
+            }),
+            None
+        );
+
+        // Removing a previous leashee after publication must preserve the knot.
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, post, Some(replacement), |knot| {
+                assert!(!knot.attach_with(second.get_entity(), None, || {
+                    panic!("unexpected live holder must reject the data write")
+                }));
+                assert!(!knot.attach_with(third.get_entity(), None, || false));
+                assert!(!third.get_entity().has_leash_data());
+                assert!(knot.attach_with(third.get_entity(), None, || {
+                    third.get_entity().set_custom_data(
+                        "test",
+                        "saved_post",
+                        pumpkin_nbt::tag::NbtTag::Int(post.0.x),
+                    );
+                    true
+                }));
+                assert!(first.get_entity().remove_leash());
+                assert!(!knot.entity().get_entity().is_removed());
+                true
+            }),
+            Some(replacement)
+        );
+
+        assert_eq!(
+            LeashKnotEntity::with_knot(&world, post, Some(replacement), |knot| {
+                world.set_block_state(&post, Block::AIR.default_state.id, BlockFlags::empty());
+                knot.attach_with(second.get_entity(), expected, || {
+                    panic!("removed fence must reject the data write")
+                })
+            }),
+            None
+        );
+        assert_eq!(
+            third.get_entity().get_custom_data("test", "saved_post"),
+            Some(pumpkin_nbt::tag::NbtTag::Int(post.0.x))
+        );
+        assert_eq!(
+            second
+                .get_entity()
+                .get_leash_holder()
+                .map(|holder| holder.get_entity().entity_id),
+            expected
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 }

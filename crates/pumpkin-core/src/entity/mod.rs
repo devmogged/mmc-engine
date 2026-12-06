@@ -5458,54 +5458,36 @@ impl Entity {
         expected_holder_id: i32,
         holder: &Arc<dyn EntityBase>,
     ) -> bool {
-        let held_by = |leashed_to: &Option<Weak<dyn EntityBase>>| {
-            leashed_to
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|current| current.get_entity().entity_id == expected_holder_id)
-        };
-        // Cheap check first so the plugin event only fires for entities that will move. Each lock
-        // is released before the next call: the event and `attach_leash` may lock it again.
-        let held = held_by(
-            &self
-                .leashed_to
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        if !held || !self.fire_leash_event(holder) || !self.leave_vehicle_for_leash() {
+        if !self
+            .get_leash_holder()
+            .is_some_and(|current| current.get_entity().entity_id == expected_holder_id)
+            || !self.fire_leash_event(holder)
+            || !self.leave_vehicle_for_leash()
+        {
             return false;
         }
-        let mut leashed_to = self
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !held_by(&leashed_to) {
-            return false;
-        }
-        let old_holder = leashed_to.replace(Arc::downgrade(holder));
-        drop(leashed_to);
-        self.send_leash_attached(holder);
-        if let Some(old_holder) = old_holder.as_ref().and_then(Weak::upgrade) {
-            old_holder.notify_leashee_removed();
-        }
-        true
+        self.change_leash(holder, |current| {
+            Self::matches_leash(current, Some(expected_holder_id))
+        })
     }
 
     pub(crate) fn attach_leash_if_free(&self, holder: &Arc<dyn EntityBase>) -> bool {
-        if !self.leave_vehicle_for_leash() {
-            return false;
-        }
-        let mut leashed_to = self
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if leashed_to.is_some() {
-            return false;
-        }
-        *leashed_to = Some(Arc::downgrade(holder));
-        drop(leashed_to);
-        self.send_leash_attached(holder);
-        true
+        self.leave_vehicle_for_leash() && self.change_leash(holder, Option::is_none)
+    }
+
+    fn matches_leash(current: &Option<Weak<dyn EntityBase>>, expected: Option<i32>) -> bool {
+        expected.map_or_else(
+            || current.is_none(),
+            |id| {
+                current
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_some_and(|holder| {
+                        let holder = holder.get_entity();
+                        holder.entity_id == id && !holder.is_removed()
+                    })
+            },
+        )
     }
 
     /// Fires `PlayerLeashEntityEvent` when a player becomes the holder. Returns false if a plugin
@@ -5530,21 +5512,55 @@ impl Entity {
     }
 
     pub fn attach_leash(&self, holder: &Arc<dyn EntityBase>) -> bool {
-        if !self.leave_vehicle_for_leash() {
+        self.leave_vehicle_for_leash() && self.change_leash(holder, |_| true)
+    }
+
+    fn change_leash(
+        &self,
+        holder: &Arc<dyn EntityBase>,
+        condition: impl FnOnce(&Option<Weak<dyn EntityBase>>) -> bool,
+    ) -> bool {
+        let Some(old_holder) = self.swap_leash(holder, condition) else {
             return false;
-        }
-        let old_holder = self
+        };
+        self.publish_leash_change(holder, old_holder);
+        true
+    }
+
+    // A knot's removal (including the last-leashee check) takes the shared
+    // side of its checkpoint gate. Keep notifications outside the guard.
+    fn swap_leash(
+        &self,
+        holder: &Arc<dyn EntityBase>,
+        condition: impl FnOnce(&Option<Weak<dyn EntityBase>>) -> bool,
+    ) -> Option<Option<Weak<dyn EntityBase>>> {
+        let target = holder.get_entity();
+        let _knot = if target.entity_type == &EntityType::LEASH_KNOT {
+            Some(target.try_checkpoint_mutation()?)
+        } else {
+            None
+        };
+        let mut current = self
             .leashed_to
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .replace(Arc::downgrade(holder));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.is_removed() || target.is_removed() || !condition(&current) {
+            return None;
+        }
+        Some(current.replace(Arc::downgrade(holder)))
+    }
+
+    fn publish_leash_change(
+        &self,
+        holder: &Arc<dyn EntityBase>,
+        old_holder: Option<Weak<dyn EntityBase>>,
+    ) {
         self.send_leash_attached(holder);
         if let Some(old_holder) = old_holder.as_ref().and_then(Weak::upgrade)
             && old_holder.get_entity().entity_id != holder.get_entity().entity_id
         {
             old_holder.notify_leashee_removed();
         }
-        true
     }
 
     fn leave_vehicle_for_leash(&self) -> bool {
@@ -5940,17 +5956,25 @@ impl Entity {
 
     fn restore_leash_from_save(&self, delayed: DelayedLeash) {
         let world = self.world.load();
-        let holder = match delayed {
-            DelayedLeash::Entity(uuid) => world.get_entity_by_uuid(uuid).or_else(|| {
-                world
-                    .get_player_by_uuid(uuid)
-                    .map(|p| p as Arc<dyn EntityBase>)
-            }),
-            DelayedLeash::Knot(pos) => Some(LeashKnotEntity::get_or_create(&world, pos)),
+        let restored = match delayed {
+            DelayedLeash::Entity(uuid) => {
+                let holder = world.get_entity_by_uuid(uuid).or_else(|| {
+                    world
+                        .get_player_by_uuid(uuid)
+                        .map(|p| p as Arc<dyn EntityBase>)
+                });
+                if let Some(holder) = holder {
+                    self.attach_leash(&holder);
+                    return;
+                }
+                false
+            }
+            DelayedLeash::Knot(pos) => {
+                LeashKnotEntity::with_knot(&world, pos, None, |knot| knot.attach(self, None))
+                    .is_some()
+            }
         };
-        if let Some(holder) = holder {
-            self.attach_leash(&holder);
-        } else if self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
+        if !restored && self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
             *self
                 .delayed_leash

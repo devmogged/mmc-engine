@@ -21,6 +21,13 @@ use std::sync::{Arc, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DISCARD_LEASH_CONTENTION: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
 mod active_chunks;
 mod block_checkpoint;
 pub mod brightness;
@@ -7066,7 +7073,15 @@ impl World {
 
     /// Returns whether this call claimed the entity's removal.
     pub fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
-        self.discard_entity_with(entity, || {})
+        self.discard_entity_if(entity, || true)
+    }
+
+    pub(crate) fn discard_entity_if(
+        &self,
+        entity: &dyn EntityBase,
+        condition: impl FnOnce() -> bool,
+    ) -> bool {
+        self.discard_entity_when(entity, condition, || {})
     }
 
     /// Run the pickup notification only for the collector that claimed removal,
@@ -7076,19 +7091,51 @@ impl World {
         entity: &dyn EntityBase,
         on_claim: impl FnOnce(),
     ) -> bool {
+        self.discard_entity_when(entity, || true, on_claim)
+    }
+
+    fn discard_entity_when(
+        &self,
+        entity: &dyn EntityBase,
+        condition: impl FnOnce() -> bool,
+        on_claim: impl FnOnce(),
+    ) -> bool {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
         let base_entity = entity.get_entity();
         let _mutation = base_entity.checkpoint_mutation();
-        if base_entity
-            .removal_reason
-            .compare_exchange(None, Some(RemovalReason::Discarded))
-            .is_err()
-        {
+        if base_entity.is_removed() || !condition() {
             return false;
         }
-        base_entity.removed.store(true, Ordering::Release);
+        {
+            // Share swap_leash's lock through the removal claim. The condition can
+            // scan other leashes, and cleanup can reenter entity code.
+            let _leash = base_entity
+                .leashed_to
+                .try_lock()
+                .unwrap_or_else(|error| match error {
+                    std::sync::TryLockError::Poisoned(error) => error.into_inner(),
+                    std::sync::TryLockError::WouldBlock => {
+                        #[cfg(test)]
+                        if let Some(contended) = DISCARD_LEASH_CONTENTION.take() {
+                            let _ = contended.send(());
+                        }
+                        base_entity
+                            .leashed_to
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    }
+                });
+            if base_entity
+                .removal_reason
+                .compare_exchange(None, Some(RemovalReason::Discarded))
+                .is_err()
+            {
+                return false;
+            }
+            base_entity.removed.store(true, Ordering::Release);
+        }
         on_claim();
         self.multipart_entities.remove(&base_entity.entity_id);
 

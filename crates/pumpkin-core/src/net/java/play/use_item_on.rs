@@ -1,7 +1,9 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::item::registry::{ItemRegistry, should_try_block_placement};
-use pumpkin_data::{block_properties::BlockProperties, data_component_impl::EquippableImpl};
+use crate::item::registry::{self, ItemRegistry, PreUseRayResult, should_try_block_placement};
+use pumpkin_data::{
+    block_properties::BlockProperties, data_component_impl::EquippableImpl, tag::Taggable,
+};
 use pumpkin_inventory::Inventory;
 
 impl JavaClient {
@@ -128,18 +130,26 @@ impl JavaClient {
 
         let sneaking = player.get_entity().is_sneaking();
 
-        if self.pre_use_gesture.offer(hand, || {
+        let fence = block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_FENCES);
+        let target = Some((position, face, cursor_pos));
+        let fence_ray = if fence && !use_item_on.is_against_world_border {
+            registry::validate_use_ray(player, 0.0, 0.0, target)
+        } else {
+            None
+        };
+        let pre_ray = self.pre_use_gesture.offer(hand, || {
             if use_item_on.is_against_world_border {
                 return None;
             }
-            crate::item::registry::pre_use_ray(
-                player,
-                hand,
-                0.0,
-                0.0,
-                Some((position, face, cursor_pos)),
-            )
-        }) {
+            if fence {
+                fence_ray
+                    .as_ref()
+                    .and_then(|ray| registry::dispatch_pre_use_ray(player, hand, ray))
+            } else {
+                registry::pre_use_ray(player, hand, 0.0, 0.0, target)
+            }
+        });
+        if pre_ray == PreUseRayResult::Handled {
             self.sync_block_state_to_client(&world, position);
             self.sync_block_state_to_client(&world, position.offset(face.to_offset()));
             player.resync_predicted_hand(hand);
@@ -169,8 +179,11 @@ impl JavaClient {
             return Ok(());
         };
 
+        // Native fence block and lead hooks must use the same admission as pre-use.
+        let native_block_use =
+            !fence || (fence_ray.is_some() && pre_ray != PreUseRayResult::SkipFenceLeash);
         // Code based on the java class ServerPlayerInteractionManager
-        if use_clicked_block {
+        if use_clicked_block && native_block_use {
             let result = Self::call_use_item_on(
                 player,
                 &position,
@@ -201,9 +214,13 @@ impl JavaClient {
             return Ok(());
         }
 
-        let item_result = server
-            .item_registry
-            .use_on_block(&mut item, player, position, face, cursor_pos, block, server);
+        let item_result = if native_block_use || item.item != &Item::LEAD {
+            server
+                .item_registry
+                .use_on_block(&mut item, player, position, face, cursor_pos, block, server)
+        } else {
+            BlockActionResult::Pass
+        };
 
         if should_try_block_placement(&item_result) {
             // Check if the item is a block, because not every item can be placed :D
