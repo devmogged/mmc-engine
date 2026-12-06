@@ -3,7 +3,7 @@ use crate::{
     block::stop_vertical_movement_after_fall,
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
-        decoration::leash_knot::LeashKnotEntity,
+        decoration::leash_knot::{KnotRestore, LeashKnotEntity},
         item::ItemEntity,
     },
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -6088,7 +6088,7 @@ impl Entity {
 
     fn restore_leash_from_save(&self, delayed: DelayedLeash) {
         let world = self.world.load();
-        let restored = match delayed {
+        let missing = match delayed {
             DelayedLeash::Entity(uuid) => {
                 let holder = world.get_entity_by_uuid(uuid).or_else(|| {
                     world
@@ -6099,37 +6099,36 @@ impl Entity {
                     self.attach_leash(&holder);
                     return;
                 }
-                false
+                true
             }
-            DelayedLeash::Knot(pos) => {
-                LeashKnotEntity::with_knot(&world, pos, None, |knot| knot.attach(self, None))
-                    .is_some()
-            }
+            DelayedLeash::Knot(pos) => matches!(
+                LeashKnotEntity::restore(&world, pos, self, None),
+                KnotRestore::Invalid
+            ),
         };
-        if !restored && self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
-            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
-            *self
+        if missing && self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
+            let mut pending = self
                 .delayed_leash
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *pending == Some(delayed) {
+                *pending = None;
+                drop(pending);
+                self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+            }
         }
     }
 
     fn restore_suspended_knot_leash(&self, knot: SuspendedKnotLeash) {
         let world = self.world.load();
-        let restored = world.get_entity_by_uuid(knot.uuid).is_some_and(|holder| {
-            let id = holder.get_entity().entity_id;
-            LeashKnotEntity::with_knot(&world, knot.pos, Some(id), |fence| {
-                fence.attach_suspended(self, knot)
-            })
-            .is_some()
-        });
-        if !restored
-            && self
-                .tick_count
-                .load(Relaxed)
-                .wrapping_sub(knot.suspended_at)
-                > LEASH_RESTORE_TIMEOUT
+        if matches!(
+            LeashKnotEntity::restore(&world, knot.pos, self, Some(knot)),
+            KnotRestore::Invalid
+        ) && self
+            .tick_count
+            .load(Relaxed)
+            .wrapping_sub(knot.suspended_at)
+            > LEASH_RESTORE_TIMEOUT
         {
             self.release_leash_on_tick(
                 None,
@@ -6726,7 +6725,8 @@ impl Entity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(LeashLink::SuspendedKnot(knot)) = current.as_ref() {
-                return (None, Some(knot.uuid));
+                // The old ID groups pending mobs even before the new ID is available.
+                return (Some(knot.holder_id), Some(knot.uuid));
             }
             current
                 .as_ref()

@@ -19,6 +19,12 @@ use tokio::sync::MutexGuard;
 
 const CHECK_INTERVAL: i32 = 100;
 
+pub(in crate::entity) enum KnotRestore {
+    Pending,
+    Invalid,
+    Attached,
+}
+
 pub struct LeashKnotEntity {
     entity: Entity,
     ticks_since_last_check: AtomicI32,
@@ -43,10 +49,7 @@ impl LeashKnotEntity {
         attach: impl FnOnce(&FenceKnot<'_>) -> bool,
     ) -> Option<i32> {
         let gate = world.try_entity_checkpoint()?;
-        if !world
-            .level
-            .get_entity_chunk_sync(&pos.chunk_position())
-            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+        if !Self::entity_chunk_active(world, pos)
             || !world
                 .get_block_state_id_if_loaded(&pos)
                 .is_some_and(is_fence)
@@ -61,12 +64,72 @@ impl LeashKnotEntity {
         {
             return None;
         }
+        Self::attach_at(world, pos, &gate, existing, attach)
+    }
+
+    pub(in crate::entity) fn restore(
+        world: &Arc<World>,
+        pos: BlockPos,
+        leashee: &Entity,
+        suspended: Option<SuspendedKnotLeash>,
+    ) -> KnotRestore {
+        let Some(gate) = world.try_entity_checkpoint() else {
+            return KnotRestore::Pending;
+        };
+        if !Self::entity_chunk_active(world, pos) {
+            return KnotRestore::Pending;
+        }
+        let Some((state, _)) = world.with_block_checkpoint(&gate, pos, |cell| cell.state()) else {
+            return KnotRestore::Pending;
+        };
+        if !is_fence(state) {
+            return KnotRestore::Invalid;
+        }
+
+        let existing = if let Some(knot) = suspended {
+            let Some(holder) = world
+                .get_entity_by_uuid(knot.uuid)
+                .filter(|holder| Self::is_at(holder.get_entity(), pos))
+            else {
+                return KnotRestore::Invalid;
+            };
+            Some(holder)
+        } else {
+            Self::get_knot(world, pos)
+        };
+
+        let source = suspended.map_or(LeashSource::Holder(None), LeashSource::Suspended);
+        if Self::attach_at(world, pos, &gate, existing, |knot| {
+            knot.attach_from(leashee, source, || true)
+        })
+        .is_some()
+        {
+            KnotRestore::Attached
+        } else {
+            KnotRestore::Pending
+        }
+    }
+
+    fn entity_chunk_active(world: &World, pos: BlockPos) -> bool {
+        world
+            .level
+            .get_entity_chunk_sync(&pos.chunk_position())
+            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+    }
+
+    fn attach_at(
+        world: &Arc<World>,
+        pos: BlockPos,
+        gate: &MutexGuard<'_, ()>,
+        existing: Option<Arc<dyn EntityBase>>,
+        attach: impl FnOnce(&FenceKnot<'_>) -> bool,
+    ) -> Option<i32> {
         let created = existing.is_none();
         let entity = existing.or_else(|| Self::create_knot(world, pos))?;
         let knot = FenceKnot {
             world,
             pos,
-            gate: &gate,
+            gate,
             entity,
         };
         if attach(&knot) {
@@ -131,6 +194,27 @@ impl LeashKnotEntity {
             &self.entity.pos.load(),
         );
     }
+
+    fn has_leashee(&self, world: &World) -> bool {
+        if !self.entity.leashable_leashed_to().is_empty() {
+            return true;
+        }
+
+        // Suspended mobs can move while the knot is dormant.
+        let pos = self.entity.block_pos.load();
+        world.entities.load().iter().any(|entity| {
+            let base = entity.get_entity();
+            if base.is_removed() || entity.get_mob().is_none() {
+                return false;
+            }
+            let link = base
+                .leashed_to
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            matches!(link.as_ref(), Some(LeashLink::SuspendedKnot(knot))
+                if knot.pos == pos && knot.uuid == self.entity.entity_uuid)
+        })
+    }
 }
 
 fn is_fence(state: pumpkin_data::BlockStateId) -> bool {
@@ -146,6 +230,7 @@ pub struct FenceKnot<'a> {
     entity: Arc<dyn EntityBase>,
 }
 
+#[derive(Clone, Copy)]
 enum LeashSource {
     Holder(Option<i32>),
     Suspended(SuspendedKnotLeash),
@@ -172,14 +257,6 @@ impl FenceKnot<'_> {
         commit: impl FnOnce() -> bool,
     ) -> bool {
         self.attach_from(leashee, LeashSource::Holder(expected), commit)
-    }
-
-    pub(in crate::entity) fn attach_suspended(
-        &self,
-        leashee: &Entity,
-        suspended: SuspendedKnotLeash,
-    ) -> bool {
-        self.attach_from(leashee, LeashSource::Suspended(suspended), || true)
     }
 
     fn attach_from(
@@ -264,10 +341,8 @@ impl EntityBase for LeashKnotEntity {
     }
 
     fn notify_leashee_removed(&self) {
-        self.entity
-            .world
-            .load()
-            .discard_entity_if(self, || self.entity.leashable_leashed_to().is_empty());
+        let world = self.entity.world.load();
+        world.discard_entity_if(self, || !self.has_leashee(&world));
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
