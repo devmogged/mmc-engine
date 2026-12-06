@@ -25,9 +25,9 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     potion::Effect,
-    sound::Sound,
-    sound_category::SoundCategory,
-    tag, tracked_data,
+    sound::{Sound, SoundCategory},
+    tag::{self, Taggable},
+    tracked_data,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::codec::var_int::VarInt;

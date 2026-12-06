@@ -12157,7 +12157,7 @@ mod tests {
             super::stage_durable_records(&mut disk, &mut cache, &records),
             Some(true)
         );
-        assert_eq!(disk, [second, first]);
+        assert_eq!(disk.iter().collect::<Vec<_>>(), [&second, &first]);
         assert_eq!(cache, disk);
 
         assert_eq!(

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use pumpkin_data::{
     Block, BlockDirection, BlockState, Mirror, Rotation,
-    block_properties::{BlockProperties, ChestLikeProperties, HorizontalFacing},
+    block_properties::{ChestLikeProperties, HorizontalFacing},
     item::Item,
     item_stack::ItemStack,
 };
