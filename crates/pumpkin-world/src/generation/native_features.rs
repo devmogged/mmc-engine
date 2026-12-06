@@ -1,5 +1,7 @@
 //! Startup-registered, chunk-clipped native decoration callbacks. These run
 //! alongside vanilla decoration, never against a live world or a completed chunk.
+pub mod configured;
+
 use std::sync::OnceLock;
 
 use pumpkin_data::{BlockStateId, chunk::Biome};
