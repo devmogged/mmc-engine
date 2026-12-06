@@ -1,6 +1,14 @@
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::particle::Particle;
+use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::tracked_data;
+use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockStateId};
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
@@ -9,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::entity::{
     Entity, EntityBase,
+    experience_orb::ExperienceOrbEntity,
     living::LivingEntity,
     mob::{Mob, MobEntity},
     player::Player,
@@ -21,6 +30,18 @@ use flight_history::DragonFlightHistory;
 use phase::{EnderDragonPhase, PhaseManager};
 
 pub const NODE_COUNT: usize = 24;
+pub(crate) const PART_COUNT: usize = PART_DIMENSIONS.len();
+const BODY_PART: usize = 2;
+const PART_DIMENSIONS: [(f32, f32); 8] = [
+    (1.0, 1.0),
+    (3.0, 3.0),
+    (5.0, 3.0),
+    (2.0, 2.0),
+    (2.0, 2.0),
+    (2.0, 2.0),
+    (4.0, 2.0),
+    (4.0, 2.0),
+];
 pub const NODE_Y: i32 = 105;
 pub const NODE_REACH_SQ: f64 = 64.0;
 pub const DEATH_TIMER_MAX: i32 = 200;
@@ -160,16 +181,9 @@ pub fn find_path(
 
 pub struct EnderDragonPart {
     pub entity: Entity,
-    pub dragon_uuid: uuid::Uuid,
-}
-
-impl EnderDragonPart {
-    pub const fn new(entity: Entity, dragon_uuid: uuid::Uuid) -> Self {
-        Self {
-            entity,
-            dragon_uuid,
-        }
-    }
+    pub(crate) dragon_uuid: uuid::Uuid,
+    index: usize,
+    dragon_id: i32,
 }
 
 impl EntityBase for EnderDragonPart {
@@ -177,15 +191,19 @@ impl EntityBase for EnderDragonPart {
         &self.entity
     }
 
-    fn damage(&self, source: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {
-        let world = self.entity.world.load();
-        if let Some(dragon_base) = world
-            .entities
-            .load()
-            .iter()
-            .find(|e| e.get_entity().entity_uuid == self.dragon_uuid)
+    fn damage_with_context(
+        &self,
+        _caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        if let Some(parent) = self.entity.world.load().get_entity_by_id(self.dragon_id)
+            && let Some(dragon) = parent.cast_any().downcast_ref::<EnderDragonEntity>()
         {
-            return dragon_base.damage(source, amount, damage_type);
+            return dragon.hurt_part(self.index, amount, damage_type, position, source, cause);
         }
         false
     }
@@ -204,7 +222,7 @@ impl EntityBase for EnderDragonPart {
 
 pub struct EnderDragonEntity {
     pub mob_entity: MobEntity,
-    pub parts: Vec<Arc<EnderDragonPart>>,
+    pub parts: [Arc<EnderDragonPart>; PART_COUNT],
 
     pub flight_history: Mutex<DragonFlightHistory>,
     pub flap_time: Mutex<f32>,
@@ -240,28 +258,38 @@ pub struct EnderDragonEntity {
 impl EnderDragonEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
         entity.no_physics.store(true, Ordering::Relaxed);
+        entity.set_synced_data(
+            tracked_data::ender_dragon::DATA_PHASE,
+            VarInt(EnderDragonPhase::Circling.network_id()),
+        );
         let base_id = entity.entity_id;
-        let dragon_uuid = entity.entity_uuid;
         let world = entity.world.load();
 
-        let _ = Entity::reserve_ids(8);
-
-        let mut parts = Vec::new();
-        for i in 1..=8 {
+        let parts = std::array::from_fn(|index| {
+            let (width, height) = PART_DIMENSIONS[index];
             let part_entity = Entity::from_uuid_with_id(
-                base_id + i,
+                base_id.wrapping_add(index as i32 + 1),
                 uuid::Uuid::new_v4(),
                 world.clone(),
                 entity.pos.load(),
                 &EntityType::ENDER_DRAGON,
             );
-            let part = Arc::new(EnderDragonPart::new(part_entity, dragon_uuid));
-            // TODO: world.add_entity_silent(part.clone() as Arc<dyn EntityBase>);
-            parts.push(part);
-        }
+            part_entity.set_default_dimensions(EntityDimensions::new(width, height, 0.0));
+            Arc::new(EnderDragonPart {
+                entity: part_entity,
+                dragon_uuid: entity.entity_uuid,
+                index,
+                dragon_id: base_id,
+            })
+        });
 
-        Arc::new(Self {
-            mob_entity: MobEntity::new(entity),
+        let mob_entity = MobEntity::new(entity);
+        mob_entity
+            .living_entity
+            .death_animation_ticks
+            .store(u8::MAX, Ordering::Relaxed);
+        let dragon = Arc::new(Self {
+            mob_entity,
             parts,
             flight_history: Mutex::new(DragonFlightHistory::default()),
             flap_time: Mutex::new(0.0),
@@ -286,7 +314,9 @@ impl EnderDragonEntity {
             ticks_sitting: Mutex::new(0),
             sit_attack_timer: Mutex::new(0),
             breathing_timer: Mutex::new(0),
-        })
+        });
+        dragon.tick_parts();
+        dragon
     }
 
     pub fn set_fight_origin(&self, pos: BlockPos) {
@@ -313,6 +343,10 @@ impl EnderDragonEntity {
         old_phase.end(self);
 
         *phase_lock = phase_type;
+        self.get_entity().set_synced_data(
+            tracked_data::ender_dragon::DATA_PHASE,
+            VarInt(phase_type.network_id()),
+        );
 
         let new_phase = self.phase_manager.get_phase(phase_type);
         new_phase.begin(self);
@@ -713,9 +747,11 @@ impl EnderDragonEntity {
         let pos = self.mob_entity.living_entity.entity.pos.load();
 
         // Body
-        self.parts[2]
-            .entity
-            .set_pos(Vector3::new(pos.x + ss1 * 0.5, pos.y, pos.z - cc1 * 0.5));
+        self.parts[BODY_PART].entity.set_pos(Vector3::new(
+            pos.x + ss1 * 0.5,
+            pos.y,
+            pos.z - cc1 * 0.5,
+        ));
 
         // Wings
         self.parts[6].entity.set_pos(Vector3::new(
@@ -775,6 +811,17 @@ impl EnderDragonEntity {
                 pos.z + (cc1 * 1.5 + cc * dd) * cc_tilt,
             ));
         }
+
+        let mut regions = self
+            .get_entity()
+            .multipart_regions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        regions.clear();
+        regions.extend(self.parts.iter().map(|part| {
+            let bounds = part.entity.bounding_box.load();
+            (BoundingBox::new(bounds.min - pos, bounds.max - pos), 1.0)
+        }));
     }
 
     pub fn ai_step(&self) {
@@ -782,6 +829,10 @@ impl EnderDragonEntity {
             return;
         }
         self.mob_entity.living_entity.entity.update_last_pos();
+        if self.mob_entity.living_entity.health.load() <= 0.0 {
+            self.tick_death();
+            return;
+        }
         self.ensure_nodes_initialized();
         self.update_flap_time();
 
@@ -795,7 +846,10 @@ impl EnderDragonEntity {
         };
 
         self.tick_growl();
-        self.tick_crystal_healing();
+        let phase_type = self.current_phase();
+        if phase_type != EnderDragonPhase::Dying {
+            self.tick_crystal_healing();
+        }
 
         {
             let world = self.mob_entity.living_entity.entity.world.load();
@@ -814,10 +868,6 @@ impl EnderDragonEntity {
             }
         }
 
-        let phase_type: EnderDragonPhase = *self
-            .phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let phase = self.phase_manager.get_phase(phase_type);
 
         if phase_type.is_sitting() {
@@ -825,7 +875,7 @@ impl EnderDragonEntity {
                 .ticks_sitting
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
-        } else {
+        } else if phase_type != EnderDragonPhase::Dying {
             self.handle_player_collisions();
             self.tick_block_breaking();
         }
@@ -836,7 +886,7 @@ impl EnderDragonEntity {
             return;
         }
 
-        if phase_type != EnderDragonPhase::Dying {
+        if self.mob_entity.living_entity.health.load() > 0.0 {
             let target_location = *self
                 .target_location
                 .lock()
@@ -846,21 +896,149 @@ impl EnderDragonEntity {
                 self.steer_toward(pos, target, phase.get_fly_speed(), phase.get_turn_speed());
             }
         }
-
-        self.tick_parts();
     }
 
-    pub fn hurt(&self, damage: f32) {
-        let phase_type: EnderDragonPhase = *self
+    fn tick_death(&self) {
+        let death_time = {
+            let mut time = self
+                .dragon_death_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *time += 1;
+            *time
+        };
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        let pos = entity.pos.load();
+        let fight = world.dragon_fight.as_ref().map(|fight| {
+            fight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        let mut fight = fight;
+        if let Some(fight) = &mut fight {
+            let living = &self.mob_entity.living_entity;
+            let name = entity.custom_name.load();
+            fight.update_dragon(
+                &world,
+                entity.entity_uuid,
+                0.0,
+                living.get_max_health(),
+                name.as_ref().as_ref(),
+            );
+        }
+        let xp_count = if fight.as_ref().is_some_and(|fight| {
+            fight.dragon_uuid == Some(entity.entity_uuid) && !fight.has_previously_killed_dragon()
+        }) {
+            12000
+        } else {
+            500
+        };
+        drop(fight);
+        let mob_drops = world.level_info.load().game_rules.mob_drops;
+        if death_time == 1 && !entity.is_silent() {
+            world.sync_global_world_event(WorldEvent::SoundDragonDeath, entity.block_pos.load(), 0);
+        }
+        if (180..=DEATH_TIMER_MAX).contains(&death_time) {
+            let x = (rand::random::<f64>() - 0.5) * 8.0;
+            let y = (rand::random::<f64>() - 0.5) * 4.0;
+            let z = (rand::random::<f64>() - 0.5) * 8.0;
+            world.spawn_particle(
+                pos + Vector3::new(x, y + 2.0, z),
+                Vector3::default(),
+                0.0,
+                1,
+                Particle::ExplosionEmitter,
+            );
+        }
+        if death_time > 150 && death_time % 5 == 0 && mob_drops {
+            ExperienceOrbEntity::spawn(&world, pos, xp_count * 8 / 100);
+        }
+        let risen = pos + Vector3::new(0.0, 0.1, 0.0);
+        entity.set_pos(risen);
+        entity.velocity.store(Vector3::default());
+        if death_time >= DEATH_TIMER_MAX {
+            if mob_drops {
+                ExperienceOrbEntity::spawn(&world, risen, xp_count / 5);
+            }
+            self.finish_fight(&world);
+            entity.remove();
+            world.emit_game_event(GameEvent::EntityDie.name(), risen);
+        }
+    }
+
+    fn finish_fight(&self, world: &Arc<crate::world::World>) {
+        let uuid = self.get_entity().entity_uuid;
+        if let Some(fight) = &world.dragon_fight
+            && let Ok(mut fight) = fight.lock()
+            && fight.dragon_uuid == Some(uuid)
+        {
+            fight.set_dragon_killed(world, uuid);
+        }
+    }
+
+    fn current_phase(&self) -> EnderDragonPhase {
+        *self
             .phase
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if phase_type.is_sitting() {
-            *self
-                .sitting_damage_received
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) += damage;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn hurt_part(
+        &self,
+        part: usize,
+        mut amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let phase = self.current_phase();
+        let living = &self.mob_entity.living_entity;
+        if part >= PART_COUNT || phase == EnderDragonPhase::Dying || !living.is_alive() {
+            return false;
         }
+        if phase.rejects_projectiles()
+            && let Some(projectile) = source
+            && (crate::entity::projectile::abstract_arrow::is_abstract_arrow(
+                projectile.get_entity().entity_type,
+            ) || projectile.get_entity().entity_type == &EntityType::WIND_CHARGE)
+        {
+            projectile.set_on_fire_for(1.0);
+            return false;
+        }
+        if part >= BODY_PART {
+            amount = amount / 4.0 + amount.min(1.0);
+        }
+        if amount < 0.01 {
+            return false;
+        }
+        if cause.is_some_and(|entity| entity.get_player().is_some())
+            || damage_type.has_tag(&tag::DamageType::MINECRAFT_ALWAYS_HURTS_ENDER_DRAGONS)
+        {
+            let before = living.health.load();
+            if living.damage_with_context(self, amount, damage_type, position, source, cause)
+                && self.current_phase().is_sitting()
+            {
+                let takeoff = {
+                    let mut damage = self
+                        .sitting_damage_received
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *damage += before - living.health.load();
+                    if *damage > living.get_max_health() * 0.25 {
+                        *damage = 0.0;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if takeoff && living.is_alive() {
+                    self.set_phase(EnderDragonPhase::TakingOff);
+                }
+            }
+        }
+        true
     }
 }
 
@@ -877,11 +1055,85 @@ impl Mob for EnderDragonEntity {
         self.ai_step();
     }
 
-    fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {
+    fn post_tick(&self) {
+        self.tick_parts();
+    }
+
+    fn mob_hurt_server(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> Option<bool> {
+        Some(self.hurt_part(BODY_PART, amount, damage_type, position, source, cause))
+    }
+
+    fn mob_hurt_region(
+        &self,
+        region: usize,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> Option<bool> {
+        Some(self.hurt_part(region, amount, damage_type, position, source, cause))
+    }
+
+    fn mob_handle_killing_blow(&self) {
         let living = &self.mob_entity.living_entity;
-        if living.health.load() <= 0.0 {
+        if !self.current_phase().is_sitting() {
+            living.set_health(1.0);
             self.set_phase(EnderDragonPhase::Dying);
         }
+    }
+
+    fn mob_kill(&self) -> bool {
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        entity.remove();
+        world.emit_game_event(GameEvent::EntityDie.name(), entity.pos.load());
+        self.finish_fight(&world);
+        true
+    }
+
+    fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_int("DragonPhase", self.current_phase().network_id());
+        nbt.put_int(
+            "DragonDeathTime",
+            *self
+                .dragon_death_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        nbt.put_float(
+            "sitting_damage_received",
+            *self
+                .sitting_damage_received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+
+    fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        if let Some(phase) = nbt
+            .get_int("DragonPhase")
+            .and_then(EnderDragonPhase::by_network_id)
+        {
+            self.set_phase(phase);
+        }
+        *self
+            .dragon_death_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            nbt.get_int("DragonDeathTime").unwrap_or(0);
+        *self
+            .sitting_damage_received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            nbt.get_float("sitting_damage_received").unwrap_or(0.0);
     }
 
     fn get_mob_gravity(&self) -> f64 {

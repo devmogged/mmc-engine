@@ -102,6 +102,7 @@ pub static BONE_MEAL_FEATURES: LazyLock<
 
 pub enum ConfiguredFeature {
     NoOp,
+    Native(crate::generation::native_features::configured::ConfiguredFeature),
     Tree(Box<TreeFeature>),
     FallenTree(FallenTreeFeature),
     Flower(RandomPatchFeature),
@@ -551,6 +552,7 @@ impl ConfiguredFeature {
                 feature.generate(chunk, block_registry, random, pos)
             }
             Self::NoOp => false,
+            Self::Native(feature) => feature.generate(chunk, random, pos.0),
         }
     }
 }

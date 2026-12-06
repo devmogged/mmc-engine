@@ -260,7 +260,7 @@ pub struct WeightedEntry {
     pub weight: u32,
 }
 pub struct ExclusionZone {
-    pub other_set: &'static str,
+    pub other_sets: &'static [&'static str],
     pub chunk_count: i32,
 }
 pub struct StructurePlacement {
@@ -2662,7 +2662,7 @@ impl StructureSet {
             frequency: Some(0.2f32),
             salt: 165745296u32,
             exclusion_zone: Some(ExclusionZone {
-                other_set: "minecraft:villages",
+                other_sets: &["minecraft:villages"],
                 chunk_count: 10i32,
             }),
             placement_type: StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
