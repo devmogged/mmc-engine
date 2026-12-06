@@ -4124,8 +4124,12 @@ impl Entity {
             return false;
         }
         if should_sound {
-            if let Some(sounds) = self.mob_sounds.get() {
-                sounds.step.play(self, caller.sound_source(), 0.15, 1.0);
+            if let Some(step) = self
+                .mob_sounds
+                .get()
+                .and_then(|sounds| sounds.step.as_ref())
+            {
+                step.play(self, caller.sound_source(), 0.15, 1.0);
             } else {
                 caller.play_step_sound(pos, state);
             }

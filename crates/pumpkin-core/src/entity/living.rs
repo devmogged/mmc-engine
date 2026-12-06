@@ -3259,10 +3259,18 @@ impl LivingEntity {
 
             self.update_death_stats(&*dyn_self, kill_credit.as_deref());
 
-            if let Some(sounds) = self.entity.mob_sounds.get() {
+            if let Some((death, volume)) = self.entity.mob_sounds.get().and_then(|sounds| {
                 sounds
                     .death
-                    .play(&self.entity, dyn_self.sound_source(), 1.0, self.get_pitch());
+                    .as_ref()
+                    .map(|death| (death, sounds.voice_volume))
+            }) {
+                death.play(
+                    &self.entity,
+                    dyn_self.sound_source(),
+                    volume,
+                    self.get_pitch(),
+                );
             } else {
                 self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
             }
@@ -5080,10 +5088,17 @@ impl LivingEntity {
             if let Some(mob) = caller.get_mob() {
                 mob.reset_ambient_sound_time();
             }
-            if let Some(sounds) = self.entity.mob_sounds.get() {
+            if let Some((hurt, volume)) = self.entity.mob_sounds.get().and_then(|sounds| {
                 sounds
-                    .hurt
-                    .play(&self.entity, caller.sound_source(), 1.0, self.get_pitch());
+                    .hurt_sound(|| self.is_blocking())
+                    .map(|hurt| (hurt, sounds.voice_volume))
+            }) {
+                hurt.play(
+                    &self.entity,
+                    caller.sound_source(),
+                    volume,
+                    self.get_pitch(),
+                );
             } else {
                 self.make_voice_sound(caller, self.hurt_sound(caller));
             }
