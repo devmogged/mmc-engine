@@ -2892,25 +2892,37 @@ impl World {
             .clone();
         let tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
 
-        // 1. Parallel Block Ticks via Rayon
-        let world = self.clone();
-        tick_data
-            .block_ticks
-            .par_chunks(BATCH_SIZE)
-            .for_each(|batch| {
-                let world = world.clone();
-                for scheduled_tick in batch {
-                    let pos = scheduled_tick.position;
-                    let block = world.get_block(&pos);
-                    if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
-                        pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
-                            world: &world,
-                            block,
-                            position: &pos,
-                        });
-                    }
+        // Native callbacks need the scheduler's order relative to other block ticks.
+        let run_block_ticks = |batch: &[pumpkin_world::tick::OrderedTick<&Block>]| {
+            for scheduled_tick in batch {
+                let pos = scheduled_tick.position;
+                let block = self.get_block(&pos);
+                if block.id != scheduled_tick.value.id {
+                    continue;
                 }
-            });
+                if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
+                    pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
+                        world: self,
+                        block,
+                        position: &pos,
+                    });
+                }
+            }
+        };
+        if tick_data.block_ticks.iter().any(|tick| {
+            tick.value.id.as_u16() >= pumpkin_data::BlockId::COUNT
+                && self
+                    .block_registry
+                    .get_pumpkin_block(tick.value.id)
+                    .is_some_and(|behaviour| behaviour.needs_serial_scheduled_tick(tick.value))
+        }) {
+            run_block_ticks(&tick_data.block_ticks);
+        } else {
+            tick_data
+                .block_ticks
+                .par_chunks(BATCH_SIZE)
+                .for_each(run_block_ticks);
+        }
 
         // 2. Parallel Fluid Ticks via Rayon
         let world = self.clone();
@@ -8169,8 +8181,18 @@ impl World {
         delay: u8,
         priority: TickPriority,
     ) {
+        self.schedule_block_tick_with_delay(block, block_pos, i32::from(delay), priority);
+    }
+
+    pub fn schedule_block_tick_with_delay(
+        &self,
+        block: &Block,
+        block_pos: BlockPos,
+        delay: i32,
+        priority: TickPriority,
+    ) -> bool {
         self.level
-            .schedule_block_tick(block, block_pos, delay, priority);
+            .schedule_block_tick(block, block_pos, delay, priority)
     }
 
     pub fn schedule_fluid_tick(
