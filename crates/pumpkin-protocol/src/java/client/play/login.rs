@@ -383,8 +383,8 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
 
     #[test]
-    fn modern_spawn_info_writes_registry_id_and_level_key_independently() {
-        use crate::java::client::play::CRespawn;
+    fn v26_3_login_and_respawn_wire_format() {
+        use crate::java::{client::play::CRespawn, packet_encoder::serialize_packet};
 
         let version = JavaMinecraftVersion::V_26_3;
         let mut level = Dimension::OVERWORLD;
@@ -401,22 +401,6 @@ mod tests {
             VarInt(63),
         )
         .with_dimension_type_id(VarInt(130));
-        let respawn = CRespawn::new(spawn.clone(), CRespawn::KEEP_ALL_DATA);
-        let worlds = ["fixture:deep".into()];
-        let login = CLogin::new(
-            42,
-            false,
-            &worlds,
-            VarInt(20),
-            VarInt(10),
-            VarInt(8),
-            false,
-            true,
-            false,
-            spawn,
-            false,
-            false,
-        );
         let spawn_bytes = [
             &[0x82, 0x01, 12][..],
             b"fixture:deep",
@@ -424,12 +408,41 @@ mod tests {
             &[1, 0, 0, 1, 0, 89, 63],
         ]
         .concat();
-        let mut data = Vec::new();
-        respawn.write_packet_data(&mut data, &version).unwrap();
-        assert_eq!(data, [spawn_bytes.as_slice(), &[3]].concat());
-        data.clear();
-        login.write_packet_data(&mut data, &version).unwrap();
-        assert!(data.ends_with(&[spawn_bytes.as_slice(), &[0, 0]].concat()));
+        let worlds = ["fixture:deep".into()];
+        for show_death_screen in [false, true] {
+            let login = CLogin::new(
+                42,
+                false,
+                &worlds,
+                VarInt(20),
+                VarInt(10),
+                VarInt(8),
+                false,
+                show_death_screen,
+                false,
+                spawn.clone(),
+                false,
+                false,
+            );
+            let expected = [
+                &[0x32, 0, 0, 0, 42, 0, 1, 12][..],
+                b"fixture:deep",
+                &[20, 10, 8, 0, u8::from(show_death_screen), 0],
+                spawn_bytes.as_slice(),
+                &[0, 0],
+            ]
+            .concat();
+            assert_eq!(serialize_packet(&login, &version).unwrap(), expected);
+        }
+
+        // Death and world transfer share the spawn info but differ in retained data.
+        for (data_kept, expected_mask) in
+            [(CRespawn::KEEP_NOTHING, 0), (CRespawn::KEEP_ALL_DATA, 3)]
+        {
+            let respawn = CRespawn::new(spawn.clone(), data_kept);
+            let expected = [&[0x54][..], spawn_bytes.as_slice(), &[expected_mask]].concat();
+            assert_eq!(serialize_packet(&respawn, &version).unwrap(), expected);
+        }
     }
 
     #[test]

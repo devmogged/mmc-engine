@@ -1479,16 +1479,24 @@ impl Server {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
         let mut closed = lock_admission();
-        if let Some(client) = player.client.java() {
+        let immediate_respawn = if let Some(client) = player.client.java() {
             if *closed {
                 return false;
             }
             // Packet observers may run during enqueue. Release the lock before dispatch.
             drop(closed);
-            world.queue_java_login(client, player, self);
+            let immediate_respawn = world.queue_java_login(client, player, self);
             closed = lock_admission();
+            Some(immediate_respawn)
+        } else {
+            None
+        };
+        let admitted = !*closed && world.add_player(player).is_ok();
+        drop(closed);
+        if admitted && immediate_respawn.is_some() {
+            world.sync_immediate_respawn(player, immediate_respawn);
         }
-        !*closed && world.add_player(player).is_ok()
+        admitted
     }
 
     /// Refuses all later joins. Returns once every join in progress is in a world
