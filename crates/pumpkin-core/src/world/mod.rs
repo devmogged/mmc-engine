@@ -481,6 +481,33 @@ pub fn install_protected_cell_hook(protected: ProtectedCell, break_cell: Protect
     PROTECTED_CELL.set((protected, break_cell)).is_ok()
 }
 
+/// A registered owner may settle a completed mining attempt outside the
+/// world mutation gate, including a denial made by its own permission hook.
+pub struct PlayerBreakRequest<'a> {
+    pub world: &'a World,
+    pub player: &'a Player,
+    pub position: BlockPos,
+    pub state: BlockStateId,
+    pub allowed: bool,
+    pub drop: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayerBreakOutcome {
+    Pass,
+    Broken,
+    Denied,
+}
+
+type PlayerBreakHook = fn(&PlayerBreakRequest<'_>) -> PlayerBreakOutcome;
+type PlayerBreakFilter = fn(BlockStateId) -> bool;
+static PLAYER_BREAK_HOOK: std::sync::OnceLock<(PlayerBreakFilter, PlayerBreakHook)> =
+    std::sync::OnceLock::new();
+
+pub fn install_player_break_hook(filter: PlayerBreakFilter, hook: PlayerBreakHook) -> bool {
+    PLAYER_BREAK_HOOK.set((filter, hook)).is_ok()
+}
+
 pub fn is_protected_cell(state: BlockStateId) -> bool {
     PROTECTED_CELL
         .get()
@@ -7951,7 +7978,7 @@ impl World {
         flags: BlockFlags,
         expected: Option<BlockStateId>,
     ) -> Option<BlockStateId> {
-        let mutation = self.block_mutation();
+        let mut mutation = self.block_mutation();
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -7968,23 +7995,47 @@ impl World {
             return None;
         }
 
-        if let Some(player) = cause
-            && !crate::block::registry::player_block_allowed(
+        let hook = (!broken_block_state.id.is_vanilla())
+            .then(|| PLAYER_BREAK_HOOK.get())
+            .flatten()
+            .filter(|(filter, _)| filter(broken_block_state.id))
+            .map(|(_, hook)| *hook);
+        if let Some(player) = cause {
+            let globally_allowed = crate::block::registry::global_player_block_allowed(
                 self,
                 player,
                 *position,
                 broken_block_state.id,
                 false,
-            )
-        {
-            drop(mutation);
-            crate::block::registry::resync_denied_block_action(
-                self,
-                player,
-                *position,
-                pumpkin_util::Hand::Right,
             );
-            return None;
+            if !globally_allowed
+                || !crate::block::registry::content_player_block_allowed(
+                    self,
+                    player,
+                    *position,
+                    broken_block_state.id,
+                    false,
+                )
+            {
+                drop(mutation);
+                if globally_allowed && let Some(hook) = hook {
+                    hook(&PlayerBreakRequest {
+                        world: self,
+                        player,
+                        position: *position,
+                        state: broken_block_state.id,
+                        allowed: false,
+                        drop: false,
+                    });
+                }
+                crate::block::registry::resync_denied_block_action(
+                    self,
+                    player,
+                    *position,
+                    pumpkin_util::Hand::Right,
+                );
+                return None;
+            }
         }
 
         let mut flags = flags;
@@ -8010,6 +8061,45 @@ impl World {
         }
         if event.cancelled {
             return None;
+        }
+
+        if let (Some(player), Some(hook)) = (cause, hook) {
+            // A journaled custom decision takes the world checkpoint gate.
+            let (_, fluid) = self.get_fluid_and_fluid_state(position);
+            drop(mutation);
+            match hook(&PlayerBreakRequest {
+                world: self,
+                player,
+                position: *position,
+                state: broken_block_state.id,
+                allowed: true,
+                drop: event.drop,
+            }) {
+                PlayerBreakOutcome::Broken => {
+                    self.broadcast_destroy_block_particles(
+                        position,
+                        broken_block_state.id,
+                        fluid.block_state_id,
+                        cause,
+                    );
+                    return Some(broken_block_state.id);
+                }
+                PlayerBreakOutcome::Denied => {
+                    crate::block::registry::resync_denied_block_action(
+                        self,
+                        player,
+                        *position,
+                        pumpkin_util::Hand::Right,
+                    );
+                    return None;
+                }
+                PlayerBreakOutcome::Pass => {
+                    mutation = self.block_mutation();
+                    if self.get_block_state_id_if_loaded(position) != Some(broken_block_state.id) {
+                        return None;
+                    }
+                }
+            }
         }
 
         if is_protected_cell(broken_block_state.id) {
@@ -10230,6 +10320,28 @@ impl World {
         for pos in positions {
             poi.add_poi(pos, PoiType::TestInstance);
         }
+    }
+
+    /// Requeue already loaded ticking chunks for deferred block entity checks.
+    /// This does not load chunks or wake inventories on the calling thread.
+    pub fn queue_loaded_block_entity_migrations(&self, area: Option<(Vector2<i32>, u32)>) -> usize {
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut queued = 0;
+        for &pos in active.iter() {
+            if area.is_some_and(|(center, radius)| {
+                pos.x.abs_diff(center.x) > radius || pos.y.abs_diff(center.y) > radius
+            }) || !self.level.is_chunk_loaded(&pos)
+            {
+                continue;
+            }
+            self.pending_block_entity_migrations.push(pos);
+            queued += 1;
+        }
+        queued
     }
 
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
