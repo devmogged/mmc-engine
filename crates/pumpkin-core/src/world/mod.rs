@@ -21,6 +21,13 @@ use std::sync::{Arc, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DISCARD_LEASH_CONTENTION: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
 mod active_chunks;
 mod block_checkpoint;
 mod block_support;
@@ -648,8 +655,8 @@ impl World {
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
         let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
-        let raids = raid::Raids::read(&level.level_folder.dim_folder);
         let world = Arc::new(Self {
+            raids: std::sync::Mutex::new(raid::Raids::read(&level.level_folder.dim_folder)),
             uuid: Uuid::new_v4(),
             gameplay_random: std::sync::Mutex::new(LegacyRand::from_seed(level.seed.0)),
             level,
@@ -684,7 +691,6 @@ impl World {
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
-            raids: std::sync::Mutex::new(raids),
             raid_snapshot_gate: std::sync::Mutex::default(),
             loaded_raid_members: crossbeam::queue::SegQueue::new(),
             dragon_fight,
@@ -7141,7 +7147,15 @@ impl World {
 
     /// Returns whether this call claimed the entity's removal.
     pub fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
-        self.discard_entity_with(entity, || {})
+        self.discard_entity_if(entity, || true)
+    }
+
+    pub(crate) fn discard_entity_if(
+        &self,
+        entity: &dyn EntityBase,
+        condition: impl FnOnce() -> bool,
+    ) -> bool {
+        self.discard_entity_when(entity, condition, || {})
     }
 
     /// Run the pickup notification only for the collector that claimed removal,
@@ -7151,11 +7165,41 @@ impl World {
         entity: &dyn EntityBase,
         on_claim: impl FnOnce(),
     ) -> bool {
+        self.discard_entity_when(entity, || true, on_claim)
+    }
+
+    fn discard_entity_when(
+        &self,
+        entity: &dyn EntityBase,
+        condition: impl FnOnce() -> bool,
+        on_claim: impl FnOnce(),
+    ) -> bool {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
         let base_entity = entity.get_entity();
         let _mutation = base_entity.checkpoint_mutation();
+        if base_entity.is_removed() || !condition() {
+            return false;
+        }
+        // Share swap_leash's lock through the removal claim. The condition can
+        // scan other leashes, and cleanup can reenter entity code.
+        let leash = base_entity
+            .leashed_to
+            .try_lock()
+            .unwrap_or_else(|error| match error {
+                std::sync::TryLockError::Poisoned(error) => error.into_inner(),
+                std::sync::TryLockError::WouldBlock => {
+                    #[cfg(test)]
+                    if let Some(contended) = DISCARD_LEASH_CONTENTION.take() {
+                        let _ = contended.send(());
+                    }
+                    base_entity
+                        .leashed_to
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                }
+            });
         if base_entity
             .removal_reason
             .compare_exchange(None, Some(RemovalReason::Discarded))
@@ -7164,6 +7208,7 @@ impl World {
             return false;
         }
         base_entity.removed.store(true, Ordering::Release);
+        drop(leash);
         on_claim();
         self.multipart_entities.remove(&base_entity.entity_id);
 
@@ -7232,15 +7277,21 @@ impl World {
             .await;
         drop(unloading_uuids);
 
-        for entity in entities_to_remove {
+        let mut unloaded_knots = false;
+        for entity in &entities_to_remove {
             let base = entity.get_entity();
+            let is_knot = base.entity_type == &EntityType::LEASH_KNOT;
+            // Serialize the unload claim with attachments to this knot.
+            let knot_mutation = is_knot.then(|| base.checkpoint_mutation());
             let unloaded = base.removal_reason.load() == Some(RemovalReason::UnloadedToChunk)
                 || base
                     .removal_reason
                     .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
                     .is_ok();
+            drop(knot_mutation);
             if unloaded {
                 base.removed.store(true, Ordering::Release);
+                unloaded_knots |= is_knot;
             }
             self.entity_tracker.remove_entity(entity.as_ref(), self);
             self.spawn_state.load().remove_entity(self, entity.as_ref());
@@ -7254,6 +7305,16 @@ impl World {
                 );
             }
         }
+
+        if unloaded_knots {
+            // Keep the removed knots alive while neighbouring mobs convert matching weak links.
+            for entity in self.entities.load().iter() {
+                if entity.get_mob().is_some() {
+                    entity.get_entity().suspend_unloading_knot_leash();
+                }
+            }
+        }
+        drop(entities_to_remove);
 
         for chunk_pos in &chunks_set {
             self.save_block_entities(*chunk_pos);
