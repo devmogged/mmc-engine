@@ -17,7 +17,7 @@ use crate::entity::{
     Entity, EntityBase,
     ai::goal::Goal,
     mob::{
-        Mob, MobEntity,
+        Mob, MobEntity, carrier_behavior,
         cube_mob::{
             CubeMob, CubeMobData, CubeMobFloatGoal, CubeMobKeepOnJumpingGoal, CubeMobMoveControl,
             CubeMobRandomDirectionGoal,
@@ -143,7 +143,10 @@ impl SlimeEntity {
     /// melee range and in sight. Sight is checked fresh, not through the sensing cache, which
     /// `NoAI` cubes never clear.
     pub fn deal_damage(&self, player: &crate::entity::player::Player) {
-        if self.entity.is_in_attack_range(player)
+        if !self
+            .entity
+            .carrier_behavior_disabled(carrier_behavior::SLIME)
+            && self.entity.is_in_attack_range(player)
             && self.get_entity().has_line_of_sight(player.get_entity())
             && self.entity.try_attack(self, player)
         {
@@ -152,7 +155,14 @@ impl SlimeEntity {
     }
 
     pub fn get_size(&self) -> i32 {
-        CubeMob::get_size(self)
+        if self
+            .entity
+            .carrier_behavior_disabled(carrier_behavior::SLIME)
+        {
+            1
+        } else {
+            CubeMob::get_size(self)
+        }
     }
 
     pub fn is_tiny(&self) -> bool {
@@ -279,6 +289,12 @@ impl Mob for SlimeEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        if self
+            .entity
+            .carrier_behavior_disabled(carrier_behavior::SLIME)
+        {
+            return;
+        }
         self.set_size(nbt.get_int("Size").unwrap_or(0) + 1, false);
         self.cube.was_on_ground.store(
             nbt.get_bool("wasOnGround").unwrap_or(false),
@@ -310,7 +326,12 @@ impl Mob for SlimeEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        crate::entity::mob::cube_mob::tick_cube_mob(self);
+        if !self
+            .entity
+            .carrier_behavior_disabled(carrier_behavior::SLIME)
+        {
+            crate::entity::mob::cube_mob::tick_cube_mob(self);
+        }
     }
 
     fn mob_receives_player_touch(&self) -> bool {
