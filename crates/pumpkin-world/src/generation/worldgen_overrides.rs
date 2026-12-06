@@ -214,6 +214,7 @@ impl WorldgenOverrides {
                 "structure sets name undefined structures: {undefined:?}"
             ));
         }
+        registry.validate_exclusions()?;
         registry.set_biome_tags(self.biome_tags.clone());
         pumpkin_data::structure_registry::install(registry);
         Ok(())
