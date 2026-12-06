@@ -489,6 +489,8 @@ pub struct PlayerPlacedArgs<'a> {
 pub struct OnLandedUponArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub position: BlockPos,
+    pub state_id: BlockStateId,
     pub fall_distance: f64,
     pub entity: &'a dyn EntityBase,
 }

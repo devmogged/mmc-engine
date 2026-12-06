@@ -1996,25 +1996,15 @@ impl BlockRegistry {
         }
     }
 
-    pub fn on_landed_upon(
-        &self,
-        block: &Block,
-        world: &Arc<World>,
-        fall_distance: f64,
-        entity: &dyn EntityBase,
-    ) {
-        let pumpkin_block = self.get_pumpkin_block(block.id);
+    pub fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
+        let pumpkin_block = self.get_pumpkin_block(args.block.id);
         if let Some(pumpkin_block) = pumpkin_block {
-            pumpkin_block.on_landed_upon(OnLandedUponArgs {
-                world,
-                block,
-                fall_distance,
-                entity,
-            });
+            pumpkin_block.on_landed_upon(args);
         } else {
             let reduced_fall_distance =
-                fall_distance * f64::from(1.0 - block.fall_distance_reduction);
-            entity.cause_fall_damage(entity, reduced_fall_distance, 1.0);
+                args.fall_distance * f64::from(1.0 - args.block.fall_distance_reduction);
+            args.entity
+                .cause_fall_damage(args.entity, reduced_fall_distance, 1.0);
         }
     }
 

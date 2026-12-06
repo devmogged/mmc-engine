@@ -6133,10 +6133,18 @@ impl Entity {
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
             let world = self.world.load_full();
-            let block = world.get_block(&self.get_pos_with_y_offset(0.2).0);
+            let position = self.get_pos_with_y_offset(0.2).0;
+            let (block, state) = world.get_block_and_state(&position);
             world
                 .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
+                .on_landed_upon(crate::block::OnLandedUponArgs {
+                    world: &world,
+                    block,
+                    position,
+                    state_id: state.id,
+                    fall_distance,
+                    entity: caller,
+                });
         }
     }
 
