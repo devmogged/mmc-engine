@@ -7705,7 +7705,42 @@ impl World {
             );
         }
 
-        let committed = if let Some(expected) = expected {
+        let tool = cause.map(|player| player.inventory().held_item());
+        let mining_hook = tool
+            .as_ref()
+            .and_then(crate::block::player_mined_loot_hook)
+            .filter(|_| {
+                !flags.contains(BlockFlags::SKIP_DROPS)
+                    && cause.is_some_and(|player| {
+                        player.gamemode.load() != pumpkin_util::GameMode::Creative
+                    })
+            });
+        let params = crate::world::loot::LootContextParameters {
+            world: Some(self),
+            tool: tool.clone().filter(|item| !item.is_empty()),
+            block_state: Some(broken_block_state),
+            position: Some(position.to_f64()),
+            killed_by_player: Some(cause.is_some()),
+            ..Default::default()
+        };
+        let (mined_loot, other_preimage) = if mining_hook.is_some() {
+            (
+                Some(crate::block::collect_loot_with_preimage(
+                    self,
+                    broken_block,
+                    position,
+                    &params,
+                    loot_preimage,
+                )),
+                None,
+            )
+        } else {
+            (None, loot_preimage)
+        };
+
+        let committed = if let Some(expected) =
+            expected.or_else(|| mining_hook.map(|_| broken_block_state.id))
+        {
             let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
             let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
             Some((previous, replacement))
@@ -7713,23 +7748,14 @@ impl World {
             None
         };
 
-        let tool = cause.map(|player| player.inventory().held_item());
-        if !flags.contains(BlockFlags::SKIP_DROPS) {
-            let params = crate::world::loot::LootContextParameters {
-                world: Some(self),
-                tool: tool.clone().filter(|item| !item.is_empty()),
-                block_state: Some(broken_block_state),
-                position: Some(position.to_f64()),
-                killed_by_player: Some(cause.is_some()),
-                ..Default::default()
-            };
+        if mined_loot.is_none() && !flags.contains(BlockFlags::SKIP_DROPS) {
             crate::block::drop_loot_with_preimage(
                 self,
                 broken_block,
                 position,
                 true,
                 &params,
-                loot_preimage,
+                other_preimage,
             );
         }
 
@@ -7755,6 +7781,18 @@ impl World {
                 replacement,
             )
         };
+        if let (Some(hook), Some(mut drops), Some(player), Some(tool)) =
+            (mining_hook, mined_loot, cause, tool.as_ref())
+        {
+            drop(mutation);
+            if !drops.is_empty() {
+                hook(self, player, *position, broken_state_id, tool, &mut drops);
+                for stack in drops {
+                    self.drop_stack(position, stack);
+                }
+            }
+            crate::block::drop_block_experience(self, broken_block, position, Some(tool));
+        }
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {

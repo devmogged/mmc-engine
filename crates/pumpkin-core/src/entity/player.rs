@@ -2409,12 +2409,22 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
+        let contents = stack
+            .get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
+            .map(|container| container.items.clone());
         let result = self.damage_item_stack(&mut stack, amount);
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
             self.inventory.set_slot(slot_index, updated_stack.clone());
             if result == DamageResult::Broken {
+                if let Some(contents) = contents {
+                    let world = self.world();
+                    let position = self.get_entity().pos.load();
+                    for (_, item) in contents {
+                        world.spawn_item_at(position, item);
+                    }
+                }
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
                     original_item.id as i32,

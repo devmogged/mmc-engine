@@ -5132,6 +5132,7 @@ impl Entity {
     }
 
     fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList) {
+        let _mutation = self.checkpoint_mutation();
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
         if old != dimensions && self.native_dimensions.load().is_some() {

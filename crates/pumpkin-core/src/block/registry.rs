@@ -743,11 +743,15 @@ impl BlockRegistry {
             return false;
         }
 
+        Self::entity_type_blocks_placement(entity)
+    }
+
+    fn entity_type_blocks_placement(entity: &dyn EntityBase) -> bool {
         if entity.get_living_entity().is_some() {
             return true;
         }
 
-        let entity_type = base_entity.entity_type;
+        let entity_type = entity.get_entity().entity_type;
         let resource_name = entity_type.resource_name;
         entity_type == &pumpkin_data::entity::EntityType::END_CRYSTAL
             || entity_type == &pumpkin_data::entity::EntityType::FALLING_BLOCK
@@ -757,12 +761,40 @@ impl BlockRegistry {
             || resource_name.ends_with("_raft")
     }
 
-    /// Check the candidate state's collision shapes against live building obstructions.
-    pub fn placement_unobstructed(world: &World, position: BlockPos, state: BlockStateId) -> bool {
-        !state
+    /// Hold the blocking entities' position checkpoints until placement commits.
+    /// The lifecycle gate pins the world's entity membership during this operation.
+    pub fn with_unobstructed_placement<T>(
+        world: &World,
+        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        position: BlockPos,
+        state: BlockStateId,
+        place: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let players = world.players.load();
+        let entities = world.entities.load();
+        let candidates = players
+            .iter()
+            .map(|player| player.as_ref() as &dyn EntityBase)
+            .chain(entities.iter().map(AsRef::as_ref))
+            .filter(|entity| Self::entity_type_blocks_placement(*entity));
+        let shapes: Vec<_> = state
             .to_state()
             .get_block_collision_shapes_at(&position)
-            .any(|shape| Self::has_blocking_entity_in_box(world, &shape.at_pos(position)))
+            .map(|shape| shape.at_pos(position))
+            .collect();
+        let mut guards = Vec::new();
+        for entity in candidates {
+            let base = entity.get_entity();
+            guards.push(base.try_checkpoint_mutation()?);
+            if Self::entity_blocks_block_placement(entity)
+                && shapes
+                    .iter()
+                    .any(|shape| base.bounding_box.load().intersects(shape))
+            {
+                return None;
+            }
+        }
+        place()
     }
 
     fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
