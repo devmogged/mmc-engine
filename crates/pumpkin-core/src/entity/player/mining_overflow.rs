@@ -179,14 +179,3 @@ pub(super) fn inventory_tick(player: &Player) {
         player.sync_inventory_to_client();
     }
 }
-
-pub(super) fn break_contents(tool: &ItemStack) -> Option<Vec<ItemStack>> {
-    capacity(tool)?;
-    Some(
-        tool.get_data_component::<ContainerImpl>()?
-            .items
-            .iter()
-            .map(|(_, stack)| stack.clone())
-            .collect(),
-    )
-}
