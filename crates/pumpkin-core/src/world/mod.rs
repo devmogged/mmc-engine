@@ -6104,6 +6104,7 @@ impl World {
                     && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
                         record,
                     ))
+                || crate::entity::experience_orb::ExperienceOrbEntity::is_durable_record(record)
                 || crate::entity::falling::FallingEntity::is_journaled_content_record(record)
                 || (entity.get_living_entity().is_some()
                     && entity.get_player().is_none()

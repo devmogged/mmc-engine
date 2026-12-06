@@ -159,6 +159,45 @@ impl ExperienceOrbEntity {
         }
     }
 
+    /// Prepare native orb denominations for a journaled award without spawning them.
+    pub fn durable_award(
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        mut amount: u32,
+        mut next_id: impl FnMut() -> uuid::Uuid,
+    ) -> Vec<NbtCompound> {
+        let mut records = Vec::new();
+        while amount != 0 {
+            let value = Self::round_to_orb_size(amount);
+            let entity = Entity::from_uuid(
+                next_id(),
+                world.clone(),
+                position,
+                &EntityType::EXPERIENCE_ORB,
+            );
+            let mut orb = Self::new(entity, value);
+            let count = amount / value;
+            *orb.value_count
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = (value, count);
+            amount %= value;
+            let mut record = NbtCompound::new();
+            orb.write_nbt(&mut record);
+            record.put_bool(crate::world::DURABLE_ENTITY_MARKER, true);
+            records.push(record);
+        }
+        records
+    }
+
+    /// Only nonempty, persisted orb images can be reconstructed from a publication.
+    pub fn is_durable_record(record: &NbtCompound) -> bool {
+        record.get_string("id") == Some("minecraft:experience_orb")
+            && record.get_bool(crate::world::DURABLE_ENTITY_MARKER) == Some(true)
+            && record.get_short("Value").is_some_and(|value| value > 0)
+            && record.get_int("Count").is_some_and(|count| count > 0)
+            && record.get_short("Health").is_some_and(|health| health > 0)
+    }
+
     pub fn spawn(world: &Arc<World>, position: Vector3<f64>, amount: u32) {
         Self::spawn_with_direction(world, position, Vector3::new(0.0, 0.0, 0.0), amount);
     }
