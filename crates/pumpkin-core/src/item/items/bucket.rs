@@ -42,6 +42,10 @@ pub trait CustomFishBuckets: Send + Sync {
     fn is_lava(&self, _item: &Item) -> bool {
         false
     }
+    fn save_state(&self, _mob: &dyn EntityBase, _item: &Item) -> Option<NbtCompound> {
+        None
+    }
+    fn restore_state(&self, _mob: &dyn EntityBase, _item: &Item, _state: &NbtCompound) {}
     fn create(
         &self,
         item: &Item,
@@ -58,6 +62,21 @@ pub fn install_custom_fish_buckets(buckets: Box<dyn CustomFishBuckets>) -> bool 
 
 pub(crate) fn custom_fish_bucket_for(mob: &dyn EntityBase) -> Option<&'static Item> {
     CUSTOM_FISH_BUCKETS.get()?.bucket_for(mob)
+}
+
+pub(crate) fn save_custom_fish_bucket_state(mob: &dyn EntityBase, stack: &mut ItemStack) {
+    let Some(state) = CUSTOM_FISH_BUCKETS
+        .get()
+        .and_then(|registry| registry.save_state(mob, stack.item))
+    else {
+        return;
+    };
+    let mut nbt = stack
+        .get_data_component::<BucketEntityDataImpl>()
+        .and_then(|data| data.nbt.clone())
+        .unwrap_or_default();
+    nbt.put_compound("moddedmc:fish_state", state);
+    stack.set_data_component(BucketEntityDataImpl { nbt: Some(nbt) });
 }
 
 pub(crate) fn is_custom_fish_bucket(item: &Item) -> bool {
@@ -263,6 +282,11 @@ fn apply_mob_bucket_components(
             && let Some(nbt) = &data.nbt
         {
             bucketable.load_from_bucket_tag(nbt);
+            if let Some(registry) = CUSTOM_FISH_BUCKETS.get()
+                && let Some(state) = nbt.get_compound("moddedmc:fish_state")
+            {
+                registry.restore_state(mob, bucket_stack.item, state);
+            }
         }
         bucketable.set_from_bucket(true);
         apply_sulfur_cube_content(bucket_stack, mob);

@@ -122,6 +122,7 @@ pub fn bucket_mob_pickup(
     }
     let mut bucket = ItemStack::new(1, bucket_item);
     mob.save_to_bucket_tag(&mut bucket);
+    crate::item::items::bucket::save_custom_fish_bucket_state(mob, &mut bucket);
     crate::item::items::bucket::give_filled_mob_bucket(stack, player, bucket);
     entity.remove();
     Some(true)
