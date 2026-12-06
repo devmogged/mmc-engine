@@ -11,7 +11,6 @@ use crate::entity::ai::target_match::{SearchArea, TargetMatch};
 use crate::entity::ai::target_predicate::TargetPredicate;
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::passive::animal::Animal;
-use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{EntityBase, ai::pathfinder::NavigatorGoal, mob::Mob, r#type::from_type};
 use crate::world::World;
 
@@ -43,7 +42,7 @@ pub fn logical_breeding_enabled(entity: &dyn EntityBase) -> bool {
         .is_some_and(|hooks| (hooks.enabled)(entity))
 }
 
-fn embedded_kind(entity: &dyn EntityBase) -> Option<String> {
+pub(crate) fn embedded_kind(entity: &dyn EntityBase) -> Option<String> {
     EMBEDDER_BREEDING
         .get()
         .and_then(|hooks| (hooks.kind)(entity))
@@ -213,19 +212,7 @@ impl BreedGoal {
                 pumpkin_data::statistic::CustomStatistic::AnimalsBred as i32,
                 1,
             );
-            player.trigger_advancement(AdvancementTrigger::BredAnimal {
-                parent_type: kind
-                    .clone()
-                    .unwrap_or_else(|| format!("minecraft:{}", entity.entity_type.resource_name)),
-                partner_type: mate_kind.unwrap_or_else(|| {
-                    format!("minecraft:{}", mate.get_entity().entity_type.resource_name)
-                }),
-                child_type: baby.as_ref().map(|baby| {
-                    kind.clone().unwrap_or_else(|| {
-                        format!("minecraft:{}", baby.get_entity().entity_type.resource_name)
-                    })
-                }),
-            });
+            player.trigger_bred_animals(mob, mate, baby.as_deref());
         }
 
         mob_entity.reset_love_ticks();
