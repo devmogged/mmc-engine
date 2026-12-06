@@ -14,7 +14,7 @@ use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 
-type FenceGateProperties = pumpkin_data::block_properties::OakFenceGateLikeProperties;
+use super::fence_gates::{gate_properties, has_gate_properties};
 type WallProperties = pumpkin_data::block_properties::ResinBrickWallLikeProperties;
 
 const DIRECTIONS: [HorizontalFacing; 4] = [
@@ -205,8 +205,8 @@ fn connects_to(direction: HorizontalFacing, block: &Block, state: &BlockState) -
         || !is_exception_for_connection(block) && state.is_side_solid(face)
         || block.has_tag(&tag::Block::MINECRAFT_BARS)
         || block.has_tag(&tag::Block::C_GLASS_PANES)
-        || FenceGateProperties::handles_block_id(block.id) && {
-            let gate = FenceGateProperties::from_state_id(state.id);
+        || has_gate_properties(block) && {
+            let gate = gate_properties(state.id);
             gate.facing == direction.rotate_clockwise()
                 || gate.facing == direction.rotate_counter_clockwise()
         }

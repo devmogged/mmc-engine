@@ -275,6 +275,11 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn on_scheduled_tick(&self, _args: OnScheduledTickArgs<'_>) {}
 
+    /// Native callbacks may mutate the world outside the scheduled block's chunk.
+    fn needs_serial_scheduled_tick(&self, _block: &Block) -> bool {
+        false
+    }
+
     /// Applies an AI open or close request to a registered custom door.
     fn set_door_open(&self, _world: &Arc<World>, _pos: &BlockPos, _block: &Block, _open: bool) {}
 
