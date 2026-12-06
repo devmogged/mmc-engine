@@ -21,6 +21,9 @@ use uuid::Uuid;
 
 use crate::bot::HeadlessBot;
 
+// Place both groups above the fixtures because a flat world starts near the floor.
+const ISLAND_HEIGHT_OFFSETS: [f64; 2] = [112.0, 224.0];
+
 pub fn run_peaceful_despawn_test(
     server: &Arc<Server>,
     bot: &HeadlessBot,
@@ -143,7 +146,7 @@ pub fn run_mid_tick_difficulty_test(
 
     let result = (|| {
         // Two separated groups make island planning possible without affecting the cart or mob.
-        for height in [-112.0, 112.0] {
+        for height in ISLAND_HEIGHT_OFFSETS {
             for _ in 0..8 {
                 let marker = from_type(
                     &EntityType::MARKER,
@@ -307,7 +310,7 @@ pub fn run_late_peaceful_wither_test(
     let original_difficulty = world.level_info.load().difficulty;
     let result = (|| {
         world.set_difficulty(Difficulty::Normal);
-        for height in [-112.0, 112.0] {
+        for height in ISLAND_HEIGHT_OFFSETS {
             for _ in 0..8 {
                 let marker = from_type(
                     &EntityType::MARKER,
@@ -336,23 +339,42 @@ pub fn run_late_peaceful_wither_test(
         )));
         for entity in &fixtures {
             if !world.spawn_entity(entity.clone()) {
-                return Err("Could not spawn late Peaceful fixtures");
+                return Err("Could not spawn late Peaceful fixtures".into());
             }
         }
 
         server.tick_rate_manager.tick();
         server.tick();
-        if !present_during_tick.load(Relaxed) {
-            return Err("The observer did not see the Wither during the planned island tick");
-        }
         let entity = wither.get_entity();
+        if !present_during_tick.load(Relaxed) {
+            let fixture_ticks: Vec<_> = fixtures
+                .iter()
+                .map(|fixture| fixture.get_entity().tick_count.load(Relaxed))
+                .collect();
+            let other_entities: Vec<_> = world
+                .entities
+                .load()
+                .iter()
+                .map(|entity| entity.get_entity())
+                .filter(|entity| {
+                    !fixtures
+                        .iter()
+                        .any(|fixture| fixture.get_entity().entity_id == entity.entity_id)
+                })
+                .map(|entity| entity.entity_type.resource_name)
+                .collect();
+            return Err(format!(
+                "The observer did not see the Wither during the planned island tick. Fixture ticks: {fixture_ticks:?}, Wither removal: {:?}, other entities: {other_entities:?}",
+                entity.removal_reason.load()
+            ));
+        }
         if world.level_info.load().difficulty != Difficulty::Peaceful
             || wither.get_invulnerable_ticks() != 1
             || entity.tick_count.load(Relaxed) != 1
             || entity.removal_reason.load() != Some(RemovalReason::Discarded)
             || world.get_entity_by_id(entity.entity_id).is_some()
         {
-            return Err("Wither was not discarded before its final invulnerability tick");
+            return Err("Wither was not discarded before its final invulnerability tick".into());
         }
         Ok(())
     })();

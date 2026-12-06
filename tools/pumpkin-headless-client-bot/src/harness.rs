@@ -7,11 +7,9 @@ use pumpkin_core::{
     serve_java_connection,
     server::Server,
 };
-use pumpkin_data::{
-    dimension::Dimension,
-    game_rules::{GameRule, GameRuleValue},
-};
-use pumpkin_util::{PermissionLvl, math::vector2::Vector2};
+use pumpkin_data::dimension::Dimension;
+use pumpkin_util::{PermissionLvl, math::vector2::Vector2, world_seed::Seed};
+use pumpkin_world::world_info::{LevelData, WorldInfoWriter, anvil::AnvilLevelInfo};
 use tokio::net::TcpListener;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -41,7 +39,17 @@ pub fn test_configs(temp_dir: &tempfile::TempDir) -> (BasicConfiguration, Advanc
 }
 
 pub async fn create_test_server(temp_dir: &tempfile::TempDir) -> Result<Arc<Server>, String> {
-    let (basic_config, advanced_config) = test_configs(temp_dir);
+    let (mut basic_config, advanced_config) = test_configs(temp_dir);
+    basic_config.seed = Seed(0);
+
+    // Structures can add entities even when mob spawning is disabled.
+    let mut level = LevelData::default_with_preset(basic_config.seed, "flat");
+    level.game_rules.spawn_mobs = false;
+    level.game_rules.spawner_blocks_work = false;
+    AnvilLevelInfo
+        .write_world_info(&level, temp_dir.path())
+        .map_err(|err| format!("Failed to write flat bot test world: {err}"))?;
+
     let server = Server::new(
         basic_config,
         advanced_config,
@@ -51,12 +59,9 @@ pub async fn create_test_server(temp_dir: &tempfile::TempDir) -> Result<Arc<Serv
     )
     .await
     .map_err(|err| format!("Failed to initialize test Server: {err}"))?;
-    // Keep ambient mobs out of entity island planning, including chunk-generation spawns.
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    for rule in [GameRule::SpawnMobs, GameRule::SpawnerBlocksWork] {
-        if !world.set_game_rule(&rule, GameRuleValue::Bool(false)) {
-            return Err(format!("Failed to disable {rule} in the bot test world"));
-        }
+    if !world.is_flat() {
+        return Err("The bot test server did not load the flat world".into());
     }
     Ok(server)
 }
