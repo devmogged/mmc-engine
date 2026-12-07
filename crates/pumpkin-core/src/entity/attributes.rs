@@ -270,6 +270,45 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
     }
 }
 
+/// A new Java observer needs current syncable attributes even when none are dirty.
+pub(crate) fn java_attribute_snapshot(
+    living: &LivingEntity,
+) -> Vec<pumpkin_protocol::java::client::play::Property> {
+    let attributes = living
+        .attributes
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    java_attribute_properties(&attributes)
+}
+
+fn java_attribute_properties(
+    attributes: &FxHashMap<u8, AttributeInstance>,
+) -> Vec<pumpkin_protocol::java::client::play::Property> {
+    use pumpkin_protocol::java::client::play::{AttributeModifier, Property};
+    Attributes::ALL
+        .iter()
+        .filter(|attribute| attribute.client_syncable)
+        .filter_map(|attribute| {
+            let instance = attributes.get(&attribute.id)?;
+            Some(Property::new(
+                i32::from(attribute.id).into(),
+                instance.base_value,
+                instance
+                    .modifiers
+                    .iter()
+                    .map(|modifier| {
+                        AttributeModifier::new(
+                            modifier.id.clone(),
+                            modifier.amount,
+                            modifier.operation as i8,
+                        )
+                    })
+                    .collect(),
+            ))
+        })
+        .collect()
+}
+
 /// Send updates for multiple attributes in a single packet for the given living entity.
 pub fn send_attribute_updates_for_living(
     living: &crate::entity::living::LivingEntity,
@@ -467,6 +506,28 @@ mod tests {
     use super::*;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::entity::EntityType;
+
+    #[test]
+    fn new_observer_receives_clean_saved_scale_and_modifiers() {
+        let mut scale = AttributeInstance::new(1.2);
+        scale.add_or_replace_permanent_modifier(Modifier {
+            id: "test:scale".into(),
+            amount: 0.5,
+            operation: ModifierOperation::MultiplyTotal,
+        });
+        scale.dirty.store(false, Ordering::Relaxed);
+        let mut attributes = FxHashMap::default();
+        attributes.insert(Attributes::SCALE.id, scale);
+        attributes.insert(Attributes::ATTACK_DAMAGE.id, AttributeInstance::new(7.0));
+        let properties = java_attribute_properties(&attributes);
+        assert_eq!(properties.len(), 1);
+        assert_eq!(properties[0].id.0, i32::from(Attributes::SCALE.id));
+        assert!((properties[0].value - 1.2).abs() < f64::EPSILON);
+        assert_eq!(properties[0].modifiers.len(), 1);
+        assert_eq!(properties[0].modifiers[0].id, "test:scale");
+        assert!((properties[0].modifiers[0].amount - 0.5).abs() < f64::EPSILON);
+        assert_eq!(properties[0].modifiers[0].operation, 2);
+    }
 
     #[test]
     fn named_modifier_replacement_and_persistence_preserve_other_modifiers() {

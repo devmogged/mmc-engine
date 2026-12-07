@@ -786,6 +786,18 @@ impl TrackedEntity {
         }
 
         if let Some(living) = self.entity.get_living_entity() {
+            if let ClientPlatform::Java(client) = player.client.as_ref() {
+                let attributes = crate::entity::attributes::java_attribute_snapshot(living);
+                if !attributes.is_empty() {
+                    let packet = pumpkin_protocol::java::client::play::CUpdateAttributes::new(
+                        self.entity_id.into(),
+                        attributes,
+                    );
+                    if let Ok(data) = client.serialize_packet(&packet) {
+                        client.try_enqueue_packet(data);
+                    }
+                }
+            }
             if let Ok(equipment_guard) = living.entity_equipment.try_lock() {
                 let mut equipment_list = Vec::new();
                 for (slot, item_stack) in &equipment_guard.equipment {

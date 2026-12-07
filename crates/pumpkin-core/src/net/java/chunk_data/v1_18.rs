@@ -1,5 +1,9 @@
 use super::util::write_compound_nbt;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::bit_set::BitSet;
+use pumpkin_protocol::codec::item_stack_seralizer::item_client_nbt;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_protocol::ser::WritingError;
@@ -241,15 +245,7 @@ pub(crate) fn write_chunk_data_with_shapes(
         });
         write.write_var_int(&VarInt(id as i32))?;
 
-        let mut client_nbt = nbt.clone();
-        client_nbt.child_tags.remove("id");
-        client_nbt.child_tags.remove("x");
-        client_nbt.child_tags.remove("y");
-        client_nbt.child_tags.remove("z");
-        client_nbt.child_tags.remove("LootTable");
-        client_nbt.child_tags.remove("LootTableSeed");
-        client_nbt.child_tags.remove("PumpkinCustomData");
-        client_nbt.child_tags.remove("BukkitValues");
+        let client_nbt = block_entity_client_nbt(nbt);
         write_compound_nbt(&mut write, &client_nbt, version)?;
     }
 
@@ -330,4 +326,80 @@ pub(crate) fn write_chunk_data_with_shapes(
     }
 
     Ok(())
+}
+
+fn block_entity_client_nbt(saved: &NbtCompound) -> NbtCompound {
+    let mut client = saved.clone();
+    // Chunk packets read persisted records, not the live block entity's update NBT.
+    // Keep native IDs on disk and translate the embedded record only for Java.
+    if saved.get_string("id") == Some("minecraft:jukebox")
+        && let Some(record) = saved.get_compound("RecordItem")
+        && let Some(stack) = ItemStack::read_item_stack(record)
+        && stack.item.id >= Item::VANILLA_COUNT
+    {
+        if let Some(projected) = item_client_nbt(&stack) {
+            client.put_compound("RecordItem", projected);
+        } else {
+            client.child_tags.remove("RecordItem");
+        }
+    }
+    for key in [
+        "id",
+        "x",
+        "y",
+        "z",
+        "LootTable",
+        "LootTableSeed",
+        "PumpkinCustomData",
+        "BukkitValues",
+    ] {
+        client.child_tags.remove(key);
+    }
+    client
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::content::{ItemDefinition, Registry};
+
+    #[test]
+    fn chunk_jukebox_projects_native_record_without_mutating_saved_data() {
+        let dir = tempfile::tempdir().unwrap();
+        Registry::open(
+            &dir.path().join("content.json"),
+            &[],
+            &[ItemDefinition {
+                name: "test:chunk_record".into(),
+                display_name: "Record".into(),
+                carrier: &Item::MUSIC_DISC_13,
+                components: Vec::new(),
+                removed_components: Vec::new(),
+                client_components: Vec::new(),
+                crafting_remainder: None,
+            }],
+        )
+        .unwrap()
+        .install()
+        .unwrap();
+
+        let mut record = NbtCompound::new();
+        record.put_string("id", "test:chunk_record".into());
+        record.put_int("count", 1);
+        let mut saved = NbtCompound::new();
+        saved.put_string("id", "minecraft:jukebox".into());
+        saved.put_compound("RecordItem", record);
+        saved.put_long("ticks_since_song_started", 17);
+
+        let client = block_entity_client_nbt(&saved);
+        let projected = client.get_compound("RecordItem").unwrap();
+        assert_eq!(projected.get_string("id"), Some("minecraft:music_disc_13"));
+        assert_eq!(
+            saved.get_compound("RecordItem").unwrap().get_string("id"),
+            Some("test:chunk_record")
+        );
+        assert_eq!(client.get_long("ticks_since_song_started"), Some(17));
+        assert_eq!(saved.get_string("id"), Some("minecraft:jukebox"));
+        assert_eq!(client.get_string("id"), None);
+    }
 }
