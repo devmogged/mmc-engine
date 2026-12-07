@@ -1,3 +1,4 @@
+use super::super::logical_shapes::{self, SectionSnapshot};
 use super::util::write_compound_nbt;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -29,7 +30,7 @@ pub(crate) fn write_chunk_data_with_shapes(
     chunk: &ChunkData,
     mut write: impl Write,
     version: JavaMinecraftVersion,
-    mut shapes: Option<&mut Vec<Vec<u8>>>,
+    mut shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<(), WritingError> {
     write.write_i32_be(chunk.x)?;
     write.write_i32_be(chunk.z)?;
@@ -102,33 +103,16 @@ pub(crate) fn write_chunk_data_with_shapes(
             block_sections.iter().zip(biome_sections.iter()).enumerate()
         {
             if let Some(sidecar) = shapes.as_deref_mut()
-                && block_palette.contains_matching(|state| !state.is_vanilla())
-            {
-                let mut entries = Vec::new();
-                for y in 0..16 {
-                    for z in 0..16 {
-                        for x in 0..16 {
-                            let state = block_palette.get(x, y, z);
-                            if !state.is_vanilla() {
-                                entries.push((
-                                    super::super::logical_shapes::index(
-                                        x as i32, y as i32, z as i32,
-                                    ),
-                                    state.as_u32(),
-                                ));
-                            }
-                        }
-                    }
-                }
-                sidecar.push(super::super::logical_shapes::payload(
+                && let Some(snapshot) = logical_shapes::snapshot(
                     pumpkin_util::math::vector3::Vector3::new(
                         chunk.x,
                         chunk.section.min_y.div_euclid(16) + section_index as i32,
                         chunk.z,
                     ),
-                    true,
-                    &entries,
-                ));
+                    block_palette,
+                )
+            {
+                sidecar.push(snapshot);
             }
             let non_empty_block_count = block_palette.non_air_block_count() as i16;
             blocks_and_biomes_buf.write_i16_be(non_empty_block_count)?;
