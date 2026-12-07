@@ -253,6 +253,9 @@ impl dyn EntityBase + '_ {
             .enumerate()
             .find(|(_, rider)| rider.get_entity().entity_id == passenger.entity_id)
             .map(|(index, rider)| (index, rider.clone()))?;
+        if let Some(offset) = passenger.rider_offset_for(self.get_entity().entity_id) {
+            return Some(self.get_entity().pos.load() + offset);
+        }
         let seat = self
             .get_entity()
             .custom_seat_for_passenger(passenger.entity_id, index)
@@ -1610,6 +1613,11 @@ fn position_rider_with(
     else {
         return false;
     };
+    if let Some(offset) = passenger_entity.rider_offset_for(vehicle_entity.entity_id) {
+        move_to(passenger_entity, vehicle_entity.pos.load() + offset);
+        vehicle.on_rider_positioned(passenger);
+        return true;
+    }
     let custom_seat = vehicle_entity.custom_seat_for_passenger(passenger_entity.entity_id, index);
     let Some(seat) = custom_seat
         .or_else(|| vehicle.passenger_attachment_point(passenger, index))
@@ -2069,6 +2077,8 @@ pub struct Entity {
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     custom_seats: std::sync::Mutex<Vec<Option<[f64; 3]>>>,
+    /// A rider-owned, vehicle-specific world-axis offset of its feet.
+    custom_rider_offset: AtomicCell<Option<(i32, [f64; 3])>>,
     stable_seats: std::sync::Mutex<Option<StableSeats>>,
     custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
     ground_side_dismount: AtomicBool,
@@ -2394,6 +2404,7 @@ impl Entity {
             removal_reason: AtomicCell::new(None),
             passengers: std::sync::Mutex::new(Vec::new()),
             custom_seats: std::sync::Mutex::new(Vec::new()),
+            custom_rider_offset: AtomicCell::new(None),
             stable_seats: std::sync::Mutex::new(None),
             custom_dismount: std::sync::Mutex::new(Vec::new()),
             ground_side_dismount: AtomicBool::new(false),
@@ -6621,6 +6632,25 @@ impl Entity {
         seats[index] = Some(offset);
     }
 
+    /// Set the feet offset for this entity's current direct vehicle only.
+    #[must_use]
+    pub fn set_rider_offset(&self, vehicle: i32, offset: [f64; 3]) -> bool {
+        if !offset.iter().all(|v| v.is_finite() && v.abs() <= 64.0)
+            || self
+                .get_vehicle()
+                .is_none_or(|mount| mount.get_entity().entity_id != vehicle)
+        {
+            return false;
+        }
+        self.custom_rider_offset.store(Some((vehicle, offset)));
+        true
+    }
+
+    fn rider_offset_for(&self, vehicle: i32) -> Option<Vector3<f64>> {
+        let (mount, [x, y, z]) = self.custom_rider_offset.load()?;
+        (mount == vehicle).then_some(Vector3::new(x, y, z))
+    }
+
     fn custom_seat(&self, index: usize) -> Option<Vector3<f64>> {
         let seats = self
             .custom_seats
@@ -7376,6 +7406,7 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
+                    passenger.get_entity().custom_rider_offset.store(None);
                     if let Some(player) = passenger.get_player() {
                         player.pending_riding_jump.store(None);
                     }
@@ -7669,6 +7700,7 @@ impl Entity {
                 return false;
             }
             *vehicle = None;
+            rider.custom_rider_offset.store(None);
             passengers.remove(index);
             self.release_passenger_seat(rider.entity_id);
             passengers
