@@ -56,7 +56,13 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     view.set_data_component(ItemModelImpl {
         id: Cow::Borrowed(entry.item.registry_key),
     });
-    if view.get_data_component::<CustomNameImpl>().is_none() {
+    // A native display name is only a fallback. A synthetic custom name
+    // would take precedence over an explicit item-name component on the client.
+    let has_item_name_override = stack
+        .patch
+        .iter()
+        .any(|(id, value)| *id == DataComponent::ItemName && value.is_some());
+    if !has_item_name_override && view.get_data_component::<CustomNameImpl>().is_none() {
         view.set_data_component(CustomNameImpl {
             name: TextComponent::text(entry.display_name.to_owned()),
         });
@@ -1205,6 +1211,51 @@ mod content_tests {
         };
         assert_eq!(components.0["minecraft:custom_name"], "Renamed tool");
         assert!(tool.patch.is_empty());
+
+        let mut named_item = tool.clone();
+        named_item.set_data_component(ItemNameImpl {
+            name: Cow::Borrowed("test.item.alternate_name"),
+        });
+        let projected = vanilla_stack(&named_item);
+        assert!(projected.get_data_component::<CustomNameImpl>().is_none());
+        assert_eq!(
+            projected.get_data_component::<ItemNameImpl>(),
+            named_item.get_data_component::<ItemNameImpl>()
+        );
+        let pumpkin_util::text::hover::HoverEvent::ShowItem {
+            components: Some(components),
+            ..
+        } = item_hover_event(&named_item, 1)
+        else {
+            panic!("native item hover must contain projected components");
+        };
+        assert!(components.0.get("minecraft:custom_name").is_none());
+        assert_eq!(
+            components.0["minecraft:item_name"]["translate"],
+            "test.item.alternate_name"
+        );
+
+        let mut item_name_wire = Vec::new();
+        ItemStackSerializer::from(named_item.clone())
+            .write_untrusted_with_version(&mut item_name_wire, &version)?;
+        let restored = ItemStackSerializer::read_untrusted_with_version(
+            &mut item_name_wire.as_slice(),
+            &version,
+        )?
+        .to_stack();
+        assert_eq!(restored.item, named_item.item);
+        assert_eq!(
+            restored.get_data_component::<ItemNameImpl>(),
+            named_item.get_data_component::<ItemNameImpl>()
+        );
+        assert!(restored.get_data_component::<CustomNameImpl>().is_none());
+        named_item.set_custom_name("Player name".to_owned());
+        let projected = vanilla_stack(&named_item);
+        assert_eq!(projected.get_custom_name(), named_item.get_custom_name());
+        assert_eq!(
+            projected.get_data_component::<ItemNameImpl>(),
+            named_item.get_data_component::<ItemNameImpl>()
+        );
 
         assert_eq!(
             item_hover_event(&ItemStack::new(1, &Item::PAPER), 1),
