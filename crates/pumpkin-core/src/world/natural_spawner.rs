@@ -61,6 +61,8 @@ pub type EmbedderSpawnFactory =
 pub struct EmbedderSpawns {
     /// Extra entries for a biome's pool of one category.
     pub entries: fn(&'static Biome, &'static MobCategory) -> Arc<[EmbedderSpawn]>,
+    /// The logical category of a mob, including a mob restored from a save.
+    pub category: fn(&dyn EntityBase) -> Option<&'static MobCategory>,
     /// The mob's own spawn rule at a position (vanilla `SpawnPlacements` predicate).
     pub check: fn(&Arc<World>, &EmbedderSpawn, &BlockPos, EntitySpawnReason) -> bool,
     /// Create the mob at a position without adding it to the world.
@@ -667,6 +669,18 @@ fn counts_toward_spawn_limit(entity: &dyn EntityBase) -> bool {
         })
 }
 
+fn spawn_category(entity: &dyn EntityBase) -> &'static MobCategory {
+    let carrier = entity.get_entity().entity_type.category;
+    entity.get_mob().map_or(carrier, |mob| {
+        *mob.get_mob_entity().spawn_category.get_or_init(|| {
+            EMBEDDER_SPAWNS
+                .get()
+                .and_then(|spawns| (spawns.category)(entity))
+                .unwrap_or(carrier)
+        })
+    })
+}
+
 impl SpawnState {
     #[must_use]
     pub fn empty() -> Self {
@@ -688,7 +702,8 @@ impl SpawnState {
         }
         let base_entity = entity.get_entity();
         let entity_type = base_entity.entity_type;
-        if entity_type.category == &MobCategory::MISC {
+        let category = spawn_category(entity);
+        if category == &MobCategory::MISC {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
@@ -697,13 +712,10 @@ impl SpawnState {
             self.spawn_potential.add_charge(&entity_pos, cost.charge);
         }
         if entity.get_mob().is_some() || entity_type.mob {
-            self.local_mob_cap_calculator.add_mob(
-                base_entity.chunk_pos.load(),
-                world,
-                entity_type.category,
-            );
+            self.local_mob_cap_calculator
+                .add_mob(base_entity.chunk_pos.load(), world, category);
         }
-        self.mob_category_counts.add(entity_type.category);
+        self.mob_category_counts.add(category);
     }
 
     pub fn remove_entity(&self, world: &World, entity: &dyn EntityBase) {
@@ -712,7 +724,8 @@ impl SpawnState {
         }
         let base_entity = entity.get_entity();
         let entity_type = base_entity.entity_type;
-        if entity_type.category == &MobCategory::MISC {
+        let category = spawn_category(entity);
+        if category == &MobCategory::MISC {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
@@ -721,13 +734,10 @@ impl SpawnState {
             self.spawn_potential.remove_charge(&entity_pos, cost.charge);
         }
         if entity.get_mob().is_some() || entity_type.mob {
-            self.local_mob_cap_calculator.remove_mob(
-                base_entity.chunk_pos.load(),
-                world,
-                entity_type.category,
-            );
+            self.local_mob_cap_calculator
+                .remove_mob(base_entity.chunk_pos.load(), world, category);
         }
-        self.mob_category_counts.remove(entity_type.category);
+        self.mob_category_counts.remove(category);
     }
 
     pub fn new(
@@ -744,7 +754,8 @@ impl SpawnState {
             }
             let base_entity = entity.get_entity();
             let entity_type = base_entity.entity_type;
-            if entity_type.category == &MobCategory::MISC {
+            let category = spawn_category(entity.as_ref());
+            if category == &MobCategory::MISC {
                 continue;
             }
             let chunk_pos = base_entity.chunk_pos.load();
@@ -754,9 +765,9 @@ impl SpawnState {
                 potential.add_charge(&entity_pos, cost.charge);
             }
             if entity.get_mob().is_some() || entity_type.mob {
-                local_mob_cap.add_mob(chunk_pos, world, entity_type.category);
+                local_mob_cap.add_mob(chunk_pos, world, category);
             }
-            counter.add(entity_type.category);
+            counter.add(category);
         }
         Self {
             spawnable_chunk_count: chunk_count,
@@ -1800,6 +1811,45 @@ mod tests {
             state.mob_category_counts.0[MobCategory::MONSTER.id].load(Relaxed),
             1
         );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spawn_state_counts_logical_category_instead_of_carrier()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, r#type::from_type};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let rabbit = from_type(
+            &EntityType::RABBIT,
+            Vector3::new(8.0, 64.0, 8.0),
+            &world,
+            Uuid::new_v4(),
+        );
+        let mob = rabbit.get_mob().ok_or("rabbit must be a mob")?;
+        assert!(
+            mob.get_mob_entity()
+                .spawn_category
+                .set(&MobCategory::AMBIENT)
+                .is_ok()
+        );
+        let state = SpawnState::empty();
+        let ambient = MobCategory::AMBIENT.id;
+        let creature = MobCategory::CREATURE.id;
+
+        state.add_entity(&world, rabbit.as_ref());
+        assert_eq!(state.mob_category_counts.0[ambient].load(Relaxed), 1);
+        assert_eq!(state.mob_category_counts.0[creature].load(Relaxed), 0);
+
+        let entities = ArcSwap::from_pointee(vec![rabbit.clone()]);
+        let rebuilt = SpawnState::new(289, &entities, &world);
+        assert_eq!(rebuilt.mob_category_counts.0[ambient].load(Relaxed), 1);
+        assert_eq!(rebuilt.mob_category_counts.0[creature].load(Relaxed), 0);
+
+        state.remove_entity(&world, rabbit.as_ref());
+        assert_eq!(state.mob_category_counts.0[ambient].load(Relaxed), 0);
         world.level.shutdown().await;
         Ok(())
     }
