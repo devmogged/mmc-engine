@@ -2497,7 +2497,7 @@ impl DataComponentCodec<Self> for MapDecorationsImpl {
     }
 
     fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self)
+        Ok(Self::EMPTY)
     }
 }
 
