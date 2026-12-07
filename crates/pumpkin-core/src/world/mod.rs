@@ -12202,8 +12202,8 @@ mod tests {
             let raid = raids.get_mut(id).ok_or("raid missing")?;
             raid.spawn_group(&world, center);
             raid.stop(&world);
-            raid.stop(&world);
-        }
+            raid.stop(&world)
+        };
         world.tick_raids();
         COLLECT.set(false);
         assert_eq!(
