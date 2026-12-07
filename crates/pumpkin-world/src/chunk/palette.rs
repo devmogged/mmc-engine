@@ -1484,7 +1484,7 @@ mod tests {
             r#"{"blocks":{},"states":{"test:removed{}":425981},"items":{}}"#,
         )?;
         let carrier = Block::STONE.default_state.id;
-        Registry::open(
+        let mut registry = Registry::open(
             &file,
             &[BlockDefinition {
                 name: "test:wide_palette".into(),
@@ -1511,9 +1511,16 @@ mod tests {
                 }],
             }],
             &[],
-        )?
-        .install()?;
-        let wide = BlockStateId::from_runtime_id(425982).ok_or("wide registry state missing")?;
+        )?;
+        assert!(registry.state(425981).is_none());
+        let wide = registry
+            .state(425982)
+            .ok_or("wide registry state missing")?
+            .state
+            .id;
+        registry.set_state_map_color(wide, 17)?;
+        registry.install()?;
+        assert_eq!(pumpkin_data::content::state_map_color(wide), Some(17));
         crate::generation::proto_chunk::GenerationBlockMap::verify_wide_promotion(wide);
         assert_eq!(wide.vanilla_view(), carrier);
         let homogeneous = BlockPalette::Homogeneous(wide);
