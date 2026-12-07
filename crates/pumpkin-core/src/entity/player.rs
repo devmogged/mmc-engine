@@ -1079,10 +1079,18 @@ impl Player {
                 .store(false, Ordering::Relaxed);
         }
 
-        let inventory = Arc::new(PlayerInventory::new(
-            living_entity.entity_equipment.clone(),
-            living_entity.equipment_slots.clone(),
-        ));
+        let inventory = Arc::new(
+            PlayerInventory::new(
+                living_entity.entity_equipment.clone(),
+                living_entity.equipment_slots.clone(),
+            )
+            .with_equipment_profile(Some(
+                pumpkin_inventory::player::player_inventory::EquipmentProfile {
+                    name: gameprofile.name.clone(),
+                    uuid: *player_uuid.as_bytes(),
+                },
+            )),
+        );
 
         let ender_chest_inventory = Arc::new(EnderChestInventory::new());
 

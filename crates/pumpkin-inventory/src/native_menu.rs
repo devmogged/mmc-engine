@@ -415,10 +415,13 @@ impl NativeMenu {
         };
         let player_inventory = player.get_inventory();
         let trial_inventory = Arc::new(SimpleInventory::new(inventory.size()));
-        let trial_player = Arc::new(PlayerInventory::new(
-            Arc::new(Mutex::new(EntityEquipment::new())),
-            Arc::clone(&player_inventory.equipment_slots),
-        ));
+        let trial_player = Arc::new(
+            PlayerInventory::new(
+                Arc::new(Mutex::new(EntityEquipment::new())),
+                Arc::clone(&player_inventory.equipment_slots),
+            )
+            .with_equipment_profile(player_inventory.equipment_profile().cloned()),
+        );
         let mut inner = GenericContainerScreenHandler::new(
             window,
             sync_id,

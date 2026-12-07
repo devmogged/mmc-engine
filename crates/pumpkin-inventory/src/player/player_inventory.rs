@@ -11,7 +11,7 @@ use crate::entity_equipment::EntityEquipment;
 use crate::screen_handler::InventoryPlayer;
 
 use crate::inventory::{Clearable, Inventory};
-use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::data_component_impl::{EquipmentSlot, EquipmentType};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_protocol::java::client::play::CSetPlayerInventory;
@@ -19,9 +19,41 @@ use pumpkin_util::Hand;
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use tracing::warn;
+
+/// Server-owned profile of the inventory's player. Never obtained from a click packet.
+#[derive(Clone, Debug)]
+pub struct EquipmentProfile {
+    pub name: String,
+    pub uuid: [u8; 16],
+}
+
+/// A pure additional admission rule. None preserves the native eligibility rules.
+/// The profile is absent for non-player wearers and ownerless test inventories.
+pub type EquipmentAdmission =
+    fn(Option<&EquipmentProfile>, &ItemStack, &EquipmentSlot) -> Option<bool>;
+static EQUIPMENT_ADMISSION: OnceLock<EquipmentAdmission> = OnceLock::new();
+
+pub fn install_equipment_admission(callback: EquipmentAdmission) -> bool {
+    EQUIPMENT_ADMISSION.set(callback).is_ok()
+}
+
+/// Additional rule for humanoid armor. Hand slots remain ordinary storage.
+#[must_use]
+pub fn equipment_admitted(
+    profile: Option<&EquipmentProfile>,
+    stack: &ItemStack,
+    slot: &EquipmentSlot,
+) -> bool {
+    stack.is_empty()
+        || slot.slot_type() != EquipmentType::HumanoidArmor
+        || EQUIPMENT_ADMISSION
+            .get()
+            .and_then(|callback| callback(profile, stack, slot))
+            .unwrap_or(true)
+}
 
 /// The player's inventory.
 ///
@@ -36,6 +68,7 @@ pub struct PlayerInventory {
     ///
     /// Used to identify which slots correspond to armor and off-hand equipment.
     pub equipment_slots: Arc<FxHashMap<usize, EquipmentSlot>>,
+    equipment_profile: Option<EquipmentProfile>,
     /// The currently selected hotbar slot index (0-8).
     selected_slot: AtomicU8,
     selection_gate: Mutex<()>,
@@ -68,12 +101,29 @@ impl PlayerInventory {
         Self {
             main_inventory: RwLock::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
             equipment_slots,
+            equipment_profile: None,
             selected_slot: AtomicU8::new(0),
             selection_gate: Mutex::new(()),
             crafting_recipe_preference: Mutex::new(None),
             smithing_recipe_preference: Mutex::new(None),
             entity_equipment,
         }
+    }
+
+    #[must_use]
+    pub fn with_equipment_profile(mut self, profile: Option<EquipmentProfile>) -> Self {
+        self.equipment_profile = profile;
+        self
+    }
+
+    #[must_use]
+    pub const fn equipment_profile(&self) -> Option<&EquipmentProfile> {
+        self.equipment_profile.as_ref()
+    }
+
+    #[must_use]
+    pub fn equipment_admitted(&self, stack: &ItemStack, slot: &EquipmentSlot) -> bool {
+        equipment_admitted(self.equipment_profile(), stack, slot)
     }
 
     /// Stable recipe ID shared by this player's crafting menus when selection is enabled.
@@ -245,6 +295,9 @@ impl PlayerInventory {
     fn add_stack_to_slot(&self, slot: usize, stack: ItemStack) -> usize {
         if slot >= Self::MAIN_SIZE {
             if let Some(slot_type) = self.equipment_slots.get(&slot) {
+                if !self.equipment_admitted(&stack, slot_type) {
+                    return usize::from(stack.item_count);
+                }
                 let mut equipment = self
                     .entity_equipment
                     .lock()
@@ -577,6 +630,12 @@ impl Clearable for PlayerInventory {
 }
 
 impl Inventory for PlayerInventory {
+    fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
+        self.equipment_slots
+            .get(&slot)
+            .is_none_or(|equipment| self.equipment_admitted(stack, equipment))
+    }
+
     fn size(&self) -> usize {
         Self::MAIN_SIZE + self.equipment_slots.len()
     }

@@ -139,6 +139,14 @@ impl JavaClient {
             })
             .map(|equippable| equippable.slot.clone());
         if let Some(slot) = equipment_slot {
+            if !inventory.equipment_admitted(held, &slot) {
+                // The client may have predicted a swap from the static component.
+                player.resync_predicted_hand(hand);
+                if let Some(index) = inventory.equipment_slot_index(&slot) {
+                    player.sync_hand_slot(index, inventory.get_slot(index));
+                }
+                return;
+            }
             // The equipment lock has to be released before touching the hand again:
             // the off hand lives in the same map, so holding it here would deadlock.
             let current_equipped = inventory
