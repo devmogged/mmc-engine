@@ -24,8 +24,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use pumpkin_world::world_info::{DEFAULT_ENABLED_DATA_PACK, LevelData, feature_flags};
+use rayon::prelude::*;
 use std::sync::{
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
     atomic::{AtomicU64, Ordering},
 };
 use tracing::{info, warn};
@@ -2288,6 +2289,7 @@ fn load_pack_contents(
     }
     let data_dir = pack_path.join("data");
     let mut counts = PackContentCounts::default();
+    prefetch_json(&data_dir);
 
     if data_dir.is_dir()
         && let Ok(ns_entries) = fs::read_dir(&data_dir)
@@ -2513,6 +2515,10 @@ fn load_pack_contents(
             }
         }
     }
+    // Files no loader asked for stay unread; drop them with the pack.
+    *PREFETCHED_JSON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
     counts
 }
@@ -2571,10 +2577,56 @@ pub fn merge_damage_type_entries<S: std::hash::BuildHasher>(
     merged
 }
 
+/// The JSON files of the pack being loaded, read ahead on the Rayon pool.
+static PREFETCHED_JSON: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+
 fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
-    let mut json = fs::read_to_string(path)?;
+    let path = path.as_ref();
+    let prefetched = PREFETCHED_JSON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|files| files.remove(path));
+    let mut json = match prefetched {
+        Some(json) => json,
+        None => fs::read_to_string(path)?,
+    };
     strip_json_bom(&mut json);
     Ok(json)
+}
+
+/// Reads every JSON file below `data_dir` in parallel. A modded pack has thousands of small
+/// files, and opening them one at a time dominated pack loading.
+fn prefetch_json(data_dir: &Path) {
+    fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => collect(&path, files),
+                Ok(kind)
+                    if kind.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json")) =>
+                {
+                    files.push(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(data_dir, &mut files);
+    let read = files
+        .into_par_iter()
+        .filter_map(|path| {
+            let json = fs::read_to_string(&path).ok()?;
+            Some((path, json))
+        })
+        .collect();
+    *PREFETCHED_JSON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read);
 }
 
 // Gson's `JsonReader` skips one leading byte order mark.
