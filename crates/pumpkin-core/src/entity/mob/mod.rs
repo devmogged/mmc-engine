@@ -240,6 +240,8 @@ pub struct MobEntity {
     pub breeding_cooldown: AtomicI32,
     logical_breeding: AtomicBool,
     logical_forced_age: AtomicI32,
+    // A registered logical pet need not use a vanilla tamable carrier.
+    logical_pet: AtomicCell<Option<(Uuid, bool)>>,
     pub breeder: AtomicCell<Option<Uuid>>,
     pub persistence_required: AtomicBool,
     pub death_loot_table: std::sync::Mutex<Option<String>>,
@@ -485,6 +487,7 @@ impl MobEntity {
             breeding_cooldown: AtomicI32::new(0),
             logical_breeding: AtomicBool::new(false),
             logical_forced_age: AtomicI32::new(0),
+            logical_pet: AtomicCell::new(None),
             breeder: AtomicCell::new(None),
             persistence_required: AtomicBool::new(false),
             death_loot_table: std::sync::Mutex::new(None),
@@ -499,6 +502,16 @@ impl MobEntity {
             sleeping_pos: std::sync::Mutex::new(None),
             forced_sleep: AtomicBool::new(false),
         }
+    }
+
+    /// Saved owner and sit command for logical pets on non-tamable carriers.
+    pub fn logical_pet(&self) -> Option<(Uuid, bool)> {
+        self.logical_pet.load()
+    }
+
+    /// Set both fields together so native AI observes a consistent pet state.
+    pub fn set_logical_pet(&self, owner: Uuid, sitting: bool) {
+        self.logical_pet.store(Some((owner, sitting)));
     }
 
     /// Configure transient carrier overrides when a managed mob joins the world.
@@ -1076,6 +1089,10 @@ impl MobEntity {
             nbt.put("home_pos", block_pos_to_tag(self.position_target.load()));
         }
         nbt.put_bool("LeftHanded", self.is_left_handed());
+        if let Some((owner, sitting)) = self.logical_pet() {
+            nbt.put_uuid("moddedmc:PetOwner", owner);
+            nbt.put_bool("moddedmc:PetSitting", sitting);
+        }
         if let Some(loot_table) = &*self
             .death_loot_table
             .lock()
@@ -1110,6 +1127,11 @@ impl MobEntity {
             );
         }
         self.set_left_handed(nbt.get_bool("LeftHanded").unwrap_or(false));
+        self.logical_pet.store(
+            nbt.get_uuid("moddedmc:PetOwner")
+                .filter(|owner| !owner.is_nil())
+                .map(|owner| (owner, nbt.get_bool("moddedmc:PetSitting").unwrap_or(false))),
+        );
         *self
             .death_loot_table
             .lock()
@@ -1962,6 +1984,16 @@ pub trait Mob: EntityBase + Send + Sync {
         }
         if let Some(tamable) = self.as_tamable()
             && tamable.is_owned_by(&target_entity.entity_uuid)
+        {
+            return false;
+        }
+        if self
+            .get_mob_entity()
+            .logical_pet()
+            .is_some_and(|(owner, _)| {
+                owner == target_entity.entity_uuid
+                    || target.get_mob().and_then(Mob::get_owner_uuid) == Some(owner)
+            })
         {
             return false;
         }
@@ -3382,22 +3414,32 @@ pub trait Mob: EntityBase + Send + Sync {
     fn get_owner_uuid(&self) -> Option<Uuid> {
         self.as_tamable()
             .and_then(crate::entity::passive::tamable::TamableAnimal::get_owner)
+            .or_else(|| self.get_mob_entity().logical_pet().map(|(owner, _)| owner))
     }
 
     /// The sitting pose, see [`Self::ordered_to_sit`] for the command.
     fn is_sitting(&self) -> bool {
         self.as_tamable()
             .is_some_and(crate::entity::passive::tamable::TamableAnimal::is_in_sitting_pose)
+            || self
+                .get_mob_entity()
+                .logical_pet()
+                .is_some_and(|(_, sitting)| sitting)
     }
 
     fn ordered_to_sit(&self) -> bool {
         self.as_tamable()
             .is_some_and(crate::entity::passive::tamable::TamableAnimal::is_ordered_to_sit)
+            || self
+                .get_mob_entity()
+                .logical_pet()
+                .is_some_and(|(_, sitting)| sitting)
     }
 
     fn is_tamed(&self) -> bool {
         self.as_tamable()
             .is_some_and(crate::entity::passive::tamable::TamableAnimal::is_tame)
+            || self.get_mob_entity().logical_pet().is_some()
     }
 
     /// Experience before the equipment bonus.
@@ -4255,6 +4297,34 @@ mod tests {
     fn reaches(world: &Arc<World>, zombie: &ZombieEntity, dx: f64, dy: f64) -> bool {
         let y = zombie.get_entity().pos.load().y + dy;
         zombie.is_in_attack_range(&player_at(world, dx, y))
+    }
+
+    #[tokio::test]
+    async fn logical_pet_owner_and_command_survive_nbt() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let owner = player_at(&world, 0.0, 64.0);
+        let first = zombie(&world, 64.0);
+        let second = zombie(&world, 64.0);
+        let uuid = owner.get_entity().entity_uuid;
+        assert!(!first.is_tamed());
+        first.get_mob_entity().set_logical_pet(uuid, true);
+        assert_eq!(first.get_owner_uuid(), Some(uuid));
+        assert!(first.is_tamed());
+        assert!(first.ordered_to_sit());
+        assert!(!first.can_attack(&owner));
+        assert!(first.considers_entity_as_ally(&owner));
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        first.write_custom_nbt(&mut nbt);
+        second.read_custom_nbt(&nbt);
+        assert_eq!(second.get_owner_uuid(), Some(uuid));
+        assert!(second.is_sitting());
+        assert!(first.considers_entity_as_ally(second.as_ref()));
+        assert!(!first.can_attack(second.as_ref()));
+        second.get_mob_entity().set_logical_pet(uuid, false);
+        assert!(!second.ordered_to_sit());
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

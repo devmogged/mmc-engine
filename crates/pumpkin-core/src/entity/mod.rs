@@ -577,6 +577,21 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn considers_entity_as_ally(&self, other: &dyn EntityBase) -> bool {
+        if let Some((owner, _)) = self
+            .get_mob()
+            .and_then(|mob| mob.get_mob_entity().logical_pet())
+        {
+            if other.get_entity().entity_uuid == owner
+                || other.get_mob().and_then(mob::Mob::get_owner_uuid) == Some(owner)
+            {
+                return true;
+            }
+            if let Some(player) = self.get_entity().world.load().get_player_by_uuid(owner)
+                && player.considers_entity_as_ally(other)
+            {
+                return true;
+            }
+        }
         if let Some(considered) = self
             .get_mob()
             .and_then(|mob| mob.mob_considers_entity_as_ally(other, None))
