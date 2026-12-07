@@ -8,6 +8,26 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{chunk::io::Dirtiable, level::SyncChunk};
 use std::sync::{Arc, RwLockReadGuard};
 
+thread_local! {
+    // Only the world thread's serial tail of the block-entity phase may
+    // borrow its already-held fence. Parallel Rayon workers must reject.
+    static SERIAL_BLOCK_ENTITY_WORLD: std::cell::Cell<*const World> = const {
+        std::cell::Cell::new(std::ptr::null())
+    };
+}
+
+pub struct BlockEntityTickCheckpoint<'a> {
+    _guard: Option<std::sync::MutexGuard<'a, ()>>,
+}
+
+struct SerialBlockEntityScope(*const World);
+
+impl Drop for SerialBlockEntityScope {
+    fn drop(&mut self) {
+        SERIAL_BLOCK_ENTITY_WORLD.with(|active| active.set(self.0));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockCellSnapshot {
     pub state: BlockStateId,
@@ -51,9 +71,25 @@ impl BlockCellChange {
 
 impl World {
     /// Fence the parallel block-entity tick before checkpointing a ticking
-    /// inventory. A call from inside that phase must reject instead of waiting.
-    pub fn try_block_entity_tick_checkpoint(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
-        self.block_entity_tick_gate.try_lock().ok()
+    /// inventory. The serial tail already owns the fence on this thread.
+    pub fn try_block_entity_tick_checkpoint(&self) -> Option<BlockEntityTickCheckpoint<'_>> {
+        if SERIAL_BLOCK_ENTITY_WORLD.with(|active| active.get() == std::ptr::from_ref(self)) {
+            return Some(BlockEntityTickCheckpoint { _guard: None });
+        }
+        Some(BlockEntityTickCheckpoint {
+            _guard: Some(self.block_entity_tick_gate.try_lock().ok()?),
+        })
+    }
+
+    pub(super) fn with_serial_block_entity_ticks(
+        &self,
+        _fence: &std::sync::MutexGuard<'_, ()>,
+        operation: impl FnOnce(),
+    ) {
+        let previous =
+            SERIAL_BLOCK_ENTITY_WORLD.with(|active| active.replace(std::ptr::from_ref(self)));
+        let _scope = SerialBlockEntityScope(previous);
+        operation();
     }
 
     /// Read a bounded batch of cells while the caller pins the loaded chunk.
@@ -469,6 +505,29 @@ impl BlockCellCheckpoint<'_> {
 mod tests {
     use super::*;
     use pumpkin_data::Block;
+
+    #[tokio::test]
+    async fn serial_block_entity_checkpoint_borrows_only_its_world_fence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        {
+            let fence = world.block_entity_tick_gate.lock().unwrap();
+            assert!(world.try_block_entity_tick_checkpoint().is_none());
+            world.with_serial_block_entity_ticks(&fence, || {
+                assert!(world.try_block_entity_tick_checkpoint().is_some());
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        assert!(world.try_block_entity_tick_checkpoint().is_none());
+                    });
+                });
+            });
+            assert!(world.try_block_entity_tick_checkpoint().is_none())
+        };
+        assert!(world.try_block_entity_tick_checkpoint().is_some());
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn cell_validation_rejects_vanilla_containers_and_forged_entities() {
