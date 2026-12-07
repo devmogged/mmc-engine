@@ -1755,6 +1755,16 @@ impl LivingEntity {
         }
     }
 
+    /// Apply the effective attribute scale before publishing dimensions to clients.
+    pub(crate) fn sync_attribute_scale(&self, mob: Option<&dyn super::mob::Mob>) {
+        let raw_scale = self.get_attribute_value(&Attributes::SCALE) as f32;
+        let scale = mob.map_or(raw_scale, |mob| mob.sanitize_scale(raw_scale));
+        if (self.entity.scale.load() - scale).abs() > f32::EPSILON {
+            self.entity.scale.store(scale);
+            self.entity.refresh_dimensions();
+        }
+    }
+
     pub fn reset_effects_and_attributes(&self) {
         // Clear active effects and reset modified attributes
         let effects_to_remove: Vec<_> = {
@@ -5467,14 +5477,7 @@ impl EntityBase for LivingEntity {
         // post-friction motion together with the new position.
 
         // Vanilla `LivingEntity.onAttributeUpdated(SCALE)`: resize when the attribute moves.
-        let raw_scale = self.get_attribute_value(&Attributes::SCALE) as f32;
-        let scale = caller
-            .get_mob()
-            .map_or(raw_scale, |mob| mob.sanitize_scale(raw_scale));
-        if (self.entity.scale.load() - scale).abs() > f32::EPSILON {
-            self.entity.scale.store(scale);
-            self.entity.refresh_dimensions();
-        }
+        self.sync_attribute_scale(caller.get_mob());
 
         let pre_tick_pos = self.entity.last_pos.load();
         self.entity.tick(caller, server);

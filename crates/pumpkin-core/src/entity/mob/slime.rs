@@ -493,6 +493,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loaded_carrier_dimensions_include_saved_scale_before_first_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let new_slime = || {
+            SlimeEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.0, 64.0, 0.0),
+                &EntityType::SLIME,
+            ))
+        };
+        let original = new_slime();
+        original
+            .entity
+            .living_entity
+            .set_attribute_base(&Attributes::SCALE, 1.2);
+        let mut saved = NbtCompound::new();
+        EntityBase::write_nbt(original.as_ref(), &mut saved);
+        let restored = new_slime();
+        EntityBase::read_nbt_non_mut(restored.as_ref(), &saved);
+        let carrier = restored.get_entity();
+        carrier.set_native_dimensions(EntityDimensions::new(0.85, 0.85, 0.53125));
+        assert!((carrier.width() - 1.02).abs() < 0.0001);
+        assert!((carrier.height() - 1.02).abs() < 0.0001);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn zero_speed_requests_are_consumed_as_movement_operations()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;

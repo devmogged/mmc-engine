@@ -345,6 +345,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             owner.read_nbt(nbt);
         }
         self.read_custom_nbt(nbt);
+        if let Some(living) = self.get_living_entity() {
+            living.sync_attribute_scale(self.get_mob());
+        }
     }
 
     fn read_custom_nbt(&self, _nbt: &NbtCompound) {}
