@@ -1476,7 +1476,6 @@ mod tests {
             content::{BlockDefinition, Registry, StateDefinition},
             item::Item,
         };
-        use std::collections::BTreeMap;
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("registry.dat");
         std::fs::write(
@@ -1498,7 +1497,7 @@ mod tests {
                 experience: None,
                 states: vec![StateDefinition {
                     random_ticks: false,
-                    properties: BTreeMap::default(),
+                    properties: std::sync::Arc::default(),
                     physical: Block::STONE.default_state,
                     luminance: None,
                     face_support: None,

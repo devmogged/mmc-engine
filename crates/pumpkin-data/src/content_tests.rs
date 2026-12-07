@@ -2,6 +2,7 @@ use super::{
     Block, BlockDefinition, BlockMaterial, Item, ItemDefinition, Registry, StateDefinition,
     pane_state_template,
 };
+use std::{collections::BTreeMap, sync::Arc};
 
 #[test]
 fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn std::error::Error>>
@@ -120,13 +121,11 @@ fn custom_luminance_is_per_state_and_survives_registry_reopen()
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("registry.dat");
     let mut block = definition("test:lamp");
-    block.states[0]
-        .properties
-        .insert("lit".into(), "false".into());
+    Arc::make_mut(&mut block.states[0].properties).insert("lit".into(), "false".into());
     block.states[0].physical = Block::GLOWSTONE.default_state;
     block.states[0].luminance = Some(0);
     block.states.push(StateDefinition {
-        properties: [("lit".into(), "true".into())].into(),
+        properties: Arc::new([("lit".into(), "true".into())].into()),
         physical: Block::STONE.default_state,
         luminance: Some(14),
         face_support: None,
@@ -161,9 +160,7 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("registry.dat");
     let mut block = definition("test:directional");
-    block.states[0]
-        .properties
-        .insert("variant".into(), "a".into());
+    Arc::make_mut(&mut block.states[0].properties).insert("variant".into(), "a".into());
     block.states[0].face_support = Some(1 << 3);
     block.states[0].predicates = super::StatePredicates {
         piston: Some(crate::block_state::PistonBehavior::Destroy),
@@ -175,7 +172,7 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     };
     block.states[0].water_fill = Some(false);
     block.states.push(StateDefinition {
-        properties: [("variant".into(), "b".into())].into(),
+        properties: Arc::new([("variant".into(), "b".into())].into()),
         physical: Block::STONE.default_state,
         luminance: None,
         face_support: Some(1 << 4),
@@ -245,13 +242,11 @@ fn native_connections_are_independent_and_survive_registry_reopen()
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("registry.dat");
     let mut block = definition("test:connections");
-    block.states[0]
-        .properties
-        .insert("variant".into(), "override".into());
+    Arc::make_mut(&mut block.states[0].properties).insert("variant".into(), "override".into());
     block.states[0].face_support = Some(1 << 2);
     block.states[0].connections = super::ConnectionOverrides::new(15, 10, 7, 4);
     block.states.push(StateDefinition {
-        properties: [("variant".into(), "inherit".into())].into(),
+        properties: Arc::new([("variant".into(), "inherit".into())].into()),
         physical: Block::STONE.default_state,
         luminance: None,
         face_support: Some(1 << 2),
@@ -429,7 +424,7 @@ fn definition(name: &str) -> BlockDefinition {
         experience: None,
         states: vec![StateDefinition {
             random_ticks: false,
-            properties: std::collections::BTreeMap::new(),
+            properties: Arc::default(),
             physical: Block::STONE.default_state,
             luminance: None,
             face_support: None,
@@ -520,7 +515,8 @@ fn pane_family_uses_physical_templates_not_wire_carriers() -> Result<(), Box<dyn
                     .to_props()
                     .iter()
                     .map(|prop| (prop.key_str().to_owned(), prop.value_str().to_owned()))
-                    .collect(),
+                    .collect::<BTreeMap<_, _>>()
+                    .into(),
                 physical,
                 luminance: None,
                 face_support: None,
@@ -549,7 +545,7 @@ fn pane_family_uses_physical_templates_not_wire_carriers() -> Result<(), Box<dyn
             &state.properties,
             false
         ));
-        let mut wrong = state.properties.clone();
+        let mut wrong = (*state.properties).clone();
         let north = wrong.get_mut("north").ok_or("missing north property")?;
         *north = (north.as_str() != "true").to_string();
         assert!(!pane_state_template(state.physical.id, &wrong, true));
@@ -592,9 +588,7 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
         r#"{"blocks":{},"states":{"test:removed{}":425981},"items":{}}"#,
     )?;
     let mut block = definition("test:property_block");
-    block.states[0]
-        .properties
-        .insert("waterlogged".into(), "false".into());
+    Arc::make_mut(&mut block.states[0].properties).insert("waterlogged".into(), "false".into());
     let first = Registry::open(&file, &[block], &[])?;
     let first_id = first
         .block("test:property_block")
@@ -604,11 +598,9 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
     let _ = Registry::open(&file, &[definition("test:interleaved")], &[])?;
 
     let mut block = definition("test:property_block");
-    block.states[0]
-        .properties
-        .insert("waterlogged".into(), "false".into());
+    Arc::make_mut(&mut block.states[0].properties).insert("waterlogged".into(), "false".into());
     block.states.push(StateDefinition {
-        properties: [("waterlogged".into(), "true".into())].into(),
+        properties: Arc::new([("waterlogged".into(), "true".into())].into()),
         physical: Block::STONE.default_state,
         luminance: None,
         face_support: None,

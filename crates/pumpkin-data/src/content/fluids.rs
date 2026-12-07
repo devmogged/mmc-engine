@@ -4,7 +4,7 @@ use crate::{
     fluid::{FALLING_ROW, Falling, FlowingFluidProperties, Fluid, FluidFlow, FluidState},
     item::Item,
 };
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, sync::Arc};
 
 /// A LiquidBlock with level=0 (source), 1..=7 (amount 7..=1) and 8..=15 (falling).
 pub struct FluidDefinition {
@@ -219,7 +219,7 @@ mod tests {
             experience: None,
             states: (0..16)
                 .map(|level| StateDefinition {
-                    properties: [("level".into(), level.to_string())].into(),
+                    properties: Arc::new([("level".into(), level.to_string())].into()),
                     physical: WaterLikeProperties { level }
                         .to_state_id(&Block::WATER)
                         .to_state(),
