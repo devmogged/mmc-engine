@@ -426,6 +426,8 @@ pub type EntityAddedHook = fn(&World, &Arc<dyn EntityBase>);
 
 static ENTITY_ADDED: std::sync::OnceLock<EntityAddedHook> = std::sync::OnceLock::new();
 
+type BlockCollisionResult = (Vec<BoundingBox>, Vec<(usize, BlockPos)>);
+
 /// Optional native collision override for an entity moving through a custom state.
 pub type EntityCollisionShape =
     fn(&World, BlockPos, BlockStateId, &dyn EntityBase) -> Option<Vec<BoundingBox>>;
@@ -557,13 +559,14 @@ fn dispatch_protected_break(
     player: Option<&Arc<Player>>,
     drop_items: bool,
 ) -> bool {
-    if let Some(callback) = PROTECTED_BREAK_CONTEXT.get() {
-        callback(world, pos, state, player, drop_items)
-    } else {
-        PROTECTED_CELL
-            .get()
-            .is_some_and(|(_, callback)| callback(world, pos, state))
-    }
+    PROTECTED_BREAK_CONTEXT.get().map_or_else(
+        || {
+            PROTECTED_CELL
+                .get()
+                .is_some_and(|(_, callback)| callback(world, pos, state))
+        },
+        |callback| callback(world, pos, state, player, drop_items),
+    )
 }
 
 pub fn is_protected_cell(state: BlockStateId) -> bool {
@@ -738,6 +741,24 @@ impl World {
         time
     }
 
+    fn read_custom_data(level: &Level) -> NbtCompound {
+        let custom_data_path = level
+            .level_folder
+            .root_folder
+            .join("pumpkin_custom_data.nbt");
+        if let Ok(bytes) = std::fs::read(&custom_data_path)
+            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
+                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
+                    bytes,
+                )),
+            )
+        {
+            nbt.root_tag
+        } else {
+            NbtCompound::new()
+        }
+    }
+
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
     pub(crate) fn load_before_activation(
@@ -761,20 +782,7 @@ impl World {
         let dragon_fight = (dimension.minecraft_name == Dimension::THE_END.minecraft_name)
             .then(|| std::sync::Mutex::new(dragon_fight::DragonFight::new()));
 
-        let custom_data_path = level
-            .level_folder
-            .root_folder
-            .join("pumpkin_custom_data.nbt");
-        let custom_data = if let Ok(bytes) = std::fs::read(&custom_data_path)
-            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
-                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
-                    bytes,
-                )),
-            ) {
-            nbt.root_tag
-        } else {
-            NbtCompound::new()
-        };
+        let custom_data = Self::read_custom_data(&level);
 
         if let Some(server_arc) = server.upgrade() {
             let _ = level.rt_handle.set(server_arc.runtime.clone());
@@ -3521,7 +3529,10 @@ impl World {
         entity: &dyn EntityBase,
         ignore: impl Fn(&Block) -> bool,
     ) -> Option<Vec<BoundingBox>> {
-        if !std::ptr::eq(self, &**entity.get_entity().world.load()) {
+        if !std::ptr::eq(
+            self,
+            std::ptr::from_ref(&**entity.get_entity().world.load()),
+        ) {
             return None;
         }
         self.loaded_scan_bounds(&bounds)?;
@@ -3535,7 +3546,7 @@ impl World {
         entity: &dyn EntityBase,
         require_loaded: bool,
         ignore: impl Fn(&Block) -> bool,
-    ) -> Option<(Vec<BoundingBox>, Vec<(usize, BlockPos)>)> {
+    ) -> Option<BlockCollisionResult> {
         let mut collisions = Vec::new();
         let mut positions = Vec::new();
 
@@ -12177,7 +12188,7 @@ mod tests {
         world.tick_environment();
         assert!(!player.is_sleeping());
 
-        {
+        let raid_id = {
             let mut raids = world.raids.lock().unwrap_or_else(PoisonError::into_inner);
             let (id, _) = raids
                 .create_or_extend_raid(&player, center, &world, Some(0))
@@ -12192,8 +12203,17 @@ mod tests {
             raid.spawn_group(&world, center);
             raid.stop(&world);
             raid.stop(&world);
-        }
+            id
+        };
         world.tick_raids();
+        assert!(
+            world
+                .raids
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(raid_id)
+                .is_none()
+        );
         COLLECT.set(false);
         assert_eq!(
             EVENTS.with_borrow_mut(std::mem::take),
@@ -12715,6 +12735,10 @@ mod tests {
             }
             let mut image = NbtCompound::new();
             projectile.write_nbt(&mut image);
+            assert_eq!(
+                image.get_bool("PumpkinControlledProjectile"),
+                controlled.then_some(true)
+            );
             image.put_bool(super::DURABLE_ENTITY_MARKER, true);
 
             // The first attempt writes the fenced entity file and stops before acknowledgement.
@@ -12731,7 +12755,8 @@ mod tests {
             assert_eq!(base.pos.load(), pos);
             assert_eq!(
                 base.controlled_projectile_lease.load(Relaxed),
-                if controlled { 3 } else { 0 }
+                // Zero is still a controlled projectile with an expired lease.
+                if controlled { 3 } else { -1 }
             );
             assert_eq!(base.has_no_gravity(), controlled);
             assert_eq!(

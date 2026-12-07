@@ -4193,21 +4193,24 @@ impl Entity {
             return false;
         }
         if should_sound {
-            let play_additional_step_sound = if let Some(step) = self
+            let play_additional_step_sound = self
                 .mob_sounds
                 .get()
                 .and_then(|sounds| sounds.select_step(self))
-            {
-                if *step == sound_overrides::SoundOverride::BlockStep {
-                    caller.play_block_step_sound(state);
-                } else {
-                    step.play(self, caller.sound_source(), 0.15, 1.0);
-                }
-                !matches!(step, sound_overrides::SoundOverride::Silent)
-            } else {
-                caller.play_step_sound(pos, state);
-                true
-            };
+                .map_or_else(
+                    || {
+                        caller.play_step_sound(pos, state);
+                        true
+                    },
+                    |step| {
+                        if *step == sound_overrides::SoundOverride::BlockStep {
+                            caller.play_block_step_sound(state);
+                        } else {
+                            step.play(self, caller.sound_source(), 0.15, 1.0);
+                        }
+                        !matches!(step, sound_overrides::SoundOverride::Silent)
+                    },
+                );
             if play_additional_step_sound && self.should_play_amethyst_step_sound(state) {
                 self.play_amethyst_step_sound(caller);
             }
@@ -5378,7 +5381,7 @@ impl Entity {
     }
 
     fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList, adjust_position: bool) {
-        let _mutation = self.checkpoint_mutation();
+        let mutation = self.checkpoint_mutation();
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
         if old != dimensions && self.native_dimensions.load().is_some() {
@@ -5398,7 +5401,7 @@ impl Entity {
             entity_data_key::HEIGHT,
             MetadataValue::Float(dimensions.height),
         );
-        drop(_mutation);
+        drop(mutation);
         if adjust_position
             && !self.first_tick.load(Ordering::Relaxed)
             && !self.no_physics.load(Ordering::Relaxed)

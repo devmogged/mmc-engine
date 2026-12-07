@@ -258,9 +258,10 @@ pub fn live(world: &World, entity: &Arc<dyn BlockEntity>, commit: bool) -> Outco
     outcome
 }
 
-/// Convert a native inventory only when the block-entity map is the sole
-/// owner. A screen, hopper or other borrowed inventory pins the old entity
-/// until its operation completes. New borrowers are excluded at commit.
+/// Convert a native inventory only when the block-entity map is the sole owner.
+///
+/// A screen, hopper or other borrowed inventory pins the old entity until its
+/// operation completes. New borrowers are excluded at commit.
 pub fn populated(
     world: &World,
     pos: BlockPos,
@@ -291,21 +292,9 @@ pub fn populated(
     let Some((destination, mut data)) = propose(state, &snapshot) else {
         return false;
     };
-    let Some(id) =
-        pumpkin_data::content::state(destination.as_u32()).and_then(|entry| entry.entity)
-    else {
+    let Some(id) = prepare_populated_destination(pos, destination, &snapshot, &mut data) else {
         return false;
     };
-    data.put_string("id", id.to_owned());
-    data.put_int("x", pos.0.x);
-    data.put_int("y", pos.0.y);
-    data.put_int("z", pos.0.z);
-    if !["Lock", "lock", "CustomName", "custom_name"]
-        .into_iter()
-        .all(|key| snapshot.get(key) == data.get(key))
-    {
-        return false;
-    }
 
     let chunk_pos = pos.chunk_position();
     let relative = pos.chunk_relative_position();
@@ -366,7 +355,36 @@ pub fn populated(
         })
         .unwrap_or(false);
     drop(mutation);
-    if committed && let Some(world) = world.weak_self().and_then(|weak| weak.upgrade()) {
+    if committed {
+        notify_populated_conversion(world, pos, state, destination);
+    }
+    committed
+}
+
+fn prepare_populated_destination(
+    pos: BlockPos,
+    destination: BlockStateId,
+    snapshot: &NbtCompound,
+    data: &mut NbtCompound,
+) -> Option<&'static str> {
+    let id = pumpkin_data::content::state(destination.as_u32())?.entity?;
+    data.put_string("id", id.to_owned());
+    data.put_int("x", pos.0.x);
+    data.put_int("y", pos.0.y);
+    data.put_int("z", pos.0.z);
+    ["Lock", "lock", "CustomName", "custom_name"]
+        .into_iter()
+        .all(|key| snapshot.get(key) == data.get(key))
+        .then_some(id)
+}
+
+fn notify_populated_conversion(
+    world: &World,
+    pos: BlockPos,
+    state: BlockStateId,
+    destination: BlockStateId,
+) {
+    if let Some(world) = world.weak_self().and_then(|weak| weak.upgrade()) {
         world.on_block_state_set(
             &pos,
             state,
@@ -379,7 +397,6 @@ pub fn populated(
             true,
         );
     }
-    committed
 }
 
 fn populated_family(state: BlockStateId) -> bool {

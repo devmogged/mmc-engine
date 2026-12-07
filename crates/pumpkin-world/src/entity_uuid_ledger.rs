@@ -380,7 +380,7 @@ mod tests {
             ledger.unique_location(id),
             SavedEntityUuidLocation::Unproven
         );
-        assert!(ledger.stage(pos, &[(id, 1)].into_iter().collect()));
+        assert!(ledger.stage(pos, &std::iter::once((id, 1)).collect()));
         assert_eq!(ledger.dormant_locations(id), Some(vec![pos, pos]));
         ledger.replace_chunk(pos, &[record(id)]);
         assert_eq!(ledger.dormant_locations(id), Some(vec![pos]));
@@ -393,16 +393,16 @@ mod tests {
         let old = Uuid::from_u128(1);
         let partial = Uuid::from_u128(2);
         let latest = Uuid::from_u128(3);
-        index.acknowledge(pos, [(old, 1)].into_iter().collect());
-        assert!(index.stage(pos, &[(partial, 1)].into_iter().collect()));
-        assert!(index.stage(pos, &[(latest, 1)].into_iter().collect()));
+        index.acknowledge(pos, std::iter::once((old, 1)).collect());
+        assert!(index.stage(pos, &std::iter::once((partial, 1)).collect()));
+        assert!(index.stage(pos, &std::iter::once((latest, 1)).collect()));
         for id in [old, partial, latest] {
             assert_eq!(
                 index.unique_location(id),
                 SavedEntityUuidLocation::Unique(pos)
             );
         }
-        index.acknowledge(pos, [(latest, 1)].into_iter().collect());
+        index.acknowledge(pos, std::iter::once((latest, 1)).collect());
         assert_eq!(index.unique_location(old), SavedEntityUuidLocation::Absent);
         assert_eq!(
             index.unique_location(partial),

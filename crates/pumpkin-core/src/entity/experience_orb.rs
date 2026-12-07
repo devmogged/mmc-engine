@@ -190,6 +190,7 @@ impl ExperienceOrbEntity {
     }
 
     /// Only nonempty, persisted orb images can be reconstructed from a publication.
+    #[must_use]
     pub fn is_durable_record(record: &NbtCompound) -> bool {
         record.get_string("id") == Some("minecraft:experience_orb")
             && record.get_bool(crate::world::DURABLE_ENTITY_MARKER) == Some(true)

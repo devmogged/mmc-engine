@@ -352,6 +352,268 @@ const fn pump_terrain_status(status: u8) -> Option<ChunkStatus> {
     })
 }
 
+fn decode_section_bounds(
+    root_tag: &NbtCompound,
+    exact: bool,
+) -> Result<(i8, usize), ChunkParsingError> {
+    // Vanilla omits yPos when it upgrades a world in place. It uses the
+    // dimension minimum for such chunks, which is the lowest section that
+    // stores biomes. Do the same instead of rejecting the chunk.
+    let min_y_section = match root_tag.get_int("yPos") {
+        Some(y_pos) => y_pos,
+        None => lowest_biome_section_y(root_tag).ok_or_else(|| {
+            ChunkParsingError::ErrorDeserializingChunk("Missing yPos".to_string())
+        })?,
+    };
+
+    // Section indices are bytes in this format, and the loops below already
+    // treat them as such. Reject a yPos outside that range instead of
+    // truncating it, because the untruncated value sizes the vectors below.
+    let Ok(min_y_section) = i8::try_from(min_y_section) else {
+        return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+            "yPos {min_y_section} is outside the range of a section index"
+        )));
+    };
+
+    let mut max_y_section = min_y_section;
+    if let Some(sections_list) = root_tag.get_list("sections") {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut block_sections = rustc_hash::FxHashSet::default();
+        for section_tag in sections_list {
+            if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
+                use pumpkin_nbt::tag::NbtTag;
+                let exact_y = match section_compound.get("Y") {
+                    Some(NbtTag::Byte(value)) => Some(*value),
+                    Some(NbtTag::Short(value)) => i8::try_from(*value).ok(),
+                    Some(NbtTag::Int(value)) => i8::try_from(*value).ok(),
+                    Some(NbtTag::Long(value)) => i8::try_from(*value).ok(),
+                    _ => None,
+                };
+                if exact && !exact_y.is_some_and(|y| seen.insert(y)) {
+                    return Err(inexact_chunk());
+                }
+                let y = section_y(section_compound) as i8;
+                if exact {
+                    if section_compound.get_compound("block_states").is_some() {
+                        if y < min_y_section {
+                            return Err(inexact_chunk());
+                        }
+                        block_sections.insert(y);
+                    } else if section_compound.has("block_states") || section_compound.has("biomes")
+                    {
+                        return Err(inexact_chunk());
+                    } else {
+                        // Vanilla may store lighting beyond the build height.
+                        continue;
+                    }
+                }
+                if y > max_y_section {
+                    max_y_section = y;
+                }
+            } else if exact {
+                return Err(inexact_chunk());
+            }
+        }
+        if exact && (min_y_section..=max_y_section).any(|y| !block_sections.contains(&y)) {
+            return Err(inexact_chunk());
+        }
+    }
+
+    let section_count = (i32::from(max_y_section) - i32::from(min_y_section) + 1).max(0) as usize;
+    Ok((min_y_section, section_count))
+}
+
+fn decode_section_light(section: &NbtCompound, name: &str) -> LightContainer {
+    // Full skips the length check that LightContainer::new makes.
+    section
+        .get(name)
+        .and_then(|tag| tag.extract_byte_array())
+        .filter(|data| data.len() == LightContainer::ARRAY_SIZE)
+        .map_or(LightContainer::Empty(0), |arr| {
+            // SAFETY: u8 and i8 have identical size and alignment, and the slice
+            // is borrowed for the duration of the copy.
+            let data = unsafe {
+                Box::from(std::slice::from_raw_parts(
+                    arr.as_ptr().cast::<u8>(),
+                    arr.len(),
+                ))
+            };
+            LightContainer::Full(data)
+        })
+}
+
+fn decode_sections(
+    root_tag: &NbtCompound,
+    exact: bool,
+    min_y_section: i8,
+    section_count: usize,
+) -> Result<(ChunkSections, ChunkLight, bool), ChunkParsingError> {
+    let mut block_lights = vec![LightContainer::Empty(0); section_count];
+    let mut sky_lights = vec![LightContainer::Empty(0); section_count];
+    let mut removed = false;
+    let mut block_palettes = vec![BlockPalette::default(); section_count];
+    let mut biome_palettes = vec![BiomePalette::default(); section_count];
+
+    if let Some(sections_list) = root_tag.get_list("sections") {
+        for section_tag in sections_list {
+            if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
+                let y = section_y(section_compound);
+                let Ok(index) = usize::try_from(y.saturating_sub(i32::from(min_y_section))) else {
+                    continue;
+                };
+                if index >= section_count {
+                    continue;
+                }
+
+                block_lights[index] = decode_section_light(section_compound, "BlockLight");
+                sky_lights[index] = decode_section_light(section_compound, "SkyLight");
+
+                if let Some(bs_compound) = section_compound.get_compound("block_states") {
+                    let data = bs_compound
+                        .get_long_array("data")
+                        .map(|arr| arr.to_vec().into_boxed_slice());
+                    let palette = bs_compound
+                        .get("palette")
+                        .and_then(|tag| {
+                            if exact && !exact_palette_tags(tag) {
+                                removed = true;
+                            }
+                            extract_block_state_array(tag, &mut removed)
+                        })
+                        .unwrap_or_else(|| vec![BlockStateId::AIR].into_boxed_slice());
+                    if exact
+                        && (bs_compound.get("palette").is_none()
+                            || !valid_saved_palette(palette.len(), data.as_deref())
+                            || (bs_compound.get("data").is_some() && data.is_none()))
+                    {
+                        return Err(inexact_chunk());
+                    }
+
+                    block_palettes[index] =
+                        BlockPalette::from_disk_nbt(ChunkSectionBlockStates { data, palette });
+                } else {
+                    if exact && section_compound.get("block_states").is_some() {
+                        return Err(inexact_chunk());
+                    }
+                    block_palettes[index] = BlockPalette::default();
+                }
+
+                if let Some(b_compound) = section_compound.get_compound("biomes") {
+                    let data = b_compound
+                        .get_long_array("data")
+                        .map(|arr| arr.to_vec().into_boxed_slice());
+                    let palette = b_compound
+                        .get("palette")
+                        .and_then(extract_u8_array)
+                        .unwrap_or_else(|| vec![0].into_boxed_slice());
+
+                    biome_palettes[index] =
+                        BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
+                } else {
+                    biome_palettes[index] = BiomePalette::default();
+                }
+            }
+        }
+    }
+
+    // Assemble the LightEngine
+    let light_engine = ChunkLight {
+        block_light: block_lights.into_boxed_slice(),
+        sky_light: sky_lights.into_boxed_slice(),
+    };
+
+    // Assemble the ChunkSections
+    let min_y = section_coords::section_to_block(i32::from(min_y_section));
+    let (random_tick_sections, randomly_ticking_mask) =
+        ChunkSections::build_random_tick_sections_cache(&block_palettes);
+    let section = ChunkSections {
+        count: block_palettes.len(),
+        block_sections: RwLock::new(block_palettes.into_boxed_slice()),
+        random_tick_sections: RwLock::new(random_tick_sections),
+        randomly_ticking_mask,
+        biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+        min_y,
+    };
+
+    Ok((section, light_engine, removed))
+}
+
+fn decode_heightmaps(root_tag: &NbtCompound) -> ChunkHeightmaps {
+    root_tag.get_compound("Heightmaps").map_or(
+        ChunkHeightmaps {
+            world_surface: None,
+            motion_blocking: None,
+            motion_blocking_no_leaves: None,
+        },
+        // A heightmap of the wrong length is dropped rather than stored:
+        // every reader indexes it by column and would run off the end.
+        |h_compound| ChunkHeightmaps {
+            world_surface: h_compound
+                .get_long_array("WORLD_SURFACE")
+                .filter(|a| a.len() == ChunkHeightmaps::LONGS)
+                .map(|a| a.to_vec().into_boxed_slice()),
+            motion_blocking: h_compound
+                .get_long_array("MOTION_BLOCKING")
+                .filter(|a| a.len() == ChunkHeightmaps::LONGS)
+                .map(|a| a.to_vec().into_boxed_slice()),
+            motion_blocking_no_leaves: h_compound
+                .get_long_array("MOTION_BLOCKING_NO_LEAVES")
+                .filter(|a| a.len() == ChunkHeightmaps::LONGS)
+                .map(|a| a.to_vec().into_boxed_slice()),
+        },
+    )
+}
+
+fn decode_ticks<T: FromResourceLocation>(
+    root_tag: &NbtCompound,
+    name: &str,
+) -> Vec<ScheduledTick<T>> {
+    let mut ticks = Vec::new();
+    if let Some(list) = root_tag.get_list(name) {
+        for tag in list {
+            if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
+                && let Some(tick) = parse_scheduled_tick::<T>(compound)
+            {
+                ticks.push(tick);
+            }
+        }
+    }
+    ticks
+}
+
+fn decode_block_entities(
+    root_tag: &NbtCompound,
+    position: Vector2<i32>,
+    exact: bool,
+) -> Result<FxHashMap<BlockPos, NbtCompound>, ChunkParsingError> {
+    let mut block_entities = FxHashMap::default();
+    if let Some(list) = root_tag.get_list("block_entities") {
+        for tag in list {
+            if let pumpkin_nbt::tag::NbtTag::Compound(nbt) = tag
+                && let Some(x) = nbt.get_int("x")
+                && let Some(y) = nbt.get_int("y")
+                && let Some(z) = nbt.get_int("z")
+            {
+                let pos = BlockPos::new(x, y, z);
+                if exact
+                    && (pos.chunk_position() != position
+                        || nbt.get_string("id").is_none()
+                        || block_entities.contains_key(&pos))
+                {
+                    return Err(inexact_chunk());
+                }
+                block_entities.insert(pos, nbt.clone());
+            } else if exact {
+                return Err(inexact_chunk());
+            }
+        }
+    } else if exact && root_tag.get("block_entities").is_some() {
+        return Err(inexact_chunk());
+    }
+
+    Ok(block_entities)
+}
+
 impl ChunkData {
     pub fn internal_from_bytes(
         chunk_data: &[u8],
@@ -438,262 +700,13 @@ impl ChunkData {
             )));
         }
 
-        // Vanilla omits yPos when it upgrades a world in place. It uses the
-        // dimension minimum for such chunks, which is the lowest section that
-        // stores biomes. Do the same instead of rejecting the chunk.
-        let min_y_section = match root_tag.get_int("yPos") {
-            Some(y_pos) => y_pos,
-            None => lowest_biome_section_y(&root_tag).ok_or_else(|| {
-                ChunkParsingError::ErrorDeserializingChunk("Missing yPos".to_string())
-            })?,
-        };
-
-        // Section indices are bytes in this format, and the loops below already
-        // treat them as such. Reject a yPos outside that range instead of
-        // truncating it, because the untruncated value sizes the vectors below.
-        let Ok(min_y_section) = i8::try_from(min_y_section) else {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
-                "yPos {min_y_section} is outside the range of a section index"
-            )));
-        };
-
-        let mut max_y_section = min_y_section;
-        if let Some(sections_list) = root_tag.get_list("sections") {
-            let mut seen = rustc_hash::FxHashSet::default();
-            let mut block_sections = rustc_hash::FxHashSet::default();
-            for section_tag in sections_list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
-                    use pumpkin_nbt::tag::NbtTag;
-                    let exact_y = match section_compound.get("Y") {
-                        Some(NbtTag::Byte(value)) => Some(*value),
-                        Some(NbtTag::Short(value)) => i8::try_from(*value).ok(),
-                        Some(NbtTag::Int(value)) => i8::try_from(*value).ok(),
-                        Some(NbtTag::Long(value)) => i8::try_from(*value).ok(),
-                        _ => None,
-                    };
-                    if exact && !exact_y.is_some_and(|y| seen.insert(y)) {
-                        return Err(inexact_chunk());
-                    }
-                    let y = section_y(section_compound) as i8;
-                    if exact {
-                        if section_compound.get_compound("block_states").is_some() {
-                            if y < min_y_section {
-                                return Err(inexact_chunk());
-                            }
-                            block_sections.insert(y);
-                        } else if section_compound.has("block_states")
-                            || section_compound.has("biomes")
-                        {
-                            return Err(inexact_chunk());
-                        } else {
-                            // Vanilla may store lighting beyond the build height.
-                            continue;
-                        }
-                    }
-                    if y > max_y_section {
-                        max_y_section = y;
-                    }
-                } else if exact {
-                    return Err(inexact_chunk());
-                }
-            }
-            if exact && (min_y_section..=max_y_section).any(|y| !block_sections.contains(&y)) {
-                return Err(inexact_chunk());
-            }
-        }
-
-        let section_count =
-            (i32::from(max_y_section) - i32::from(min_y_section) + 1).max(0) as usize;
-        let mut block_lights = vec![LightContainer::Empty(0); section_count];
-        let mut sky_lights = vec![LightContainer::Empty(0); section_count];
-        let mut removed = false;
-        let mut block_palettes = vec![BlockPalette::default(); section_count];
-        let mut biome_palettes = vec![BiomePalette::default(); section_count];
-
-        if let Some(sections_list) = root_tag.get_list("sections") {
-            for section_tag in sections_list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
-                    let y = section_y(section_compound);
-                    let Ok(index) = usize::try_from(y.saturating_sub(i32::from(min_y_section)))
-                    else {
-                        continue;
-                    };
-                    if index >= section_count {
-                        continue;
-                    }
-
-                    let block_light = section_compound
-                        .get("BlockLight")
-                        .and_then(|tag| tag.extract_byte_array())
-                        .map(|arr| -> Box<[u8]> {
-                            // SAFETY: `arr` is an `i8` slice (`&[i8]`). `u8` and `i8` have identical memory layout, alignment (1 byte), and lifetime.
-                            unsafe {
-                                Box::from(std::slice::from_raw_parts(
-                                    arr.as_ptr().cast::<u8>(),
-                                    arr.len(),
-                                ))
-                            }
-                        });
-
-                    let sky_light = section_compound
-                        .get("SkyLight")
-                        .and_then(|tag| tag.extract_byte_array())
-                        .map(|arr| -> Box<[u8]> {
-                            // SAFETY: `arr` is an `i8` slice (`&[i8]`). `u8` and `i8` have identical memory layout, alignment (1 byte), and lifetime.
-                            unsafe {
-                                Box::from(std::slice::from_raw_parts(
-                                    arr.as_ptr().cast::<u8>(),
-                                    arr.len(),
-                                ))
-                            }
-                        });
-
-                    // `Full` skips the length check `LightContainer::new` makes,
-                    // and every reader indexes it up to `ARRAY_SIZE`, so a
-                    // short array from disk is dropped instead of stored.
-                    block_lights[index] = block_light
-                        .filter(|data| data.len() == LightContainer::ARRAY_SIZE)
-                        .map_or(LightContainer::Empty(0), LightContainer::Full);
-                    sky_lights[index] = sky_light
-                        .filter(|data| data.len() == LightContainer::ARRAY_SIZE)
-                        .map_or(LightContainer::Empty(0), LightContainer::Full);
-
-                    if let Some(bs_compound) = section_compound.get_compound("block_states") {
-                        let data = bs_compound
-                            .get_long_array("data")
-                            .map(|arr| arr.to_vec().into_boxed_slice());
-                        let palette = bs_compound
-                            .get("palette")
-                            .and_then(|tag| {
-                                if exact && !exact_palette_tags(tag) {
-                                    removed = true;
-                                }
-                                extract_block_state_array(tag, &mut removed)
-                            })
-                            .unwrap_or_else(|| vec![BlockStateId::AIR].into_boxed_slice());
-                        if exact
-                            && (bs_compound.get("palette").is_none()
-                                || !valid_saved_palette(palette.len(), data.as_deref())
-                                || (bs_compound.get("data").is_some() && data.is_none()))
-                        {
-                            return Err(inexact_chunk());
-                        }
-
-                        block_palettes[index] =
-                            BlockPalette::from_disk_nbt(ChunkSectionBlockStates { data, palette });
-                    } else {
-                        if exact && section_compound.get("block_states").is_some() {
-                            return Err(inexact_chunk());
-                        }
-                        block_palettes[index] = BlockPalette::default();
-                    }
-
-                    if let Some(b_compound) = section_compound.get_compound("biomes") {
-                        let data = b_compound
-                            .get_long_array("data")
-                            .map(|arr| arr.to_vec().into_boxed_slice());
-                        let palette = b_compound
-                            .get("palette")
-                            .and_then(extract_u8_array)
-                            .unwrap_or_else(|| vec![0].into_boxed_slice());
-
-                        biome_palettes[index] =
-                            BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
-                    } else {
-                        biome_palettes[index] = BiomePalette::default();
-                    }
-                }
-            }
-        }
-
-        // Assemble the LightEngine
-        let light_engine = ChunkLight {
-            block_light: block_lights.into_boxed_slice(),
-            sky_light: sky_lights.into_boxed_slice(),
-        };
-
-        // Assemble the ChunkSections
-        let min_y = section_coords::section_to_block(i32::from(min_y_section));
-        let (random_tick_sections, randomly_ticking_mask) =
-            ChunkSections::build_random_tick_sections_cache(&block_palettes);
-        let section = ChunkSections {
-            count: block_palettes.len(),
-            block_sections: RwLock::new(block_palettes.into_boxed_slice()),
-            random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask,
-            biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
-            min_y,
-        };
-
-        let heightmaps = root_tag.get_compound("Heightmaps").map_or(
-            ChunkHeightmaps {
-                world_surface: None,
-                motion_blocking: None,
-                motion_blocking_no_leaves: None,
-            },
-            // A heightmap of the wrong length is dropped rather than stored:
-            // every reader indexes it by column and would run off the end.
-            |h_compound| ChunkHeightmaps {
-                world_surface: h_compound
-                    .get_long_array("WORLD_SURFACE")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking: h_compound
-                    .get_long_array("MOTION_BLOCKING")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking_no_leaves: h_compound
-                    .get_long_array("MOTION_BLOCKING_NO_LEAVES")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-            },
-        );
-        let mut block_ticks = Vec::new();
-        if let Some(list) = root_tag.get_list("block_ticks") {
-            for tag in list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
-                    && let Some(tick) = parse_scheduled_tick::<&'static Block>(compound)
-                {
-                    block_ticks.push(tick);
-                }
-            }
-        }
-
-        let mut fluid_ticks = Vec::new();
-        if let Some(list) = root_tag.get_list("fluid_ticks") {
-            for tag in list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
-                    && let Some(tick) = parse_scheduled_tick::<&'static Fluid>(compound)
-                {
-                    fluid_ticks.push(tick);
-                }
-            }
-        }
-
-        let mut block_entities = FxHashMap::default();
-        if let Some(list) = root_tag.get_list("block_entities") {
-            for tag in list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(nbt) = tag
-                    && let Some(x) = nbt.get_int("x")
-                    && let Some(y) = nbt.get_int("y")
-                    && let Some(z) = nbt.get_int("z")
-                {
-                    let pos = BlockPos::new(x, y, z);
-                    if exact
-                        && (pos.chunk_position() != position
-                            || nbt.get_string("id").is_none()
-                            || block_entities.contains_key(&pos))
-                    {
-                        return Err(inexact_chunk());
-                    }
-                    block_entities.insert(pos, nbt.clone());
-                } else if exact {
-                    return Err(inexact_chunk());
-                }
-            }
-        } else if exact && root_tag.get("block_entities").is_some() {
-            return Err(inexact_chunk());
-        }
+        let (min_y_section, section_count) = decode_section_bounds(&root_tag, exact)?;
+        let (section, light_engine, removed) =
+            decode_sections(&root_tag, exact, min_y_section, section_count)?;
+        let heightmaps = decode_heightmaps(&root_tag);
+        let block_ticks = decode_ticks::<&'static Block>(&root_tag, "block_ticks");
+        let fluid_ticks = decode_ticks::<&'static Fluid>(&root_tag, "fluid_ticks");
+        let mut block_entities = decode_block_entities(&root_tag, position, exact)?;
 
         if removed {
             if exact {
@@ -1831,12 +1844,12 @@ mod tests {
     fn stored_pump_status_checks_identity_and_accepts_partial_terrain() {
         let mut data = Vec::from(pump::PUMP_CHUNK_MAGIC);
         data.push(1);
-        data.extend_from_slice(&0_i32.to_be_bytes());
-        data.extend_from_slice(&(-3_i32).to_be_bytes());
-        data.extend_from_slice(&7_i32.to_be_bytes());
-        data.extend_from_slice(&(-64_i32).to_be_bytes());
+        data.extend_from_slice(&0i32.to_be_bytes());
+        data.extend_from_slice(&(-3i32).to_be_bytes());
+        data.extend_from_slice(&7i32.to_be_bytes());
+        data.extend_from_slice(&(-64i32).to_be_bytes());
         data.extend_from_slice(&[5, 0]);
-        data.extend_from_slice(&0_u64.to_be_bytes());
+        data.extend_from_slice(&0u64.to_be_bytes());
         assert_eq!(
             ChunkData::stored_status(&data, Vector2::new(-3, 7)),
             Some(ChunkStatus::Features)

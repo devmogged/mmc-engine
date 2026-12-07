@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::OnceLock};
 
 static NAMED_EFFECTS: OnceLock<HashMap<String, Effect>> = OnceLock::new();
 
-/// Install the effects carried by namespaced PotionContents custom names.
+/// Install the effects carried by namespaced `PotionContents` custom names.
 pub fn install_named_effects(effects: impl IntoIterator<Item = (String, Effect)>) -> bool {
     NAMED_EFFECTS.set(effects.into_iter().collect()).is_ok()
 }

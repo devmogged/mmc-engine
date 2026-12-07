@@ -73,6 +73,7 @@ struct Movement {
 
 impl LivingEntity {
     /// Describe use time and the exact noncreative remainder for a detached consumable.
+    #[must_use]
     pub fn checkpointed_consumable_info(item: &ItemStack) -> Option<(u32, ItemStack)> {
         let use_data = item.get_data_component::<ConsumableImpl>()?;
         if item.item_count != 1
@@ -90,6 +91,7 @@ impl LivingEntity {
         Some((ticks, remainder))
     }
 
+    #[must_use]
     pub fn consumable_uses_world(item: &ItemStack) -> bool {
         item.get_data_component::<ConsumableImpl>()
             .is_some_and(|use_data| {
@@ -271,7 +273,7 @@ impl LivingEntity {
             if kind == &StatusEffect::INSTANT_DAMAGE || kind == &StatusEffect::INSTANT_HEALTH {
                 let harms =
                     (kind == &StatusEffect::INSTANT_DAMAGE) != self.is_inverted_heal_and_harm();
-                let base = if harms { 6_i32 } else { 4_i32 };
+                let base = if harms { 6i32 } else { 4i32 };
                 let amount = (f64::from(base.wrapping_shl(u32::from(amplifier))) + 0.5) as i32;
                 if harms {
                     plan.harm(self, caller.get_player()?, amount as f32)?;
@@ -500,22 +502,24 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let active_effects = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         *shadow
             .active_effects
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = self
-            .active_effects
+            .unwrap_or_else(PoisonError::into_inner) = active_effects;
+        let hidden_effects = self
+            .hidden_effects
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         *shadow
             .hidden_effects
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = self
-            .hidden_effects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+            .unwrap_or_else(PoisonError::into_inner) = hidden_effects;
         *shadow
             .attributes
             .write()
@@ -807,9 +811,9 @@ impl PreparedConsumption {
         }
         self.hit = Some(MagicHit {
             event,
-            full,
             health_damage,
             absorbed,
+            full,
         });
         Some(())
     }
@@ -862,7 +866,7 @@ impl PreparedConsumption {
         }
         for modifier in effect.attribute_modifiers {
             shadow.update_attribute(modifier.attribute, |attr| {
-                attr.remove_modifier(&modifier.id.to_string())
+                attr.remove_modifier(modifier.id);
             });
         }
         if effect == &StatusEffect::ABSORPTION {

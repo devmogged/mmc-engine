@@ -58,7 +58,7 @@ pub(crate) fn lift_marked_boots(wearer: &dyn EntityBase) {
     let position = entity.pos.load();
     let below = BlockPos::new(
         position.x as i32,
-        (entity.bounding_box.load().min.y - f64::from(0.1_f32)) as i32,
+        (entity.bounding_box.load().min.y - f64::from(0.1f32)) as i32,
         position.z as i32,
     );
     if entity
@@ -81,7 +81,7 @@ pub(crate) fn lift_marked_boots(wearer: &dyn EntityBase) {
     entity
         .on_ground
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    entity.add_velocity(Vector3::new(0.0, f64::from(0.1_f32), 0.0));
+    entity.add_velocity(Vector3::new(0.0, f64::from(0.1f32), 0.0));
 }
 
 pub(crate) fn can_entity_walk_on_powder_snow(entity: &dyn EntityBase) -> bool {

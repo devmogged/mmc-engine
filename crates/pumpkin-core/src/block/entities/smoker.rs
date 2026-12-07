@@ -55,7 +55,7 @@ impl SmokerBlockEntity {
             lit_total_time: AtomicU16::new(0),
             lit_time_remaining: AtomicU16::new(0),
             recipes_used: StdMutex::new(HashMap::new()),
-            cooking_preference: Default::default(),
+            cooking_preference: super::furnace_like_block_entity::CookingPreference::default(),
             metadata: super::ContainerMetadata::default(),
         }
     }

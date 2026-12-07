@@ -401,6 +401,103 @@ impl FallingEntity {
         }
     }
 
+    /// Apply landing or retain a journaled actor for its pending publication.
+    fn finish_landing(
+        &self,
+        world: &Arc<World>,
+        landing_pos: BlockPos,
+        support_pos: BlockPos,
+        falls_upward: bool,
+    ) -> bool {
+        let entity = &self.entity;
+        entity.velocity.store(entity.velocity.load().multiply(
+            0.7,
+            if falls_upward { 0.5 } else { -0.5 },
+            0.7,
+        ));
+        let (current_block, current_state) = world.get_block_and_state(&landing_pos);
+        // Vanilla waits until a piston has finished moving a block through the landing cell.
+        if falls_upward || current_block != &Block::MOVING_PISTON {
+            let mut state_id = self.block_state_id.load();
+            let block = Block::from_state_id(state_id);
+            let (support_block, support_state) = world.get_block_and_state(&support_pos);
+            let may_replace = can_replace_with_other_block(current_block, current_state);
+            let would_continue_falling =
+                FallingBlock::can_fall_through(support_state, support_block);
+            let would_survive = world.block_registry.can_place_at(
+                None,
+                Some(world.as_ref()),
+                world.as_ref(),
+                None,
+                block,
+                state_id.to_state(),
+                &landing_pos,
+                None,
+                None,
+            ) && !would_continue_falling;
+            if self.cancel_drop.load(Ordering::Relaxed) {
+                // Vanilla `cancelDrop`: the entity just disappears.
+                // TODO: vanilla also calls `Fallable.onBrokenAfterFall` (break particles and sound, anvil destroy sound).
+            } else if may_replace && would_survive {
+                if let Some(concrete) = FallingBlock::concrete_of(block)
+                    && FallingBlock::should_solidify(world.as_ref(), &landing_pos)
+                {
+                    state_id = concrete.default_state.id;
+                }
+                let place_block = Block::from_state_id(state_id);
+                // TODO: vanilla waterlogs only for source water (`Fluids.WATER`), this tag also matches flowing water.
+                if place_block.is_waterloggable()
+                    && world
+                        .get_fluid(&landing_pos)
+                        .has_tag(&tag::Fluid::MINECRAFT_WATER)
+                    && let Some(waterlogged) = place_block.set_waterlogged(state_id, true)
+                {
+                    state_id = waterlogged;
+                }
+                if !crate::block::registry::entity_block_placement_allowed(
+                    world,
+                    Some(self),
+                    landing_pos,
+                    state_id,
+                ) || world.cancelled_by_plugin(|| {
+                    EntityChangeBlockEvent::new(
+                        entity.entity_id,
+                        landing_pos,
+                        Block::from_state_id(state_id).to_resource_location(),
+                    )
+                }) {
+                    self.drop_as_item();
+                } else if self.journaled_content.load(Ordering::Relaxed) {
+                    self.pending_landing.store(Some(LandingSite {
+                        position: landing_pos,
+                        expected: current_state.id,
+                        state: state_id,
+                    }));
+                    // If the checkpoint is busy, retry from rest next tick.
+                    entity
+                        .velocity
+                        .store(pumpkin_util::math::vector3::Vector3::default());
+                    return false;
+                } else if world
+                    .set_block_state_if(&landing_pos, state_id, BlockFlags::NOTIFY_ALL, |now| {
+                        now == current_state.id
+                    })
+                    .is_none()
+                {
+                    // The destination changed while the event was running.
+                    self.drop_as_item();
+                } else {
+                    self.apply_block_data(world, landing_pos);
+                    self.send_landing_update(world, landing_pos);
+                }
+            } else {
+                self.drop_as_item();
+            }
+            self.entity.remove();
+        }
+        true
+    }
+
     // TODO: vanilla also calls `Fallable.onBrokenAfterFall` before the drop.
     fn drop_as_item(&self) {
         let world = self.entity.world.load();
@@ -462,90 +559,8 @@ impl EntityBase for FallingEntity {
             entity.on_ground.load(Ordering::Relaxed)
         };
         if reached_support {
-            entity.velocity.store(entity.velocity.load().multiply(
-                0.7,
-                if falls_upward { 0.5 } else { -0.5 },
-                0.7,
-            ));
-            let (current_block, current_state) = world.get_block_and_state(&landing_pos);
-            // Vanilla waits until a piston has finished moving a block through the landing cell.
-            if falls_upward || current_block != &Block::MOVING_PISTON {
-                let mut state_id = self.block_state_id.load();
-                let block = Block::from_state_id(state_id);
-                let (support_block, support_state) = world.get_block_and_state(&support_pos);
-                let may_replace = can_replace_with_other_block(current_block, current_state);
-                let would_continue_falling =
-                    FallingBlock::can_fall_through(support_state, support_block);
-                let would_survive = world.block_registry.can_place_at(
-                    None,
-                    Some(&**world),
-                    &**world,
-                    None,
-                    block,
-                    state_id.to_state(),
-                    &landing_pos,
-                    None,
-                    None,
-                ) && !would_continue_falling;
-                if self.cancel_drop.load(Ordering::Relaxed) {
-                    // Vanilla `cancelDrop`: the entity just disappears.
-                    // TODO: vanilla also calls `Fallable.onBrokenAfterFall` (break particles and sound, anvil destroy sound).
-                } else if may_replace && would_survive {
-                    if let Some(concrete) = FallingBlock::concrete_of(block)
-                        && FallingBlock::should_solidify(&**world, &landing_pos)
-                    {
-                        state_id = concrete.default_state.id;
-                    }
-                    let place_block = Block::from_state_id(state_id);
-                    // TODO: vanilla waterlogs only for source water (`Fluids.WATER`), this tag also matches flowing water.
-                    if place_block.is_waterloggable()
-                        && world
-                            .get_fluid(&landing_pos)
-                            .has_tag(&tag::Fluid::MINECRAFT_WATER)
-                        && let Some(waterlogged) = place_block.set_waterlogged(state_id, true)
-                    {
-                        state_id = waterlogged;
-                    }
-                    if !crate::block::registry::entity_block_placement_allowed(
-                        &world,
-                        Some(self),
-                        landing_pos,
-                        state_id,
-                    ) || world.cancelled_by_plugin(|| {
-                        EntityChangeBlockEvent::new(
-                            entity.entity_id,
-                            landing_pos,
-                            Block::from_state_id(state_id).to_resource_location(),
-                        )
-                    }) {
-                        self.drop_as_item();
-                    } else if self.journaled_content.load(Ordering::Relaxed) {
-                        self.pending_landing.store(Some(LandingSite {
-                            position: landing_pos,
-                            expected: current_state.id,
-                            state: state_id,
-                        }));
-                        // If the checkpoint is busy, retry from rest next tick.
-                        entity
-                            .velocity
-                            .store(pumpkin_util::math::vector3::Vector3::default());
-                        return;
-                    } else if world
-                        .set_block_state_if(&landing_pos, state_id, BlockFlags::NOTIFY_ALL, |now| {
-                            now == current_state.id
-                        })
-                        .is_none()
-                    {
-                        // The destination changed while the event was running.
-                        self.drop_as_item();
-                    } else {
-                        self.apply_block_data(&world, landing_pos);
-                        self.send_landing_update(&world, landing_pos);
-                    }
-                } else {
-                    self.drop_as_item();
-                }
-                self.entity.remove();
+            if !self.finish_landing(&world, landing_pos, support_pos, falls_upward) {
+                return;
             }
         } else {
             let out_of_world =

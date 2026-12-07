@@ -7442,9 +7442,10 @@ impl Player {
     }
 
     fn tick_inventory_item_components(&self, server: &Server) {
-        mining_overflow::inventory_tick(self);
         use pumpkin_data::data_component_impl::{LodestoneTrackerImpl, MapPostProcessingImpl};
         use pumpkin_inventory::Inventory;
+
+        mining_overflow::inventory_tick(self);
 
         let needs_tick = |stack: &ItemStack| -> bool {
             !stack.is_empty()

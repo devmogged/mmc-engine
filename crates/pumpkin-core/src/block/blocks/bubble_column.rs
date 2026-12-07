@@ -157,7 +157,12 @@ pub(crate) fn post_process_water(world: &Arc<World>, mut pos: BlockPos, original
 }
 
 fn schedule_reconcile(world: &Arc<World>, position: BlockPos, delay: u8) {
-    world.schedule_block_tick(&Block::BUBBLE_COLUMN, position, delay, TickPriority::Normal);
+    // Scheduled block ticks are dispatched only if their block type still matches.
+    // A source-water cell has not become a bubble column yet.
+    let block = world.get_block(&position);
+    if block == &Block::BUBBLE_COLUMN || block == &Block::WATER {
+        world.schedule_block_tick(block, position, delay, TickPriority::Normal);
+    }
 }
 
 fn bubble_column_vertical_velocity(
