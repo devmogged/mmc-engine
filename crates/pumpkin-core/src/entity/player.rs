@@ -74,10 +74,19 @@ impl PlayerInventoryDrop {
     }
 }
 
-type PlayerDeathDropHook = fn(&Player, &World, Vector3<f64>, &[PlayerInventoryDrop]) -> bool;
+/// Immediate fatal damage attribution, not the last combat-history attacker.
+#[derive(Clone, Copy)]
+pub struct PlayerDeathCause {
+    pub damage_type: DamageType,
+    pub causing_player: Option<Uuid>,
+}
+
+type PlayerDeathDropHook =
+    fn(&Player, &World, Vector3<f64>, PlayerDeathCause, &[PlayerInventoryDrop]) -> bool;
 static DEATH_DROP_HOOK: OnceLock<PlayerDeathDropHook> = OnceLock::new();
 
-/// The hook sees the batch before removal, with inventory locks released.
+/// The hook sees the batch (including an empty eligible batch) before removal,
+/// with inventory locks released.
 /// True means the embedder has retired the inventory itself and suppresses item entities.
 pub fn install_player_death_drop_hook(hook: PlayerDeathDropHook) -> bool {
     DEATH_DROP_HOOK.set(hook).is_ok()
@@ -6854,6 +6863,7 @@ impl Player {
         death_msg: &TextComponent,
         world: &Arc<World>,
         position: Vector3<f64>,
+        cause: PlayerDeathCause,
     ) {
         self.release_shoulders();
         self.trigger_advancement(
@@ -6872,7 +6882,7 @@ impl Player {
         ));
 
         if !world.level_info.load().game_rules.keep_inventory && !self.is_spectator() {
-            self.drop_inventory_on_death(world, position);
+            self.drop_inventory_on_death(world, position, cause);
         }
 
         // Reset air supply & drowning ticks on death
@@ -6936,13 +6946,18 @@ impl Player {
         drops
     }
 
-    fn drop_inventory_on_death(&self, world: &Arc<World>, position: Vector3<f64>) {
+    fn drop_inventory_on_death(
+        &self,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        cause: PlayerDeathCause,
+    ) {
         // Do not remove the inventory before the embedder can persist its
         // preimage and commit the transfer. A rejected claim takes the
         // ordinary vanilla path, using the current inventory.
         let pending = DEATH_DROP_HOOK.get().map(|claim| {
             let drops = self.death_inventory_drops(false);
-            let claimed = !drops.is_empty() && claim(self, world, position, &drops);
+            let claimed = claim(self, world, position, cause, &drops) && !drops.is_empty();
             (claimed, drops)
         });
         let (claimed, drops) = match pending {

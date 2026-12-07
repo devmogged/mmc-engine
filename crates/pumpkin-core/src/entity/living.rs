@@ -3595,7 +3595,17 @@ impl LivingEntity {
                     final_death_message = event.death_message;
                 }
 
-                player.handle_killed(&final_death_message, &world, position);
+                player.handle_killed(
+                    &final_death_message,
+                    &world,
+                    position,
+                    super::player::PlayerDeathCause {
+                        damage_type,
+                        causing_player: cause
+                            .and_then(EntityBase::get_player)
+                            .map(|player| player.gameprofile.id),
+                    },
+                );
             }
 
             if show_death_messages && let Some(server) = world.server.upgrade() {
