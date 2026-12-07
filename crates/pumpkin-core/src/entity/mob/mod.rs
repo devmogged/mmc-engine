@@ -245,6 +245,7 @@ pub struct MobEntity {
     logical_pet: AtomicCell<Option<(Uuid, bool)>>,
     pub breeder: AtomicCell<Option<Uuid>>,
     pub persistence_required: AtomicBool,
+    pub(crate) spawn_category: std::sync::OnceLock<&'static pumpkin_data::entity::MobCategory>,
     pub death_loot_table: std::sync::Mutex<Option<String>>,
     /// Transient tables queued for independent rolls after the base death table.
     pub extra_death_loot_tables: std::sync::Mutex<Vec<String>>,
@@ -492,6 +493,7 @@ impl MobEntity {
             logical_pet: AtomicCell::new(None),
             breeder: AtomicCell::new(None),
             persistence_required: AtomicBool::new(false),
+            spawn_category: std::sync::OnceLock::new(),
             death_loot_table: std::sync::Mutex::new(None),
             extra_death_loot_tables: std::sync::Mutex::new(Vec::new()),
             death_loot_table_seed: AtomicI64::new(0),
