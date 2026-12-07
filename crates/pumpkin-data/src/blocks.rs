@@ -363,7 +363,7 @@ impl Block {
             .flatten()
             .filter(|entry| entry.block.id == self.id)
             .into_iter()
-            .flat_map(|entry| &entry.properties)
+            .flat_map(|entry| entry.properties.iter())
             .filter_map(|(key, value)| Property::from_str_pair(key, value));
         #[cfg(not(feature = "item"))]
         let custom = std::iter::empty::<Property>();

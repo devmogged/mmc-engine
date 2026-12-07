@@ -1,9 +1,9 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::Path,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 mod fluids;
@@ -232,7 +232,7 @@ pub struct StateEntry {
     pub block_display_carrier: Option<BlockStateId>,
     pub scaffolding: Option<ScaffoldingLikeProperties>,
     pub pane: bool,
-    pub properties: BTreeMap<String, String>,
+    pub properties: Arc<BTreeMap<String, String>>,
     pub entity: Option<&'static str>,
     pub shape: Vec<BoundingBox>,
     /// When present, both native shapes are explicit, including empty collision.
@@ -280,6 +280,12 @@ struct IdMap {
     items: BTreeMap<String, u16>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fluids: BTreeMap<String, u16>,
+}
+
+impl IdMap {
+    fn len(&self) -> usize {
+        self.blocks.len() + self.states.len() + self.items.len() + self.fluids.len()
+    }
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
@@ -433,16 +439,14 @@ impl Registry {
         comparator_output: impl Fn(&str, usize) -> Option<u8>,
         physics: impl Fn(&str) -> Option<BlockPhysics>,
     ) -> io::Result<Self> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        let mut ids: IdMap = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => IdMap::default(),
             Err(err) => return Err(err),
         };
-        let mut ids = match &bytes {
-            Some(bytes) => serde_json::from_slice(bytes).map_err(io::Error::other)?,
-            None => IdMap::default(),
-        };
+        let saved_ids = ids.len();
         let mut registry = Self::default();
+        let mut property_sets = HashSet::<Arc<BTreeMap<String, String>>>::new();
         let mut block_ids = IdAllocator::new(&mut ids.blocks, BlockId::COUNT)?;
         let mut state_ids = IdAllocator::new(&mut ids.states, u32::from(BlockStateId::COUNT))?;
         let mut item_ids = IdAllocator::new(&mut ids.items, Item::VANILLA_COUNT)?;
@@ -684,7 +688,15 @@ impl Registry {
                                 ScaffoldingLikeProperties::from_state_id(definition.physical.id)
                             }),
                         pane,
-                        properties: definition.properties.clone(),
+                        properties: if let Some(properties) =
+                            property_sets.get(&definition.properties)
+                        {
+                            Arc::clone(properties)
+                        } else {
+                            let properties = Arc::new(definition.properties.clone());
+                            property_sets.insert(Arc::clone(&properties));
+                            properties
+                        },
                         entity,
                         shape: definition.shape.clone(),
                         outline_shape: None,
@@ -779,20 +791,19 @@ impl Registry {
             registry.add_fluid(definition, &mut fluid_ids)?;
         }
 
-        if bytes.is_some() || !definitions.is_empty() || !item_definitions.is_empty() {
-            let updated = serde_json::to_vec(&ids).map_err(io::Error::other)?;
-            if bytes.as_deref() != Some(updated.as_slice()) {
-                let parent = path
-                    .parent()
-                    .ok_or_else(|| invalid("registry path has no parent"))?;
-                fs::create_dir_all(parent)?;
-                let draft = path.with_extension("tmp");
-                let mut file = fs::File::create(&draft)?;
-                file.write_all(&updated)?;
-                file.sync_all()?;
-                drop(file);
-                fs::rename(draft, path)?;
-            }
+        // ID allocation only adds entries. Existing assignments stay reserved across restarts.
+        if ids.len() != saved_ids {
+            let parent = path
+                .parent()
+                .ok_or_else(|| invalid("registry path has no parent"))?;
+            fs::create_dir_all(parent)?;
+            let draft = path.with_extension("tmp");
+            let mut file = BufWriter::new(fs::File::create(&draft)?);
+            serde_json::to_writer(&mut file, &ids).map_err(io::Error::other)?;
+            file.flush()?;
+            file.get_ref().sync_all()?;
+            drop(file);
+            fs::rename(draft, path)?;
         }
         Ok(registry)
     }
@@ -1265,7 +1276,7 @@ impl BlockProperties for ContentProperties {
     fn to_props(&self) -> Vec<Property> {
         state(self.1.as_u32())
             .into_iter()
-            .flat_map(|entry| &entry.properties)
+            .flat_map(|entry| entry.properties.iter())
             .filter_map(|(k, v)| Property::from_str_pair(k, v))
             .collect()
     }
