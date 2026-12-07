@@ -1171,7 +1171,8 @@ pub fn spawn_category_for_position(
                         .set_rotation(rng().random::<f32>() * 360.0, 0.0);
 
                     let is_valid_for_mob = entity.get_mob().is_none_or(|mob| {
-                        let despawn_dist = f64::from(entity_type.category.despawn_distance);
+                        let despawn_dist =
+                            f64::from(spawn_category(entity.as_ref()).despawn_distance);
                         !(player_distance_sq > despawn_dist * despawn_dist
                             && mob.remove_when_far_away(player_distance_sq))
                             && mob.check_spawn_obstruction(world)
@@ -1442,11 +1443,18 @@ pub fn is_valid_spawn_position_for_entry(
     if category == &MobCategory::MISC || entity_type.category == &MobCategory::MISC {
         return false;
     }
-    if !entity_type.can_spawn_far_from_player
-        && distance
-            > f64::from(entity_type.category.despawn_distance)
-                * f64::from(entity_type.category.despawn_distance)
-    {
+    let (entry_category, can_spawn_far) = match entry {
+        SpawnEntry::Embedder(spawn) if spawn.category != entity_type.category => {
+            // EntityType.Builder defaults to allowing distant spawns for creatures and misc.
+            (
+                spawn.category,
+                spawn.category == &MobCategory::CREATURE || spawn.category == &MobCategory::MISC,
+            )
+        }
+        _ => (entity_type.category, entity_type.can_spawn_far_from_player),
+    };
+    let despawn_distance = f64::from(entry_category.despawn_distance);
+    if !can_spawn_far && distance > despawn_distance * despawn_distance {
         return false;
     }
     let in_pool = match entry {
