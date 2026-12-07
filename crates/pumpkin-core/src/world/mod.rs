@@ -12735,6 +12735,10 @@ mod tests {
             }
             let mut image = NbtCompound::new();
             projectile.write_nbt(&mut image);
+            assert_eq!(
+                image.get_bool("PumpkinControlledProjectile"),
+                controlled.then_some(true)
+            );
             image.put_bool(super::DURABLE_ENTITY_MARKER, true);
 
             // The first attempt writes the fenced entity file and stops before acknowledgement.
@@ -12751,7 +12755,8 @@ mod tests {
             assert_eq!(base.pos.load(), pos);
             assert_eq!(
                 base.controlled_projectile_lease.load(Relaxed),
-                if controlled { 3 } else { 0 }
+                // Zero is still a controlled projectile with an expired lease.
+                if controlled { 3 } else { -1 }
             );
             assert_eq!(base.has_no_gravity(), controlled);
             assert_eq!(
