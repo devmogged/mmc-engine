@@ -122,6 +122,15 @@ impl<'a> NoiseHeightSampler<'a> {
 
         min_y
     }
+
+    pub fn highest_block(&mut self, x: i32, z: i32, block: &Block) -> Option<i32> {
+        self.ensure_column_sampled(x, z);
+        let (min_y, states) = self.columns.get(&(x, z))?;
+        states
+            .iter()
+            .rposition(|state| Block::from_state_id(state.id).id == block.id)
+            .map(|index| min_y + index as i32 + 1)
+    }
 }
 
 impl HeightSampler for NoiseHeightSampler<'_> {

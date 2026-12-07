@@ -4604,8 +4604,13 @@ impl Entity {
         let can_freeze = self.can_freeze(caller);
         let in_powder_snow = self.is_in_powder_snow();
         let old_frozen_ticks = self.frozen_ticks.load(Ordering::Relaxed);
+        let protected =
+            in_powder_snow && crate::block::blocks::powder_snow::has_marked_boots(caller);
 
-        let new_frozen_ticks = if in_powder_snow && can_freeze {
+        let new_frozen_ticks = if protected {
+            crate::block::blocks::powder_snow::lift_marked_boots(caller);
+            0
+        } else if in_powder_snow && can_freeze {
             // Increase frozen ticks when in powder snow
             old_frozen_ticks
                 .saturating_add(1)

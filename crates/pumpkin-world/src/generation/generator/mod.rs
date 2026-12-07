@@ -113,6 +113,16 @@ impl WorldGenerator {
         }
     }
 
+    /// First Y above the highest matching block in an ungenerated noise column.
+    #[must_use]
+    pub fn noise_column_top(&self, x: i32, z: i32, block: &pumpkin_data::Block) -> Option<i32> {
+        let Self::Noise(generator) = self else {
+            return None;
+        };
+        super::structure::height_sampler::NoiseHeightSampler::new(generator)
+            .highest_block(x, z, block)
+    }
+
     #[must_use]
     pub fn biome_mixer_seed(&self) -> i64 {
         match self {
