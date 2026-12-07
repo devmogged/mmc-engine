@@ -7959,6 +7959,28 @@ impl Entity {
         }
     }
 
+    /// Import Java mod-loader persistent compounds into native entity data.
+    /// Native data wins when a previously migrated record contains both.
+    fn persisted_custom_data(nbt: &NbtCompound) -> NbtCompound {
+        let mut data = nbt
+            .get_compound("data")
+            .or_else(|| nbt.get_compound("PumpkinCustomData"))
+            .or_else(|| nbt.get_compound("BukkitValues"))
+            .cloned()
+            .unwrap_or_default();
+        for (legacy, key) in [
+            ("NeoForgeData", "neoforge:persistent_data"),
+            ("ForgeData", "forge:persistent_data"),
+        ] {
+            if data.get(key).is_none()
+                && let Some(compound) = nbt.get_compound(legacy)
+            {
+                data.put_compound(key, compound.clone());
+            }
+        }
+        data
+    }
+
     fn read_placement_nbt(&self, nbt: &NbtCompound) {
         if let Some(position) = nbt.get_list("Pos")
             && position.len() >= 3
@@ -8068,15 +8090,10 @@ impl Entity {
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
 
-        let custom_data = nbt
-            .get_compound("data")
-            .or_else(|| nbt.get_compound("PumpkinCustomData"))
-            .or_else(|| nbt.get_compound("BukkitValues"));
         *self
             .custom_data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            custom_data.cloned().unwrap_or_default();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Self::persisted_custom_data(nbt);
 
         {
             let mut tags = self
@@ -8333,6 +8350,29 @@ mod tests {
             Entity::native_age_dimensions(&EntityType::COW, custom, false),
             custom
         );
+    }
+
+    #[test]
+    fn legacy_mod_loader_persistent_data_is_preserved_without_overwriting_native_data() {
+        let mut legacy = NbtCompound::new();
+        legacy.put_bool("PreventRemoteMovement", false);
+        legacy.put_int("OtherModValue", 42);
+        let mut saved = NbtCompound::new();
+        saved.put_compound("NeoForgeData", legacy.clone());
+        saved.put_compound("ForgeData", legacy.clone());
+        let imported = Entity::persisted_custom_data(&saved);
+        assert_eq!(
+            imported.get_compound("neoforge:persistent_data"),
+            Some(&legacy)
+        );
+        assert_eq!(
+            imported.get_compound("forge:persistent_data"),
+            Some(&legacy)
+        );
+        let mut native = imported;
+        native.put_compound("neoforge:persistent_data", NbtCompound::new());
+        saved.put_compound("data", native.clone());
+        assert_eq!(Entity::persisted_custom_data(&saved), native);
     }
 
     #[tokio::test]
