@@ -10,6 +10,7 @@ use crate::entity::ai::pathfinder::{
 pub struct SwimNodeEvaluator {
     pub base: BaseNodeEvaluator,
     allow_breaching: bool,
+    allow_lava: bool,
     path_types_cache: FxHashMap<Vector3<i32>, PathType>,
 }
 
@@ -19,6 +20,7 @@ impl SwimNodeEvaluator {
         Self {
             base: BaseNodeEvaluator::new(),
             allow_breaching,
+            allow_lava: false,
             path_types_cache: FxHashMap::default(),
         }
     }
@@ -26,6 +28,19 @@ impl SwimNodeEvaluator {
     #[must_use]
     pub const fn allow_breaching(&self) -> bool {
         self.allow_breaching
+    }
+
+    /// A swimmer that can use water and lava, with cardinal paths and breach nodes.
+    #[must_use]
+    pub fn liquid_breaching() -> Self {
+        Self {
+            allow_lava: true,
+            ..Self::new(true)
+        }
+    }
+
+    fn is_swimmable(&self, context: &PathfindingContext, pos: &BlockPos) -> bool {
+        context.is_water(pos) || (self.allow_lava && context.is_lava(pos))
     }
 
     pub fn get_cached_block_type(&mut self, pos: Vector3<i32>) -> PathType {
@@ -54,7 +69,7 @@ impl SwimNodeEvaluator {
                 best.path_type = path_type;
                 best.cost_malus = best.cost_malus.max(path_cost);
                 if let Some(ref ctx) = self.base.context
-                    && !ctx.is_water(&BlockPos::new(x, y, z))
+                    && !self.is_swimmable(ctx, &BlockPos::new(x, y, z))
                 {
                     best.cost_malus += 8.0;
                 }
@@ -146,6 +161,9 @@ impl NodeEvaluator for SwimNodeEvaluator {
             }
         }
 
+        if self.allow_lava {
+            return;
+        }
         let horizontal = [
             (2usize, 5usize, 1, -1),
             (3usize, 4usize, -1, 1),
@@ -175,10 +193,11 @@ impl NodeEvaluator for SwimNodeEvaluator {
             for yy in pos.y..(pos.y + self.base.entity_height) {
                 for zz in pos.z..(pos.z + self.base.entity_depth) {
                     let check_pos = BlockPos::new(xx, yy, zz);
-                    let is_water = context.is_water(&check_pos);
+                    let is_water = self.is_swimmable(context, &check_pos);
                     let below_pos = check_pos.down();
-                    let below_pathfindable =
-                        context.is_pathfindable(&below_pos, PathComputationType::Water);
+                    let below_pathfindable = context
+                        .is_pathfindable(&below_pos, PathComputationType::Water)
+                        || (self.allow_lava && context.is_lava(&below_pos));
                     let is_air = context.is_air(&check_pos);
                     if !is_water && below_pathfindable && is_air {
                         return PathType::Breach;
@@ -191,7 +210,9 @@ impl NodeEvaluator for SwimNodeEvaluator {
         }
 
         let p = pos.to_block_pos();
-        if context.is_pathfindable(&p, PathComputationType::Water) {
+        if context.is_pathfindable(&p, PathComputationType::Water)
+            || (self.allow_lava && context.is_lava(&p))
+        {
             PathType::Water
         } else {
             PathType::Blocked

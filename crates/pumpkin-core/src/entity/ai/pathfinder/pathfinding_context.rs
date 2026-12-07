@@ -299,6 +299,13 @@ impl PathfindingContext {
     }
 
     #[must_use]
+    pub fn is_lava(&self, pos: &BlockPos) -> bool {
+        self.world
+            .get_fluid(pos)
+            .has_tag(&tag::Fluid::MINECRAFT_LAVA)
+    }
+
+    #[must_use]
     pub fn is_air(&self, pos: &BlockPos) -> bool {
         self.world.get_block_state(pos).is_air()
     }

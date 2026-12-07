@@ -1892,6 +1892,19 @@ impl WaterBoundPathNavigation {
             allow_breaching,
         }
     }
+
+    /// Water and lava share the same navigable volume for an immune swimmer.
+    #[must_use]
+    pub fn liquid_breaching() -> Self {
+        let mut inner =
+            PathNavigation::new(EvaluatorKind::Swim(SwimNodeEvaluator::liquid_breaching()));
+        inner.set_pathfinding_malus(PathType::Water, 0.0);
+        inner.set_pathfinding_malus(PathType::Lava, 0.0);
+        Self {
+            inner,
+            allow_breaching: true,
+        }
+    }
 }
 
 impl PathNavigationTrait for WaterBoundPathNavigation {
@@ -2839,6 +2852,19 @@ impl Navigator {
     }
 
     #[must_use]
+    pub fn liquid_breaching() -> Self {
+        Self::new(WaterBoundPathNavigation::liquid_breaching())
+    }
+
+    #[must_use]
+    pub fn liquid_ground() -> Self {
+        let mut nav = GroundPathNavigation::new();
+        nav.set_pathfinding_malus(PathType::Water, 0.0);
+        nav.set_pathfinding_malus(PathType::Lava, 0.0);
+        Self::new(nav)
+    }
+
+    #[must_use]
     pub fn wall_climber() -> Self {
         Self::new(WallClimberNavigation::new())
     }
@@ -2937,6 +2963,38 @@ mod tests {
                 plant.name
             );
         }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn liquid_swimmer_crosses_lava_without_changing_ordinary_water_navigation() -> TestResult
+    {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+        for z in 0..=4 {
+            chunk.set_block_absolute_y(0, 64, z, pumpkin_data::Block::LAVA.default_state.id);
+        }
+        world
+            .level
+            .loaded_chunks
+            .insert(pumpkin_util::math::vector2::Vector2::new(0, 0), chunk);
+        let living = living(world.clone(), &EntityType::COD);
+        living.entity.touching_lava.store(true, Ordering::Relaxed);
+        let at = Vector3::new(0.5, 64.0, 4.5);
+        let mut liquid = WaterBoundPathNavigation::liquid_breaching();
+        let mut ordinary = WaterBoundPathNavigation::new(false);
+        assert!(
+            liquid
+                .create_path(&living, at, 0)
+                .is_some_and(|p| p.can_reach())
+        );
+        assert!(
+            !ordinary
+                .create_path(&living, at, 0)
+                .is_some_and(|p| p.can_reach())
+        );
         world.level.shutdown().await;
         Ok(())
     }
