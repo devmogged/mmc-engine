@@ -3683,6 +3683,19 @@ impl World {
         true
     }
 
+    /// Use the same contextual block geometry as movement for an entity's overlap check.
+    pub(crate) fn is_space_empty_for_entity(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+    ) -> bool {
+        if ENTITY_COLLISION_SHAPE.get().is_some() {
+            self.get_block_collisions(bounding_box, entity).0.is_empty()
+        } else {
+            self.is_space_empty(bounding_box)
+        }
+    }
+
     /// Vanilla `CollisionGetter.noBlockCollision` for `bounding_box`.
     pub fn no_block_collision(&self, bounding_box: BoundingBox) -> bool {
         // Vanilla scans one block past the box so shapes that overhang their block are found.
