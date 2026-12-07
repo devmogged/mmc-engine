@@ -457,6 +457,42 @@ mod tests {
     use crate::entity::ai::test_support::world;
 
     #[tokio::test]
+    async fn managed_slime_size_does_not_override_saved_attributes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let slime = SlimeEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::SLIME,
+        ));
+        slime.set_size(4, true);
+        let living = &slime.entity.living_entity;
+        let mut saved = NbtCompound::new();
+        saved.put_int("Size", 1);
+
+        slime.entity.set_carrier_overrides(carrier_behavior::SLIME);
+        slime.mob_read_nbt(&saved);
+        assert_eq!(slime.get_size(), 1);
+        assert_eq!(living.get_attribute_value(&Attributes::MAX_HEALTH), 16.0);
+        assert!(
+            !slime
+                .entity
+                .carrier_behavior_disabled(carrier_behavior::ROOSTING)
+        );
+        let mut written = NbtCompound::new();
+        slime.mob_write_nbt(&mut written);
+        assert_eq!(written.get_int("Size"), Some(0));
+
+        slime.entity.set_carrier_overrides(0);
+        slime.mob_read_nbt(&saved);
+        assert_eq!(slime.get_size(), 2);
+        assert_eq!(living.get_attribute_value(&Attributes::MAX_HEALTH), 4.0);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn zero_speed_requests_are_consumed_as_movement_operations()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
