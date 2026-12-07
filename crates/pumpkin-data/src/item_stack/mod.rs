@@ -1544,10 +1544,9 @@ mod tests {
         let component = MapDecorationsImpl::read_data(&expected).unwrap();
         assert_ne!(component, MapDecorationsImpl::EMPTY);
         let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
-        stack.patch.push((
-            DataComponent::MapDecorations,
-            Some(component.to_dyn()),
-        ));
+        stack
+            .patch
+            .push((DataComponent::MapDecorations, Some(component.to_dyn())));
 
         let compound = stack.to_nbt().expect("stack saves");
         let bytes = Nbt::new(String::new(), compound).write();
