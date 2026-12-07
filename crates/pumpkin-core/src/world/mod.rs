@@ -33,7 +33,9 @@ mod block_checkpoint;
 mod block_support;
 pub mod brightness;
 mod passenger_checkpoint;
-pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
+pub use block_checkpoint::{
+    BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot, BlockEntityTickCheckpoint,
+};
 pub use passenger_checkpoint::RootEntityCheckpoint;
 pub mod chunker;
 pub mod container_conversion;
@@ -2747,8 +2749,26 @@ impl World {
             .block_entity_tick_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        block_entities.par_chunks(16).for_each(|batch| {
-            for be in batch {
+        let serial_hoppers: Vec<_> = block_entities
+            .par_iter()
+            .with_min_len(16)
+            .filter_map(|be| {
+                if be
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
+                    .is_some_and(|hopper| hopper.has_journaled_content_endpoint(self))
+                {
+                    Some(be)
+                } else {
+                    be.tick(self);
+                    None
+                }
+            })
+            .collect();
+        // A journaled hopper needs to checkpoint its own inventory. Run it
+        // only after the parallel workers finish, still under the same fence.
+        self.with_serial_block_entity_ticks(&block_entity_ticks, || {
+            for be in serial_hoppers {
                 be.tick(self);
             }
         });

@@ -376,6 +376,32 @@ impl BlockEntity for HopperBlockEntity {
 }
 
 impl HopperBlockEntity {
+    /// A journaled mod transfer checkpoints this ticking hopper, so it must
+    /// run in the world's serial block-entity phase instead of on Rayon.
+    pub(crate) fn has_journaled_content_endpoint(&self, world: &World) -> bool {
+        let Some(state) = world.get_block_state_id_if_loaded(&self.position) else {
+            return false;
+        };
+        let Some(properties) = hopper_properties(state.to_block().id, state) else {
+            return false;
+        };
+        [
+            self.position.up(),
+            self.position.offset(to_offset(&properties.facing)),
+        ]
+        .iter()
+        .any(|position| {
+            let Some(state) = world.get_block_state_id_if_loaded(position) else {
+                return false;
+            };
+            let block = state.to_block();
+            block.id.as_u16() >= BlockId::COUNT
+                && world
+                    .block_registry
+                    .get_pumpkin_block(block.id)
+                    .is_some_and(|behaviour| behaviour.has_hopper_transfer(block))
+        })
+    }
     pub const INVENTORY_SIZE: usize = 5;
     pub const ID: &'static str = "minecraft:hopper";
     /// Vanilla `HopperBlockEntity.MOVE_ITEM_SPEED`.
