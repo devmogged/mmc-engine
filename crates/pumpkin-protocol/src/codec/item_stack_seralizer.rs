@@ -1048,7 +1048,7 @@ mod content_tests {
                 experience: None,
                 states: vec![StateDefinition {
                     random_ticks: false,
-                    properties: std::collections::BTreeMap::new(),
+                    properties: std::sync::Arc::default(),
                     physical: Block::STONE.default_state,
                     luminance: None,
                     face_support: None,
@@ -1149,6 +1149,10 @@ mod content_tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One registry drives every wire translation case."
+    )]
     fn custom_ids_are_translated_at_the_java_wire_boundary()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;

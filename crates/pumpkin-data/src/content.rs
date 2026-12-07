@@ -70,7 +70,8 @@ pub struct ItemDefinition {
 }
 
 pub struct StateDefinition {
-    pub properties: BTreeMap<String, String>,
+    /// Shared so that states with the same property set reuse one map.
+    pub properties: Arc<BTreeMap<String, String>>,
     pub physical: &'static BlockState,
     /// Native emission override, independent of the physical and wire templates.
     pub luminance: Option<u8>,
@@ -542,7 +543,7 @@ impl Registry {
                 if let Some(replacement) = state.carrier_replacement {
                     Self::reserve_carrier(&mut registry.replacements, state.carrier, replacement)?;
                 }
-                let suffix = serde_json::to_string(&state.properties).map_err(io::Error::other)?;
+                let suffix = serde_json::to_string(&*state.properties).map_err(io::Error::other)?;
                 let raw = state_ids.reserve(&format!("{}{suffix}", def.name))?;
                 if !state_numbers.insert(raw) {
                     return Err(invalid("duplicate custom block state"));
@@ -693,13 +694,12 @@ impl Registry {
                     scaffolding: (definition.physical.id.to_block() == &Block::SCAFFOLDING)
                         .then(|| ScaffoldingLikeProperties::from_state_id(definition.physical.id)),
                     pane,
-                    properties: if let Some(properties) = property_sets.get(&definition.properties)
+                    properties: if let Some(properties) = property_sets.get(&*definition.properties)
                     {
                         Arc::clone(properties)
                     } else {
-                        let properties = Arc::new(definition.properties.clone());
-                        property_sets.insert(Arc::clone(&properties));
-                        properties
+                        property_sets.insert(Arc::clone(&definition.properties));
+                        Arc::clone(&definition.properties)
                     },
                     entity,
                     shape: definition.shape.clone(),
