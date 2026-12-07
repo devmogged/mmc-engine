@@ -167,91 +167,100 @@ impl FluidLevelSamplerImpl for StandardChunkFluidLevelSampler {
     }
 }
 
-/// Ordinary terrain has only low IDs. Preserve its original two-byte cells,
-/// promoting once when imported or generated content requires a wide ID.
-pub(crate) enum GenerationBlockMap {
-    Compact(Vec<CompactBlockStateId>),
-    Wide(Vec<BlockStateId>),
+/// Stores generation cells in sections so a wide custom ID promotes only its section.
+pub(crate) struct GenerationBlockMap {
+    sections: Vec<GenerationSection>,
+}
+
+enum GenerationSection {
+    Compact(Box<[CompactBlockStateId; BlockPalette::VOLUME]>),
+    Wide(Box<[BlockStateId; BlockPalette::VOLUME]>),
 }
 
 impl GenerationBlockMap {
     const fn new() -> Self {
-        Self::Compact(Vec::new())
+        Self {
+            sections: Vec::new(),
+        }
     }
 
     #[inline]
     pub(crate) const fn len(&self) -> usize {
-        match self {
-            Self::Compact(cells) => cells.len(),
-            Self::Wide(cells) => cells.len(),
-        }
+        self.sections.len() * BlockPalette::VOLUME
     }
 
     #[inline]
     fn get(&self, index: usize) -> Option<BlockStateId> {
-        match self {
-            Self::Compact(cells) => cells.get(index).map(|cell| cell.widen()),
-            Self::Wide(cells) => cells.get(index).copied(),
-        }
+        let section = self.sections.get(index / BlockPalette::VOLUME)?;
+        let local = index % BlockPalette::VOLUME;
+        Some(match section {
+            GenerationSection::Compact(cells) => cells[local].widen(),
+            GenerationSection::Wide(cells) => cells[local],
+        })
     }
 
     #[inline]
     fn set(&mut self, index: usize, state: BlockStateId) {
-        match self {
-            Self::Compact(cells) => {
+        let section = &mut self.sections[index / BlockPalette::VOLUME];
+        let local = index % BlockPalette::VOLUME;
+        match section {
+            GenerationSection::Compact(cells) => {
                 if let Some(compact) = CompactBlockStateId::try_from_state(state) {
-                    cells[index] = compact;
+                    cells[local] = compact;
                 } else {
-                    let mut wide = Vec::with_capacity(cells.capacity());
-                    wide.extend(cells.iter().map(|cell| cell.widen()));
-                    wide[index] = state;
-                    *self = Self::Wide(wide);
+                    let mut wide = Box::new(std::array::from_fn(|index| cells[index].widen()));
+                    wide[local] = state;
+                    *section = GenerationSection::Wide(wide);
                 }
             }
-            Self::Wide(cells) => cells[index] = state,
+            GenerationSection::Wide(cells) => cells[local] = state,
         }
     }
 
     fn grow_with_air(&mut self, len: usize) {
-        match self {
-            Self::Compact(cells) => {
-                cells.reserve_exact(len - cells.len());
-                cells.resize(len, CompactBlockStateId::AIR);
-            }
-            Self::Wide(cells) => {
-                cells.reserve_exact(len - cells.len());
-                cells.resize(len, BlockStateId::AIR);
-            }
-        }
+        debug_assert!(len >= self.len() && len.is_multiple_of(BlockPalette::VOLUME));
+        self.sections.resize_with(len / BlockPalette::VOLUME, || {
+            GenerationSection::Compact(Box::new([CompactBlockStateId::AIR; BlockPalette::VOLUME]))
+        });
     }
 
     #[cfg(test)]
     pub(crate) fn into_states(self) -> Vec<BlockStateId> {
-        match self {
-            Self::Compact(cells) => cells.into_iter().map(CompactBlockStateId::widen).collect(),
-            Self::Wide(cells) => cells,
+        let mut blocks = Vec::with_capacity(self.len());
+        for section in self.sections {
+            match section {
+                GenerationSection::Compact(cells) => {
+                    blocks.extend(cells.iter().copied().map(CompactBlockStateId::widen));
+                }
+                GenerationSection::Wide(cells) => blocks.extend_from_slice(cells.as_ref()),
+            }
         }
+        blocks
     }
 
     #[cfg(test)]
     pub(crate) fn verify_wide_promotion(wide: BlockStateId) {
+        let volume = BlockPalette::VOLUME;
         let mut map = Self::new();
-        map.grow_with_air(4096);
+        map.grow_with_air(2 * volume);
         let stone = Block::STONE.default_state.id;
-        map.set(5, stone);
-        assert!(
-            matches!(&map, Self::Compact(cells) if std::mem::size_of_val(cells.as_slice()) == 8192)
-        );
-        assert_eq!(map.get(5), Some(stone));
-        map.set(6, wide);
-        assert!(matches!(&map, Self::Wide(_)));
-        map.grow_with_air(8192);
-        assert_eq!(map.get(5), Some(stone));
-        assert_eq!(map.get(6), Some(wide));
-        assert_eq!(map.get(8191), Some(BlockStateId::AIR));
-        assert_eq!(map.get(8192), None);
-        map.set(6, stone);
-        assert_eq!(map.get(6), Some(stone));
+        map.set(volume - 1, stone);
+        map.set(volume, wide);
+        assert!(matches!(map.sections[0], GenerationSection::Compact(_)));
+        assert!(matches!(map.sections[1], GenerationSection::Wide(_)));
+        assert_eq!(map.get(volume - 1), Some(stone));
+        assert_eq!(map.get(volume), Some(wide));
+
+        map.grow_with_air(3 * volume);
+        assert!(matches!(map.sections[2], GenerationSection::Compact(_)));
+        assert_eq!(map.get(3 * volume - 1), Some(BlockStateId::AIR));
+        assert_eq!(map.get(3 * volume), None);
+        map.set(volume + 1, stone);
+        assert_eq!(map.get(volume + 1), Some(stone));
+
+        let blocks = map.into_states();
+        assert_eq!(blocks.len(), 3 * volume);
+        assert_eq!(&blocks[volume - 1..=volume + 1], &[stone, wide, stone]);
     }
 }
 
