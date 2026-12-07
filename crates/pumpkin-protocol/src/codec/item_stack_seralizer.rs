@@ -64,6 +64,12 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     Cow::Owned(view)
 }
 
+/// Encode an embedded Java packet stack with the same carrier as inventory packets.
+#[must_use]
+pub fn item_client_nbt(stack: &ItemStack) -> Option<NbtCompound> {
+    vanilla_stack(stack).to_nbt()
+}
+
 /// Build chat hover data using the same client-visible stack as packet encoding.
 #[must_use]
 pub fn item_hover_event(stack: &ItemStack, count: i32) -> pumpkin_util::text::hover::HoverEvent {
@@ -1170,6 +1176,7 @@ mod content_tests {
 
         let tool = Item::from_registry_key("test:tool").ok_or("missing tool")?;
         let tool = ItemStack::new(1, tool);
+        assert_embedded_stack_projection(&tool)?;
         let wire_tool = vanilla_stack(&tool).into_owned();
         assert_eq!(wire_tool.item, &Item::IRON_PICKAXE);
         let pumpkin_util::text::hover::HoverEvent::ShowItem {
@@ -1236,6 +1243,20 @@ mod content_tests {
         assert_eq!(wire.get_var_int()?.0, i32::from(carrier.id.as_u16()));
         assert!(wire.is_empty());
         assert_eq!(carrier.id.vanilla_view(), Block::NOTE_BLOCK.states[1].id);
+        Ok(())
+    }
+
+    fn assert_embedded_stack_projection(tool: &ItemStack) -> Result<(), &'static str> {
+        let client_nbt = item_client_nbt(tool).ok_or("missing embedded stack")?;
+        assert_eq!(client_nbt.get_string("id"), Some("minecraft:iron_pickaxe"));
+        assert_eq!(
+            client_nbt
+                .get_compound("components")
+                .and_then(|patch| patch.get_string("minecraft:item_model")),
+            Some("test:tool"),
+        );
+        let saved = tool.to_nbt().ok_or("missing saved stack")?;
+        assert_eq!(saved.get_string("id"), Some("test:tool"));
         Ok(())
     }
 
