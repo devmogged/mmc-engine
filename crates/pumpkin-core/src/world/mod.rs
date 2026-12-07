@@ -63,6 +63,7 @@ pub(crate) struct DimensionTransferArrival {
     pub(crate) unwatched: Vec<Vector2<i32>>,
 }
 pub mod phantom_spawner;
+mod player_spawn;
 pub mod poi_scan;
 pub mod portal;
 pub mod raid;
@@ -5151,23 +5152,15 @@ impl World {
 
             (position, yaw, pitch)
         } else {
-            let info = &self.level_info.load();
-            let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
-            let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
-            self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-            let top = self.get_top_block(spawn_position);
-            let pos_y = if top > self.dimension.min_y {
-                top + 1
-            } else {
-                info.spawn_y
+            let (origin, yaw, pitch) = {
+                let info = self.level_info.load();
+                (
+                    BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z),
+                    info.spawn_yaw,
+                    info.spawn_pitch,
+                )
             };
-
-            let position = Vector3::new(
-                f64::from(info.spawn_x) + 0.5,
-                f64::from(pos_y),
-                f64::from(info.spawn_z) + 0.5,
-            );
-            (position, info.spawn_yaw, info.spawn_pitch)
+            (self.find_player_spawn(origin).await, yaw, pitch)
         };
 
         // Load chunks around the real spawn position before teleporting the client there.
@@ -5724,27 +5717,25 @@ impl World {
                 }
             }
 
-            // FIXME: This spawn position calculation is incorrect. Should use vanilla's
-            // proper spawn position calculation (see #1381). The y-level calculation
-            // needs to account for spawn radius and find a safe spawn position.
-            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            default_world
-                .level
-                .get_or_fetch_chunk(chunk_pos, |_| ())
-                .await;
-            let top = default_world.get_top_block(Vector2::new(spawn_x, spawn_z));
-            let pos_y = if top > default_world.dimension.min_y {
-                top + 1
+            let origin = BlockPos::new(spawn_x, spawn_y, spawn_z);
+            let position = if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
+                default_world
+                    .level
+                    .get_or_fetch_chunk(Vector2::new(spawn_x >> 4, spawn_z >> 4), |_| ())
+                    .await;
+                let top = default_world.get_top_block(Vector2::new(spawn_x, spawn_z));
+                let pos_y = if top > default_world.dimension.min_y {
+                    top + 1
+                } else {
+                    spawn_y
+                };
+                BlockPos::new(spawn_x, pos_y, spawn_z).to_f64()
             } else {
-                spawn_y
+                default_world.find_player_spawn(origin).await
             };
 
             (
-                Vector3::new(
-                    f64::from(spawn_x) + 0.5,
-                    f64::from(pos_y),
-                    f64::from(spawn_z) + 0.5,
-                ),
+                position,
                 spawn_yaw,
                 spawn_pitch,
                 default_world.dimension.clone(),
@@ -7561,7 +7552,7 @@ impl World {
                 present
             });
             for player in &players {
-                player.sync_dimension_change(destination);
+                player.sync_dimension_change(self, destination);
             }
         }
 
