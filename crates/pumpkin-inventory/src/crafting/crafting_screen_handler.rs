@@ -61,7 +61,7 @@ pub fn enable_recipe_result_cycling() {
     RECIPE_RESULT_CYCLING.store(true, Ordering::Release);
 }
 
-pub(crate) fn recipe_result_cycling_enabled() -> bool {
+pub fn recipe_result_cycling_enabled() -> bool {
     RECIPE_RESULT_CYCLING.load(Ordering::Acquire)
 }
 
@@ -1617,6 +1617,27 @@ impl ResultSlot {
         let Some((recipe_id, recipe)) = self.recipe_at(ordinal) else {
             return false;
         };
+        self.apply_recipe_selection(ordinal, grid, recipe_id, &recipe, revision_before)
+    }
+
+    /// Select a transferred recipe only when its exact ID matches the live grid.
+    pub fn select_recipe_by_id(&self, id: &str) -> bool {
+        let revision_before = self.recipe_revision();
+        let grid = self.grid_snapshot();
+        let Some(PreferredRecipe::Matched(ordinal, recipe)) = self.find_preferred_recipe(id) else {
+            return false;
+        };
+        self.apply_recipe_selection(ordinal, grid, Some(id.to_owned()), &recipe, revision_before)
+    }
+
+    fn apply_recipe_selection(
+        &self,
+        ordinal: usize,
+        grid: Vec<ItemStack>,
+        recipe_id: Option<String>,
+        recipe: &RecipeResult,
+        revision_before: Option<u64>,
+    ) -> bool {
         let revision_after = self.recipe_revision();
         if revision_before != revision_after {
             return false;
@@ -1625,7 +1646,7 @@ impl ResultSlot {
         if let Some(owner) = &self.recipe_owner {
             owner.set_crafting_recipe_preference(recipe_id.clone());
         }
-        self.pin_recipe(ordinal, grid, recipe_id, &recipe, output.clone());
+        self.pin_recipe(ordinal, grid, recipe_id, recipe, output.clone());
         *self
             .result
             .lock()
@@ -2021,6 +2042,12 @@ impl CraftingTableScreenHandler {
         self.result_slot
             .as_ref()
             .is_some_and(|slot| slot.select_recipe(ordinal))
+    }
+
+    pub fn select_crafting_recipe_by_id(&self, id: &str) -> bool {
+        self.result_slot
+            .as_ref()
+            .is_some_and(|slot| slot.select_recipe_by_id(id))
     }
 }
 
@@ -2608,6 +2635,11 @@ mod tests {
         assert_eq!(grid_stack(&menu, 0).item.id, Item::DIAMOND.id);
         assert!(menu.result_slot.as_ref().unwrap().cycle_recipe());
         assert_eq!(grid_stack(&menu, 0).item.id, Item::EMERALD.id);
+        assert!(!menu.select_crafting_recipe_by_id("test:missing"));
+        assert_eq!(grid_stack(&menu, 0).item.id, Item::EMERALD.id);
+        assert!(menu.select_crafting_recipe_by_id("test:choice_0"));
+        assert_eq!(grid_stack(&menu, 0).item.id, Item::DIAMOND.id);
+        assert!(menu.select_crafting_recipe_by_id("test:choice_1"));
 
         for remaining in [2, 1, 0] {
             let taken = menu.quick_move(&player, 0);

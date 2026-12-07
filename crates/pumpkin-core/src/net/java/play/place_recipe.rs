@@ -18,7 +18,15 @@ impl JavaClient {
             RECIPES_CRAFTING,
         };
         use pumpkin_data::screen::WindowType;
-        use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
+        use pumpkin_inventory::{
+            crafting::{
+                crafting_screen_handler::{
+                    CraftingTableScreenHandler, recipe_result_cycling_enabled,
+                },
+                recipe_provider::RecipeProvider,
+            },
+            player::player_screen_handler::PlayerScreenHandler,
+        };
 
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
@@ -45,18 +53,22 @@ impl JavaClient {
             })
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
+        let recipe_revision = server.recipe_manager.recipe_revision();
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
         let blocked = server.recipe_manager.blocked_vanilla_recipes();
 
+        let screen = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (window_type, grid_width, crafting_inv) = {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let handler = screen_handler_arc
+            let handler = screen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if handler.sync_id() != packet.container_id as u8 {
+                return;
+            }
             let win_type = handler.window_type();
             match win_type {
                 Some(WindowType::Crafting) => (
@@ -88,6 +100,7 @@ impl JavaClient {
             grid_width * grid_width
         };
         let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
+        let mut crafting_id = None;
 
         if is_cooking_window {
             if target_id < crafting_display_count
@@ -131,6 +144,7 @@ impl JavaClient {
             if blocked.as_ref().is_some_and(|ids| ids.contains(id)) {
                 return;
             }
+            crafting_id = Some(*id);
 
             match recipe {
                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {
@@ -191,10 +205,12 @@ impl JavaClient {
             match crafting {
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Native { .. } => return,
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped {
+                    recipe_id,
                     pattern,
                     key,
                     ..
                 } => {
+                    crafting_id = recipe_id.as_deref();
                     for (row, row_str) in pattern.iter().enumerate() {
                         for (col, ch) in row_str.chars().enumerate() {
                             if ch != ' '
@@ -209,8 +225,12 @@ impl JavaClient {
                 }
 
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Dye {
-                    target, dye, ..
+                    recipe_id,
+                    target,
+                    dye,
+                    ..
                 } => {
+                    crafting_id = recipe_id.as_deref();
                     if grid_size < 2 {
                         return;
                     }
@@ -218,9 +238,11 @@ impl JavaClient {
                     ingredient_slots[1] = Some(GenericIngredient::Dynamic(dye));
                 }
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless {
+                    recipe_id,
                     ingredients,
                     ..
                 } => {
+                    crafting_id = recipe_id.as_deref();
                     for (i, ing) in ingredients.iter().enumerate().take(grid_size) {
                         ingredient_slots[i] = Some(GenericIngredient::Dynamic(ing));
                     }
@@ -308,14 +330,28 @@ impl JavaClient {
             }
         }
 
-        let screen_handler_arc = player
+        let current_screen = player
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        screen_handler_arc
+        if !Arc::ptr_eq(&screen, &current_screen) {
+            return;
+        }
+        let mut handler = current_screen
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send_content_updates();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if recipe_result_cycling_enabled()
+            && server.recipe_manager.recipe_revision() == recipe_revision
+            && let Some(id) = crafting_id
+        {
+            let active = handler.as_any();
+            if let Some(menu) = active.downcast_ref::<CraftingTableScreenHandler>() {
+                menu.select_crafting_recipe_by_id(id);
+            } else if let Some(menu) = active.downcast_ref::<PlayerScreenHandler>() {
+                menu.select_crafting_recipe_by_id(id);
+            }
+        }
+        handler.send_content_updates();
     }
 }
