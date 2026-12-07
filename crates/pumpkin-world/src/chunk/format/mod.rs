@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     path::PathBuf,
     str::FromStr,
     sync::{
@@ -432,13 +433,8 @@ fn decode_section_light(section: &NbtCompound, name: &str) -> LightContainer {
         .map_or(LightContainer::Empty(0), |arr| {
             // SAFETY: u8 and i8 have identical size and alignment, and the slice
             // is borrowed for the duration of the copy.
-            let data = unsafe {
-                Box::from(std::slice::from_raw_parts(
-                    arr.as_ptr().cast::<u8>(),
-                    arr.len(),
-                ))
-            };
-            LightContainer::Full(data)
+            let data = unsafe { std::slice::from_raw_parts(arr.as_ptr().cast::<u8>(), arr.len()) };
+            LightContainer::from_bytes(data)
         })
 }
 
@@ -1283,9 +1279,9 @@ impl ChunkData {
                         "Unexpected EOF reading block light".into(),
                     ));
                 }
-                let data: Box<[u8]> = buf[..LightContainer::ARRAY_SIZE].into();
+                let light = LightContainer::from_bytes(&buf[..LightContainer::ARRAY_SIZE]);
                 buf.advance(LightContainer::ARRAY_SIZE);
-                LightContainer::Full(data)
+                light
             } else {
                 LightContainer::Empty(0)
             };
@@ -1295,9 +1291,9 @@ impl ChunkData {
                         "Unexpected EOF reading sky light".into(),
                     ));
                 }
-                let data: Box<[u8]> = buf[..LightContainer::ARRAY_SIZE].into();
+                let light = LightContainer::from_bytes(&buf[..LightContainer::ARRAY_SIZE]);
                 buf.advance(LightContainer::ARRAY_SIZE);
-                LightContainer::Full(data)
+                light
             } else {
                 LightContainer::Empty(0)
             };
@@ -1724,8 +1720,19 @@ pub struct ChunkSectionBlockStates {
 #[derive(Debug, Clone)]
 pub enum LightContainer {
     Empty(u8),
-    Full(Box<[u8]>),
+    Full(Cow<'static, [u8]>),
 }
+
+static UNIFORM_LIGHT_BYTES: [[u8; LightContainer::ARRAY_SIZE]; 16] = {
+    let mut levels = [[0; LightContainer::ARRAY_SIZE]; 16];
+    let mut level = 0;
+    while level < levels.len() {
+        let nibble = level as u8;
+        levels[level] = [nibble << 4 | nibble; LightContainer::ARRAY_SIZE];
+        level += 1;
+    }
+    levels
+};
 
 impl LightContainer {
     pub const DIM: usize = 16;
@@ -1744,14 +1751,28 @@ impl LightContainer {
             "Data length must be {}",
             Self::ARRAY_SIZE
         );
+        let data =
+            Self::shared_bytes(&data).map_or_else(|| Cow::Owned(data.into_vec()), Cow::Borrowed);
         Self::Full(data)
+    }
+
+    fn from_bytes(data: &[u8]) -> Self {
+        let data =
+            Self::shared_bytes(data).map_or_else(|| Cow::Owned(data.to_vec()), Cow::Borrowed);
+        Self::Full(data)
+    }
+
+    fn shared_bytes(data: &[u8]) -> Option<&'static [u8]> {
+        let byte = data[0];
+        let level = usize::from(byte & 15);
+        let uniform = UNIFORM_LIGHT_BYTES[level].as_slice();
+        (data == uniform).then_some(uniform)
     }
 
     #[must_use]
     pub fn new_filled(default: u8) -> Self {
         assert!(default <= 15, "Default value must be between 0 and 15");
-        let value = default << 4 | default;
-        Self::Full([value; Self::ARRAY_SIZE].into())
+        Self::Full(Cow::Borrowed(&UNIFORM_LIGHT_BYTES[usize::from(default)]))
     }
 
     #[must_use]
@@ -1783,7 +1804,11 @@ impl LightContainer {
                 let index = Self::index(x, y, z);
                 let shift = 4 * (index & 1);
                 let mask = 0x0F << shift;
-                data[index >> 1] = (data[index >> 1] & !mask) | (value << shift);
+                let byte = data[index >> 1];
+                let updated = (byte & !mask) | (value << shift);
+                if updated != byte {
+                    data.to_mut()[index >> 1] = updated;
+                }
             }
             Self::Empty(default) => {
                 if value != *default {
@@ -1808,6 +1833,15 @@ impl LightContainer {
         }
         match self {
             Self::Full(data) => {
+                if let Cow::Borrowed(bytes) = data
+                    && std::ptr::eq(
+                        *bytes,
+                        UNIFORM_LIGHT_BYTES[usize::from(value & 15)].as_slice(),
+                    )
+                {
+                    return;
+                }
+                let data = data.to_mut();
                 let shift = 4 * (x & 1);
                 let mask = 0x0F << shift;
                 let val = (value & 0x0F) << shift;
@@ -1840,6 +1874,32 @@ impl Default for LightContainer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uniform_light_stays_present_and_updates_do_not_change_other_sections() {
+        let bytes = [0xff; LightContainer::ARRAY_SIZE];
+        let mut light = LightContainer::from_bytes(&bytes);
+        let other = LightContainer::new_filled(15);
+        assert!(
+            matches!(&light, LightContainer::Full(Cow::Borrowed(data)) if *data == bytes.as_slice())
+        );
+
+        light.set(0, 0, 0, 3);
+        light.set_column_y_range(1, 0, 0, 2, 9);
+
+        assert_eq!(light.get(0, 0, 0), 3);
+        assert_eq!(light.get(1, 0, 0), 9);
+        assert_eq!(light.get(1, 1, 0), 9);
+        assert_eq!(light.get(1, 2, 0), 15);
+        assert_eq!(other.get(0, 0, 0), 15);
+        assert_eq!(other.get(1, 1, 0), 15);
+
+        light.fill(15);
+        light.set_column_y_range(1, 0, 0, 2, 15);
+        assert!(
+            matches!(&light, LightContainer::Full(Cow::Borrowed(data)) if *data == bytes.as_slice())
+        );
+    }
+
     #[test]
     fn stored_pump_status_checks_identity_and_accepts_partial_terrain() {
         let mut data = Vec::from(pump::PUMP_CHUNK_MAGIC);
