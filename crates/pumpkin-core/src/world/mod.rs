@@ -482,6 +482,8 @@ pub fn journaled_projectile_type(id: &str) -> Option<&'static EntityType> {
 pub fn is_durable_native_projectile(record: &NbtCompound) -> bool {
     record.get_string("id").and_then(journaled_projectile_type).is_some()
         && record.get_bool("PumpkinControlledProjectile") != Some(true)
+        && record.get("PumpkinControlledLaunchBatch").is_none()
+        && record.get("PumpkinControlledLaunchOrder").is_none()
         && record.get("Passengers").is_none()
         && record.get_uuid("Owner").is_some_and(|owner| !owner.is_nil())
         && record.get_list("Motion").is_some_and(|motion| {
