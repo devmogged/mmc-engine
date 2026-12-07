@@ -9,7 +9,7 @@ use pumpkin_data::{
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     HeightMap,
-    math::{int_provider::IntProvider, vector3::Vector3},
+    math::{int_provider::IntProvider, position::BlockPos, vector3::Vector3},
     random::{RandomImpl, hash_block_pos, legacy_rand::LegacyRand},
 };
 use serde::Deserialize;
@@ -41,6 +41,8 @@ pub enum StructureProcessor {
     Gravity { heightmap: HeightMap, offset: i32 },
     /// Protects specific world blocks from being overridden by the structure.
     ProtectedBlocks(BlockTagFilter),
+    /// Use the final block's packed world position as its loot-table seed.
+    PositionLootSeed { block: BlockId },
     /// Replaces stone variants with blackstone variants and iron bars with chains.
     BlackstoneReplace,
     /// Replaces jigsaw blocks with their target `final_state`.
@@ -484,6 +486,9 @@ impl StructureProcessor {
                     Some(state)
                 }
             }
+            Self::PositionLootSeed { block } => {
+                Some(seed_position_loot(*block, state, world_pos, nbt))
+            }
             Self::BlackstoneReplace => Some(process_blackstone_replace(state)),
             Self::JigsawReplacement => {
                 if state.id.to_block_id() == BlockId::JIGSAW {
@@ -533,6 +538,24 @@ impl StructureProcessor {
             }
         }
     }
+}
+
+fn seed_position_loot(
+    block: BlockId,
+    state: &'static BlockState,
+    world_pos: Vector3<i32>,
+    nbt: &mut Option<NbtCompound>,
+) -> &'static BlockState {
+    if state.id.to_block_id() == block
+        && let Some(compound) = nbt
+        && compound.get_string("LootTable").is_some()
+    {
+        compound.put_long(
+            "LootTableSeed",
+            BlockPos::new(world_pos.x, world_pos.y, world_pos.z).as_long(),
+        );
+    }
+    state
 }
 
 fn replace_preserving_properties(
@@ -698,6 +721,8 @@ enum RawProcessor {
     },
     #[serde(rename = "minecraft:protected_blocks", alias = "protected_blocks")]
     ProtectedBlocks { value: String },
+    #[serde(rename = "moddedmc:position_loot_seed")]
+    PositionLootSeed { block: String },
     #[serde(rename = "minecraft:blackstone_replace", alias = "blackstone_replace")]
     BlackstoneReplace,
     #[serde(rename = "minecraft:jigsaw_replacement", alias = "jigsaw_replacement")]
@@ -1125,6 +1150,11 @@ fn convert_raw_processor(raw: RawProcessor) -> Option<StructureProcessor> {
         RawProcessor::ProtectedBlocks { value } => Some(StructureProcessor::ProtectedBlocks(
             BlockTagFilter::from_tag_str(&value),
         )),
+        RawProcessor::PositionLootSeed { block } => {
+            let name = block.strip_prefix("minecraft:").unwrap_or(&block);
+            let block = Block::from_name(name).or_else(|| Block::from_registry_key(name))?;
+            Some(StructureProcessor::PositionLootSeed { block: block.id })
+        }
         RawProcessor::BlackstoneReplace => Some(StructureProcessor::BlackstoneReplace),
         RawProcessor::JigsawReplacement => Some(StructureProcessor::JigsawReplacement),
         RawProcessor::LavaSubmergedBlock => Some(StructureProcessor::LavaSubmergedBlock),
@@ -1399,6 +1429,79 @@ pub fn load_processor_list(name: &str) -> Arc<[StructureProcessor]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn position_loot_seed_uses_the_world_position_and_leaves_other_nbt_alone()
+    -> Result<(), serde_json::Error> {
+        struct EmptyPlacer;
+        impl BlockPlacer for EmptyPlacer {
+            fn get_block_state(&self, _: &Vector3<i32>) -> pumpkin_data::BlockStateId {
+                Block::AIR.default_state.id
+            }
+            fn set_block_state(&mut self, _: &Vector3<i32>, _: &BlockState) {}
+            fn add_block_entity(&mut self, _: NbtCompound) {}
+            fn get_height(&self, _: HeightMap, _: i32, _: i32) -> Option<i32> {
+                None
+            }
+        }
+
+        let processors = parse_processor_list(
+            r#"{"processors":[{"processor_type":"moddedmc:position_loot_seed","block":"minecraft:suspicious_sand"}]}"#,
+        )?;
+        let [processor] = processors.as_ref() else {
+            panic!("expected one position seed processor");
+        };
+        let pos = Vector3::new(-19, 47, 305);
+        let mut compound = NbtCompound::new();
+        compound.put_string("LootTable", "fixture:archaeology/treasure".to_owned());
+        compound.put_int("unrelated", 7);
+        let mut nbt = Some(compound);
+        let mut rng = LegacyRand::from_seed(23);
+        let mut context = ProcessorContext::default();
+        let mut capped_idx = 0;
+        assert_eq!(
+            processor.process_with_context(
+                &EmptyPlacer,
+                pos,
+                Block::SUSPICIOUS_SAND.default_state,
+                &mut nbt,
+                &mut context,
+                &mut capped_idx,
+                &mut rng,
+            ),
+            Some(Block::SUSPICIOUS_SAND.default_state),
+        );
+        let seeded = nbt.as_ref().expect("loot NBT retained");
+        assert_eq!(
+            seeded.get_long("LootTableSeed"),
+            Some(BlockPos::new(-19, 47, 305).as_long())
+        );
+        assert_eq!(seeded.get_int("unrelated"), Some(7));
+
+        let mut empty = nbt.clone();
+        let _ = processor.process_with_context(
+            &EmptyPlacer,
+            Vector3::new(11, 18, -25),
+            Block::STONE.default_state,
+            &mut empty,
+            &mut context,
+            &mut capped_idx,
+            &mut rng,
+        );
+        assert_eq!(empty, nbt);
+        let mut no_loot = Some(NbtCompound::new());
+        let _ = processor.process_with_context(
+            &EmptyPlacer,
+            pos,
+            Block::SUSPICIOUS_SAND.default_state,
+            &mut no_loot,
+            &mut context,
+            &mut capped_idx,
+            &mut rng,
+        );
+        assert_eq!(no_loot, Some(NbtCompound::new()));
+        Ok(())
+    }
 
     #[test]
     fn parses_ancient_city_processor_lists() {
