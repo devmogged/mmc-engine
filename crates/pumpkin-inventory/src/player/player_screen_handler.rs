@@ -151,6 +151,12 @@ impl PlayerScreenHandler {
             .as_ref()
             .is_some_and(|slot| slot.select_recipe(ordinal))
     }
+
+    pub fn select_crafting_recipe_by_id(&self, id: &str) -> bool {
+        self.result_slot
+            .as_ref()
+            .is_some_and(|slot| slot.select_recipe_by_id(id))
+    }
 }
 
 impl ScreenHandler for PlayerScreenHandler {

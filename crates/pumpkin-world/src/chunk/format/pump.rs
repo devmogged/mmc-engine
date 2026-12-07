@@ -1,7 +1,7 @@
 use std::{
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::{Buf, BufMut, Bytes};
@@ -27,6 +27,11 @@ pub const PUMP_CHUNK_MAGIC: [u8; 4] = *b"PCHK";
 
 /// Per-chunk frame header: `u32` uncompressed byte length + `u64` `XXH64` checksum.
 const CHUNK_FRAME_HEADER_BYTES: usize = 12;
+
+// A trailing Zstandard skippable frame keeps the region and chunk formats readable
+// by existing servers while committing the timestamp alongside the compressed chunk.
+const TIMESTAMP_FRAME_HEADER: [u8; 16] = *b"\x5d\x2a\x4d\x18\x10\0\0\0PUMPTIME";
+const TIMESTAMP_FRAME_BYTES: usize = TIMESTAMP_FRAME_HEADER.len() + size_of::<u64>();
 
 /// Upper bound on a single decompressed chunk payload (64 MiB) to guard against corrupt headers.
 const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
@@ -86,23 +91,31 @@ impl PumpFile {
         let mut lengths = self.lengths.clone();
         let mut freed = Vec::new();
         let mut writes = Vec::with_capacity(self.staged.len());
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
 
         let mut staged: Vec<_> = self.staged.iter().collect();
         staged.sort_unstable_by_key(|(index, _)| **index);
         for (&index, chunk) in staged {
-            let len = u32::try_from(chunk.len()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "chunk too large")
-            })?;
-            if len == 0 {
+            if chunk.is_empty() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "encoded chunk cannot be empty",
                 ));
             }
+            let len = u32::try_from(chunk.len())
+                .ok()
+                .and_then(|len| len.checked_add(TIMESTAMP_FRAME_BYTES as u32))
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "chunk too large")
+                })?;
             let count = sector_count(len);
             let padded_len = count as usize * SECTOR_BYTES;
             let mut record = Vec::with_capacity(padded_len);
             record.extend_from_slice(chunk);
+            record.extend_from_slice(&TIMESTAMP_FRAME_HEADER);
+            record.put_u64(timestamp);
             record.resize(padded_len, 0);
 
             let offset = free_runs.allocate(count);
@@ -286,6 +299,26 @@ impl RegionFile for PumpFile {
         self.staged.contains_key(&index) || (self.offsets[index] != 0 && self.lengths[index] != 0)
     }
 
+    fn saved_timestamp(&self, index: usize) -> Option<u64> {
+        let offset = self.offsets[index];
+        if self.inexact_header || self.staged.contains_key(&index) || offset == 0 {
+            return None;
+        }
+        let frame_offset = (self.lengths[index] as usize).checked_sub(TIMESTAMP_FRAME_BYTES)?;
+        if frame_offset <= CHUNK_FRAME_HEADER_BYTES {
+            return None;
+        }
+        let start = u64::from(offset) * SECTOR_BYTES as u64 + frame_offset as u64;
+        let mut frame = [0; TIMESTAMP_FRAME_BYTES];
+        read_exact_at(self.file.as_ref()?, &mut frame, start).ok()?;
+        let (header, mut timestamp) = frame.split_at(TIMESTAMP_FRAME_HEADER.len());
+        if header != TIMESTAMP_FRAME_HEADER {
+            return None;
+        }
+        let timestamp = timestamp.get_u64();
+        (timestamp != 0).then_some(timestamp)
+    }
+
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         let was_staged = self.staged.remove(&index).is_some();
         let offset = self.offsets[index];
@@ -451,6 +484,48 @@ mod tests {
         let raw = read_file.read_chunk(0).unwrap().unwrap();
         assert_eq!(PumpFile::decode_chunk(raw).unwrap(), nbt);
         assert!(read_file.read_chunk(1).unwrap().is_none());
+    }
+
+    #[test]
+    fn timestamps_follow_committed_chunks_without_aging_legacy_neighbors() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let coord = Vector2::new(0, 0);
+        let payload = Bytes::from_static(b"terrain");
+        let legacy = PumpFile::encode_chunk(payload.clone(), &()).unwrap();
+        let mut bytes = Vec::from(SIGNATURE);
+        bytes.resize(SECTOR_BYTES, 0);
+        bytes.put_u32(HEADER_SECTORS);
+        bytes.put_u32(legacy.len() as u32);
+        bytes.resize(HEADER_BYTES, 0);
+        bytes.extend_from_slice(&legacy);
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut region = PumpFile::open(&path, coord).unwrap();
+        region.stage_chunk(1, legacy.clone());
+        assert_eq!(region.saved_timestamp(1), None);
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        region.flush(true).unwrap();
+        drop(region);
+
+        let mut region = PumpFile::open(&path, coord).unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!((before..=after).contains(&region.saved_timestamp(1).unwrap()));
+        assert_eq!(region.saved_timestamp(0), None);
+        for index in 0..=1 {
+            let raw = region.read_chunk(index).unwrap().unwrap();
+            assert_eq!(PumpFile::decode_chunk(raw).unwrap(), payload);
+        }
+        region.stage_chunk(1, legacy);
+        assert_eq!(region.saved_timestamp(1), None);
+        assert!(region.delete_chunk(1).unwrap());
+        assert_eq!(region.saved_timestamp(1), None);
     }
 
     #[test]
