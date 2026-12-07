@@ -303,7 +303,9 @@ mod tests {
         tags.entry(sharpness.supported_items.2.to_owned())
             .or_default()
             .push(TOOL.id);
-        set_item_tags(Some(tags));
+        let quick_charge = &Enchantment::QUICK_CHARGE;
+        tags.insert("test:enchantable/quick_charge".into(), vec![TOOL.id]);
+        set_item_tags(Some(tags.clone()));
         struct ResetTags;
         impl Drop for ResetTags {
             fn drop(&mut self) {
@@ -316,6 +318,20 @@ mod tests {
         add_enchantment_support(sharpness.name.into(), TOOL.registry_key.into(), true);
         assert!(sharpness.is_primary_item(&TOOL));
         assert!(!Enchantment::MENDING.can_enchant(&TOOL));
+        assert!(!quick_charge.can_enchant(&TOOL));
+        add_enchantment_tag_rule(
+            TOOL.registry_key.into(),
+            "minecraft".into(),
+            "test:enchantable/".into(),
+            true,
+        );
+        assert!(quick_charge.can_enchant(&TOOL));
+        assert!(quick_charge.is_primary_item(&TOOL));
+
+        tags.remove("test:enchantable/quick_charge");
+        set_item_tags(Some(tags));
+        assert!(!quick_charge.can_enchant(&TOOL));
+        assert!(!quick_charge.is_primary_item(&TOOL));
     }
 
     #[test]
