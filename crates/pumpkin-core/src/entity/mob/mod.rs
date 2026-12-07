@@ -65,6 +65,7 @@ pub mod carrier_behavior {
     pub const TRAVEL: u8 = 16;
     pub const REPLACE_TRAVEL: u8 = 32;
     pub const HOPPING: u8 = 64;
+    pub const ROOSTING: u8 = 128;
 }
 
 pub type EmbeddedMobTick = fn(&dyn EntityBase);
@@ -254,6 +255,7 @@ pub struct MobEntity {
     pending_spawn_reason: AtomicCell<Option<spawn::EntitySpawnReason>>,
     mob_flags: AtomicU8,
     carrier_overrides: AtomicU8,
+    forced_climbing: AtomicBool,
     sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
     forced_sleep: AtomicBool,
 }
@@ -499,6 +501,7 @@ impl MobEntity {
             pending_spawn_reason: AtomicCell::new(None),
             mob_flags: AtomicU8::new(0),
             carrier_overrides: AtomicU8::new(0),
+            forced_climbing: AtomicBool::new(false),
             sleeping_pos: std::sync::Mutex::new(None),
             forced_sleep: AtomicBool::new(false),
         }
@@ -528,6 +531,10 @@ impl MobEntity {
 
     pub fn carrier_behavior_disabled(&self, flag: u8) -> bool {
         self.carrier_overrides.load(Relaxed) & flag != 0
+    }
+
+    pub fn set_forced_climbing(&self, climbing: bool) {
+        self.forced_climbing.store(climbing, Relaxed);
     }
 
     pub fn set_home_to(&self, center: BlockPos, radius: i32) {
@@ -1948,7 +1955,8 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Vanilla `LivingEntity.onClimbable`. Override for spiders (always their climb
     /// flag) and for ghasts / horses / phantoms (never).
     fn on_climbable(&self) -> bool {
-        self.get_mob_entity().living_entity.on_climbable()
+        let native = self.get_mob_entity();
+        native.forced_climbing.load(Relaxed) || native.living_entity.on_climbable()
     }
 
     /// Vanilla `Mob.getAttackBoundingBox`.

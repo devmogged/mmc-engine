@@ -255,6 +255,15 @@ impl Mob for BatEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::ROOSTING)
+        {
+            if self.is_roosting() {
+                self.set_roosting(false);
+            }
+            return;
+        }
         let entity = &self.mob_entity.living_entity.entity;
         let block_pos = entity.block_pos.load();
         let above_pos = BlockPos::new(block_pos.0.x, block_pos.0.y + 1, block_pos.0.z);
@@ -269,6 +278,12 @@ impl Mob for BatEntity {
     }
 
     fn post_tick(&self) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::ROOSTING)
+        {
+            return;
+        }
         let entity = &self.mob_entity.living_entity.entity;
         if self.is_roosting() {
             entity.velocity.store(Vector3::new(0.0, 0.0, 0.0));
