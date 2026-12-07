@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     fs,
     io::{self, BufWriter, Write},
     path::Path,
@@ -277,11 +277,26 @@ pub struct Registry {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct IdMap {
-    blocks: BTreeMap<String, u16>,
-    states: BTreeMap<String, u32>,
-    items: BTreeMap<String, u16>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    fluids: BTreeMap<String, u16>,
+    #[serde(serialize_with = "sorted")]
+    blocks: HashMap<String, u16>,
+    #[serde(serialize_with = "sorted")]
+    states: HashMap<String, u32>,
+    #[serde(serialize_with = "sorted")]
+    items: HashMap<String, u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "sorted"
+    )]
+    fluids: HashMap<String, u16>,
+}
+
+/// Saved ids are written in name order so the file only changes when ids are added.
+fn sorted<S: serde::Serializer, T: Serialize>(
+    ids: &HashMap<String, T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(ids.iter().collect::<BTreeMap<_, _>>())
 }
 
 impl IdMap {
@@ -454,6 +469,10 @@ impl Registry {
             ..Self::default()
         };
         let mut property_sets = HashSet::<Arc<BTreeMap<String, String>>>::new();
+        // States share property maps, so each distinct map is serialized and deduplicated once.
+        let mut known_properties =
+            HashMap::<*const BTreeMap<String, String>, (String, Arc<_>)>::new();
+        let mut state_key = String::new();
         let mut block_ids = IdAllocator::new(&mut ids.blocks, BlockId::COUNT)?;
         let mut state_ids = IdAllocator::new(&mut ids.states, u32::from(BlockStateId::COUNT))?;
         let mut item_ids = IdAllocator::new(&mut ids.items, Item::VANILLA_COUNT)?;
@@ -543,8 +562,24 @@ impl Registry {
                 if let Some(replacement) = state.carrier_replacement {
                     Self::reserve_carrier(&mut registry.replacements, state.carrier, replacement)?;
                 }
-                let suffix = serde_json::to_string(&*state.properties).map_err(io::Error::other)?;
-                let raw = state_ids.reserve(&format!("{}{suffix}", def.name))?;
+                let (suffix, _) = match known_properties.entry(Arc::as_ptr(&state.properties)) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let suffix =
+                            serde_json::to_string(&*state.properties).map_err(io::Error::other)?;
+                        let shared = if let Some(shared) = property_sets.get(&*state.properties) {
+                            Arc::clone(shared)
+                        } else {
+                            property_sets.insert(Arc::clone(&state.properties));
+                            Arc::clone(&state.properties)
+                        };
+                        entry.insert((suffix, shared))
+                    }
+                };
+                state_key.clear();
+                state_key.push_str(&def.name);
+                state_key.push_str(suffix);
+                let raw = state_ids.reserve(&state_key)?;
                 if !state_numbers.insert(raw) {
                     return Err(invalid("duplicate custom block state"));
                 }
@@ -694,13 +729,9 @@ impl Registry {
                     scaffolding: (definition.physical.id.to_block() == &Block::SCAFFOLDING)
                         .then(|| ScaffoldingLikeProperties::from_state_id(definition.physical.id)),
                     pane,
-                    properties: if let Some(properties) = property_sets.get(&*definition.properties)
-                    {
-                        Arc::clone(properties)
-                    } else {
-                        property_sets.insert(Arc::clone(&definition.properties));
-                        Arc::clone(&definition.properties)
-                    },
+                    properties: Arc::clone(
+                        &known_properties[&Arc::as_ptr(&definition.properties)].1,
+                    ),
                     entity,
                     shape: definition.shape.clone(),
                     outline_shape: None,
@@ -1025,7 +1056,7 @@ impl Registry {
 }
 
 struct IdAllocator<'a, T> {
-    ids: &'a mut BTreeMap<String, T>,
+    ids: &'a mut HashMap<String, T>,
     next: u64,
 }
 
@@ -1033,7 +1064,7 @@ impl<'a, T> IdAllocator<'a, T>
 where
     T: Copy + Ord + std::hash::Hash + Into<u64> + TryFrom<u64>,
 {
-    fn new(ids: &'a mut BTreeMap<String, T>, first: T) -> io::Result<Self> {
+    fn new(ids: &'a mut HashMap<String, T>, first: T) -> io::Result<Self> {
         let mut used = std::collections::HashSet::with_capacity(ids.len());
         let mut next = first.into();
         for &id in ids.values() {
