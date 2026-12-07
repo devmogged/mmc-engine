@@ -1,9 +1,9 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::Path,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 mod fluids;
@@ -232,7 +232,7 @@ pub struct StateEntry {
     pub block_display_carrier: Option<BlockStateId>,
     pub scaffolding: Option<ScaffoldingLikeProperties>,
     pub pane: bool,
-    pub properties: BTreeMap<String, String>,
+    pub properties: Arc<BTreeMap<String, String>>,
     pub entity: Option<&'static str>,
     pub shape: Vec<BoundingBox>,
     /// When present, both native shapes are explicit, including empty collision.
@@ -253,7 +253,8 @@ pub struct ItemEntry {
 pub struct Registry {
     blocks: HashMap<u16, &'static Block>,
     names: HashMap<&'static str, &'static Block>,
-    states: HashMap<u32, StateEntry>,
+    state_indices: HashMap<u32, usize>,
+    states: Vec<StateEntry>,
     collision_padding: [[f64; 3]; 2],
     items: HashMap<u16, ItemEntry>,
     item_names: HashMap<&'static str, &'static Item>,
@@ -280,6 +281,12 @@ struct IdMap {
     items: BTreeMap<String, u16>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fluids: BTreeMap<String, u16>,
+}
+
+impl IdMap {
+    fn len(&self) -> usize {
+        self.blocks.len() + self.states.len() + self.items.len() + self.fluids.len()
+    }
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
@@ -433,16 +440,19 @@ impl Registry {
         comparator_output: impl Fn(&str, usize) -> Option<u8>,
         physics: impl Fn(&str) -> Option<BlockPhysics>,
     ) -> io::Result<Self> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        let mut ids: IdMap = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => IdMap::default(),
             Err(err) => return Err(err),
         };
-        let mut ids = match &bytes {
-            Some(bytes) => serde_json::from_slice(bytes).map_err(io::Error::other)?,
-            None => IdMap::default(),
+        let saved_ids = ids.len();
+        let state_count = definitions.iter().map(|block| block.states.len()).sum();
+        let mut registry = Self {
+            state_indices: HashMap::with_capacity(state_count),
+            states: Vec::with_capacity(state_count),
+            ..Self::default()
         };
-        let mut registry = Self::default();
+        let mut property_sets = HashSet::<Arc<BTreeMap<String, String>>>::new();
         let mut block_ids = IdAllocator::new(&mut ids.blocks, BlockId::COUNT)?;
         let mut state_ids = IdAllocator::new(&mut ids.states, u32::from(BlockStateId::COUNT))?;
         let mut item_ids = IdAllocator::new(&mut ids.items, Item::VANILLA_COUNT)?;
@@ -666,30 +676,35 @@ impl Registry {
             for ((state, definition), comparator_output) in
                 states.iter().zip(&def.states).zip(outputs)
             {
-                registry.states.insert(
-                    state.id.as_u32(),
-                    StateEntry {
-                        state,
-                        physical_state: definition.physical.id,
-                        face_support: definition.face_support,
-                        sound_profile: None,
-                        comparator_output,
-                        water_fill: definition.water_fill,
-                        connections: definition.connections,
-                        block,
-                        carrier: definition.carrier,
-                        block_display_carrier: None,
-                        scaffolding: (definition.physical.id.to_block() == &Block::SCAFFOLDING)
-                            .then(|| {
-                                ScaffoldingLikeProperties::from_state_id(definition.physical.id)
-                            }),
-                        pane,
-                        properties: definition.properties.clone(),
-                        entity,
-                        shape: definition.shape.clone(),
-                        outline_shape: None,
+                registry
+                    .state_indices
+                    .insert(state.id.as_u32(), registry.states.len());
+                registry.states.push(StateEntry {
+                    state,
+                    physical_state: definition.physical.id,
+                    face_support: definition.face_support,
+                    sound_profile: None,
+                    comparator_output,
+                    water_fill: definition.water_fill,
+                    connections: definition.connections,
+                    block,
+                    carrier: definition.carrier,
+                    block_display_carrier: None,
+                    scaffolding: (definition.physical.id.to_block() == &Block::SCAFFOLDING)
+                        .then(|| ScaffoldingLikeProperties::from_state_id(definition.physical.id)),
+                    pane,
+                    properties: if let Some(properties) = property_sets.get(&definition.properties)
+                    {
+                        Arc::clone(properties)
+                    } else {
+                        let properties = Arc::new(definition.properties.clone());
+                        property_sets.insert(Arc::clone(&properties));
+                        properties
                     },
-                );
+                    entity,
+                    shape: definition.shape.clone(),
+                    outline_shape: None,
+                });
             }
         }
 
@@ -779,20 +794,19 @@ impl Registry {
             registry.add_fluid(definition, &mut fluid_ids)?;
         }
 
-        if bytes.is_some() || !definitions.is_empty() || !item_definitions.is_empty() {
-            let updated = serde_json::to_vec(&ids).map_err(io::Error::other)?;
-            if bytes.as_deref() != Some(updated.as_slice()) {
-                let parent = path
-                    .parent()
-                    .ok_or_else(|| invalid("registry path has no parent"))?;
-                fs::create_dir_all(parent)?;
-                let draft = path.with_extension("tmp");
-                let mut file = fs::File::create(&draft)?;
-                file.write_all(&updated)?;
-                file.sync_all()?;
-                drop(file);
-                fs::rename(draft, path)?;
-            }
+        // ID allocation only adds entries. Existing assignments stay reserved across restarts.
+        if ids.len() != saved_ids {
+            let parent = path
+                .parent()
+                .ok_or_else(|| invalid("registry path has no parent"))?;
+            fs::create_dir_all(parent)?;
+            let draft = path.with_extension("tmp");
+            let mut file = BufWriter::new(fs::File::create(&draft)?);
+            serde_json::to_writer(&mut file, &ids).map_err(io::Error::other)?;
+            file.flush()?;
+            file.get_ref().sync_all()?;
+            drop(file);
+            fs::rename(draft, path)?;
         }
         Ok(registry)
     }
@@ -817,7 +831,7 @@ impl Registry {
     /// Publish the completed registry once, before opening the worlds.
     pub fn install(mut self) -> io::Result<()> {
         self.extend_collision_padding(shape_padding(
-            self.states.values().flat_map(|entry| &entry.shape),
+            self.states.iter().flat_map(|entry| &entry.shape),
         ));
         CONTENT
             .set(self)
@@ -831,7 +845,11 @@ impl Registry {
 
     #[must_use]
     pub fn state(&self, id: u32) -> Option<&StateEntry> {
-        self.states.get(&id)
+        self.states.get(*self.state_indices.get(&id)?)
+    }
+
+    fn state_mut(&mut self, id: BlockStateId) -> Option<&mut StateEntry> {
+        self.states.get_mut(*self.state_indices.get(&id.as_u32())?)
     }
 
     /// Set one native sound profile for every state of a registered custom block.
@@ -852,16 +870,14 @@ impl Registry {
             .block(name)
             .ok_or_else(|| invalid("unknown custom sound block"))?;
         if block.states.iter().any(|state| {
-            self.states
-                .get(&state.id.as_u32())
+            self.state(state.id.as_u32())
                 .is_none_or(|entry| entry.sound_profile.is_some())
         }) {
             return Err(invalid("invalid or duplicate native block sound profile"));
         }
         let profile = &*Box::leak(Box::new(profile));
         for state in block.states {
-            self.states
-                .get_mut(&state.id.as_u32())
+            self.state_mut(state.id)
                 .ok_or_else(|| invalid("missing custom sound state"))?
                 .sound_profile = Some(profile);
         }
@@ -874,8 +890,7 @@ impl Registry {
         outline: Vec<BoundingBox>,
     ) -> io::Result<()> {
         let entry = self
-            .states
-            .get_mut(&id.as_u32())
+            .state_mut(id)
             .filter(|entry| entry.outline_shape.is_none())
             .ok_or_else(|| invalid("invalid or duplicate native shape state"))?;
         entry.outline_shape = Some(outline);
@@ -890,7 +905,7 @@ impl Registry {
     /// Override the filled-map color of a registered custom state.
     pub fn set_state_map_color(&mut self, state: BlockStateId, color: u8) -> io::Result<()> {
         // Map pixels store the shade in their low two bits.
-        if color > u8::MAX >> 2 || !self.states.contains_key(&state.as_u32()) {
+        if color > u8::MAX >> 2 || !self.state_indices.contains_key(&state.as_u32()) {
             return Err(invalid("invalid custom state map color"));
         }
         if self.state_map_colors.contains_key(&state) {
@@ -980,8 +995,9 @@ impl Registry {
         replacement: BlockStateId,
     ) -> io::Result<()> {
         let entry = self
-            .states
-            .get_mut(&id.as_u32())
+            .state_indices
+            .get(&id.as_u32())
+            .and_then(|&index| self.states.get_mut(index))
             .filter(|entry| entry.block_display_carrier.is_none())
             .ok_or_else(|| invalid("invalid or duplicate block display state"))?;
         Self::reserve_carrier(&mut self.replacements, carrier, replacement)?;
@@ -1265,7 +1281,7 @@ impl BlockProperties for ContentProperties {
     fn to_props(&self) -> Vec<Property> {
         state(self.1.as_u32())
             .into_iter()
-            .flat_map(|entry| &entry.properties)
+            .flat_map(|entry| entry.properties.iter())
             .filter_map(|(k, v)| Property::from_str_pair(k, v))
             .collect()
     }

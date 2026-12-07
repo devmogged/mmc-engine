@@ -95,6 +95,7 @@ pub struct PendingConnection {
     pub(super) waiting_for_extension: bool,
     extension_answered: bool,
     pub(super) logical_shapes: bool,
+    pub(super) logical_shape_runs: bool,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -148,6 +149,7 @@ impl PendingConnection {
             waiting_for_extension: false,
             extension_answered: false,
             logical_shapes: false,
+            logical_shape_runs: false,
             verify_token: None,
             vine_challenge: None,
             velocity_message_id: None,
@@ -638,7 +640,7 @@ impl PendingConnection {
                     && message.channel == extension.channel
                 {
                     if let Some(answer) = (extension.answer)(message.data) {
-                        self.logical_shapes =
+                        (self.logical_shapes, self.logical_shape_runs) =
                             super::logical_shapes::negotiated(extension.channel, &answer);
                         self.send_packet_now(&CPluginMessage::new(extension.channel, &answer))
                             .await;

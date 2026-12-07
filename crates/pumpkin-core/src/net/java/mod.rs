@@ -98,6 +98,7 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
 #[repr(C)]
 pub struct JavaClient {
     pub(crate) logical_shapes: bool,
+    logical_shape_runs: bool,
     pub id: u64,
     /// The protocol the client speaks. Play packets are always encoded/decoded as
     /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
@@ -307,6 +308,7 @@ impl JavaClient {
 
         Self {
             logical_shapes: pending.logical_shapes,
+            logical_shape_runs: pending.logical_shape_runs,
             id: pending.id,
             gameprofile,
             config: ArcSwap::from_pointee(config),
@@ -587,7 +589,7 @@ impl JavaClient {
             };
             if self.send_packet_now_data(chunk_data).await {
                 for data in &shapes {
-                    logical_shapes::send(self, data);
+                    logical_shapes::send_snapshot(self, data);
                 }
                 outcome.sent.push(pos);
             } else {
