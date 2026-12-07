@@ -20,7 +20,8 @@ use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
-pub(crate) fn ring_bell(
+/// Activate a bell through the same event, animation and sound as a native hit.
+pub fn ring_bell(
     position: BlockPos,
     world: &Arc<World>,
     hit_direction: Option<HorizontalFacing>,

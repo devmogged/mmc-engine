@@ -138,6 +138,12 @@ pub struct ItemRegistry {
 }
 
 impl ItemRegistry {
+    pub(crate) fn dispenser_target(
+        state: pumpkin_data::BlockStateId,
+    ) -> Option<super::DispenserTransaction> {
+        CONTENT_BEHAVIOUR.get()?.dispenser_target(state)
+    }
+
     pub(crate) fn dispenser_transaction(item: u16) -> Option<super::DispenserTransaction> {
         CONTENT_BEHAVIOUR.get()?.dispenser_transaction(item)
     }

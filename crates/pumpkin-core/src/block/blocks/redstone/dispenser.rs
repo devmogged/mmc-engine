@@ -266,9 +266,13 @@ impl BlockBehaviour for DispenserBlock {
                     position: args.position,
                     facing: props.facing,
                 };
-                if let Some(transaction) =
+                let target_action = ctx
+                    .world
+                    .get_block_state_id_if_loaded(&Self::target_position(&ctx))
+                    .and_then(crate::item::registry::ItemRegistry::dispenser_target);
+                if let Some(transaction) = target_action.or_else(|| {
                     crate::item::registry::ItemRegistry::dispenser_transaction(item.item.id)
-                {
+                }) {
                     if Self::dispense_allowed(&ctx, &item) {
                         let committed =
                             transaction(ctx.world, ctx.position, ctx.facing, slot_index, &item);

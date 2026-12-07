@@ -49,6 +49,11 @@ pub type DispenserTransaction = fn(
 ) -> bool;
 
 pub trait ItemBehaviour: Send + Sync {
+    /// A target block may intercept the selected dispenser stack before item dispatch.
+    fn dispenser_target(&self, _state: pumpkin_data::BlockStateId) -> Option<DispenserTransaction> {
+        None
+    }
+
     fn dispenser_transaction(&self, _item: u16) -> Option<DispenserTransaction> {
         None
     }
