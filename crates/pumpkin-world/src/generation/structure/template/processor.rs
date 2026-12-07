@@ -487,16 +487,7 @@ impl StructureProcessor {
                 }
             }
             Self::PositionLootSeed { block } => {
-                if state.id.to_block_id() == *block
-                    && let Some(compound) = nbt
-                    && compound.get_string("LootTable").is_some()
-                {
-                    compound.put_long(
-                        "LootTableSeed",
-                        BlockPos::new(world_pos.x, world_pos.y, world_pos.z).as_long(),
-                    );
-                }
-                Some(state)
+                Some(seed_position_loot(*block, state, world_pos, nbt))
             }
             Self::BlackstoneReplace => Some(process_blackstone_replace(state)),
             Self::JigsawReplacement => {
@@ -547,6 +538,24 @@ impl StructureProcessor {
             }
         }
     }
+}
+
+fn seed_position_loot(
+    block: BlockId,
+    state: &'static BlockState,
+    world_pos: Vector3<i32>,
+    nbt: &mut Option<NbtCompound>,
+) -> &'static BlockState {
+    if state.id.to_block_id() == block
+        && let Some(compound) = nbt
+        && compound.get_string("LootTable").is_some()
+    {
+        compound.put_long(
+            "LootTableSeed",
+            BlockPos::new(world_pos.x, world_pos.y, world_pos.z).as_long(),
+        );
+    }
+    state
 }
 
 fn replace_preserving_properties(

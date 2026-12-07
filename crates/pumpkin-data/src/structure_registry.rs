@@ -32,6 +32,9 @@ pub struct TemplateLayout {
     /// Optional X and Z offsets from the start chunk's northwest corner.
     pub origin: Option<[u8; 2]>,
     pub surface: Option<TemplateLayoutSurface>,
+    /// Rotate each template around its local zero instead of its minimum corner.
+    #[serde(default)]
+    pub rotate_about_origin: bool,
     pub pieces: Vec<TemplateLayoutPiece>,
 }
 

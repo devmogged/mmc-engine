@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use pumpkin_data::{Mirror, Rotation, structure_registry::TemplateLayout};
-use pumpkin_util::{math::position::BlockPos, random::RandomImpl};
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    random::RandomImpl,
+};
 use serde::Deserialize;
 
 use super::{
@@ -87,7 +90,14 @@ pub fn generate(
     for descriptor in &layout.pieces {
         let template = get_template(&descriptor.template)?;
         let [dx, dy, dz] = descriptor.offset;
-        let (dx, dz) = rotation.rotate_offset(dx, dz);
+        let (mut dx, mut dz) = rotation.rotate_offset(dx, dz);
+        if layout.rotate_about_origin {
+            // The template placer normalizes rotated coordinates into positive bounds.
+            // Cancel that translation for layouts authored around the local zero pivot.
+            let zero = rotation.transform_pos(Vector3::new(0, 0, 0), template.size);
+            dx -= zero.x;
+            dz -= zero.z;
+        }
         let pos = BlockPos::new(x + origin_x + dx, y.checked_add(dy)?, z + origin_z + dz);
         if !(context.min_y..=highest_y).contains(&pos.0.y) {
             return None;
@@ -194,6 +204,42 @@ mod tests {
                 (BlockPos::new(-20, 78, 4), Rotation::Rotate180),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn zero_pivot_layout_places_local_zero_at_the_rotated_offset() -> Result<(), String> {
+        let template = get_template("minecraft:igloo/top").ok_or("missing template")?;
+        let layout = parse(&serde_json::json!({
+            "origin": [7, 7],
+            "y": 90,
+            "rotate_about_origin": true,
+            "pieces": [{"template": "minecraft:igloo/top", "offset": [20, -12, -4]}]
+        }))?;
+        let context = StructureGeneratorContext {
+            seed: 0,
+            chunk_x: 0,
+            chunk_z: 0,
+            random: create_chunk_random(0, 0, 0),
+            sea_level: 63,
+            min_y: -64,
+            height: 384,
+            height_sampler: None,
+            structure_key: None,
+        };
+        let start = generate(&layout, context, |_| true).ok_or("missing layout")?;
+        let pieces = start.collector.lock().map_err(|e| e.to_string())?;
+        let piece = pieces.pieces[0]
+            .as_any()
+            .downcast_ref::<PoolElementStructurePiece>()
+            .ok_or("unexpected piece type")?;
+        assert_eq!(piece.rotation, Rotation::Rotate180);
+        let zero = piece
+            .rotation
+            .transform_pos(Vector3::new(0, 0, 0), template.size);
+        assert_eq!(piece.pos.0.x + zero.x, -13);
+        assert_eq!(piece.pos.0.y + zero.y, 78);
+        assert_eq!(piece.pos.0.z + zero.z, 11);
         Ok(())
     }
 
