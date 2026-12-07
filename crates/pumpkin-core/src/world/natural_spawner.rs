@@ -2031,6 +2031,7 @@ mod tests {
                 min_count: 1,
                 max_count: 2,
                 carrier_rules: false,
+                default_ground_placement: false,
             }])
         };
         let pool = |x, category| {
