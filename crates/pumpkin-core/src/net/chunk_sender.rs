@@ -91,7 +91,7 @@ pub struct PreparedBatch {
 pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
-    logical_shapes: Arc<[Vec<u8>]>,
+    logical_shapes: Arc<[crate::net::java::logical_shapes::SectionSnapshot]>,
     pub chunk_ref: Weak<ChunkData>,
 }
 
@@ -629,7 +629,7 @@ impl ChunkSender {
                     let queued = java_client.try_enqueue_packet_data(chunk.payload.clone());
                     if queued && java_client.logical_shapes {
                         for data in chunk.logical_shapes.iter() {
-                            crate::net::java::logical_shapes::send(java_client, data);
+                            crate::net::java::logical_shapes::send_snapshot(java_client, data);
                         }
                     }
                     queued
