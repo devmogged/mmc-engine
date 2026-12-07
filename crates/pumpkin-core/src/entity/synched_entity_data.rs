@@ -108,6 +108,25 @@ impl SynchedEntityData {
         tracked: TrackedData,
         value: T,
     ) -> bool {
+        self.set_inner(tracked, value, false)
+    }
+
+    /// Queues a metadata update even when its serialized value is unchanged.
+    /// An unchanged default remains omitted from the initial tracking snapshot.
+    pub fn set_force<T: MetadataSerializer + Clone + Send + Sync + 'static>(
+        &self,
+        tracked: TrackedData,
+        value: T,
+    ) {
+        self.set_inner(tracked, value, true);
+    }
+
+    fn set_inner<T: MetadataSerializer + Clone + Send + Sync + 'static>(
+        &self,
+        tracked: TrackedData,
+        value: T,
+        force: bool,
+    ) -> bool {
         let holder = SerializerHolder { value };
         let new_canonical = holder.write_canonical(tracked.id, tracked.r#type);
 
@@ -117,6 +136,10 @@ impl SynchedEntityData {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(item) = items.get_mut(&tracked) {
             if item.canonical_bytes == new_canonical {
+                if force {
+                    item.dirty = true;
+                    self.is_dirty.store(true, Ordering::Release);
+                }
                 return false;
             }
             item.canonical_bytes = new_canonical;
@@ -276,6 +299,37 @@ mod test {
         assert!(
             data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn repeated_interpolation_start_resends_without_changing_default_tracking() {
+        use pumpkin_data::tracked_data::display::START_INTERPOLATION;
+        use pumpkin_protocol::codec::var_int::VarInt;
+
+        let data = SynchedEntityData::new();
+        let version = JavaMinecraftVersion::V_26_3;
+        data.define(START_INTERPOLATION, VarInt(0));
+        assert!(!data.set(START_INTERPOLATION, VarInt(0)));
+        assert!(data.pack_dirty_for_version(&version).is_none());
+        data.set_force(START_INTERPOLATION, VarInt(0));
+        let packet = data.pack_dirty_for_version(&version);
+        assert!(packet.is_some());
+        assert!(data.get_non_default_values_for_version(&version).is_none());
+        data.clear_dirty();
+        assert!(data.pack_dirty_for_version(&version).is_none());
+        data.set_force(START_INTERPOLATION, VarInt(0));
+        assert_eq!(data.pack_dirty_for_version(&version), packet);
+        data.clear_dirty();
+        assert!(data.set(START_INTERPOLATION, VarInt(2)));
+        let non_default = data.get_non_default_values_for_version(&version);
+        assert!(non_default.is_some());
+        data.clear_dirty();
+        data.set_force(START_INTERPOLATION, VarInt(2));
+        assert_eq!(data.pack_dirty_for_version(&version), non_default);
+        assert_eq!(
+            data.get_non_default_values_for_version(&version),
+            non_default
         );
     }
 }
