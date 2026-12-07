@@ -467,8 +467,8 @@ mod tests {
                 if action == SlotActionType::Pickup {
                     handler.on_slot_click(5, 0, action, &player);
                 } else {
-                    handler.on_slot_click(-999, 0, action, &player);
-                    handler.on_slot_click(5, 1, action, &player);
+                    handler.on_slot_click(-999, 0, action.clone(), &player);
+                    handler.on_slot_click(5, 1, action.clone(), &player);
                     handler.on_slot_click(-999, 2, action, &player);
                 }
                 assert_eq!(!handler.get_slot(5).get_stack().is_empty(), allowed);
