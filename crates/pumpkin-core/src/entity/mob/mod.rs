@@ -1,5 +1,7 @@
 use super::{
-    Entity, EntityBase, GearDamage, LeashTick, ai::pathfinder::Navigator, living::LivingEntity,
+    Entity, EntityBase, GearDamage, LeashTick,
+    ai::pathfinder::{NavigationTarget, Navigator},
+    living::LivingEntity,
 };
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::entity::ai::behavior::temperament::Temperament;
@@ -52,27 +54,39 @@ use pumpkin_util::random::{RandomGenerator, get_seed};
 use pumpkin_util::version::JavaMinecraftVersion;
 use rand::RngExt;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU16, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use uuid::Uuid;
 
 /// Independent carrier overrides installed by the content embedder.
 pub mod carrier_behavior {
-    pub const EGG_LAYING: u8 = 1;
-    pub const FLUTTER: u8 = 2;
-    pub const CURL: u8 = 4;
-    pub const TICK: u8 = 8;
-    pub const TRAVEL: u8 = 16;
-    pub const REPLACE_TRAVEL: u8 = 32;
-    pub const HOPPING: u8 = 64;
-    pub const ROOSTING: u8 = 128;
+    pub const EGG_LAYING: u16 = 1;
+    pub const FLUTTER: u16 = 2;
+    pub const CURL: u16 = 4;
+    pub const TICK: u16 = 8;
+    pub const TRAVEL: u16 = 16;
+    pub const REPLACE_TRAVEL: u16 = 32;
+    pub const HOPPING: u16 = 64;
+    pub const ROOSTING: u16 = 128;
+    pub const SLIME: u16 = 256;
+    pub const MOVE_CONTROL: u16 = 512;
+}
+
+pub struct EmbeddedMobProfile {
+    pub carrier_overrides: u16,
+    pub experience_reward: Option<u32>,
 }
 
 pub type EmbeddedMobTick = fn(&dyn EntityBase);
 pub type EmbeddedMobTravel = fn(&dyn EntityBase, Vector3<f64>) -> Option<Vector3<f64>>;
 pub type EmbeddedMobTravelOverride = fn(&dyn EntityBase, Vector3<f64>) -> bool;
+pub type EmbeddedMobMove = fn(&dyn EntityBase, Option<&NavigationTarget>) -> bool;
+pub type EmbeddedMobProfileLookup = fn(&Entity) -> Option<EmbeddedMobProfile>;
 static EMBEDDED_MOB_TICK: std::sync::OnceLock<EmbeddedMobTick> = std::sync::OnceLock::new();
 static EMBEDDED_MOB_TRAVEL: std::sync::OnceLock<EmbeddedMobTravel> = std::sync::OnceLock::new();
+static EMBEDDED_MOB_MOVE: std::sync::OnceLock<EmbeddedMobMove> = std::sync::OnceLock::new();
+static EMBEDDED_MOB_PROFILE: std::sync::OnceLock<EmbeddedMobProfileLookup> =
+    std::sync::OnceLock::new();
 
 static EMBEDDED_MOB_TRAVEL_OVERRIDE: std::sync::OnceLock<EmbeddedMobTravelOverride> =
     std::sync::OnceLock::new();
@@ -83,6 +97,14 @@ pub fn install_embedded_mob_travel_override(callback: EmbeddedMobTravelOverride)
 
 pub fn install_embedded_mob_tick(callback: EmbeddedMobTick) -> bool {
     EMBEDDED_MOB_TICK.set(callback).is_ok()
+}
+
+pub fn install_embedded_mob_move(callback: EmbeddedMobMove) -> bool {
+    EMBEDDED_MOB_MOVE.set(callback).is_ok()
+}
+
+pub fn install_embedded_mob_profile(callback: EmbeddedMobProfileLookup) -> bool {
+    EMBEDDED_MOB_PROFILE.set(callback).is_ok()
 }
 
 pub fn install_embedded_mob_travel(callback: EmbeddedMobTravel) -> bool {
@@ -254,7 +276,7 @@ pub struct MobEntity {
     pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
     pending_spawn_reason: AtomicCell<Option<spawn::EntitySpawnReason>>,
     mob_flags: AtomicU8,
-    carrier_overrides: AtomicU8,
+    carrier_overrides: AtomicU16,
     forced_climbing: AtomicBool,
     sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
     forced_sleep: AtomicBool,
@@ -500,7 +522,7 @@ impl MobEntity {
             pending_vehicle: std::sync::Mutex::new(None),
             pending_spawn_reason: AtomicCell::new(None),
             mob_flags: AtomicU8::new(0),
-            carrier_overrides: AtomicU8::new(0),
+            carrier_overrides: AtomicU16::new(0),
             forced_climbing: AtomicBool::new(false),
             sleeping_pos: std::sync::Mutex::new(None),
             forced_sleep: AtomicBool::new(false),
@@ -518,7 +540,7 @@ impl MobEntity {
     }
 
     /// Configure transient carrier overrides when a managed mob joins the world.
-    pub fn set_carrier_overrides(&self, flags: u8) {
+    pub fn set_carrier_overrides(&self, flags: u16) {
         let previous = self.carrier_overrides.swap(flags, Relaxed);
         if flags & carrier_behavior::HOPPING != 0 && previous & carrier_behavior::HOPPING == 0 {
             *self
@@ -527,9 +549,14 @@ impl MobEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Box::new(MoveControl::default());
         }
+        if flags & carrier_behavior::SLIME != 0 {
+            self.living_entity
+                .entity
+                .set_synced_data(pumpkin_data::tracked_data::slime::ID_SIZE, 1);
+        }
     }
 
-    pub fn carrier_behavior_disabled(&self, flag: u8) -> bool {
+    pub fn carrier_behavior_disabled(&self, flag: u16) -> bool {
         self.carrier_overrides.load(Relaxed) & flag != 0
     }
 
@@ -726,7 +753,7 @@ impl MobEntity {
         };
 
         // Vanilla PathNavigation.tick hands its waypoint to `mob.getMoveControl()`.
-        if let Some(target) = navigation_target {
+        if let Some(target) = &navigation_target {
             self.steered().move_control().set_wanted_position(
                 target.position.x,
                 target.position.y,
@@ -741,13 +768,17 @@ impl MobEntity {
         }
         mob.custom_server_ai_step(caller);
 
-        {
+        let handled = self.carrier_behavior_disabled(carrier_behavior::MOVE_CONTROL)
+            && EMBEDDED_MOB_MOVE
+                .get()
+                .is_some_and(|control| control(caller, navigation_target.as_ref()));
+        if !handled {
             let mut move_control = self
                 .move_control
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             move_control.tick(mob);
-        };
+        }
 
         if mob.ticks_look_control() {
             let mut look_control = self
@@ -1848,7 +1879,8 @@ impl MobEntity {
             || self.carrier_behavior_disabled(
                 carrier_behavior::TICK
                     | carrier_behavior::TRAVEL
-                    | carrier_behavior::REPLACE_TRAVEL,
+                    | carrier_behavior::REPLACE_TRAVEL
+                    | carrier_behavior::MOVE_CONTROL,
             )
             || self.is_forced_sleeping()
             || !mob.has_audited_tick()
@@ -3456,6 +3488,13 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_base_experience_reward(&self) -> u32 {
+        if let Some(reward) = EMBEDDED_MOB_PROFILE
+            .get()
+            .and_then(|profile| profile(self.get_entity()))
+            .and_then(|profile| profile.experience_reward)
+        {
+            return reward;
+        }
         // The extracted value is a single roll for animals.
         if self.as_animal().is_some() {
             return crate::entity::passive::animal::experience_reward(self);
@@ -3999,6 +4038,13 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        if let Some(profile) = EMBEDDED_MOB_PROFILE
+            .get()
+            .and_then(|read| read(self.get_entity()))
+        {
+            self.get_mob_entity()
+                .set_carrier_overrides(profile.carrier_overrides);
+        }
         self.get_mob_entity().read_mob_nbt(nbt);
         if let Some(brain) = nbt.get_compound("Brain") {
             let rebuilt = self.make_brain(&PackedMemories::from_nbt(brain));
