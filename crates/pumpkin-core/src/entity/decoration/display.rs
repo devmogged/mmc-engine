@@ -103,6 +103,16 @@ impl DisplayEntity {
         );
     }
 
+    /// Start a new client transform blend, including successive zero-delay updates.
+    pub fn restart_interpolation(&self) {
+        self.interpolation_start_delta_ticks
+            .store(0, Ordering::Relaxed);
+        self.entity.synched_data.set_force(
+            pumpkin_data::tracked_data::display::START_INTERPOLATION,
+            VarInt(0),
+        );
+    }
+
     pub fn get_interpolation_duration(&self) -> i32 {
         self.interpolation_duration.load(Ordering::Relaxed)
     }
