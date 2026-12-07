@@ -68,6 +68,16 @@ pub struct EmbedderSpawns {
         fn(&Arc<World>, &EmbedderSpawn, &dyn EntityBase, EntitySpawnReason, u64, bool) -> bool,
 }
 
+type StructureSpawnEntries =
+    fn(pumpkin_data::structures::StructureKeys, &'static MobCategory) -> Arc<[EmbedderSpawn]>;
+
+static EMBEDDER_STRUCTURE_SPAWNS: OnceLock<StructureSpawnEntries> = OnceLock::new();
+
+/// Adds native piece-bounded pool entries. Install the matching chunk cache filter first.
+pub fn install_embedder_structure_spawns(entries: StructureSpawnEntries) -> bool {
+    EMBEDDER_STRUCTURE_SPAWNS.set(entries).is_ok()
+}
+
 static NEXT_SPAWN_GROUP: AtomicU64 = AtomicU64::new(1);
 
 static EMBEDDER_SPAWNS: OnceLock<EmbedderSpawns> = OnceLock::new();
@@ -1189,63 +1199,85 @@ pub fn is_right_distance_to_player_and_spawn_point(
                 .contains_block(pos.0.x, pos.0.z))
 }
 
-fn structure_spawn_override_at(
+struct StructureSpawnPool {
+    vanilla: &'static [Spawner],
+    added: Option<Arc<[EmbedderSpawn]>>,
+}
+
+fn structure_spawn_pool_in_bounds(
     bounds: &[pumpkin_world::chunk::ChunkStructureBounds],
     category: &'static MobCategory,
     pos: &BlockPos,
     below_is_nether_bricks: bool,
-) -> Option<&'static [Spawner]> {
+    entries: Option<StructureSpawnEntries>,
+) -> Option<StructureSpawnPool> {
     use pumpkin_data::structures::{BoundingBoxType, Structure, StructureKeys};
 
-    if category == &MobCategory::MONSTER
-        && below_is_nether_bricks
-        && bounds
-            .iter()
-            .any(|b| b.structure == StructureKeys::Fortress && b.bounding_box.contains_pos(&pos.0))
-    {
-        return Structure::FORTRESS
+    let piece_entries = |entry: &pumpkin_world::chunk::ChunkStructureBounds| {
+        let entries = entries?;
+        if !entry.pieces.iter().any(|piece| piece.contains_pos(&pos.0)) {
+            return None;
+        }
+        let spawns = entries(entry.structure, category);
+        (!spawns.is_empty()).then_some(spawns)
+    };
+    let native_pool = |key| {
+        Structure::get(&key)
             .spawn_overrides
             .iter()
-            .find(|o| o.category == &MobCategory::MONSTER)
-            .map(|o| o.spawns);
+            .find(|entry| entry.category == category)
+    };
+
+    // Fortress brick floors admit vanilla fortress spawns between pieces.
+    if category == &MobCategory::MONSTER
+        && below_is_nether_bricks
+        && let Some(fortress) = bounds.iter().find(|entry| {
+            entry.structure == StructureKeys::Fortress && entry.bounding_box.contains_pos(&pos.0)
+        })
+        && let Some(native) = native_pool(StructureKeys::Fortress)
+    {
+        return Some(StructureSpawnPool {
+            vanilla: native.spawns,
+            added: piece_entries(fortress),
+        });
     }
 
     for entry in bounds {
-        let Some(override_entry) = Structure::get(&entry.structure)
-            .spawn_overrides
-            .iter()
-            .find(|o| o.category == category)
-        else {
-            continue;
-        };
-        let in_bounds = match override_entry.bounding_box {
+        let native = native_pool(entry.structure).filter(|choice| match choice.bounding_box {
             BoundingBoxType::Full => entry.bounding_box.contains_pos(&pos.0),
-            BoundingBoxType::Piece => entry.pieces.iter().any(|p| p.contains_pos(&pos.0)),
-        };
-        if in_bounds {
-            return Some(override_entry.spawns);
+            BoundingBoxType::Piece => entry.pieces.iter().any(|piece| piece.contains_pos(&pos.0)),
+        });
+        let added = piece_entries(entry);
+        if native.is_some() || added.is_some() {
+            return Some(StructureSpawnPool {
+                vanilla: native.map_or(&[], |entry| entry.spawns),
+                added,
+            });
         }
     }
     None
 }
 
-fn mobs_at(world: &World, category: &'static MobCategory, pos: &BlockPos) -> &'static [Spawner] {
-    if let Some(Some(spawns)) = world.level.with_structure_spawn_bounds(pos, |bounds| {
-        if bounds.is_empty() {
-            return None;
-        }
-        let below_is_nether_bricks = category.id == MobCategory::MONSTER.id
+fn structure_spawn_pool_at(
+    world: &World,
+    category: &'static MobCategory,
+    pos: &BlockPos,
+) -> Option<StructureSpawnPool> {
+    world.level.with_structure_spawn_bounds(pos, |bounds| {
+        let below_is_nether_bricks = category == &MobCategory::MONSTER
             && bounds
                 .iter()
-                .any(|b| b.structure == pumpkin_data::structures::StructureKeys::Fortress)
+                .any(|entry| entry.structure == pumpkin_data::structures::StructureKeys::Fortress)
             && world.get_block(&pos.down()).id == Block::NETHER_BRICKS.id;
-        structure_spawn_override_at(bounds, category, pos, below_is_nether_bricks)
-    }) {
-        return spawns;
-    }
 
-    let biome = world.level.get_rough_biome(pos);
-    pool(biome, category)
+        structure_spawn_pool_in_bounds(
+            bounds,
+            category,
+            pos,
+            below_is_nether_bricks,
+            EMBEDDER_STRUCTURE_SPAWNS.get().copied(),
+        )
+    })?
 }
 
 #[must_use]
@@ -1255,7 +1287,10 @@ pub fn can_spawn_mob_at(
     spawner_type: &'static str,
     pos: &BlockPos,
 ) -> bool {
-    let spawners = mobs_at(world, category, pos);
+    let spawners = structure_spawn_pool_at(world, category, pos).map_or_else(
+        || pool(world.level.get_rough_biome(pos), category),
+        |structure| structure.vanilla,
+    );
     let target = spawner_type
         .strip_prefix("minecraft:")
         .unwrap_or(spawner_type);
@@ -1293,10 +1328,12 @@ pub fn choose_spawn_entry(
     {
         None
     } else {
-        choose_weighted(
-            mobs_at(world, category, block_pos),
-            &embedder_entries(biome, category),
-        )
+        let (vanilla, added) = structure_spawn_pool_at(world, category, block_pos).map_or_else(
+            || (pool(biome, category), None),
+            |structure| (structure.vanilla, structure.added),
+        );
+        let added = added.unwrap_or_else(|| embedder_entries(biome, category));
+        choose_weighted(vanilla, &added)
     }
 }
 
@@ -1351,7 +1388,14 @@ pub fn is_valid_spawn_position_for_entry(
             entity_type.summonable && can_spawn_mob_at(world, category, spawner.r#type, block_pos)
         }
         SpawnEntry::Embedder(spawn) => {
-            embedder_entries(world.level.get_rough_biome(block_pos), category)
+            let added = EMBEDDER_STRUCTURE_SPAWNS
+                .get()
+                .and_then(|_| structure_spawn_pool_at(world, category, block_pos))
+                .and_then(|structure| structure.added)
+                .unwrap_or_else(|| {
+                    embedder_entries(world.level.get_rough_biome(block_pos), category)
+                });
+            added
                 .iter()
                 .any(|other| other.id == spawn.id && other.index == spawn.index && other.weight > 0)
         }
@@ -1869,10 +1913,65 @@ mod tests {
     }
 
     #[test]
+    fn embedded_structure_entries_replace_the_biome_only_inside_the_piece() {
+        use pumpkin_data::structures::StructureKeys;
+        use pumpkin_util::math::block_box::BlockBox;
+        use pumpkin_world::chunk::ChunkStructureBounds;
+
+        let shipwreck = [ChunkStructureBounds {
+            structure: StructureKeys::Shipwreck,
+            bounding_box: BlockBox::new(0, 20, 0, 31, 61, 31),
+            pieces: Box::new([BlockBox::new(4, 40, 4, 12, 48, 12)]),
+        }];
+        let entries: StructureSpawnEntries = |key, category| {
+            if key != StructureKeys::Shipwreck || category != &MobCategory::MONSTER {
+                return Arc::from([]);
+            }
+            Arc::from([EmbedderSpawn {
+                id: "fixture:shipwreck_mob",
+                index: 0,
+                carrier: &EntityType::DROWNED,
+                dimensions: None,
+                category,
+                location: &SpawnLocation::InWater,
+                weight: 15,
+                min_count: 1,
+                max_count: 2,
+                carrier_rules: false,
+            }])
+        };
+        let pool = |x, category| {
+            structure_spawn_pool_in_bounds(
+                &shipwreck,
+                category,
+                &BlockPos::new(x, 44, 8),
+                false,
+                Some(entries),
+            )
+        };
+
+        let inside = pool(8, &MobCategory::MONSTER).expect("shipwreck override");
+        assert!(inside.vanilla.is_empty());
+        let added = inside.added.expect("registered entries");
+        assert!(matches!(
+            choose_weighted(inside.vanilla, &added),
+            Some(SpawnEntry::Embedder(entry)) if entry.id == "fixture:shipwreck_mob"
+        ));
+        assert!(pool(20, &MobCategory::MONSTER).is_none());
+        assert!(pool(8, &MobCategory::AMBIENT).is_none());
+    }
+
+    #[test]
     fn structure_spawn_overrides_match_piece_and_full_bounds() {
         use pumpkin_data::structures::StructureKeys;
         use pumpkin_util::math::block_box::BlockBox;
         use pumpkin_world::chunk::ChunkStructureBounds;
+
+        let structure_spawn_override_at =
+            |bounds: &[ChunkStructureBounds], category, pos: &BlockPos, below_is_nether_bricks| {
+                structure_spawn_pool_in_bounds(bounds, category, pos, below_is_nether_bricks, None)
+                    .map(|pool| pool.vanilla)
+            };
 
         let fortress = [ChunkStructureBounds {
             structure: StructureKeys::Fortress,

@@ -2376,13 +2376,6 @@ impl Player {
             amount
         };
 
-        let breaks = allow_break
-            && stack
-                .get_max_damage()
-                .is_some_and(|max| stack.get_damage().saturating_add(amount) >= max);
-        let cargo = breaks
-            .then(|| mining_overflow::break_contents(stack))
-            .flatten();
         let result = if allow_break {
             stack.damage_item(amount)
         } else {
@@ -2400,14 +2393,6 @@ impl Player {
                     vehicle_type,
                 },
             );
-        }
-        if result == DamageResult::Broken
-            && let Some(cargo) = cargo
-        {
-            let position = self.get_entity().block_pos.load();
-            for stack in cargo {
-                world.drop_stack(&position, stack);
-            }
         }
         if result == DamageResult::Broken
             && let Some((server, player)) = player_context
@@ -2437,6 +2422,7 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
+        // Keep cargo tied to the inventory write. A cancelled or stale break must not spill it.
         let contents = (stack.item_count == 1)
             .then(|| stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>())
             .flatten()
