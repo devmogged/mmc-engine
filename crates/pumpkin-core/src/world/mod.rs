@@ -12188,22 +12188,32 @@ mod tests {
         world.tick_environment();
         assert!(!player.is_sleeping());
 
-        let mut raids = world.raids.lock().unwrap_or_else(PoisonError::into_inner);
-        let (id, _) = raids
-            .create_or_extend_raid(&player, center, &world, Some(0))
-            .ok_or("raid creation failed")?;
-        assert_eq!(
-            raids
+        let raid_id = {
+            let mut raids = world.raids.lock().unwrap_or_else(PoisonError::into_inner);
+            let (id, _) = raids
                 .create_or_extend_raid(&player, center, &world, Some(0))
-                .map(|(id, _)| id),
-            Some(id),
-        );
-        let raid = raids.get_mut(id).ok_or("raid missing")?;
-        raid.spawn_group(&world, center);
-        raid.stop(&world);
-        raid.stop(&world);
-        drop(raids);
+                .ok_or("raid creation failed")?;
+            assert_eq!(
+                raids
+                    .create_or_extend_raid(&player, center, &world, Some(0))
+                    .map(|(id, _)| id),
+                Some(id),
+            );
+            let raid = raids.get_mut(id).ok_or("raid missing")?;
+            raid.spawn_group(&world, center);
+            raid.stop(&world);
+            raid.stop(&world);
+            id
+        };
         world.tick_raids();
+        assert!(
+            world
+                .raids
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(raid_id)
+                .is_none()
+        );
         COLLECT.set(false);
         assert_eq!(
             EVENTS.with_borrow_mut(std::mem::take),
