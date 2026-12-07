@@ -1844,12 +1844,12 @@ mod tests {
     fn stored_pump_status_checks_identity_and_accepts_partial_terrain() {
         let mut data = Vec::from(pump::PUMP_CHUNK_MAGIC);
         data.push(1);
-        data.extend_from_slice(&0_i32.to_be_bytes());
-        data.extend_from_slice(&(-3_i32).to_be_bytes());
-        data.extend_from_slice(&7_i32.to_be_bytes());
-        data.extend_from_slice(&(-64_i32).to_be_bytes());
+        data.extend_from_slice(&0i32.to_be_bytes());
+        data.extend_from_slice(&(-3i32).to_be_bytes());
+        data.extend_from_slice(&7i32.to_be_bytes());
+        data.extend_from_slice(&(-64i32).to_be_bytes());
         data.extend_from_slice(&[5, 0]);
-        data.extend_from_slice(&0_u64.to_be_bytes());
+        data.extend_from_slice(&0u64.to_be_bytes());
         assert_eq!(
             ChunkData::stored_status(&data, Vector2::new(-3, 7)),
             Some(ChunkStatus::Features)

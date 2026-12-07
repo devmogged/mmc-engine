@@ -571,13 +571,6 @@ impl DatapackManager {
         tag: &str,
         effect: &pumpkin_data::effect::StatusEffect,
     ) -> bool {
-        let tags = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(tags) = tags.get("mob_effect") else {
-            return false;
-        };
         fn contains(
             tags: &HashMap<String, tag_loader::DynamicTagEntry>,
             tag: &str,
@@ -592,14 +585,20 @@ impl DatapackManager {
                 return false;
             };
             tag.operations().fold(false, |present, (value, remove)| {
-                let matches = if let Some(nested) = value.strip_prefix('#') {
-                    contains(tags, nested, effect, depth + 1)
-                } else {
-                    crate::entity::effect::resolve_status_effect(value) == Some(effect)
-                };
+                let matches = value.strip_prefix('#').map_or_else(
+                    || crate::entity::effect::resolve_status_effect(value) == Some(effect),
+                    |nested| contains(tags, nested, effect, depth + 1),
+                );
                 if matches { !remove } else { present }
             })
         }
+        let tags = self
+            .tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tags) = tags.get("mob_effect") else {
+            return false;
+        };
         contains(tags, tag, effect, 0)
     }
 

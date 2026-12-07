@@ -814,7 +814,9 @@ impl BlockRegistry {
                 return None;
             }
         }
-        place()
+        let result = place();
+        drop(guards);
+        result
     }
 
     fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {

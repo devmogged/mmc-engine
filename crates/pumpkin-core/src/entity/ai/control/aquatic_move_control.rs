@@ -13,6 +13,7 @@ pub struct AquaticMoveControl {
 }
 
 impl AquaticMoveControl {
+    #[must_use]
     pub fn new(speed_multiplier: f32, yaw_limit: f32, lava: bool) -> Self {
         Self {
             inner: MoveControl::default(),

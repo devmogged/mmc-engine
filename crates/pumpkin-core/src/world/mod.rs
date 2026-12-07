@@ -426,6 +426,8 @@ pub type EntityAddedHook = fn(&World, &Arc<dyn EntityBase>);
 
 static ENTITY_ADDED: std::sync::OnceLock<EntityAddedHook> = std::sync::OnceLock::new();
 
+type BlockCollisionResult = (Vec<BoundingBox>, Vec<(usize, BlockPos)>);
+
 /// Optional native collision override for an entity moving through a custom state.
 pub type EntityCollisionShape =
     fn(&World, BlockPos, BlockStateId, &dyn EntityBase) -> Option<Vec<BoundingBox>>;
@@ -557,13 +559,14 @@ fn dispatch_protected_break(
     player: Option<&Arc<Player>>,
     drop_items: bool,
 ) -> bool {
-    if let Some(callback) = PROTECTED_BREAK_CONTEXT.get() {
-        callback(world, pos, state, player, drop_items)
-    } else {
-        PROTECTED_CELL
-            .get()
-            .is_some_and(|(_, callback)| callback(world, pos, state))
-    }
+    PROTECTED_BREAK_CONTEXT.get().map_or_else(
+        || {
+            PROTECTED_CELL
+                .get()
+                .is_some_and(|(_, callback)| callback(world, pos, state))
+        },
+        |callback| callback(world, pos, state, player, drop_items),
+    )
 }
 
 pub fn is_protected_cell(state: BlockStateId) -> bool {
@@ -738,6 +741,24 @@ impl World {
         time
     }
 
+    fn read_custom_data(level: &Level) -> NbtCompound {
+        let custom_data_path = level
+            .level_folder
+            .root_folder
+            .join("pumpkin_custom_data.nbt");
+        if let Ok(bytes) = std::fs::read(&custom_data_path)
+            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
+                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
+                    bytes,
+                )),
+            )
+        {
+            nbt.root_tag
+        } else {
+            NbtCompound::new()
+        }
+    }
+
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
     pub(crate) fn load_before_activation(
@@ -761,20 +782,7 @@ impl World {
         let dragon_fight = (dimension.minecraft_name == Dimension::THE_END.minecraft_name)
             .then(|| std::sync::Mutex::new(dragon_fight::DragonFight::new()));
 
-        let custom_data_path = level
-            .level_folder
-            .root_folder
-            .join("pumpkin_custom_data.nbt");
-        let custom_data = if let Ok(bytes) = std::fs::read(&custom_data_path)
-            && let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(
-                &mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut std::io::Cursor::new(
-                    bytes,
-                )),
-            ) {
-            nbt.root_tag
-        } else {
-            NbtCompound::new()
-        };
+        let custom_data = Self::read_custom_data(&level);
 
         if let Some(server_arc) = server.upgrade() {
             let _ = level.rt_handle.set(server_arc.runtime.clone());
@@ -3521,7 +3529,10 @@ impl World {
         entity: &dyn EntityBase,
         ignore: impl Fn(&Block) -> bool,
     ) -> Option<Vec<BoundingBox>> {
-        if !std::ptr::eq(self, &**entity.get_entity().world.load()) {
+        if !std::ptr::eq(
+            self,
+            std::ptr::from_ref(&**entity.get_entity().world.load()),
+        ) {
             return None;
         }
         self.loaded_scan_bounds(&bounds)?;
@@ -3535,7 +3546,7 @@ impl World {
         entity: &dyn EntityBase,
         require_loaded: bool,
         ignore: impl Fn(&Block) -> bool,
-    ) -> Option<(Vec<BoundingBox>, Vec<(usize, BlockPos)>)> {
+    ) -> Option<BlockCollisionResult> {
         let mut collisions = Vec::new();
         let mut positions = Vec::new();
 

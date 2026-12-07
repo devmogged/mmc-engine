@@ -50,7 +50,7 @@ pub struct EmbedderSpawn {
     pub max_count: i32,
     /// Also apply the carrier's vanilla spawn rules before `check`.
     pub carrier_rules: bool,
-    /// Use a newly registered mob's default ON_GROUND terrain rules.
+    /// Use a newly registered mob's default `ON_GROUND` terrain rules.
     pub default_ground_placement: bool,
 }
 
@@ -148,7 +148,7 @@ impl SpawnEntry {
         }
     }
 
-    fn placement_type(self) -> Option<&'static EntityType> {
+    const fn placement_type(self) -> Option<&'static EntityType> {
         match self {
             Self::Embedder(spawn) if spawn.default_ground_placement => None,
             _ => Some(self.entity_type()),
@@ -920,7 +920,7 @@ pub fn spawn_mobs_for_chunk_generation(
                     top_non_colliding_pos(
                         world,
                         cache,
-                        &pumpkin_util::HeightMap::MotionBlockingNoLeaves,
+                        pumpkin_util::HeightMap::MotionBlockingNoLeaves,
                         entry.location(),
                         x,
                         z,
@@ -988,7 +988,7 @@ pub fn get_top_non_colliding_pos(
     top_non_colliding_pos(
         world,
         cache,
-        &entity_type.spawn_restriction.heightmap,
+        entity_type.spawn_restriction.heightmap,
         &entity_type.spawn_restriction.location,
         x,
         z,
@@ -998,12 +998,12 @@ pub fn get_top_non_colliding_pos(
 fn top_non_colliding_pos(
     world: &World,
     cache: &dyn GenerationCache,
-    heightmap: &pumpkin_util::HeightMap,
+    heightmap: pumpkin_util::HeightMap,
     location: &SpawnLocation,
     x: i32,
     z: i32,
 ) -> BlockPos {
-    let mut y = cache.get_top_y(heightmap, x, z);
+    let mut y = cache.get_top_y(&heightmap, x, z);
     let mut pos_vec = Vector3::new(x, y, z);
     let min_y = world.min_y;
 
@@ -1458,12 +1458,12 @@ pub fn is_valid_spawn_position_for_entry(
     if !in_pool {
         return false;
     }
-    let valid_placement = match entry.placement_type() {
-        Some(placement_type) => {
+    let valid_placement = entry.placement_type().map_or_else(
+        || on_ground_placement(world, block_pos, None),
+        |placement_type| {
             is_spawn_position_ok_at(world, block_pos, placement_type, entry.location())
-        }
-        None => on_ground_placement(world, block_pos, None),
-    };
+        },
+    );
     if !valid_placement {
         return false;
     }

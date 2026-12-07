@@ -430,6 +430,7 @@ pub(super) fn matches_nbt(expected: &NbtTag, actual: &NbtTag) -> bool {
 }
 
 /// Compare an expected NBT pattern to the keys present in an actual value.
+#[must_use]
 pub fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
     for (key, expected_val) in &expected.child_tags {
         if let Some(actual_val) = actual.child_tags.get(key) {

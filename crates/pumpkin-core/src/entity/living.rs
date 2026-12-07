@@ -346,6 +346,7 @@ impl EffectParticle {
 }
 
 /// Apply the native entity-pushing rules for the two scoreboard teams.
+#[must_use]
 pub fn is_allowed_by_team_rules(
     own_team: Option<&crate::world::scoreboard::Team>,
     their_team: Option<&crate::world::scoreboard::Team>,
@@ -4434,38 +4435,7 @@ impl LivingEntity {
         }
         nbt.put("AbsorptionAmount", NbtTag::Float(self.absorption.load()));
         nbt.put_list("attributes", pack_attributes(self));
-        {
-            let effects_vec: Vec<(Effect, Vec<Effect>)> = {
-                let effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let hidden_effects = self
-                    .hidden_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                effects
-                    .values()
-                    .map(|effect| {
-                        let hidden = hidden_effects
-                            .get(&effect.effect_type)
-                            .cloned()
-                            .unwrap_or_default();
-                        (effect.clone(), hidden)
-                    })
-                    .collect()
-            };
-            if !effects_vec.is_empty() {
-                let mut effects_list = Vec::with_capacity(effects_vec.len());
-                for (effect, hidden) in effects_vec {
-                    let mut effect_nbt = pumpkin_nbt::compound::NbtCompound::new();
-                    effect.write_nbt(&mut effect_nbt);
-                    crate::entity::effect::write_hidden_effects(&mut effect_nbt, &hidden);
-                    effects_list.push(NbtTag::Compound(effect_nbt));
-                }
-                nbt.put("active_effects", NbtTag::List(effects_list));
-            }
-        }
+        self.write_effects_nbt(nbt);
         nbt.put_bool("FallFlying", self.entity.is_fall_flying());
         nbt.put_int(
             "current_impulse_context_reset_grace_time",
@@ -4511,6 +4481,39 @@ impl LivingEntity {
         };
         if !equipment.child_tags.is_empty() {
             nbt.put("equipment", NbtTag::Compound(equipment));
+        }
+    }
+
+    fn write_effects_nbt(&self, nbt: &mut NbtCompound) {
+        let effects_vec: Vec<(Effect, Vec<Effect>)> = {
+            let effects = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let hidden_effects = self
+                .hidden_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            effects
+                .values()
+                .map(|effect| {
+                    let hidden = hidden_effects
+                        .get(&effect.effect_type)
+                        .cloned()
+                        .unwrap_or_default();
+                    (effect.clone(), hidden)
+                })
+                .collect()
+        };
+        if !effects_vec.is_empty() {
+            let mut effects_list = Vec::with_capacity(effects_vec.len());
+            for (effect, hidden) in effects_vec {
+                let mut effect_nbt = pumpkin_nbt::compound::NbtCompound::new();
+                effect.write_nbt(&mut effect_nbt);
+                crate::entity::effect::write_hidden_effects(&mut effect_nbt, &hidden);
+                effects_list.push(NbtTag::Compound(effect_nbt));
+            }
+            nbt.put("active_effects", NbtTag::List(effects_list));
         }
     }
 
@@ -5991,6 +5994,7 @@ impl LivingEntity {
     }
 
     /// Compute the exact remainder of a detached, one-count use.
+    #[must_use]
     pub fn detached_use_remainder(item: &ItemStack, creative: bool) -> ItemStack {
         Self::apply_use_remainder(item, item.clone(), creative, |_| {})
     }
@@ -6174,20 +6178,23 @@ impl LivingEntity {
     }
 
     fn active_effects_in_tag(&self, server: &Server, tag: &str) -> Vec<&'static StatusEffect> {
-        let active: Vec<_> = self
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect();
-        active
+        self.active_effect_types()
             .into_iter()
             .filter(|effect| {
                 server
                     .datapack_manager
                     .status_effect_tag_contains(tag, effect)
             })
+            .collect()
+    }
+
+    // Snapshot before consulting datapacks; don't hold the effects lock across that lookup.
+    fn active_effect_types(&self) -> Vec<&'static StatusEffect> {
+        self.active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
             .collect()
     }
 

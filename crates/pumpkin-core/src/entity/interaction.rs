@@ -164,7 +164,7 @@ impl InteractionEntity {
     pub fn queued_consumption_record(
         world: &Arc<crate::world::World>,
         target: &dyn EntityBase,
-        item: ItemStack,
+        item: &ItemStack,
     ) -> Option<NbtCompound> {
         let actor = target.get_entity();
         if !target.get_living_entity()?.is_alive()
@@ -173,7 +173,7 @@ impl InteractionEntity {
         {
             return None;
         }
-        LivingEntity::checkpointed_consumable_info(&item)?;
+        LivingEntity::checkpointed_consumable_info(item)?;
         let carrier = Self::new(Entity::new(
             world.clone(),
             actor.pos.load(),
@@ -193,6 +193,7 @@ impl InteractionEntity {
         Some(nbt)
     }
 
+    #[must_use]
     pub fn is_queued_consumption_record(nbt: &NbtCompound) -> bool {
         nbt.get_float("width") == Some(0.0)
             && nbt.get_float("height") == Some(0.0)
