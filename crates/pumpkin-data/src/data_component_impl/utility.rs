@@ -462,17 +462,75 @@ impl DataComponentImpl for MapIdImpl {
     default_impl!(MapId);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct MapDecorationsImpl;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapDecorationsImpl {
+    decorations: std::collections::BTreeMap<String, MapDecorationEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MapDecorationEntry {
+    kind: String,
+    x: u64,
+    z: u64,
+    rotation: u32,
+}
+
 impl MapDecorationsImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self)
+    pub const EMPTY: Self = Self {
+        decorations: std::collections::BTreeMap::new(),
+    };
+
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        fn number(tag: &NbtTag) -> Option<f64> {
+            let value = match tag {
+                NbtTag::Byte(value) => f64::from(*value),
+                NbtTag::Short(value) => f64::from(*value),
+                NbtTag::Int(value) => f64::from(*value),
+                NbtTag::Long(value) => *value as f64,
+                NbtTag::Float(value) => f64::from(*value),
+                NbtTag::Double(value) => *value,
+                _ => return None,
+            };
+            value.is_finite().then_some(value)
+        }
+
+        let mut result = Self::EMPTY;
+        for (key, value) in &data.extract_compound()?.child_tags {
+            let entry = value.extract_compound()?;
+            let kind = entry.get_string("type")?;
+            let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
+            crate::map_decoration::MapDecorationType::from_name(kind)?;
+            let x = number(entry.get("x")?)?;
+            let z = number(entry.get("z")?)?;
+            let rotation = number(entry.get("rotation")?)? as f32;
+            if !rotation.is_finite() {
+                return None;
+            }
+            result.decorations.insert(
+                key.to_string(),
+                MapDecorationEntry {
+                    kind: format!("minecraft:{kind}"),
+                    x: x.to_bits(),
+                    z: z.to_bits(),
+                    rotation: rotation.to_bits(),
+                },
+            );
+        }
+        Some(result)
     }
 }
 impl DataComponentImpl for MapDecorationsImpl {
-    // TAG_End would close the surrounding components compound and corrupt the chunk.
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(NbtCompound::new())
+        let mut decorations = NbtCompound::new();
+        for (key, value) in &self.decorations {
+            let mut entry = NbtCompound::new();
+            entry.put("type", NbtTag::String(value.kind.clone().into()));
+            entry.put("x", NbtTag::Double(f64::from_bits(value.x)));
+            entry.put("z", NbtTag::Double(f64::from_bits(value.z)));
+            entry.put("rotation", NbtTag::Float(f32::from_bits(value.rotation)));
+            decorations.put(key, NbtTag::Compound(entry));
+        }
+        NbtTag::Compound(decorations)
     }
     default_impl!(MapDecorations);
 }
