@@ -386,7 +386,11 @@ impl BedrockClient {
                                     self.correct_rejected_food_use(player);
                                 }
                             }
-                            if let Some(equippable) = held.get_data_component::<EquippableImpl>() {
+                            if let Some(equippable) = held.get_data_component::<EquippableImpl>()
+                                && player
+                                    .inventory()
+                                    .equipment_admitted(&held, equippable.slot)
+                            {
                                 let should_change = {
                                     let inventory = player.inventory();
                                     let equipment_guard = inventory

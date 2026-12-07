@@ -422,6 +422,96 @@ mod tests {
     }
 
     #[test]
+    fn player_equipment_admission_preserves_stack_across_click_paths() {
+        use crate::player::player_inventory::{EquipmentProfile, install_equipment_admission};
+
+        // Only the two test profiles and one item are affected, even when
+        // other inventory tests execute in parallel.
+        assert!(install_equipment_admission(|profile, stack, slot| {
+            let profile = profile?;
+            if stack.item.id != Item::CARVED_PUMPKIN.id
+                || !profile.name.starts_with("AdmissionTest")
+            {
+                return None;
+            }
+            Some(profile.name == "AdmissionTestAllowed" && *slot == EquipmentSlot::HEAD)
+        }));
+        for allowed in [false, true] {
+            let name = if allowed {
+                "AdmissionTestAllowed"
+            } else {
+                "AdmissionTestDenied"
+            };
+            let inventory = Arc::new(
+                PlayerInventory::new(
+                    Arc::new(Mutex::new(EntityEquipment::new())),
+                    Arc::new(crate::build_equipment_slots()),
+                )
+                .with_equipment_profile(Some(EquipmentProfile {
+                    name: name.into(),
+                    uuid: [0; 16],
+                })),
+            );
+            let player = TestPlayer {
+                inventory: inventory.clone(),
+                creative: false,
+            };
+            let mut handler = PlayerScreenHandler::new(&inventory, None, 0, None);
+            let pumpkin = ItemStack::new(1, &Item::CARVED_PUMPKIN);
+            for action in [SlotActionType::Pickup, SlotActionType::QuickCraft] {
+                *handler
+                    .get_behaviour()
+                    .cursor_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = pumpkin.clone();
+                if action == SlotActionType::Pickup {
+                    handler.on_slot_click(5, 0, action, &player);
+                } else {
+                    handler.on_slot_click(-999, 0, action, &player);
+                    handler.on_slot_click(5, 1, action, &player);
+                    handler.on_slot_click(-999, 2, action, &player);
+                }
+                assert_eq!(!handler.get_slot(5).get_stack().is_empty(), allowed);
+                assert_eq!(
+                    handler
+                        .get_behaviour()
+                        .cursor_stack
+                        .lock()
+                        .unwrap()
+                        .is_empty(),
+                    allowed
+                );
+                handler.get_slot(5).set_stack(ItemStack::EMPTY.clone());
+                *handler.get_behaviour().cursor_stack.lock().unwrap() = ItemStack::EMPTY.clone();
+            }
+
+            handler.get_slot(36).set_stack(pumpkin.clone());
+            handler.on_slot_click(5, 0, SlotActionType::Swap, &player);
+            assert_eq!(!handler.get_slot(5).get_stack().is_empty(), allowed);
+            assert_eq!(handler.get_slot(36).get_stack().is_empty(), allowed);
+            handler.get_slot(5).set_stack(ItemStack::EMPTY.clone());
+            handler.get_slot(36).set_stack(pumpkin);
+            handler.on_slot_click(36, 0, SlotActionType::QuickMove, &player);
+            assert_eq!(!handler.get_slot(5).get_stack().is_empty(), allowed);
+            assert_eq!(
+                (0..36)
+                    .filter(|&slot| inventory.get_stack(slot).item.id == Item::CARVED_PUMPKIN.id)
+                    .count(),
+                usize::from(!allowed)
+            );
+            handler.get_slot(5).set_stack(ItemStack::EMPTY.clone());
+            handler
+                .get_slot(36)
+                .set_stack(ItemStack::new(1, &Item::DIAMOND_HELMET));
+            handler.on_slot_click(36, 0, SlotActionType::QuickMove, &player);
+            assert_eq!(
+                handler.get_slot(5).get_stack().item.id,
+                Item::DIAMOND_HELMET.id
+            );
+        }
+    }
+
+    #[test]
     fn binding_curse_blocks_non_creative_unequip_and_ctrl_q_hang() {
         let (mut handler, survival_player) = make_handler(false);
         let mut cursed_helmet = ItemStack::new(1, &Item::DIAMOND_HELMET);

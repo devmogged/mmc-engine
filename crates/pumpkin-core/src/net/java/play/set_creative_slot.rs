@@ -38,6 +38,15 @@ impl JavaClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+            if let Some(slot) = pumpkin_inventory::screen_handler::player_screen_equipment_slot(
+                packet.slot as usize,
+            ) && !player.inventory().equipment_admitted(&item_stack, &slot)
+            {
+                // Reject only the opt-in policy, leaving ordinary creative edits unchanged.
+                player_screen_handler.sync_state();
+                return Ok(());
+            }
+
             let is_armor_equipped = player_screen_handler
                 .get_slot(packet.slot as usize)
                 .get_stack()

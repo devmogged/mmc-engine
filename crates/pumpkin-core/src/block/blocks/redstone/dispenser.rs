@@ -1422,6 +1422,13 @@ impl DispenserBlock {
             if !living.is_alive()
                 || entity.is_spectator()
                 || !is_allowed_entity(allowed_entities.as_ref(), entity.get_entity().entity_type)
+                || !pumpkin_inventory::player::player_inventory::equipment_admitted(
+                    entity
+                        .get_player()
+                        .and_then(|player| player.inventory().equipment_profile()),
+                    item,
+                    slot,
+                )
                 || entity.get_mob().is_some_and(|mob| {
                     !mob.can_use_slot(slot) || !mob.can_dispenser_equip_into_slot(slot)
                 })
