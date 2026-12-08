@@ -383,6 +383,22 @@ impl Drop for WatchedSectionsGuard<'_> {
     }
 }
 
+struct EntityRemovalBatchGuard<'a> {
+    world: &'a World,
+    active: bool,
+}
+
+impl Drop for EntityRemovalBatchGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.world
+                .batching_entity_removals
+                .store(false, Ordering::Release);
+            self.world.flush_deferred_entity_removals();
+        }
+    }
+}
+
 /// Partitions position-keyed work items into spatially independent chunk islands
 /// separated by at least 3 chunks (> 48 blocks) so unrelated circuits run in
 /// parallel without chunk-lock contention while preserving exact Vanilla order
@@ -577,6 +593,9 @@ pub struct World {
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    /// Lock-free flag mirroring `!scoreboard.teams.is_empty()` so `EntityBase::get_team()`
+    /// skips the scoreboard mutex when no teams exist.
+    pub(crate) scoreboard_has_teams: Arc<std::sync::atomic::AtomicBool>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -620,6 +639,17 @@ pub struct World {
     /// Live entities that implement game-event listeners (e.g., Wardens, Allays).
     game_event_listener_ids: dashmap::DashSet<i32>,
     pub(super) has_game_event_listeners: std::sync::atomic::AtomicBool,
+    /// Number of live entities in this world that may return `is_collidable(..) == true`
+    /// (boats, shulkers, happy ghasts, cushions). When 0, entity collision queries skip the index.
+    pub(crate) collidable_entity_count: std::sync::atomic::AtomicUsize,
+    /// Per-`EntityType::id` counts of live entities in this world so target/avoid/pickup queries
+    /// can skip spatial scans when the queried type is absent.
+    entity_type_counts: Box<[std::sync::atomic::AtomicUsize]>,
+    /// When true, `discard_entity_when` marks entities removed and defers compacting
+    /// `self.entities` until the end of the tick phase so batch despawns do O(N) once
+    /// instead of O(N^2) `ArcSwap::rcu` clones + `entity_index` rebuilds.
+    batching_entity_removals: std::sync::atomic::AtomicBool,
+    deferred_entity_removals: std::sync::atomic::AtomicBool,
     /// Lock-free snapshot of non-simulated players' watched sections and bedrock presence
     /// active during parallel tick phases so workers never contend on `AtomicCell<Cylindrical>`.
     watched_sections_active: std::sync::atomic::AtomicBool,
@@ -1004,6 +1034,7 @@ impl World {
 
     /// Construct the world without activating persisted force-load tickets.
     /// Startup recovery must finish before any saved chunk can become live.
+    #[expect(clippy::too_many_lines, reason = "world struct field initialization")]
     pub(crate) fn load_before_activation(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -1038,6 +1069,10 @@ impl World {
             .into_iter()
             .collect();
         let scoreboard = Self::scoreboard_for_world(&level, &server);
+        let scoreboard_has_teams = scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .has_teams_flag();
         let level_time = Self::level_time_from_save(&level_info.load(), &dimension);
         let world = Arc::new(Self {
             raids: std::sync::Mutex::new(raid::Raids::read(&level.level_folder.dim_folder)),
@@ -1054,6 +1089,7 @@ impl World {
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             scoreboard,
+            scoreboard_has_teams,
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
@@ -1089,6 +1125,13 @@ impl World {
             navigating_mobs_snapshot: ArcSwap::from_pointee(Vec::new()),
             game_event_listener_ids: dashmap::DashSet::new(),
             has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
+            collidable_entity_count: std::sync::atomic::AtomicUsize::new(0),
+            entity_type_counts: (0..256)
+                .map(|_| std::sync::atomic::AtomicUsize::new(0))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            batching_entity_removals: std::sync::atomic::AtomicBool::new(false),
+            deferred_entity_removals: std::sync::atomic::AtomicBool::new(false),
             watched_sections_active: std::sync::atomic::AtomicBool::new(false),
             watched_sections_snapshot: ArcSwap::from_pointee((Vec::new(), false)),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
@@ -2965,9 +3008,16 @@ impl World {
         let islands = if plan_islands {
             let islands = (|| {
                 let reports: Vec<_> = tickable
-                    .par_iter()
-                    .map(|(entity, _)| {
-                        entity_islands::EntityReach::of(entity.as_ref(), islands_config)
+                    .par_chunks(256)
+                    .flat_map_iter(|chunk| {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
+                        chunk
+                            .iter()
+                            .map(|(entity, _)| {
+                                entity_islands::EntityReach::of(entity.as_ref(), islands_config)
+                            })
+                            .collect::<Vec<_>>()
                     })
                     .collect();
                 let block_write_checks: Vec<_> = reports
@@ -2976,26 +3026,34 @@ impl World {
                     .map(|(report, (entity, _))| report.block_write_check(entity.as_ref()))
                     .collect();
                 let mut reaches = entity_islands::resolve(reports, islands_config)?;
+                let _chunk_cache = self.enter_chunk_lookup_cache();
                 entity_islands::prune_block_writes(self, &mut reaches, &block_write_checks)?;
-                let nodes: Vec<_> = tickable
+                let ids: Vec<i32> = tickable
                     .iter()
                     .map(|(entity, _)| entity.get_entity().entity_id)
-                    .zip(reaches)
                     .collect();
-                let ticking: FxHashSet<i32> = nodes.iter().map(|(id, _)| *id).collect();
-                let idle_entities: Vec<_> = entities_to_tick
-                    .iter()
-                    .map(|entity| entity.get_entity())
-                    .filter(|entity| !ticking.contains(&entity.entity_id))
-                    .map(|entity| (entity.entity_id, entity.bounding_box.load()))
-                    .collect();
+                let idle_entities: Vec<_> = if tickable.len() == entities_to_tick.len() {
+                    Vec::new()
+                } else {
+                    let ticking: FxHashSet<i32> = ids.iter().copied().collect();
+                    entities_to_tick
+                        .iter()
+                        .map(|entity| entity.get_entity())
+                        .filter(|entity| !ticking.contains(&entity.entity_id))
+                        .map(|entity| (entity.entity_id, entity.bounding_box.load()))
+                        .collect()
+                };
                 // Includes the vehicle, like the pickup area.
                 let player_bodies: Vec<_> = players
                     .iter()
                     .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
                     .collect();
-                let mut islands =
-                    entity_islands::partition(&nodes, &idle_entities, &player_bodies)?;
+                let mut islands = entity_islands::partition_reaches(
+                    &ids,
+                    &reaches,
+                    &idle_entities,
+                    &player_bodies,
+                )?;
                 // Start the largest islands first.
                 islands
                     .islands
@@ -3036,6 +3094,7 @@ impl World {
             despawns_in_peaceful(tickable[index].0.as_ref())
                 && self.level_info.load().difficulty == Difficulty::Peaceful
         };
+        let entity_removal_batch = self.enter_entity_removal_batch();
         if let Some(islands) = islands {
             // A late switch to Peaceful can require removals with unbounded effects.
             // Skip the mob's turn. Other entities can still find, damage, or kill it
@@ -3045,6 +3104,7 @@ impl World {
                 .par_iter()
                 .with_max_len(1)
                 .flat_map_iter(|island| {
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
                     let mut deferred = Vec::new();
                     for &index in island {
                         if tickable[index].0.get_entity().is_removed() {
@@ -3081,6 +3141,7 @@ impl World {
                 }
             });
         } else {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
             let ticking = std::cell::OnceCell::new();
             for (index, (entity, _)) in tickable.iter().enumerate() {
                 let base = entity.get_entity();
@@ -3119,6 +3180,7 @@ impl World {
             }
             order::set_entity_order(None);
         }
+        drop(entity_removal_batch);
         self.order_tick_spawns();
         // Native interaction callbacks may touch any entity or block. Run them in entity
         // order on the world thread after the independent islands have joined.
@@ -3240,6 +3302,50 @@ impl World {
             );
         }
         content_random_ticks
+    }
+
+    #[inline]
+    fn entity_may_be_collidable(entity: &dyn EntityBase) -> bool {
+        entity.is_collidable(None) || entity.get_entity().entity_type == &EntityType::HAPPY_GHAST
+    }
+
+    #[inline]
+    pub(crate) fn entity_type_count(&self, entity_type: &EntityType) -> usize {
+        self.entity_type_counts
+            .get(usize::from(entity_type.id))
+            .map_or(usize::MAX, |c| c.load(Relaxed))
+    }
+
+    #[inline]
+    fn inc_entity_type_count(&self, entity_type: &EntityType) {
+        if let Some(slot) = self.entity_type_counts.get(usize::from(entity_type.id)) {
+            slot.fetch_add(1, Relaxed);
+        }
+    }
+
+    #[inline]
+    fn dec_entity_type_count(&self, entity_type: &EntityType) {
+        if let Some(slot) = self.entity_type_counts.get(usize::from(entity_type.id)) {
+            let _ = slot.fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
+        }
+    }
+
+    fn enter_entity_removal_batch(&self) -> EntityRemovalBatchGuard<'_> {
+        let prev = self.batching_entity_removals.swap(true, Ordering::AcqRel);
+        EntityRemovalBatchGuard {
+            world: self,
+            active: !prev,
+        }
+    }
+
+    fn flush_deferred_entity_removals(&self) {
+        if self.deferred_entity_removals.swap(false, Ordering::AcqRel) {
+            self.entities.rcu(|current_entities| {
+                let mut new_entities = (**current_entities).clone();
+                new_entities.retain(|e| !e.get_entity().is_removed());
+                new_entities
+            });
+        }
     }
 
     pub(crate) fn sync_navigating_mob(&self, entity_id: i32, bounds: Option<[f64; 4]>) {
@@ -3893,6 +3999,7 @@ impl World {
 
         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
         if !spawn_list.is_empty() {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
             let mut spawning_chunks = Vec::new();
             for pos in active_chunks.iter() {
                 if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
@@ -4297,23 +4404,24 @@ impl World {
                         collisions.push(shape);
                     }
                 }
-            } else if state.id.is_vanilla()
-                || pumpkin_data::content::state(state.id.as_u32())
-                    .and_then(|state| {
-                        state
-                            .outline_shape
-                            .is_none()
-                            .then_some(state.scaffolding.as_ref())
-                            .flatten()
-                    })
-                    .is_none_or(|props| {
-                        // A permanent bottom scaffold always collides. The other
-                        // states inherit scaffolding's standing and descending checks.
-                        props.bottom
-                            || (!entity.get_entity().is_sneaking()
-                                && entity.get_entity().pos.load().y
-                                    > f64::from(pos.0.y) + 1.0 - 1.0e-5)
-                    })
+            } else if (!state.id.is_vanilla() || !state.collision_shapes.is_empty())
+                && (state.id.is_vanilla()
+                    || pumpkin_data::content::state(state.id.as_u32())
+                        .and_then(|state| {
+                            state
+                                .outline_shape
+                                .is_none()
+                                .then_some(state.scaffolding.as_ref())
+                                .flatten()
+                        })
+                        .is_none_or(|props| {
+                            // A permanent bottom scaffold always collides. The other
+                            // states inherit scaffolding's standing and descending checks.
+                            props.bottom
+                                || (!entity.get_entity().is_sneaking()
+                                    && entity.get_entity().pos.load().y
+                                        > f64::from(pos.0.y) + 1.0 - 1.0e-5)
+                        }))
             {
                 for shape in state.get_block_collision_shapes_at(&pos) {
                     let shape = shape.at_pos(pos);
@@ -4396,6 +4504,9 @@ impl World {
 
         for pos in BlockPos::iterate(min, max) {
             let state = self.get_block_state(&pos);
+            if state.is_air() {
+                continue;
+            }
             let collided = Self::check_collision(&bounding_box, pos, state, false, |_| ());
 
             if collided {
@@ -4935,11 +5046,18 @@ impl World {
             Vector3::new(bb.min.x, check_box.min.y, bb.min.z),
             Vector3::new(bb.max.x, support_top, bb.max.z),
         );
+        if self.collidable_entity_count.load(Relaxed) == 0 {
+            return true;
+        }
         let subject_id = subject.get_entity().entity_id;
+        let has_deferred = self.deferred_entity_removals.load(Ordering::Acquire);
         for other in self
             .entity_index
             .query(self.entities.load_full(), support_box)
         {
+            if has_deferred && other.get_entity().is_removed() {
+                continue;
+            }
             if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
                 let other_bb = other.get_entity().bounding_box.load();
                 if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
@@ -6965,6 +7083,11 @@ impl World {
     /// Gets an entity by an entity id
     pub fn get_entity_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
         if let Some(entity) = self.entity_index.by_id(&self.entities.load_full(), id) {
+            if self.deferred_entity_removals.load(Ordering::Acquire)
+                && entity.get_entity().is_removed()
+            {
+                return None;
+            }
             entity_islands::check_reached(id);
             return Some(entity);
         }
@@ -7012,8 +7135,10 @@ impl World {
 
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         self.entity_index
             .query(self.entities.load_full(), *aabb)
+            .filter(|entity| !filter_removed || !entity.get_entity().is_removed())
             .chain(
                 self.entity_index
                     .query_players(self.players.load_full(), *aabb)
@@ -7025,8 +7150,10 @@ impl World {
 
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         self.entity_index
             .query(self.entities.load_full(), *aabb)
+            .filter(|entity| !filter_removed || !entity.get_entity().is_removed())
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -7091,8 +7218,10 @@ impl World {
         aabb: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<Arc<dyn EntityBase>> {
+        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         self.entity_index
             .query_types(self.entities.load_full(), *aabb, matches)
+            .filter(|entity| !filter_removed || !entity.get_entity().is_removed())
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -7136,9 +7265,13 @@ impl World {
     ///
     /// An `Option<Arc<dyn EntityBase>>` containing the player if found, or `None` if not.
     pub fn get_entity_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<dyn EntityBase>> {
-        self.entity_index
-            .by_uuid(&self.entities.load_full(), id)
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
+        let entity = self.entity_index.by_uuid(&self.entities.load_full(), id)?;
+        if self.deferred_entity_removals.load(Ordering::Acquire) && entity.get_entity().is_removed()
+        {
+            return None;
+        }
+        entity_islands::check_reached(entity.get_entity().entity_id);
+        Some(entity)
     }
 
     /// Includes dormant saved identities and identities currently unloading.
@@ -7574,10 +7707,14 @@ impl World {
                 }
             }
         }
+        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         for entity in self
             .entity_index
             .query(self.entities.load_full(), bounding_box)
         {
+            if filter_removed && entity.get_entity().is_removed() {
+                continue;
+            }
             if predicate(entity.as_ref()) {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 list.push(entity);
@@ -7889,6 +8026,10 @@ impl World {
             new_entities.push(entity.clone());
             new_entities
         });
+        if Self::entity_may_be_collidable(entity.as_ref()) {
+            self.collidable_entity_count.fetch_add(1, Relaxed);
+        }
+        self.inc_entity_type_count(entity.get_entity().entity_type);
         if entity.get_entity().entity_type == &EntityType::ENDER_DRAGON {
             self.multipart_entities
                 .insert(entity.get_entity().entity_id, Arc::downgrade(&entity));
@@ -8056,9 +8197,10 @@ impl World {
         let mut inserted = false;
         self.entities.rcu(|entities| {
             // Compare the UUID inside the write, including retries on a newer snapshot.
-            inserted = !entities
-                .iter()
-                .any(|existing| existing.get_entity().entity_uuid == base_entity.entity_uuid);
+            inserted = !entities.iter().any(|existing| {
+                !existing.get_entity().is_removed()
+                    && existing.get_entity().entity_uuid == base_entity.entity_uuid
+            });
             if !inserted {
                 return Arc::clone(entities);
             }
@@ -8069,6 +8211,10 @@ impl World {
         if !inserted {
             return false;
         }
+        if Self::entity_may_be_collidable(entity.as_ref()) {
+            self.collidable_entity_count.fetch_add(1, Relaxed);
+        }
+        self.inc_entity_type_count(entity.get_entity().entity_type);
         if base_entity.entity_type == &EntityType::ENDER_DRAGON {
             self.multipart_entities
                 .insert(base_entity.entity_id, Arc::downgrade(&entity));
@@ -8189,6 +8335,15 @@ impl World {
             for (entity, _) in non_players {
                 self.spawn_state.load().remove_entity(self, entity.as_ref());
                 self.entity_tracker.remove_entity(entity.as_ref(), self);
+                if Self::entity_may_be_collidable(entity.as_ref()) {
+                    let _ = self
+                        .collidable_entity_count
+                        .fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
+                    destination.collidable_entity_count.fetch_add(1, Relaxed);
+                }
+                let ty = entity.get_entity().entity_type;
+                self.dec_entity_type_count(ty);
+                destination.inc_entity_type_count(ty);
                 if let Some((id, part)) = self
                     .multipart_entities
                     .remove(&entity.get_entity().entity_id)
@@ -8364,11 +8519,21 @@ impl World {
 
         self.spawn_state.load().remove_entity(self, entity);
         self.entity_tracker.remove_entity(entity, self);
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_uuid != base_entity.entity_uuid);
-            new_entities
-        });
+        if Self::entity_may_be_collidable(entity) {
+            let _ = self
+                .collidable_entity_count
+                .fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
+        }
+        self.dec_entity_type_count(base_entity.entity_type);
+        if self.batching_entity_removals.load(Ordering::Acquire) {
+            self.deferred_entity_removals.store(true, Ordering::Release);
+        } else {
+            self.entities.rcu(|current_entities| {
+                let mut new_entities = (**current_entities).clone();
+                new_entities.retain(|e| e.get_entity().entity_uuid != base_entity.entity_uuid);
+                new_entities
+            });
+        }
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
@@ -8392,6 +8557,7 @@ impl World {
         let mut entities_to_remove = Vec::new();
         let mut unloading_uuids = self.level.reserve_unloading_entity_uuids();
 
+        self.flush_deferred_entity_removals();
         self.entities.rcu(|current_entities| {
             entities_to_remove.clear();
             let mut new_entities = (**current_entities).clone();
@@ -8408,6 +8574,14 @@ impl World {
             });
             new_entities
         });
+        for entity in &entities_to_remove {
+            if Self::entity_may_be_collidable(entity.as_ref()) {
+                let _ = self
+                    .collidable_entity_count
+                    .fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
+            }
+            self.dec_entity_type_count(entity.get_entity().entity_type);
+        }
 
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
@@ -11705,7 +11879,11 @@ impl World {
 
         let mut hits = Vec::new();
 
+        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         for entity in self.entity_index.query(self.entities.load_full(), ray_box) {
+            if filter_removed && entity.get_entity().is_removed() {
+                continue;
+            }
             let bb = entity.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =
                 Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)

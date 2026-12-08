@@ -242,7 +242,9 @@ pub struct MobEntity {
     pub target_selector: GoalSelector,
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
-    pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
+    pub(in crate::entity) pending_navigation_updates:
+        crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
+    has_active_nav: AtomicBool,
     target: std::sync::Mutex<Option<(i32, Weak<dyn EntityBase>)>>,
     // Opt-in species initialize their brain before exposing the mob.
     pub(in crate::entity) use_brain_attack_target: bool,
@@ -252,6 +254,10 @@ pub struct MobEntity {
     pub jump_control: std::sync::Mutex<JumpControl>,
     pub body_rotation_control: std::sync::Mutex<BodyRotationControl>,
     brain: std::sync::Mutex<Option<Brain>>,
+    /// Lock-free mirror of `JOB_SITE` memory so `PoiCompetitorScan` skips locking neighbors' brains.
+    pub(crate) cached_job_site: AtomicCell<Option<crate::entity::ai::brain::memory::GlobalPos>>,
+    /// Lock-free mirror of `POTENTIAL_JOB_SITE` presence for `YieldJobSite`.
+    pub(crate) has_potential_job_site: AtomicBool,
     brain_memory_clear_requested: AtomicBool,
     brain_refresh_requested: AtomicBool,
     removal_cleanup_done: AtomicBool,
@@ -494,6 +500,7 @@ impl MobEntity {
             target_selector: GoalSelector::default(),
             navigator: std::sync::Mutex::new(Navigator::default()),
             pending_navigation_updates: crossbeam::queue::SegQueue::new(),
+            has_active_nav: AtomicBool::new(false),
             target: std::sync::Mutex::new(None),
             use_brain_attack_target: false,
             look_control: std::sync::Mutex::new(Box::new(LookControl::default())),
@@ -502,6 +509,8 @@ impl MobEntity {
             jump_control: std::sync::Mutex::new(JumpControl::default()),
             body_rotation_control: std::sync::Mutex::new(BodyRotationControl::default()),
             brain: std::sync::Mutex::new(None),
+            cached_job_site: AtomicCell::new(None),
+            has_potential_job_site: AtomicBool::new(false),
             brain_memory_clear_requested: AtomicBool::new(false),
             brain_refresh_requested: AtomicBool::new(false),
             removal_cleanup_done: AtomicBool::new(false),
@@ -726,7 +735,9 @@ impl MobEntity {
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
-        self.process_navigation_updates();
+        if !self.pending_navigation_updates.is_empty() {
+            self.process_navigation_updates();
+        }
 
         self.sensing
             .lock()
@@ -762,11 +773,20 @@ impl MobEntity {
                     let radius = (path.get_node_count() - path.get_next_node_index()) as f64 + 2.0;
                     Some([middle.x, middle.y, middle.z, radius * radius])
                 });
-            self.living_entity
-                .entity
-                .world
-                .load()
-                .sync_navigating_mob(self.living_entity.entity.entity_id, bounds);
+            if bounds.is_some() {
+                self.has_active_nav.store(true, Relaxed);
+                self.living_entity
+                    .entity
+                    .world
+                    .load()
+                    .sync_navigating_mob(self.living_entity.entity.entity_id, bounds);
+            } else if self.has_active_nav.swap(false, Relaxed) {
+                self.living_entity
+                    .entity
+                    .world
+                    .load()
+                    .sync_navigating_mob(self.living_entity.entity.entity_id, None);
+            }
             target
         };
 
@@ -1001,8 +1021,19 @@ impl MobEntity {
             };
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
+                self.sync_brain_caches(brain);
             }
         }
+    }
+
+    fn sync_brain_caches(&self, brain: &Brain) {
+        use crate::entity::ai::brain::memory::types;
+        self.cached_job_site
+            .store(brain.get(types::JOB_SITE).copied());
+        self.has_potential_job_site.store(
+            brain.has_memory_value(types::POTENTIAL_JOB_SITE.id()),
+            Ordering::Release,
+        );
     }
 
     pub(crate) fn take_brain_memory_clear_request(&self) -> bool {
@@ -1037,7 +1068,9 @@ impl MobEntity {
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
             }
-            callback(brain)
+            let r = callback(brain);
+            self.sync_brain_caches(brain);
+            r
         };
         self.process_brain_memory_clear();
         result
@@ -1045,6 +1078,7 @@ impl MobEntity {
 
     /// Installs an already built brain, such as one restored from saved memories.
     pub fn set_brain(&self, brain: Brain) {
+        self.sync_brain_caches(&brain);
         *self
             .brain
             .lock()
@@ -1816,7 +1850,8 @@ pub(crate) fn pick_up_nearby_items(mob: &dyn Mob) {
     let living = &mob.get_mob_entity().living_entity;
     let entity = &living.entity;
     let world = entity.world.load();
-    if !mob.can_pick_up_loot(None)
+    if world.entity_type_count(&EntityType::ITEM) == 0
+        || !mob.can_pick_up_loot(None)
         || !living.is_alive()
         || living.dead.load(Relaxed)
         || !world.level_info.load().game_rules.mob_griefing
@@ -1825,7 +1860,7 @@ pub(crate) fn pick_up_nearby_items(mob: &dyn Mob) {
     }
     let reach = mob.get_pickup_reach();
     let area = entity.bounding_box.load().expand(reach.x, reach.y, reach.z);
-    for candidate in world.get_entities_at_box(&area) {
+    for candidate in world.get_entities_of_type_at_box(&area, |ty| ty == &EntityType::ITEM) {
         let Some(item) = candidate.get_item_entity() else {
             continue;
         };
@@ -1985,6 +2020,8 @@ impl MobEntity {
             block_reads: path_length + 1.0,
             route,
             changes_blocks: goals.changes_blocks,
+            pushable: true,
+            full_column_block_reads: true,
             global: false,
             links,
         };

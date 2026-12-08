@@ -550,6 +550,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             return player.get_team();
         }
         let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
         let scoreboard = world
             .scoreboard
             .lock()
@@ -570,6 +573,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             return player.get_team_name();
         }
         let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
         let scoreboard = world
             .scoreboard
             .lock()
@@ -2052,6 +2058,7 @@ pub struct Entity {
     pub mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
     /// Transient, world-axis-aligned attack regions relative to the entity origin.
     pub multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
+    pub(crate) has_multipart_regions: AtomicBool,
     previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
     pub immovable: AtomicBool,
     pub pass_through_block: AtomicCell<Option<u16>>,
@@ -2108,12 +2115,13 @@ pub struct Entity {
     /// Vanilla `tickCount`: ticks since the entity was created.
     pub tick_count: AtomicI32,
 
-    pub current_biome: ArcSwap<&'static Biome>,
+    pub current_biome: AtomicCell<&'static Biome>,
     pub last_biome_update_pos: AtomicCell<BlockPos>,
 
     pub portal_cooldown: AtomicU32,
 
-    pub portal_manager: std::sync::Mutex<Option<PortalProcessor>>,
+    pub portal_manager: std::sync::Mutex<Option<Box<PortalProcessor>>>,
+    pub(crate) has_portal_manager: AtomicBool,
     /// Custom name for the entity
     pub custom_name: ArcSwap<Option<TextComponent>>,
     /// Indicates whether the entity's custom name is visible
@@ -2244,6 +2252,12 @@ impl Collision {
             vertical: false,
         }
     }
+}
+
+fn empty_custom_name() -> Arc<Option<TextComponent>> {
+    static EMPTY: std::sync::LazyLock<Arc<Option<TextComponent>>> =
+        std::sync::LazyLock::new(|| Arc::new(None));
+    EMPTY.clone()
 }
 
 impl Entity {
@@ -2385,6 +2399,7 @@ impl Entity {
             native_dimensions_dirty: AtomicBool::new(false),
             mob_sounds: std::sync::OnceLock::new(),
             multipart_regions: std::sync::RwLock::new(Vec::new()),
+            has_multipart_regions: AtomicBool::new(false),
             previous_multipart: std::sync::Mutex::new(None),
             immovable: AtomicBool::new(false),
             pass_through_block: AtomicCell::new(None),
@@ -2426,11 +2441,12 @@ impl Entity {
             last_crystal_sound_play_tick: AtomicI32::new(0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
-            current_biome: ArcSwap::new(Arc::new(current_biome)),
+            current_biome: AtomicCell::new(current_biome),
             last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
             portal_manager: std::sync::Mutex::new(None),
-            custom_name: ArcSwap::new(Arc::new(None)),
+            has_portal_manager: AtomicBool::new(false),
+            custom_name: ArcSwap::new(empty_custom_name()),
             custom_name_visible: AtomicBool::new(false),
             blocks_building: false,
             silent: AtomicBool::new(false),
@@ -2473,7 +2489,7 @@ impl Entity {
         let _mutation = self.checkpoint_mutation();
         let block_pos = self.block_pos.load();
         let biome = world.level.get_rough_biome(&block_pos);
-        self.current_biome.store(Arc::new(biome));
+        self.current_biome.store(biome);
         self.last_biome_update_pos.store(block_pos);
         self.bounding_box.set_index(&world.entity_index);
         self.world.store(world);
@@ -2895,7 +2911,7 @@ impl Entity {
 
                 let world = self.world.load();
                 let biome = world.level.get_rough_biome(&new_bp);
-                self.current_biome.store(Arc::new(biome));
+                self.current_biome.store(biome);
                 self.last_biome_update_pos.store(new_bp);
 
                 let chunk_pos = self.chunk_pos.load();
@@ -2946,10 +2962,12 @@ impl Entity {
     pub(crate) fn reset_portal_cooldown(&self) {
         self.portal_cooldown
             .store(self.default_portal_cooldown(), Relaxed);
-        *self
-            .portal_manager
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        if self.has_portal_manager.swap(false, Ordering::Release) {
+            *self
+                .portal_manager
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
     }
 
     #[must_use]
@@ -3184,8 +3202,12 @@ impl Entity {
         test_area: &BoundingBox,
         caller: &dyn EntityBase,
     ) -> Vec<BoundingBox> {
+        let world = self.world.load();
+        if world.collidable_entity_count.load(Relaxed) == 0 {
+            return Vec::new();
+        }
         let mut collisions = Vec::new();
-        for entity in self.world.load().get_all_at_box(test_area) {
+        for entity in world.get_all_at_box(test_area) {
             let other = entity.get_entity();
             if other.entity_id != self.entity_id
                 && !entity.is_spectator()
@@ -3631,8 +3653,11 @@ impl Entity {
             frame.tick = tick;
         }
         frame.origin = pos;
+        let has_current = !regions.is_empty();
         *current = regions;
-        !current.is_empty() || !frame.previous.is_empty()
+        self.has_multipart_regions
+            .store(has_current, Ordering::Release);
+        has_current || !frame.previous.is_empty()
     }
 
     /// Visit the previous multipart frame without copying it.
@@ -3724,43 +3749,32 @@ impl Entity {
     // updateWaterState() in yarn
 
     fn update_fluid_state(&self, caller: &dyn EntityBase) {
+        let touched = self.update_fluid_interaction(caller);
+        if touched.is_empty() {
+            return;
+        }
         let world = self.world.load();
-        for fluid in self.update_fluid_interaction(caller) {
+        touched.for_each(|fluid| {
             world
                 .block_registry
                 .on_entity_collision_fluid(fluid, caller);
-        }
+        });
     }
 
     /// Vanilla `Entity.updateFluidInteraction`: fluid flags and current push only, without the
     /// fluid's `entityInside` effects. Returns the fluids the entity is in.
-    fn update_fluid_interaction(&self, caller: &dyn EntityBase) -> Vec<&'static Fluid> {
+    fn update_fluid_interaction(&self, caller: &dyn EntityBase) -> TouchedFluids {
         let is_pushed = caller.is_pushed_by_fluids();
-        let mut fluids = BTreeMap::new();
+        let mut touched = TouchedFluids::default();
 
-        let water_push = Vector3::default();
-
-        let water_n = 0;
-
-        let lava_push = Vector3::default();
-
-        let lava_n = 0;
-
-        let mut fluid_push = [water_push, lava_push];
-
-        let mut fluid_n = [water_n, lava_n];
-
+        let mut fluid_push = [Vector3::default(), Vector3::default()];
+        let mut fluid_n = [0usize, 0usize];
         let mut in_fluid = [false, false];
-
-        // The maximum fluid height found
-
         let mut fluid_height: [f64; 2] = [0.0, 0.0];
 
         let entity_box = self.bounding_box.load();
         let bounding_box = entity_box.expand(-0.001, -0.001, -0.001);
-
         let min = bounding_box.min_block_pos();
-
         let max = bounding_box.max_block_pos();
 
         let world = self.world.load();
@@ -3769,8 +3783,11 @@ impl Entity {
             for y in min.0.y..=max.0.y {
                 for z in min.0.z..=max.0.z {
                     let pos = BlockPos::new(x, y, z);
-
-                    let (fluid, state) = world.get_fluid_and_fluid_state(&pos);
+                    let state_id = world.get_block_state_id(&pos);
+                    if state_id.is_vanilla() && !state_id.to_state().is_liquid() {
+                        continue;
+                    }
+                    let (fluid, state) = Fluid::fluid_state_of(state_id);
 
                     if fluid.id != Fluid::EMPTY.id {
                         let surface_y =
@@ -3781,42 +3798,37 @@ impl Entity {
                             let i = usize::from(fluid.matches_type(&Fluid::LAVA));
 
                             fluid_height[i] = fluid_height[i].max(marginal_height);
-
                             in_fluid[i] = true;
 
                             if !is_pushed {
-                                fluids.insert(fluid.to_flowing().id, fluid.to_flowing());
-
+                                touched.insert(fluid.to_flowing());
                                 continue;
                             }
 
                             let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
-
                             if fluid_height[i] < 0.4 {
                                 fluid_velo = fluid_velo * fluid_height[i];
                             }
 
                             fluid_push[i] += fluid_velo;
-
                             fluid_n[i] += 1;
-
-                            fluids.insert(fluid.to_flowing().id, fluid.to_flowing());
+                            touched.insert(fluid.to_flowing());
                         }
                     }
                 }
             }
         }
 
-        let lava_speed = lava_push_speed(world.dimension.fast_lava);
-
-        self.push_by_fluid(WATER_PUSH_SPEED, fluid_push[0], fluid_n[0]);
-
-        self.push_by_fluid(lava_speed, fluid_push[1], fluid_n[1]);
+        if fluid_n[0] > 0 {
+            self.push_by_fluid(WATER_PUSH_SPEED, fluid_push[0], fluid_n[0]);
+        }
+        if fluid_n[1] > 0 {
+            let lava_speed = lava_push_speed(world.dimension.fast_lava);
+            self.push_by_fluid(lava_speed, fluid_push[1], fluid_n[1]);
+        }
 
         let water_height = fluid_height[0];
-
         let in_water = in_fluid[0];
-
         if in_water {
             self.fall_distance.store(0.0);
 
@@ -3825,27 +3837,32 @@ impl Entity {
             {
                 caller.do_water_splash_effect(caller);
             }
+            self.water_height.store(water_height);
+            self.touching_water.store(true, Ordering::SeqCst);
+        } else if self.touching_water.load(Ordering::Relaxed) {
+            self.water_height.store(0.0);
+            self.touching_water.store(false, Ordering::SeqCst);
+        } else if self.water_height.load() != 0.0 {
+            self.water_height.store(0.0);
         }
-
-        self.water_height.store(water_height);
-
-        self.touching_water.store(in_water, Ordering::SeqCst);
 
         let lava_height = fluid_height[1];
-
         let in_lava = in_fluid[1];
-
-        // Vanilla halves it once per tick through `isInLava`, which skips the first tick.
-        if in_lava && !self.first_tick.load(Ordering::Relaxed) {
-            self.fall_distance.store(self.fall_distance.load() / 2.0);
+        if in_lava {
+            // Vanilla halves it once per tick through `isInLava`, which skips the first tick.
+            if !self.first_tick.load(Ordering::Relaxed) {
+                self.fall_distance.store(self.fall_distance.load() / 2.0);
+            }
+            self.lava_height.store(lava_height);
+            self.touching_lava.store(true, Ordering::SeqCst);
+        } else if self.touching_lava.load(Ordering::Relaxed) {
+            self.lava_height.store(0.0);
+            self.touching_lava.store(false, Ordering::SeqCst);
+        } else if self.lava_height.load() != 0.0 {
+            self.lava_height.store(0.0);
         }
 
-        self.lava_height.store(lava_height);
-
-        self.touching_lava.store(in_lava, Ordering::SeqCst);
-
-        // BTreeMap auto-sorts water before lava as in vanilla
-        fluids.into_values().collect()
+        touched
     }
 
     fn push_by_fluid(&self, speed: f64, mut push: Vector3<f64>, n: usize) {
@@ -4372,11 +4389,14 @@ impl Entity {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
             self.portal_cooldown.fetch_sub(1, Ordering::Relaxed);
         }
+        if !self.has_portal_manager.load(Ordering::Acquire) {
+            return;
+        }
         let Ok(mut manager_guard) = self.portal_manager.try_lock() else {
             return;
         };
         let mut should_remove = false;
-        if let Some(portal_processor) = manager_guard.as_mut() {
+        if let Some(portal_processor) = manager_guard.as_deref_mut() {
             if portal_processor.process_portal_teleportation(&self.world.load(), caller, true) {
                 self.portal_cooldown
                     .store(self.default_portal_cooldown(), Ordering::Relaxed);
@@ -4428,6 +4448,7 @@ impl Entity {
         }
         if should_remove {
             *manager_guard = None;
+            self.has_portal_manager.store(false, Ordering::Release);
         }
     }
 
@@ -4547,7 +4568,8 @@ impl Entity {
                 });
             }
 
-            *manager = Some(new_manager);
+            *manager = Some(Box::new(new_manager));
+            self.has_portal_manager.store(true, Ordering::Release);
         } else if let Some(manager) = manager.as_mut() {
             manager.entry_position = pos;
             manager.inside_portal_this_tick = true;
@@ -4921,6 +4943,9 @@ impl Entity {
 
     /// Sets whether the entity is on fire for visual and damage purposes. This is separate from `fire_ticks` which tracks the damage aspect of being on fire.
     pub fn set_on_fire(&self, on_fire: bool) {
+        if self.has_visual_fire.load(Ordering::Relaxed) == on_fire {
+            return;
+        }
         let _mutation = self.checkpoint_mutation();
         if self.has_visual_fire.load(Ordering::Relaxed) != on_fire {
             self.has_visual_fire.store(on_fire, Ordering::Relaxed);
@@ -8263,14 +8288,49 @@ pub trait NBTStorageInit: Send + Sync + Sized {
     }
 }
 
+#[derive(Default)]
+struct TouchedFluids {
+    water: bool,
+    lava: bool,
+    extra: Option<BTreeMap<u16, &'static Fluid>>,
+}
+
+impl TouchedFluids {
+    #[inline]
+    fn insert(&mut self, fluid: &'static Fluid) {
+        if fluid.id == Fluid::FLOWING_WATER.id {
+            self.water = true;
+        } else if fluid.id == Fluid::FLOWING_LAVA.id {
+            self.lava = true;
+        } else {
+            self.extra
+                .get_or_insert_with(BTreeMap::new)
+                .insert(fluid.id, fluid);
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        !self.water && !self.lava && self.extra.as_ref().is_none_or(BTreeMap::is_empty)
+    }
+
+    #[inline]
+    fn for_each(self, mut f: impl FnMut(&'static Fluid)) {
+        if self.water {
+            f(&Fluid::FLOWING_WATER);
+        }
+        if self.lava {
+            f(&Fluid::FLOWING_LAVA);
+        }
+        if let Some(extra) = self.extra {
+            for fluid in extra.into_values() {
+                f(fluid);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// Represents various entity flags that are sent in entity metadata.
-///
-/// These flags are used by the client to modify the rendering of entities based on their current state.
-///
-/// **Purpose:**
-///
-/// This enum provides a more type-safe and readable way to represent entity flags compared to using raw integer values.
 pub enum Flag {
     /// Indicates if the entity is on fire.
     OnFire = 0,

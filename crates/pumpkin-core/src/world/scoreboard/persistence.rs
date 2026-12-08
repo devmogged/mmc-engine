@@ -272,6 +272,7 @@ impl Scoreboard {
             if self.teams.insert(name.to_owned(), team).is_some() {
                 return Err(invalid("duplicate team"));
             }
+            self.sync_has_teams();
             self.retained_fields.teams.insert(
                 name.to_owned(),
                 copy_extra(row, &["DeathMessageVisibility", "TeamColor"]),
