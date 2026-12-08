@@ -93,11 +93,6 @@ impl ServerPlayerData {
             nbt.put_compound(PENDING_FOOD_EFFECTS, stack);
         }
         drop(pending);
-        player
-            .stats
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .write_nbt(&mut nbt);
         let (revision, proof) = player.menu_checkpoint.load();
         if revision > 0 {
             nbt.put_long("moddedmc:menu_checkpoint", revision);
