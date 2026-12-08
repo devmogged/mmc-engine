@@ -696,12 +696,27 @@ pub struct JournaledPlacementCell {
 
 type PlacementCommit<'a> = &'a mut dyn FnMut(&[JournaledPlacementCell]) -> bool;
 
+struct PlacementTarget {
+    position: BlockPos,
+    direction: BlockDirection,
+    replacing: BlockIsReplacing,
+    before: BlockStateId,
+}
+
 // These native onPlace callbacks only select state and install the cell(s)
 // represented below. Do not admit arbitrary mod or scheduled-effect hooks.
-fn journaled_behaviour(block: &Block) -> bool {
+fn journaled_behaviour(block: &Block, player_placement: bool) -> bool {
     block.has_tag(&tag::Block::MINECRAFT_DOORS)
         || block == &Block::BARREL
         || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+        || (player_placement
+            && [
+                &tag::Block::MINECRAFT_LOGS,
+                &tag::Block::MINECRAFT_SLABS,
+                &tag::Block::MINECRAFT_STAIRS,
+            ]
+            .iter()
+            .any(|tag| block.has_tag(tag)))
 }
 
 pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) -> bool {
@@ -865,7 +880,7 @@ impl BlockRegistry {
         hit: &SUseItemOn,
         clicked: BlockPos,
         face: BlockDirection,
-    ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
+    ) -> Option<PlacementTarget> {
         let entity = player.get_entity();
         let direction = if entity.is_sneaking() {
             if hit.inside_block {
@@ -902,7 +917,12 @@ impl BlockRegistry {
                 } else {
                     BlockIsReplacing::Other
                 };
-                return Some((target, direction, replacing));
+                return Some(PlacementTarget {
+                    position: target,
+                    direction,
+                    replacing,
+                    before: state.id,
+                });
             }
             target = target.offset(step);
             horizontal_distance += u8::from(direction.is_horizontal());
@@ -920,6 +940,26 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
+        self.placement_target_with_preimage(
+            world,
+            player,
+            placed_block,
+            use_item_on,
+            location,
+            face,
+        )
+        .map(|target| (target.position, target.direction, target.replacing))
+    }
+
+    fn placement_target_with_preimage(
+        &self,
+        world: &World,
+        player: &Player,
+        placed_block: &Block,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+    ) -> Option<PlacementTarget> {
         let clicked_block_pos = BlockPos(location.0);
         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
         if self.extends_scaffolding(clicked_block, placed_block) {
@@ -957,7 +997,12 @@ impl BlockRegistry {
         };
 
         if let Some(replacing) = replace_clicked_block {
-            return Some((clicked_block_pos, face.opposite(), replacing));
+            return Some(PlacementTarget {
+                position: clicked_block_pos,
+                direction: face.opposite(),
+                replacing,
+                before: clicked_block_state.id,
+            });
         }
 
         let block_pos = BlockPos(location.0 + face.to_offset());
@@ -986,7 +1031,12 @@ impl BlockRegistry {
             })
         };
 
-        replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
+        replace_previous_block.map(|replacing| PlacementTarget {
+            position: block_pos,
+            direction: face.opposite(),
+            replacing,
+            before: previous_block_state.id,
+        })
     }
 
     pub fn place_block(
@@ -1006,6 +1056,7 @@ impl BlockRegistry {
             location,
             face,
             false,
+            None,
             None,
             None,
         )
@@ -1033,7 +1084,37 @@ impl BlockRegistry {
             false,
             None,
             Some(hand),
+            None,
         )
+    }
+
+    /// Select a placement with the player's actual click and a supplied block stack,
+    /// then commit the cell images through the caller's inventory journal.
+    pub fn place_player_block_journaled(
+        &self,
+        player: &Arc<Player>,
+        stack: &ItemStack,
+        hit: &SUseItemOn,
+        face: BlockDirection,
+        commit: PlacementCommit<'_>,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        let world = player.world();
+        let server = world.server.upgrade()?;
+        let block = Block::from_item_id(stack.item.id).filter(|_| !stack.is_empty())?;
+        self.place_block_inner(
+            player,
+            block,
+            &server,
+            hit,
+            hit.position,
+            face,
+            false,
+            Some((true, commit)),
+            None,
+            Some(stack),
+        )
+        .ok()
+        .flatten()
     }
 
     /// Place one exact block item at the specified cell. No admitted player or
@@ -1105,10 +1186,13 @@ impl BlockRegistry {
         use pumpkin_data::block_properties::{DoubleBlockHalf, OakDoorLikeProperties};
 
         let block = after.to_block();
+        let merges_slab = before.is_vanilla()
+            && before.to_block() == block
+            && block.has_tag(&tag::Block::MINECRAFT_SLABS);
         if !after.is_vanilla()
             || (!complex && after.to_state().has_block_entity())
             || before == after
-            || !self.journaled_replaceable(before)
+            || !(merges_slab || self.journaled_replaceable(before))
             || crate::world::is_protected_cell(after)
         {
             return None;
@@ -1203,7 +1287,7 @@ impl BlockRegistry {
             .inventory()
             .set_stack_in_hand(pumpkin_util::Hand::Right, stack.clone());
         self.place_block_inner(
-            &actor, block, &server, hit, location, face, true, commit, None,
+            &actor, block, &server, hit, location, face, true, commit, None, None,
         )
         .is_ok_and(|placed| placed.is_some())
     }
@@ -1221,11 +1305,14 @@ impl BlockRegistry {
         exact_target: bool,
         commit: Option<(bool, PlacementCommit<'_>)>,
         live_hand: Option<NativePlacementHand<'_>>,
+        source_stack: Option<&ItemStack>,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
-        let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
-            .ok()
-            .map(|hand| player.inventory().get_stack_in_hand(hand));
+        let held_stack = source_stack.cloned().or_else(|| {
+            pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
+                .ok()
+                .map(|hand| player.inventory().get_stack_in_hand(hand))
+        });
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
         let expected = if exact_target {
@@ -1242,17 +1329,19 @@ impl BlockRegistry {
         // Only explicitly supported native callbacks may be represented in a
         // durable plan. The legacy entry retains its original admission rule.
         if let Some((complex, _)) = &commit
-            && ((!complex && expected != Some(BlockStateId::AIR))
-                || placed_block.id.as_u16() >= BlockId::COUNT
+            && (!placed_block.default_state.id.is_vanilla()
+                || crate::world::is_protected_cell(placed_block.default_state.id)
                 || (!complex && placed_block.default_state.has_block_entity())
                 || (self.get_pumpkin_block(placed_block.id).is_some()
-                    && !(*complex && journaled_behaviour(placed_block)))
-                || server
-                    .plugin_manager
-                    .has_handlers::<crate::plugin::block::block_can_build::BlockCanBuildEvent>()
-                || server
-                    .plugin_manager
-                    .has_handlers::<crate::plugin::block::block_place::BlockPlaceEvent>())
+                    && !(*complex && journaled_behaviour(placed_block, !exact_target)))
+                || (exact_target
+                    && (server
+                        .plugin_manager
+                        .has_handlers::<crate::plugin::block::block_can_build::BlockCanBuildEvent>(
+                    ) || server
+                        .plugin_manager
+                        .has_handlers::<crate::plugin::block::block_place::BlockPlaceEvent>(
+                    ))))
         {
             return Ok(None);
         }
@@ -1289,7 +1378,16 @@ impl BlockRegistry {
         }
 
         let target = expected.map_or_else(
-            || self.placement_target(&world, player, placed_block, use_item_on, location, face),
+            || {
+                self.placement_target_with_preimage(
+                    &world,
+                    player,
+                    placed_block,
+                    use_item_on,
+                    location,
+                    face,
+                )
+            },
             |existing| {
                 let replacing = if clicked_block == placed_block {
                     self.can_update_at(
@@ -1316,10 +1414,21 @@ impl BlockRegistry {
                 } else {
                     None
                 };
-                replacing.map(|replacing| (location, face.opposite(), replacing))
+                replacing.map(|replacing| PlacementTarget {
+                    position: location,
+                    direction: face.opposite(),
+                    replacing,
+                    before: existing,
+                })
             },
         );
-        let Some((final_block_pos, final_face, replacing)) = target else {
+        let Some(PlacementTarget {
+            position: final_block_pos,
+            direction: final_face,
+            replacing,
+            before,
+        }) = target
+        else {
             return Ok(None);
         };
         let portable = held_stack
@@ -1553,16 +1662,15 @@ impl BlockRegistry {
 
         let journaled = commit.is_some();
         if let Some((complex, commit)) = commit {
-            let Some(expected) = expected else {
-                return Ok(None);
-            };
-            if portable.is_some() {
+            if portable.is_some()
+                || world.get_block_state_id_if_loaded(&final_block_pos) != Some(before)
+            {
                 return Ok(None);
             }
             let Some(plan) = self.journaled_placement_plan(
                 &world,
                 final_block_pos,
-                expected,
+                before,
                 new_state,
                 held_stack.as_ref(),
                 complex,
@@ -1570,7 +1678,12 @@ impl BlockRegistry {
                 return Ok(None);
             };
             if plan.iter().skip(1).any(|cell| {
-                !entity_block_placement_allowed(&world, None, cell.position, cell.after)
+                if exact_target {
+                    !entity_block_placement_allowed(&world, None, cell.position, cell.after)
+                } else {
+                    world.is_in_spawn_protection(player, &cell.position)
+                        || !player_block_allowed(&world, player, cell.position, cell.after, true)
+                }
             }) || !commit(&plan)
             {
                 return Ok(None);
@@ -1685,8 +1798,8 @@ impl BlockRegistry {
         let position = final_block_pos.to_centered_f64();
         let volume = f32::midpoint(sound.volume, 1.0);
         let pitch = sound.pitch * 0.8;
-        if exact_target || placed_block.id.as_u16() >= BlockId::COUNT {
-            // The stock client cannot predict placement from a custom item's paper carrier.
+        if exact_target || source_stack.is_some() || placed_block.id.as_u16() >= BlockId::COUNT {
+            // The stock client cannot predict detached or alternate-stack placement.
             world.play_sound_fine(
                 sound.place_sound,
                 SoundCategory::Blocks,
