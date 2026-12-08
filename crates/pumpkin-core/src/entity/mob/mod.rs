@@ -77,6 +77,38 @@ pub mod carrier_behavior {
 pub struct EmbeddedMobProfile {
     pub carrier_overrides: u16,
     pub experience_reward: Option<EmbeddedMobExperience>,
+    /// Fluid families whose source surface the kind stands on, as `Mob.canStandOnFluid`.
+    pub standing_fluids: &'static [&'static pumpkin_data::fluid::Fluid],
+    /// `Entity.isPushedByFluid` for the kind.
+    pub pushed_by_fluids: bool,
+}
+
+/// Vanilla `LiquidBlock.STABLE_SHAPE`.
+pub const LIQUID_STABLE_SHAPE: BoundingBox =
+    BoundingBox::new_array([0.0, 0.0, 0.0], [1.0, 0.5, 1.0]);
+
+fn embedded_profile(entity: &Entity) -> Option<EmbeddedMobProfile> {
+    EMBEDDED_MOB_PROFILE.get().and_then(|read| read(entity))
+}
+
+/// `Mob.canStandOnFluid`, including the fluids a registered mob kind stands on.
+pub fn can_stand_on_fluid(mob: &dyn Mob, fluid: &pumpkin_data::fluid::Fluid) -> bool {
+    mob.can_stand_on_fluid(fluid)
+        || embedded_profile(mob.get_entity()).is_some_and(|profile| {
+            profile
+                .standing_fluids
+                .iter()
+                .any(|standing| standing.matches_type(fluid))
+        })
+}
+
+/// The stable liquid shape a mob collides with, including registered mob kinds.
+pub fn liquid_collision_shape(mob: &dyn Mob) -> Option<BoundingBox> {
+    mob.liquid_collision_shape().or_else(|| {
+        embedded_profile(mob.get_entity())
+            .filter(|profile| !profile.standing_fluids.is_empty())
+            .map(|_| LIQUID_STABLE_SHAPE)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -3654,6 +3686,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn is_pushed_by_fluids(&self) -> bool {
         self.mob_is_pushed_by_fluids()
+            && embedded_profile(self.get_entity()).is_none_or(|profile| profile.pushed_by_fluids)
     }
 
     fn can_be_seen_as_enemy(&self) -> bool {
@@ -4073,10 +4106,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        if let Some(profile) = EMBEDDED_MOB_PROFILE
-            .get()
-            .and_then(|read| read(self.get_entity()))
-        {
+        if let Some(profile) = embedded_profile(self.get_entity()) {
             self.get_mob_entity()
                 .set_carrier_overrides(profile.carrier_overrides);
         }

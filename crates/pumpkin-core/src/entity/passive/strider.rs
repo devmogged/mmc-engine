@@ -48,8 +48,6 @@ use crate::world::World;
 
 pub const SUFFOCATING_MODIFIER_ID: &str = "minecraft:suffocating";
 pub const SUFFOCATING_MODIFIER_AMOUNT: f64 = -0.340_000_003_576_278_7;
-const STRIDER_LIQUID_COLLISION_SHAPE: BoundingBox =
-    BoundingBox::new_array([0.0, 0.0, 0.0], [1.0, 0.5, 1.0]);
 
 struct StriderGoToLavaTarget;
 
@@ -273,7 +271,7 @@ impl StriderEntity {
         if entity.touching_lava.load(Ordering::Relaxed) {
             let pos = entity.block_pos.load();
             let world = entity.world.load();
-            if !entity.is_above_shape(&STRIDER_LIQUID_COLLISION_SHAPE, &pos)
+            if !entity.is_above_shape(&crate::entity::mob::LIQUID_STABLE_SHAPE, &pos)
                 || world.get_fluid(&pos.up()).matches_type(&Fluid::LAVA)
             {
                 let velo = entity.velocity.load();
@@ -403,7 +401,7 @@ impl Mob for StriderEntity {
     }
 
     fn liquid_collision_shape(&self) -> Option<BoundingBox> {
-        Some(STRIDER_LIQUID_COLLISION_SHAPE)
+        Some(crate::entity::mob::LIQUID_STABLE_SHAPE)
     }
 
     fn mob_can_add_passenger(&self, _passenger: &dyn EntityBase) -> bool {
