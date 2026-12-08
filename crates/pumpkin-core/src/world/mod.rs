@@ -9691,6 +9691,19 @@ impl World {
     }
 
     pub fn drop_stack(self: &Arc<Self>, pos: &BlockPos, stack: ItemStack) {
+        self.drop_stack_with_options(
+            pos,
+            stack,
+            crate::entity::living::ImmediateDeathDropOptions::default(),
+        );
+    }
+
+    pub(crate) fn drop_stack_with_options(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        stack: ItemStack,
+        options: crate::entity::living::ImmediateDeathDropOptions,
+    ) {
         if stack.is_empty() {
             return;
         }
@@ -9705,11 +9718,24 @@ impl World {
                 f64::from(pos.0.z) + 0.5 + r.random_range(-0.25..0.25),
             )
         };
-        self.spawn_item_at(spawn_pos, stack);
+        self.spawn_item_at_with_options(spawn_pos, stack, options);
     }
 
     /// Spawns `stack` as an item entity at exactly `spawn_pos`, unless a plugin cancels it.
     pub fn spawn_item_at(self: &Arc<Self>, spawn_pos: Vector3<f64>, stack: ItemStack) {
+        self.spawn_item_at_with_options(
+            spawn_pos,
+            stack,
+            crate::entity::living::ImmediateDeathDropOptions::default(),
+        );
+    }
+
+    fn spawn_item_at_with_options(
+        self: &Arc<Self>,
+        spawn_pos: Vector3<f64>,
+        stack: ItemStack,
+        options: crate::entity::living::ImmediateDeathDropOptions,
+    ) {
         if stack.is_empty() {
             return;
         }
@@ -9717,8 +9743,15 @@ impl World {
         if !self.fire_item_spawn_event(&entity, &stack) {
             return;
         }
+        if options.glowing {
+            entity.set_glowing(true);
+        }
 
-        let item_entity = Arc::new(ItemEntity::new(entity, stack));
+        let item = ItemEntity::new(entity, stack);
+        if options.extended_lifetime {
+            item.set_extended_lifetime();
+        }
+        let item_entity = Arc::new(item);
         self.spawn_entity(item_entity);
     }
 
@@ -9741,6 +9774,8 @@ impl World {
             ItemEntity::new_with_velocity(entity, stack, Vector3::default(), options.pickup_delay);
         if options.unlimited_lifetime {
             item.set_unlimited_lifetime();
+        } else if options.extended_lifetime {
+            item.set_extended_lifetime();
         }
         self.spawn_entity(Arc::new(item));
     }

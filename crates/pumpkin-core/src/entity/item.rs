@@ -291,6 +291,12 @@ impl ItemEntity {
         self.item_age.store(INFINITE_LIFETIME, Relaxed);
     }
 
+    /// Vanilla `ItemEntity.setExtendedLifetime`: start at -6000 and despawn at age 6000.
+    pub fn set_extended_lifetime(&self) {
+        let _mutation = self.entity.checkpoint_mutation();
+        self.item_age.store(-LIFETIME, Relaxed);
+    }
+
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
         let _mutation = self.entity.checkpoint_mutation();
         self.pickup_delay
