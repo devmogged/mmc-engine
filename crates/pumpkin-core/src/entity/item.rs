@@ -291,6 +291,17 @@ impl ItemEntity {
         self.item_age.store(INFINITE_LIFETIME, Relaxed);
     }
 
+    /// Apply the requested outline and vanilla finite extended lifetime before publication.
+    pub fn set_drop_presentation(&self, glowing: bool, extended_lifetime: bool) {
+        if glowing {
+            self.entity.set_glowing(true);
+        }
+        if extended_lifetime {
+            let _mutation = self.entity.checkpoint_mutation();
+            self.item_age.store(-LIFETIME, Relaxed);
+        }
+    }
+
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
         let _mutation = self.entity.checkpoint_mutation();
         self.pickup_delay
