@@ -19,6 +19,8 @@ pub struct EntityDamageEvent {
 
     /// The entity directly dealing the damage (for example, a projectile).
     pub direct_entity_id: Option<i32>,
+    /// The zero-based multipart region selected for this hit, if any.
+    pub hit_region: Option<usize>,
 }
 
 impl EntityDamageEvent {
@@ -30,6 +32,7 @@ impl EntityDamageEvent {
             damage_type,
             causing_entity_id: None,
             direct_entity_id: None,
+            hit_region: None,
             cancelled: false,
         }
     }
@@ -38,6 +41,12 @@ impl EntityDamageEvent {
     pub const fn with_source(mut self, causing: Option<i32>, direct: Option<i32>) -> Self {
         self.causing_entity_id = causing;
         self.direct_entity_id = direct;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_hit_region(mut self, hit_region: Option<usize>) -> Self {
+        self.hit_region = hit_region;
         self
     }
 }
