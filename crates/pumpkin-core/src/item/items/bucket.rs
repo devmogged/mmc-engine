@@ -484,6 +484,11 @@ fn can_waterlog(block: &Block, state: &BlockState) -> bool {
         })
 }
 
+enum BucketPlacement {
+    Placed(BlockPos),
+    Vaporized,
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one bucket placement transaction with its native side effects"
@@ -495,12 +500,12 @@ fn try_place_liquid(
     direction: BlockDirection,
     is_sneaking: bool,
     player: Option<&Player>,
-) -> Option<BlockPos> {
+) -> Option<BucketPlacement> {
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
-        return Some(pos.offset(direction.to_offset()));
+        return Some(BucketPlacement::Placed(pos.offset(direction.to_offset())));
     }
     if item.id == Item::POWDER_SNOW_BUCKET.id {
-        return try_place_powder_snow(world, pos, direction);
+        return try_place_powder_snow(world, pos, direction).map(BucketPlacement::Placed);
     }
 
     let (block, state) = world.get_block_and_state(&pos);
@@ -548,9 +553,14 @@ fn try_place_liquid(
         }
     }
 
+    if fluid.id >= Fluid::VANILLA_COUNT
+        && crate::item::registry::vaporize_bucket(item, world, place_pos)
+    {
+        return Some(BucketPlacement::Vaporized);
+    }
     if bucket_evaporates(item, world, &place_pos) {
         play_bucket_evaporation(world, &place_pos.to_f64());
-        return Some(place_pos);
+        return Some(BucketPlacement::Placed(place_pos));
     }
 
     if can_waterlog_target {
@@ -590,7 +600,7 @@ fn try_place_liquid(
         };
         world.set_block_state(&place_pos, state_id, BlockFlags::NOTIFY_ALL);
         world.schedule_fluid_tick(&Fluid::WATER, place_pos, 5, TickPriority::Normal);
-        return Some(place_pos);
+        return Some(BucketPlacement::Placed(place_pos));
     }
 
     if fluid.id >= Fluid::VANILLA_COUNT {
@@ -608,7 +618,7 @@ fn try_place_liquid(
             .set_block_state_if(&place_pos, next, BlockFlags::NOTIFY_ALL, |current| {
                 current == expected
             })
-            .map(|_| place_pos);
+            .map(|_| BucketPlacement::Placed(place_pos));
     }
 
     if !target_state.is_air() && !target_state.is_liquid() {
@@ -623,7 +633,7 @@ fn try_place_liquid(
         },
         BlockFlags::NOTIFY_ALL,
     );
-    Some(place_pos)
+    Some(BucketPlacement::Placed(place_pos))
 }
 
 fn finish_empty_filled_bucket(
@@ -707,7 +717,7 @@ pub(crate) fn dispense_filled_bucket_at(
     direction: BlockDirection,
     bucket_stack: &ItemStack,
 ) -> bool {
-    let Some(place_pos) = try_place_liquid(
+    let Some(placement) = try_place_liquid(
         world,
         bucket_stack.item,
         dispenser_pos,
@@ -717,7 +727,9 @@ pub(crate) fn dispense_filled_bucket_at(
     ) else {
         return false;
     };
-    finish_empty_filled_bucket(world, bucket_stack, place_pos, None);
+    if let BucketPlacement::Placed(place_pos) = placement {
+        finish_empty_filled_bucket(world, bucket_stack, place_pos, None);
+    }
     true
 }
 
@@ -848,7 +860,7 @@ impl ItemBehaviour for FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
-        let Some(place_pos) =
+        let Some(placement) =
             try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))
         else {
             return;
@@ -868,7 +880,9 @@ impl ItemBehaviour for FilledBucketItem {
         }
 
         let bucket_stack = player.inventory.get_stack_in_hand(hand);
-        finish_empty_filled_bucket(&world, &bucket_stack, place_pos, Some(player));
+        if let BucketPlacement::Placed(place_pos) = placement {
+            finish_empty_filled_bucket(&world, &bucket_stack, place_pos, Some(player));
+        }
 
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
 
