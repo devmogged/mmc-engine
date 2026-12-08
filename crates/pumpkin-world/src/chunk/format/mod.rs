@@ -516,6 +516,7 @@ fn decode_sections(
     let light_engine = ChunkLight {
         block_light: block_lights.into_boxed_slice(),
         sky_light: sky_lights.into_boxed_slice(),
+        pending_updates: Default::default(),
     };
 
     // Assemble the ChunkSections
@@ -1314,6 +1315,7 @@ impl ChunkData {
         let light_engine = ChunkLight {
             block_light: block_lights.into_boxed_slice(),
             sky_light: sky_lights.into_boxed_slice(),
+            pending_updates: Default::default(),
         };
 
         if buf.remaining() < 4 {

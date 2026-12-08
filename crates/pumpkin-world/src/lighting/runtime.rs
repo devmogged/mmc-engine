@@ -5,6 +5,7 @@ use crossbeam::queue::SegQueue;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::BlockDirection;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector2::Vector2;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 pub struct DynamicLightEngine {
@@ -17,6 +18,7 @@ pub struct DynamicLightEngine {
     // Generation jobs may light disjoint neighborhoods concurrently, but must
     // not read or write live light while a runtime decrease/increase is running.
     live_updates: RwLock<()>,
+    changed_chunks: SegQueue<Vector2<i32>>,
 }
 
 impl DynamicLightEngine {
@@ -30,6 +32,7 @@ impl DynamicLightEngine {
             sky_decrease: SegQueue::new(),
             sky_increase: SegQueue::new(),
             live_updates: RwLock::new(()),
+            changed_chunks: SegQueue::new(),
         }
     }
 }
@@ -39,6 +42,11 @@ impl DynamicLightEngine {
         self.live_updates
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Each loaded chunk is queued once until its pending section masks are consumed.
+    pub fn pop_changed_chunk(&self) -> Option<Vector2<i32>> {
+        self.changed_chunks.pop()
     }
 
     /// Checks if there is an open sky above the given position (no opaque blocks blocking sky light).
@@ -580,12 +588,23 @@ impl DynamicLightEngine {
                     return Err("Invalid section index".to_string());
                 }
                 let relative_y = (relative.y - chunk.section.min_y) as usize % BlockPalette::SIZE;
+                if light_engine.block_light[section_index].get(
+                    relative.x as usize,
+                    relative_y,
+                    relative.z as usize,
+                ) == light_level
+                {
+                    return Ok(());
+                }
                 light_engine.block_light[section_index].set(
                     relative.x as usize,
                     relative_y,
                     relative.z as usize,
                     light_level,
                 );
+                if light_engine.pending_updates.record(section_index, false) {
+                    self.changed_chunks.push(chunk_coordinate);
+                }
             };
             // Mark chunk as dirty so lighting changes are saved to disk
             if !chunk.is_dirty() {
@@ -639,12 +658,23 @@ impl DynamicLightEngine {
                     return Err("Invalid section index".to_string());
                 }
                 let relative_y = (relative.y - chunk.section.min_y) as usize % BlockPalette::SIZE;
+                if light_engine.sky_light[section_index].get(
+                    relative.x as usize,
+                    relative_y,
+                    relative.z as usize,
+                ) == light_level
+                {
+                    return Ok(());
+                }
                 light_engine.sky_light[section_index].set(
                     relative.x as usize,
                     relative_y,
                     relative.z as usize,
                     light_level,
                 );
+                if light_engine.pending_updates.record(section_index, true) {
+                    self.changed_chunks.push(chunk_coordinate);
+                }
             };
             // Mark chunk as dirty so lighting changes are saved to disk
             if !chunk.is_dirty() {

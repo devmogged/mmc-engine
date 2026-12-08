@@ -2881,7 +2881,6 @@ impl World {
         }
 
         // TODO: only send packet to players who have the chunks loaded
-        // TODO: Send light updates to update the wire directly next to a broken block
         for (chunk_section, updates) in block_state_updates_by_chunk_section {
             if updates.is_empty() {
                 continue;
@@ -3029,6 +3028,59 @@ impl World {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Publish the final changed light sections after block changes and chunk batches.
+    pub(crate) fn flush_light_updates(&self) {
+        let players = self.players.load();
+        while let Some(pos) = self.level.light_engine.pop_changed_chunk() {
+            let recipients: Vec<_> = players
+                .iter()
+                .filter_map(|player| {
+                    let ClientPlatform::Java(client) = player.client.as_ref() else {
+                        return None;
+                    };
+                    if !player
+                        .watched_section
+                        .load()
+                        .is_within_distance(pos.x, pos.y)
+                    {
+                        return None;
+                    }
+                    let sender = player
+                        .chunk_sender
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (sender.is_chunk_ready(&pos) && !sender.waiting_for_world_change)
+                        .then_some(client)
+                })
+                .collect();
+            let packet = self
+                .level
+                .read_chunk_sync(&pos, |chunk| {
+                    let mut light = chunk
+                        .light_engine
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let packet = (!light.pending_updates.is_empty() && !recipients.is_empty())
+                        .then(|| {
+                            pumpkin_protocol::java::client::play::CLightUpdate::new(
+                                VarInt(pos.x),
+                                VarInt(pos.y),
+                                crate::net::java::chunk_data::light::changed_light_data(
+                                    &light,
+                                    &light.pending_updates,
+                                ),
+                            )
+                        });
+                    light.pending_updates.clear();
+                    packet
+                })
+                .flatten();
+            if let Some(packet) = packet {
+                Self::broadcast_java_clients(&packet, recipients.into_iter());
             }
         }
     }

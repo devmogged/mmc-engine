@@ -434,6 +434,7 @@ impl ProtoChunk {
                 block_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
                     .collect(),
+                pending_updates: Default::default(),
             },
             blending_data: None,
             pending_block_entities: Vec::new(),
