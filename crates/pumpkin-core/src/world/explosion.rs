@@ -1,7 +1,8 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU32, Ordering::Relaxed},
+    Arc, LazyLock, Mutex,
+    atomic::{AtomicU8, AtomicU32, Ordering::Relaxed},
 };
 
 use pumpkin_data::{
@@ -29,7 +30,7 @@ use crate::{
         blocks::fire::{FireBlockBase, fire::FireBlock},
         collect_loot,
     },
-    entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
+    entity::{EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
 
@@ -232,24 +233,46 @@ struct BlockCache {
     side: i32,
     cells: Vec<AtomicU32>,
     stamp: AtomicU32,
+    /// Per-local-Y layer air summary for the current pass: 0 = unknown, 1 = all AIR, 2 = non-air.
+    y_layer_air: [AtomicU8; Self::MAX_SIDE as usize],
 }
+
+thread_local! {
+    static EXPLOSION_BLOCK_CACHE: RefCell<Option<BlockCache>> = const { RefCell::new(None) };
+}
+
+const LAYER_UNKNOWN: u8 = 0;
+const LAYER_ALL_AIR: u8 = 1;
+const LAYER_HAS_BLOCK: u8 = 2;
 
 impl BlockCache {
     /// Cubes past this side read the chunks directly, rather than allocate a large cube.
     const MAX_SIDE: i32 = 64;
 
-    fn new(center: Vector3<f64>, radius: f64) -> Option<Self> {
+    fn acquire(center: Vector3<f64>, radius: f64) -> Option<Self> {
         let radius = radius.ceil() as i32;
         let side = 2 * radius + 1;
         if side > Self::MAX_SIDE {
             return None;
         }
         let at = |v: f64| v.floor() as i32 - radius;
+        let origin = [at(center.x), at(center.y), at(center.z)];
+        let needed = (side * side * side) as usize;
+        if let Some(mut cached) = EXPLOSION_BLOCK_CACHE.with(|slot| slot.borrow_mut().take()) {
+            cached.origin = origin;
+            cached.side = side;
+            if cached.cells.len() < needed {
+                cached.cells.resize_with(needed, || AtomicU32::new(0));
+            }
+            cached.next_pass();
+            return Some(cached);
+        }
         Some(Self {
-            origin: [at(center.x), at(center.y), at(center.z)],
+            origin,
             side,
-            cells: (0..side * side * side).map(|_| AtomicU32::new(0)).collect(),
+            cells: (0..needed).map(|_| AtomicU32::new(0)).collect(),
             stamp: AtomicU32::new(1),
+            y_layer_air: std::array::from_fn(|_| AtomicU8::new(LAYER_UNKNOWN)),
         })
     }
 
@@ -274,6 +297,25 @@ impl BlockCache {
             self.stamp.store(1, Relaxed);
         } else {
             self.stamp.store(stamp, Relaxed);
+        }
+        for layer in &self.y_layer_air[..self.side as usize] {
+            layer.store(LAYER_UNKNOWN, Relaxed);
+        }
+    }
+}
+
+impl Drop for ExplosionChunks<'_> {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache.take() {
+            EXPLOSION_BLOCK_CACHE.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot
+                    .as_ref()
+                    .is_none_or(|existing| cache.cells.len() >= existing.cells.len())
+                {
+                    *slot = Some(cache);
+                }
+            });
         }
     }
 }
@@ -302,7 +344,7 @@ impl<'w> ExplosionChunks<'w> {
             width,
             depth,
             chunks,
-            cache: BlockCache::new(center, radius),
+            cache: BlockCache::acquire(center, radius),
         }
     }
 
@@ -325,6 +367,100 @@ impl<'w> ExplosionChunks<'w> {
         if let Some(cache) = &self.cache {
             cache.next_pass();
         }
+    }
+
+    /// Returns true if every block in the cube at world `y` is `BlockStateId::AIR`.
+    fn is_y_layer_air(&self, y: i32) -> bool {
+        let Some(cache) = &self.cache else {
+            return false;
+        };
+        let ly = y - cache.origin[1];
+        if !(0..cache.side).contains(&ly) {
+            return false;
+        }
+        match cache.y_layer_air[ly as usize].load(Relaxed) {
+            LAYER_ALL_AIR => return true,
+            LAYER_HAS_BLOCK => return false,
+            _ => {}
+        }
+        // Fast check: if every chunk in the explosion's footprint has a homogeneous AIR section
+        // containing `y`, mark all covered Y layers of that section as air in O(1).
+        let mut all_sections_air = true;
+        for chunk in self.chunks.iter().flatten() {
+            let rel_y = y - chunk.section.min_y;
+            if rel_y < 0 {
+                continue;
+            }
+            let sec_idx = (rel_y >> 4) as usize;
+            let guard = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(palette) = guard.get(sec_idx)
+                && !matches!(
+                    palette,
+                    pumpkin_world::chunk::palette::BlockPalette::Homogeneous(id)
+                        if *id == BlockStateId::AIR
+                )
+            {
+                all_sections_air = false;
+                break;
+            }
+        }
+        if all_sections_air {
+            let sec_base = y & !15;
+            for sy in sec_base..(sec_base + 16) {
+                let sly = sy - cache.origin[1];
+                if (0..cache.side).contains(&sly) {
+                    cache.y_layer_air[sly as usize].store(LAYER_ALL_AIR, Relaxed);
+                }
+            }
+            return true;
+        }
+        let x0 = cache.origin[0];
+        let z0 = cache.origin[2];
+        for dz in 0..cache.side {
+            for dx in 0..cache.side {
+                if self.state_id(&BlockPos::new(x0 + dx, y, z0 + dz)) != BlockStateId::AIR {
+                    cache.y_layer_air[ly as usize].store(LAYER_HAS_BLOCK, Relaxed);
+                    return false;
+                }
+            }
+        }
+        cache.y_layer_air[ly as usize].store(LAYER_ALL_AIR, Relaxed);
+        true
+    }
+
+    /// Returns true if the entire `[min_x..=max_x, min_y..=max_y, min_z..=max_z]` box lies
+    /// inside `BlockCache` and every Y layer in `min_y..=max_y` is all `BlockStateId::AIR`.
+    fn are_box_layers_air(
+        &self,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        min_z: i32,
+        max_z: i32,
+    ) -> bool {
+        let Some(cache) = &self.cache else {
+            return false;
+        };
+        if min_x < cache.origin[0]
+            || max_x >= cache.origin[0] + cache.side
+            || min_y < cache.origin[1]
+            || max_y >= cache.origin[1] + cache.side
+            || min_z < cache.origin[2]
+            || max_z >= cache.origin[2] + cache.side
+        {
+            return false;
+        }
+        for y in min_y..=max_y {
+            if !self.is_y_layer_air(y) {
+                return false;
+            }
+        }
+        true
     }
 
     /// The block state at `position`, air outside the build limit and in unloaded chunks,
@@ -647,6 +783,28 @@ impl<'a> Explosion<'a> {
         let mut pos_z = self.pos.z;
 
         let mut h = self.power * roll.mul_add(0.6, 0.7);
+        if !self.fire && h > 0.0 && blocks.cache.is_some() {
+            let max_steps = (f64::from(h) / 0.225_000_01).ceil() + 1.0;
+            let max_reach = max_steps * 0.3;
+            let end_y = self.pos.y + dir_y * max_reach;
+            let (min_y, max_y) = if dir_y >= 0.0 {
+                (self.pos.y.floor() as i32, end_y.floor() as i32)
+            } else {
+                (end_y.floor() as i32, self.pos.y.floor() as i32)
+            };
+            let end_x = self.pos.x + dir_x * max_reach;
+            let end_z = self.pos.z + dir_z * max_reach;
+            if blocks.are_box_layers_air(
+                self.pos.x.min(end_x).floor() as i32,
+                self.pos.x.max(end_x).floor() as i32,
+                min_y,
+                max_y,
+                self.pos.z.min(end_z).floor() as i32,
+                self.pos.z.max(end_z).floor() as i32,
+            ) {
+                return;
+            }
+        }
         let mut cell: Option<RayCell> = None;
 
         while h > 0.0 {
@@ -702,6 +860,15 @@ impl<'a> Explosion<'a> {
         additional_resistance: Option<f32>,
     ) -> RayCell {
         let state_id = blocks.state_id(&block_pos);
+        if state_id == BlockStateId::AIR {
+            return RayCell {
+                pos: block_pos,
+                block: &Block::AIR,
+                resistance: RayResistance::Empty,
+                protects_rail: false,
+                added: false,
+            };
+        }
         let (block, state) = BlockState::from_id_with_block(state_id);
         let (_fluid, fluid_state) = Fluid::fluid_state_of(state_id);
 
@@ -771,6 +938,7 @@ impl<'a> Explosion<'a> {
         );
     }
 
+    #[expect(clippy::too_many_lines)]
     fn damage_entities_in(
         &self,
         world: &Arc<World>,
@@ -788,6 +956,8 @@ impl<'a> Explosion<'a> {
 
         // TODO vanilla also skips the source entity, checks `doTeamsAllowDamage`, gives redirectable projectiles
         // the damage source's owner and calls `onExplosionHit`. `Explosion` has no source yet.
+        let mut last_block_gen = world.block_change_gen.load(Relaxed);
+        let mut exposure_cache: FxHashMap<[u64; 6], f64> = FxHashMap::default();
         for entity_base in entities {
             if entity_base.is_immune_to_explosion() {
                 continue;
@@ -806,10 +976,11 @@ impl<'a> Explosion<'a> {
                 continue;
             }
 
-            let distance = (entity.pos.load().squared_distance_to_vec(&self.pos)).sqrt() / radius;
-            if distance > 1.0 {
+            let dist_sq = entity.pos.load().squared_distance_to_vec(&self.pos);
+            if dist_sq > radius * radius {
                 continue;
             }
+            let distance = dist_sq.sqrt() / radius;
 
             let should_damage = calc.should_damage_entity(self, entity_base.as_ref());
             let knockback_multiplier = calc.get_knockback_multiplier(entity_base.as_ref()) as f64;
@@ -817,9 +988,35 @@ impl<'a> Explosion<'a> {
             let exposure = if !should_damage && knockback_multiplier == 0.0 {
                 0.0
             } else {
-                // Hurting or pushing the previous entity may have changed blocks.
-                blocks.next_pass();
-                Self::calculate_exposure(&self.pos, entity, blocks) as f64
+                // Only invalidate cached block reads and exposure when a prior entity actually mutated a block.
+                let current_gen = world.block_change_gen.load(Relaxed);
+                if current_gen != last_block_gen {
+                    blocks.next_pass();
+                    exposure_cache.clear();
+                    last_block_gen = current_gen;
+                }
+                let bbox = entity.bounding_box.load();
+                let min_x = bbox.min.x.min(self.pos.x).floor() as i32;
+                let max_x = (bbox.max.x + 1.0).max(self.pos.x).floor() as i32;
+                let min_y = bbox.min.y.min(self.pos.y).floor() as i32;
+                let max_y = bbox.max.y.max(self.pos.y).floor() as i32;
+                let min_z = bbox.min.z.min(self.pos.z).floor() as i32;
+                let max_z = (bbox.max.z + 1.0).max(self.pos.z).floor() as i32;
+                if blocks.are_box_layers_air(min_x, max_x, min_y, max_y, min_z, max_z) {
+                    1.0
+                } else {
+                    let bbox_key = [
+                        bbox.min.x.to_bits(),
+                        bbox.min.y.to_bits(),
+                        bbox.min.z.to_bits(),
+                        bbox.max.x.to_bits(),
+                        bbox.max.y.to_bits(),
+                        bbox.max.z.to_bits(),
+                    ];
+                    *exposure_cache.entry(bbox_key).or_insert_with(|| {
+                        Self::calculate_exposure_box(&self.pos, bbox, blocks) as f64
+                    })
+                }
             };
 
             // No exposure still deals the formula's flat 1 damage, like vanilla.
@@ -967,9 +1164,10 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    #[cfg(test)]
     fn calculate_exposure(
         explosion_pos: &Vector3<f64>,
-        entity: &Entity,
+        entity: &crate::entity::Entity,
         blocks: &(impl BlockAccessor + ?Sized),
     ) -> f32 {
         Self::calculate_exposure_box(explosion_pos, entity.bounding_box.load(), blocks)
@@ -1198,19 +1396,27 @@ fn explosion_resistance(world: &World) -> FxHashMap<BlockPos, f32> {
     resistance
 }
 
-fn explosion_rays() -> impl Iterator<Item = [f64; 3]> {
-    (0..16).flat_map(|x| {
-        (0..16).flat_map(move |y| {
-            (0..16).filter_map(move |z| {
+static EXPLOSION_RAY_DIRS: LazyLock<[[f64; 3]; RAY_COUNT]> = LazyLock::new(|| {
+    let mut dirs = [[0.0; 3]; RAY_COUNT];
+    let mut idx = 0;
+    for x in 0..16 {
+        for y in 0..16 {
+            for z in 0..16 {
                 if x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15 {
-                    return None;
+                    continue;
                 }
-                let [x, y, z] = [x, y, z].map(|axis| f64::from(axis) / 7.5 - 1.0);
-                let length = (x * x + y * y + z * z).sqrt();
-                Some([x / length, y / length, z / length])
-            })
-        })
-    })
+                let [fx, fy, fz] = [x, y, z].map(|axis| f64::from(axis) / 7.5 - 1.0);
+                let length = (fx * fx + fy * fy + fz * fz).sqrt();
+                dirs[idx] = [fx / length, fy / length, fz / length];
+                idx += 1;
+            }
+        }
+    }
+    dirs
+});
+
+fn explosion_rays() -> impl Iterator<Item = [f64; 3]> {
+    EXPLOSION_RAY_DIRS.iter().copied()
 }
 
 const MAX_QUEUED_POWER: f32 = 1453.0;

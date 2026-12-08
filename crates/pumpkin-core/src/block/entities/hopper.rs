@@ -521,6 +521,9 @@ impl HopperBlockEntity {
             Vector3::new(x - 0.5, y - 0.5, z - 0.5),
             Vector3::new(x + 0.5, y + 0.5, z + 0.5),
         );
+        if !world.has_entities_in_box(&search_box) {
+            return None;
+        }
         let candidates: Vec<Arc<dyn EntityBase>> = world
             .get_entities_at_box(&search_box)
             .into_iter()
@@ -554,6 +557,9 @@ impl HopperBlockEntity {
 
     /// Vanilla `isFullContainer`.
     fn is_full_container(container: &dyn Inventory, direction: BlockDirection) -> bool {
+        if let Some(hopper) = container.as_any().downcast_ref::<Self>() {
+            return hopper.inventory_full();
+        }
         (0..Self::slot_count(container, direction)).all(|n| {
             let item = container.get_stack(Self::slot_at(container, direction, n));
             item.item_count >= item.get_max_stack_size()
@@ -766,9 +772,15 @@ impl HopperBlockEntity {
             return pulled;
         }
         let center = pos_up.to_centered_f64();
-        if let Some(container) = Self::block_container(world, pos_up, block, state)
-            .or_else(|| Self::get_entity_container(world, center.x, center.y, center.z))
-        {
+        let suck_box = SUCK_AABB.at_pos(self.position);
+        let block_container = Self::block_container(world, pos_up, block, state);
+        let has_entities_in_suck =
+            block_container.is_none() && world.has_entities_in_box(&suck_box);
+        if let Some(container) = block_container.or_else(|| {
+            has_entities_in_suck
+                .then(|| Self::get_entity_container(world, center.x, center.y, center.z))
+                .flatten()
+        }) {
             // An empty container has nothing to take, skip reading every slot.
             if container.is_empty() {
                 return false;
@@ -821,6 +833,9 @@ impl HopperBlockEntity {
             }
             return false;
         }
+        if !has_entities_in_suck {
+            return false;
+        }
         if let Some(moved) = transfer_actor_inventory(
             world,
             ActorTransferSource::Hopper(self, false),
@@ -830,7 +845,7 @@ impl HopperBlockEntity {
             return moved;
         }
         if !state.is_full_cube() || block.has_tag(&tag::Block::MINECRAFT_DOES_NOT_BLOCK_HOPPERS) {
-            let entities = world.get_entities_at_box(&SUCK_AABB.at_pos(self.position));
+            let entities = world.get_entities_at_box(&suck_box);
             for entity_base in entities {
                 if let Some(item_entity) = entity_base.get_item_entity()
                     && self.pull_item_entity(world, item_entity)
@@ -946,11 +961,19 @@ impl HopperBlockEntity {
         let opposite_dir = direction.opposite();
         let target_pos = self.position.offset(direction.to_offset());
         let Some(target) = Self::push_target(world, &target_pos) else {
+            let target_center = target_pos.to_centered_f64();
+            let offset = Vector3::new(0.5, 0.5, 0.5);
+            if !world.has_entities_in_box(&BoundingBox::new(
+                target_center - offset,
+                target_center + offset,
+            )) {
+                return false;
+            }
             return transfer_actor_inventory(
                 world,
                 ActorTransferSource::Hopper(self, true),
                 target_pos,
-                target_pos.to_centered_f64(),
+                target_center,
             )
             .unwrap_or(false);
         };
