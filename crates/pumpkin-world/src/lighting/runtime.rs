@@ -279,7 +279,11 @@ impl DynamicLightEngine {
     fn perform_sky_light_increase_updates(&self, level: &Arc<Level>) -> i32 {
         let mut updates = 0;
         while let Some((pos, expected_light)) = self.sky_increase.pop() {
-            self.propagate_sky_light_increase(level, &pos, expected_light);
+            // A source queued during a decrease flood may itself have been
+            // darkened before that flood finished. Do not spread stale light.
+            if self.get_sky_light_level(level, &pos) == expected_light {
+                self.propagate_sky_light_increase(level, &pos, expected_light);
+            }
             updates += 1;
         }
         updates
