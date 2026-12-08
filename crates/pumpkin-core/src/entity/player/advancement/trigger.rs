@@ -34,9 +34,34 @@ pub fn custom_trigger_registered(id: &str) -> bool {
 
 fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
     conditions.as_object().is_some_and(|conditions| {
-        conditions
-            .iter()
-            .all(|(key, value)| payload.get(key) == Some(value))
+        let custom_stat = conditions
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind == "minecraft:custom")
+            && conditions.get("value").and_then(Value::as_str).is_some();
+        conditions.iter().all(|(key, value)| {
+            if custom_stat && key == "bounds" {
+                let Some(count) = payload
+                    .get("count")
+                    .and_then(Value::as_i64)
+                    .filter(|count| *count >= 0)
+                else {
+                    return false;
+                };
+                if value.as_object().is_some_and(|bounds| {
+                    ["min", "max"].iter().any(|key| {
+                        bounds
+                            .get(*key)
+                            .is_some_and(|bound| bound.as_i64().is_none())
+                    })
+                }) {
+                    return false;
+                }
+                return predicate::IntBounds::from_value(value)
+                    .is_some_and(|bounds| bounds.matches(count));
+            }
+            payload.get(key) == Some(value)
+        })
     })
 }
 
@@ -221,8 +246,9 @@ pub enum AdvancementTrigger {
 }
 
 impl Player {
-    /// Fires a registered custom criterion. Each condition key must have an
-    /// equal JSON value in the event payload; an empty object matches any event.
+    /// Fires a registered custom criterion. A condition with type
+    /// minecraft:custom and a stat value matches inclusive bounds against the
+    /// nonnegative count in the event payload; other fields match exactly.
     pub fn trigger_custom_criterion(&self, id: &str, payload: &Value) -> bool {
         if !payload.is_object() || !custom_trigger_registered(id) {
             return false;
@@ -1159,6 +1185,63 @@ mod tests {
         assert!(!matches_custom_conditions(
             &json!({"species": "dragon"}),
             &json!({}),
+        ));
+    }
+
+    #[test]
+    fn custom_stat_conditions_match_inclusive_bounds_against_event_count() {
+        let conditions = json!({
+            "type": "minecraft:custom",
+            "value": "test:counter",
+            "bounds": {"min": 5, "max": 10}
+        });
+        assert!(matches_custom_conditions(
+            &conditions,
+            &json!({"type":"minecraft:custom", "value":"test:counter", "count":5}),
+        ));
+        assert!(matches_custom_conditions(
+            &conditions,
+            &json!({"type":"minecraft:custom", "value":"test:counter", "count":10}),
+        ));
+        assert!(!matches_custom_conditions(
+            &conditions,
+            &json!({"type":"minecraft:custom", "value":"test:counter", "count":4}),
+        ));
+        assert!(!matches_custom_conditions(
+            &conditions,
+            &json!({"type":"minecraft:custom", "value":"test:counter", "count":11}),
+        ));
+        assert!(!matches_custom_conditions(
+            &conditions,
+            &json!({"type":"minecraft:custom", "value":"test:other", "count":5}),
+        ));
+        assert!(!matches_custom_conditions(
+            &conditions,
+            &json!({"type":"minecraft:custom", "value":"test:counter"}),
+        ));
+        assert!(!matches_custom_conditions(
+            &conditions,
+            &json!({"type":"minecraft:custom", "value":"test:counter", "count":-1}),
+        ));
+    }
+
+    #[test]
+    fn custom_stat_conditions_reject_malformed_bounds() {
+        assert!(!matches_custom_conditions(
+            &json!({
+                "type": "minecraft:custom",
+                "value": "test:counter",
+                "bounds": {"min": "five"}
+            }),
+            &json!({"type":"minecraft:custom", "value":"test:counter", "count":5}),
+        ));
+        assert!(!matches_custom_conditions(
+            &json!({
+                "type": "minecraft:custom",
+                "value": "test:counter",
+                "bounds": null
+            }),
+            &json!({"type":"minecraft:custom", "value":"test:counter", "count":5}),
         ));
     }
 }
