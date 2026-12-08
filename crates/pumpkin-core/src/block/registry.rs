@@ -575,6 +575,22 @@ pub fn block_item_placed_hook() -> Option<BlockItemPlacedHook> {
     BLOCK_ITEM_PLACED_HOOK.get().copied()
 }
 
+pub type PlayerBlockPlacementCommittedHook =
+    fn(&Arc<World>, &Arc<Player>, pumpkin_util::Hand, BlockPos, BlockStateId);
+static PLAYER_BLOCK_PLACEMENT_COMMITTED: std::sync::OnceLock<PlayerBlockPlacementCommittedHook> =
+    std::sync::OnceLock::new();
+
+/// Observe a successful player block item placement after the hand is settled.
+pub fn install_player_block_placement_committed_hook(
+    hook: PlayerBlockPlacementCommittedHook,
+) -> bool {
+    PLAYER_BLOCK_PLACEMENT_COMMITTED.set(hook).is_ok()
+}
+
+pub(crate) fn player_block_placement_committed_hook() -> Option<PlayerBlockPlacementCommittedHook> {
+    PLAYER_BLOCK_PLACEMENT_COMMITTED.get().copied()
+}
+
 /// Authorizes the player's native block placement (true) or destruction (false).
 /// The callback must only inspect the live world and player.
 pub type PlayerBlockPermissionHook = fn(&World, &Player, BlockPos, BlockStateId, bool) -> bool;
