@@ -70,11 +70,19 @@ pub mod carrier_behavior {
     pub const ROOSTING: u16 = 128;
     pub const SLIME: u16 = 256;
     pub const MOVE_CONTROL: u16 = 512;
+    pub const BURN_IN_DAYLIGHT: u16 = 1024;
+    pub const NO_DAYLIGHT_BURN: u16 = 2048;
 }
 
 pub struct EmbeddedMobProfile {
     pub carrier_overrides: u16,
-    pub experience_reward: Option<u32>,
+    pub experience_reward: Option<EmbeddedMobExperience>,
+}
+
+#[derive(Clone, Copy)]
+pub enum EmbeddedMobExperience {
+    Fixed(u32),
+    Base(u32),
 }
 
 pub type EmbeddedMobTick = fn(&dyn EntityBase);
@@ -2114,11 +2122,15 @@ pub trait Mob: EntityBase + Send + Sync {
         entity.has_vehicle() || entity.is_leashed()
     }
 
-    /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
+    /// Whether daylight burns this mob. Defaults to the carrier tag.
     fn burns_in_daylight(&self) -> bool {
-        self.get_entity()
-            .entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_BURN_IN_DAYLIGHT)
+        let flags = self.get_mob_entity().carrier_overrides.load(Relaxed);
+        flags & carrier_behavior::BURN_IN_DAYLIGHT != 0
+            || (flags & carrier_behavior::NO_DAYLIGHT_BURN == 0
+                && self
+                    .get_entity()
+                    .entity_type
+                    .has_tag(&tag::EntityType::MINECRAFT_BURN_IN_DAYLIGHT))
     }
 
     /// Slot whose item shields the mob from the sun and takes the wear instead.
@@ -3543,43 +3555,11 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_base_experience_reward(&self) -> u32 {
-        if let Some(reward) = EMBEDDED_MOB_PROFILE
-            .get()
-            .and_then(|profile| profile(self.get_entity()))
-            .and_then(|profile| profile.experience_reward)
-        {
-            return reward;
-        }
         // The extracted value is a single roll for animals.
         if self.as_animal().is_some() {
             return crate::entity::passive::animal::experience_reward(self);
         }
-        let xp_reward = self.xp_reward();
-        if xp_reward == 0 {
-            return 0;
-        }
-        let living = &self.get_mob_entity().living_entity;
-        let drop_chances = living
-            .equipment_drop_chances
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let equipment = living
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut rng = self.get_random();
-        let mut result = xp_reward;
-        for slot in &EXPERIENCE_EQUIPMENT_SLOTS {
-            let drop_chance = drop_chances
-                .get(slot)
-                .copied()
-                .unwrap_or(equipment::DEFAULT_EQUIPMENT_DROP_CHANCE);
-            if !equipment.get(slot).is_empty() && drop_chance <= 1.0 {
-                result += 1 + rng.random_range(0..3);
-            }
-        }
-        result
+        experience_with_equipment(self, self.xp_reward())
     }
 
     /// Vanilla `instanceof Monster`. No ageable mob is one, which keeps zombie horses
@@ -4185,7 +4165,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
         // TODO: apply enchantment processing like in vanilla
-        Mob::get_base_experience_reward(self)
+        EntityBase::get_base_experience_reward(self)
     }
 
     fn should_drop_loot(&self) -> bool {
@@ -4197,8 +4177,44 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn get_base_experience_reward(&self) -> u32 {
-        Mob::get_base_experience_reward(self)
+        match EMBEDDED_MOB_PROFILE
+            .get()
+            .and_then(|profile| profile(self.get_entity()))
+            .and_then(|profile| profile.experience_reward)
+        {
+            Some(EmbeddedMobExperience::Fixed(reward)) => reward,
+            Some(EmbeddedMobExperience::Base(reward)) => experience_with_equipment(self, reward),
+            None => Mob::get_base_experience_reward(self),
+        }
     }
+}
+
+fn experience_with_equipment(mob: &(impl Mob + ?Sized), reward: u32) -> u32 {
+    if reward == 0 {
+        return 0;
+    }
+    let living = &mob.get_mob_entity().living_entity;
+    let drop_chances = living
+        .equipment_drop_chances
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let equipment = living
+        .entity_equipment
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut rng = mob.get_random();
+    let mut result = reward;
+    for slot in &EXPERIENCE_EQUIPMENT_SLOTS {
+        let drop_chance = drop_chances
+            .get(slot)
+            .copied()
+            .unwrap_or(equipment::DEFAULT_EQUIPMENT_DROP_CHANCE);
+        if !equipment.get(slot).is_empty() && drop_chance <= 1.0 {
+            result = result.saturating_add(1 + rng.random_range(0..3));
+        }
+    }
+    result
 }
 
 #[expect(dead_code)]
