@@ -574,6 +574,35 @@ impl PlayerInventory {
         true
     }
 
+    /// Compare and replace an uncontended slot without waiting for inventory locks.
+    pub fn try_set_slot_if(
+        &self,
+        slot: usize,
+        stack: ItemStack,
+        matches: impl FnOnce(&ItemStack) -> bool,
+    ) -> bool {
+        if slot < Self::MAIN_SIZE {
+            let Ok(mut inv) = self.main_inventory.try_write() else {
+                return false;
+            };
+            if !matches(&inv[slot]) {
+                return false;
+            }
+            inv[slot] = stack;
+        } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
+            let Ok(mut equipment) = self.entity_equipment.try_lock() else {
+                return false;
+            };
+            if !matches(&equipment.get(slot_type)) {
+                return false;
+            }
+            equipment.put(slot_type, stack);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Gives a stack to the player or drops it if inventory is full.
     pub fn offer_or_drop_stack(&self, stack: ItemStack, player: &dyn InventoryPlayer) {
         self.offer(stack, true, player);
