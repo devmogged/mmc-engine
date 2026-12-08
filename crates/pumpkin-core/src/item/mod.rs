@@ -62,6 +62,16 @@ pub trait ItemBehaviour: Send + Sync {
         None
     }
 
+    /// Handle the accepted placement of a registered filled bucket without placing its fluid.
+    fn vaporize_bucket(
+        &self,
+        _item: &Item,
+        _world: &crate::world::World,
+        _position: BlockPos,
+    ) -> bool {
+        false
+    }
+
     /// Handles a content item use and replaces the default completion when it returns true.
     fn content_use(
         &self,

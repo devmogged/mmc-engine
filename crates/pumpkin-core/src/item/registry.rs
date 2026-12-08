@@ -21,6 +21,16 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
 
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
 
+pub(crate) fn vaporize_bucket(
+    item: &Item,
+    world: &crate::world::World,
+    position: BlockPos,
+) -> bool {
+    CONTENT_BEHAVIOUR
+        .get()
+        .is_some_and(|handler| handler.vaporize_bucket(item, world, position))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreUseRayResult {
     Pass,
