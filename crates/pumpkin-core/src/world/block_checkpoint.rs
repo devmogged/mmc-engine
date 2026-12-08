@@ -522,7 +522,7 @@ mod tests {
                     });
                 });
             });
-            assert!(world.try_block_entity_tick_checkpoint().is_none())
+            assert!(world.try_block_entity_tick_checkpoint().is_none());
         };
         assert!(world.try_block_entity_tick_checkpoint().is_some());
         world.level.shutdown().await;
