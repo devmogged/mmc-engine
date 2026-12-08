@@ -11186,13 +11186,14 @@ impl InventoryPlayer for Player {
         self.close_handled_screen();
     }
 
-    fn use_anvil(&self) {
+    fn use_anvil(&self, damage_allowed: bool) {
         if let Some(pos) = self.open_container_pos.load() {
             let world = self.world();
             let state = world.get_block_state(&pos);
             let block = pumpkin_data::Block::from_state_id(state.id);
             if block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_ANVIL) {
-                if !self.has_infinite_materials() && rand::random::<f32>() < 0.12 {
+                if damage_allowed && !self.has_infinite_materials() && rand::random::<f32>() < 0.12
+                {
                     if let Some(new_state) =
                         crate::block::blocks::anvil::AnvilBlock::damage(state.id)
                     {
