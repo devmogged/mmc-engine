@@ -294,6 +294,15 @@ pub fn run_generation(
     };
     // Run generation with panic catching
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Lighting can propagate into existing Level chunks in this cache.
+        // Coordinate with runtime lighting without serializing proto-only jobs.
+        let _lighting_guard = (stage == StagedChunkEnum::Lighting
+            && level.lighting_config == LightingEngineConfig::Default
+            && cache
+                .chunks
+                .iter()
+                .any(|chunk| matches!(chunk, Chunk::Level(_))))
+        .then(|| level.light_engine.lock_generation());
         cache.advance(
             stage,
             &level.world_gen.load(),

@@ -5,7 +5,7 @@ use crossbeam::queue::SegQueue;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::BlockDirection;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 pub struct DynamicLightEngine {
     min_y: i32,
@@ -14,6 +14,9 @@ pub struct DynamicLightEngine {
     block_increase: SegQueue<(BlockPos, u8)>,
     sky_decrease: SegQueue<(BlockPos, u8)>,
     sky_increase: SegQueue<(BlockPos, u8)>,
+    // Generation jobs may light disjoint neighborhoods concurrently, but must
+    // not read or write live light while a runtime decrease/increase is running.
+    live_updates: RwLock<()>,
 }
 
 impl DynamicLightEngine {
@@ -26,11 +29,18 @@ impl DynamicLightEngine {
             block_increase: SegQueue::new(),
             sky_decrease: SegQueue::new(),
             sky_increase: SegQueue::new(),
+            live_updates: RwLock::new(()),
         }
     }
 }
 
 impl DynamicLightEngine {
+    pub(crate) fn lock_generation(&self) -> RwLockReadGuard<'_, ()> {
+        self.live_updates
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Checks if there is an open sky above the given position (no opaque blocks blocking sky light).
     fn has_open_sky_above(&self, level: &Arc<Level>, pos: &BlockPos) -> bool {
         let max_y = self.max_y - 1;
@@ -52,6 +62,10 @@ impl DynamicLightEngine {
     /// Handles all lighting updates triggered by a block change (placement/break).
     /// This updates Block Light, Sky Light, and ensures the source block is valid.
     pub fn update_lighting_at(&self, level: &Arc<Level>, pos: BlockPos) {
+        let _guard = self
+            .live_updates
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Block Light
         self.check_block_light_updates(level, pos);
         self.perform_block_light_updates(level);
@@ -279,7 +293,11 @@ impl DynamicLightEngine {
     fn perform_sky_light_increase_updates(&self, level: &Arc<Level>) -> i32 {
         let mut updates = 0;
         while let Some((pos, expected_light)) = self.sky_increase.pop() {
-            self.propagate_sky_light_increase(level, &pos, expected_light);
+            // A source queued during a decrease flood may itself have been
+            // darkened before that flood finished. Do not spread stale light.
+            if self.get_sky_light_level(level, &pos) == expected_light {
+                self.propagate_sky_light_increase(level, &pos, expected_light);
+            }
             updates += 1;
         }
         updates

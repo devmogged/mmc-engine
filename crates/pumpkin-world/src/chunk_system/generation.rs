@@ -192,6 +192,82 @@ mod tests {
     }
 
     #[test]
+    fn neighbor_lighting_preserves_live_lateral_skylight() {
+        use crate::chunk_system::Cache;
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::Block;
+
+        let dimension = Dimension::OVERWORLD;
+        let world_gen = get_world_gen(
+            Seed(42),
+            dimension.clone(),
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let mut cache = Cache::new(-1, -1, 3);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                cache
+                    .chunks
+                    .push(Chunk::Proto(Box::new(crate::ProtoChunk::new(
+                        x, z, &world_gen,
+                    ))));
+            }
+        }
+
+        // Two layers of leaves attenuate vertical light twice. The west
+        // chunk's east edge is also lit from its open column just to the west
+        // (outside the center chunk's 18x18 lighting neighborhood).
+        let roof_y = 100;
+        let west = cache.chunks[1].get_proto_chunk_mut();
+        for section in &mut west.light.sky_light {
+            section.fill(15);
+        }
+        for z in 0..16 {
+            for y in roof_y..=roof_y + 1 {
+                west.set_block_state(15, y, z, Block::OAK_LEAVES.default_state);
+            }
+            for y in dimension.min_y..=roof_y + 1 {
+                let relative_y = (y - dimension.min_y) as usize;
+                west.light.sky_light[relative_y / 16].set(15, relative_y % 16, z as usize, 14);
+            }
+        }
+        west.stage = StagedChunkEnum::Full;
+        cache.chunks[1].upgrade_to_level_chunk(&dimension, &LightingEngineConfig::Default);
+
+        let center = cache.chunks[4].get_proto_chunk_mut();
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in roof_y..=roof_y + 1 {
+                    center.set_block_state(x, y, z, Block::OAK_LEAVES.default_state);
+                }
+            }
+        }
+        center.stage = StagedChunkEnum::Features;
+        cache.advance(
+            StagedChunkEnum::Lighting,
+            &world_gen,
+            &BlockRegistry,
+            &LightingEngineConfig::Default,
+        );
+
+        let Chunk::Level(west) = &cache.chunks[1] else {
+            panic!("west chunk must remain live");
+        };
+        let relative_y = (roof_y - 1 - dimension.min_y) as usize;
+        assert_eq!(
+            west.light_engine.lock().unwrap().sky_light[relative_y / 16].get(
+                15,
+                relative_y % 16,
+                8,
+            ),
+            14,
+            "generating a neighbor must preserve lateral light from outside its cache"
+        );
+    }
+
+    #[test]
     fn dimensions_taller_than_their_noise_settings_generate_all_sections() {
         for (dimension, terrain_state) in [
             (
