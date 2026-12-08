@@ -1,0 +1,2048 @@
+//! Pump v2 solid columnar lossless region codec (`PUMP\0\0\0\2`).
+//!
+//! Stores up to 1,024 chunks per region in a single checksummed container using:
+//! - 64-context multi-arity adaptive range coding + move-to-front literals for
+//!   unpacked 4,096-entry `block_states.data` long arrays,
+//! - 2D and cross-`WORLD_SURFACE` zigzag varint deltas for 9-bit `Heightmaps`,
+//! - uniform-section collapsing and 3D neighbor nibble deltas for `SkyLight` and `BlockLight`,
+//! - per-path columnar streams for all remaining NBT tags and compound layouts,
+//! - best-of `{zstd, raw-deflate}` compression on the columnar stream bundle.
+//!
+//! Every Java NBT chunk round-trips bit-for-bit identically, including unknown tags,
+//! key order, and palette order. Non-NBT payloads (such as native `PCHK` chunks) are
+//! stored verbatim inside the solid compressed container.
+
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+};
+
+use bytes::{Buf, BufMut, Bytes};
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+use rustc_hash::FxHashMap;
+use xxhash_rust::xxh64::xxh64;
+
+use crate::chunk::{ChunkReadingError, format::anvil::CHUNK_COUNT};
+
+/// Magic signature and format version (`"PUMP"` + version 2).
+pub const SIGNATURE_V2: [u8; 8] = *b"PUMP\x00\x00\x00\x02";
+
+/// Fixed v2 file header size in bytes.
+pub const HEADER_BYTES_V2: usize = 36;
+
+/// Upper bound on uncompressed columnar region payload (128 MiB).
+const MAX_REGION_UNCOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
+
+/// Maximum NBT nesting depth to guard against malformed inputs.
+const MAX_NBT_DEPTH: usize = 64;
+
+const CODEC_ZSTD: u8 = 1;
+const CODEC_DEFLATE: u8 = 2;
+
+const KIND_JAVA_NBT: u8 = 0;
+const KIND_RAW: u8 = 1;
+
+/// Decoded chunk entry in a Pump v2 region.
+#[derive(Clone, Debug)]
+pub struct V2Chunk {
+    pub index: u16,
+    pub timestamp: u64,
+    pub payload: Bytes,
+}
+
+/// Decoded contents of a Pump v2 region file.
+#[derive(Debug)]
+pub struct V2Region {
+    pub region_x: i32,
+    pub region_z: i32,
+    pub chunks: Vec<V2Chunk>,
+}
+
+// 64 contexts for 3D block-state neighbor prediction
+// + 2 binary contexts for excluded-MTF literal ranks when avail == 2
+// + 2 ternary contexts for excluded-MTF literal ranks when avail == 3
+// + 2 16-ary contexts for excluded-MTF literal ranks when avail >= 4
+// + 32 binary contexts for 3-neighbor light `delta == 0`
+//   (sky << 4 | all_eq << 3 | extreme << 2 | run_bucket)
+// + 4 15-ary contexts for non-zero light delta (sky << 1 | all_eq)
+const NUM_CTX: usize = 106;
+const CTX_LIT2_BASE: usize = 64;
+const CTX_LIT3_BASE: usize = 66;
+const CTX_LIT_BASE: usize = 68;
+const CTX_LIGHT_ZERO_BASE: usize = 70;
+const CTX_LIGHT_NZ_BASE: usize = 102;
+const MAX_ARITY: usize = 16;
+
+const fn ctx_arity(ctx: usize) -> usize {
+    if ctx < 32 {
+        2
+    } else if ctx < 56 {
+        3
+    } else if ctx < 64 {
+        4
+    } else if ctx < 66 {
+        2
+    } else if ctx < 68 {
+        3
+    } else if ctx < 70 {
+        16
+    } else if ctx < 102 {
+        2
+    } else {
+        15
+    }
+}
+
+struct RangeModel {
+    freqs: [[u16; MAX_ARITY]; NUM_CTX],
+    totals: [u16; NUM_CTX],
+}
+
+impl RangeModel {
+    fn new() -> Self {
+        let mut freqs = [[0u16; MAX_ARITY]; NUM_CTX];
+        let mut totals = [0u16; NUM_CTX];
+        for ctx in 0..NUM_CTX {
+            let a = ctx_arity(ctx);
+            for slot in freqs[ctx].iter_mut().take(a) {
+                *slot = 1;
+            }
+            totals[ctx] = a as u16;
+        }
+        Self { freqs, totals }
+    }
+
+    #[inline]
+    fn update(&mut self, ctx: usize, sym: usize) {
+        self.freqs[ctx][sym] += 16;
+        self.totals[ctx] += 16;
+        if self.totals[ctx] > 16_000 {
+            let a = ctx_arity(ctx);
+            let mut sum = 0u16;
+            for slot in self.freqs[ctx].iter_mut().take(a) {
+                *slot = (*slot + 1) >> 1;
+                sum += *slot;
+            }
+            self.totals[ctx] = sum;
+        }
+    }
+}
+
+struct RangeEncoder {
+    low: u64,
+    range: u32,
+    cache: u8,
+    cache_size: u32,
+    first: bool,
+    out: Vec<u8>,
+    model: RangeModel,
+}
+
+impl RangeEncoder {
+    fn new() -> Self {
+        Self {
+            low: 0,
+            range: u32::MAX,
+            cache: 0,
+            cache_size: 1,
+            first: true,
+            out: Vec::new(),
+            model: RangeModel::new(),
+        }
+    }
+
+    #[inline]
+    fn shift_low(&mut self) {
+        let high = (self.low >> 32) as u8;
+        let low32 = self.low as u32;
+        if high != 0 || low32 < 0xFF00_0000 {
+            if self.first {
+                self.first = false;
+            } else {
+                self.out.push(self.cache.wrapping_add(high));
+                let fill = if high != 0 { 0x00 } else { 0xFF };
+                for _ in 0..self.cache_size.saturating_sub(1) {
+                    self.out.push(fill);
+                }
+            }
+            self.cache = (low32 >> 24) as u8;
+            self.cache_size = 1;
+        } else {
+            self.cache_size += 1;
+        }
+        self.low = u64::from(low32 << 8);
+    }
+
+    #[inline]
+    fn encode(&mut self, ctx: usize, sym: usize) {
+        let tot = u32::from(self.model.totals[ctx]);
+        let step = self.range / tot;
+        let mut cum = 0u32;
+        for &freq in self.model.freqs[ctx].iter().take(sym) {
+            cum += u32::from(freq);
+        }
+        self.low += u64::from(cum) * u64::from(step);
+        self.range = u32::from(self.model.freqs[ctx][sym]) * step;
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+        self.model.update(ctx, sym);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        for _ in 0..5 {
+            self.shift_low();
+        }
+        self.out
+    }
+}
+
+struct RangeDecoder<'a> {
+    data: &'a [u8],
+    pos: usize,
+    code: u32,
+    range: u32,
+    model: RangeModel,
+}
+
+impl<'a> RangeDecoder<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        let mut dec = Self {
+            data,
+            pos: 0,
+            code: 0,
+            range: u32::MAX,
+            model: RangeModel::new(),
+        };
+        for _ in 0..4 {
+            dec.code = (dec.code << 8) | u32::from(dec.next_byte());
+        }
+        dec
+    }
+
+    #[inline]
+    const fn next_byte(&mut self) -> u8 {
+        if self.pos < self.data.len() {
+            let b = self.data[self.pos];
+            self.pos += 1;
+            b
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    fn decode(&mut self, ctx: usize) -> usize {
+        let tot = u32::from(self.model.totals[ctx]);
+        let step = self.range / tot;
+        let target = self.code.checked_div(step).map_or(0, |q| q.min(tot - 1));
+        let a = ctx_arity(ctx);
+        let mut cum = 0u32;
+        let mut sym = a - 1;
+        for (i, &freq) in self.model.freqs[ctx].iter().enumerate().take(a) {
+            let f = u32::from(freq);
+            if target < cum + f {
+                sym = i;
+                break;
+            }
+            cum += f;
+        }
+        self.code -= cum * step;
+        self.range = u32::from(self.model.freqs[ctx][sym]) * step;
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.code = (self.code << 8) | u32::from(self.next_byte());
+        }
+        self.model.update(ctx, sym);
+        sym
+    }
+}
+
+fn unpack_longs(longs_bytes: &[u8], count: usize, bits: u8) -> Vec<u16> {
+    let per_long = 64 / usize::from(bits);
+    let mask = (1u64 << bits) - 1;
+    let mut out = vec![0u16; count];
+    let mut idx = 0usize;
+    for chunk in longs_bytes.as_chunks::<8>().0 {
+        let mut val = u64::from_be_bytes(*chunk);
+        for _ in 0..per_long {
+            if idx >= count {
+                break;
+            }
+            out[idx] = (val & mask) as u16;
+            val >>= bits;
+            idx += 1;
+        }
+    }
+    out
+}
+
+fn pack_longs(vals: &[u16], bits: u8, out: &mut Vec<u8>) {
+    let per_long = 64 / usize::from(bits);
+    let mask = (1u64 << bits) - 1;
+    let n_longs = vals.len().div_ceil(per_long);
+    out.put_i32(n_longs as i32);
+    let mut idx = 0usize;
+    for _ in 0..n_longs {
+        let mut v = 0u64;
+        for slot in 0..per_long {
+            if idx >= vals.len() {
+                break;
+            }
+            v |= (u64::from(vals[idx]) & mask) << (slot * usize::from(bits));
+            idx += 1;
+        }
+        out.put_u64(v);
+    }
+}
+
+fn write_varint_u32(mut v: u32, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push(((v & 0x7F) as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn read_varint_u32(data: &[u8], pos: &mut usize) -> io::Result<u32> {
+    let mut v = 0u32;
+    let mut shift = 0u32;
+    loop {
+        if *pos >= data.len() || shift >= 35 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated or oversized varint",
+            ));
+        }
+        let b = data[*pos];
+        *pos += 1;
+        v |= u32::from(b & 0x7F) << shift;
+        if b & 0x80 == 0 {
+            return Ok(v);
+        }
+        shift += 7;
+    }
+}
+
+fn write_varint_zigzag(diff: i32, out: &mut Vec<u8>) {
+    let mut zz = ((diff << 1) ^ (diff >> 31)) as u32;
+    while zz >= 0x80 {
+        out.push(((zz & 0x7F) as u8) | 0x80);
+        zz >>= 7;
+    }
+    out.push(zz as u8);
+}
+
+fn read_varint_zigzag(data: &[u8], pos: &mut usize) -> io::Result<i32> {
+    let mut zz = 0u32;
+    let mut shift = 0u32;
+    loop {
+        if *pos >= data.len() || shift >= 35 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated zigzag varint",
+            ));
+        }
+        let b = data[*pos];
+        *pos += 1;
+        zz |= u32::from(b & 0x7F) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    Ok(((zz >> 1) as i32) ^ -((zz & 1) as i32))
+}
+
+#[inline]
+fn read_u16_be(data: &[u8], off: usize) -> Option<u16> {
+    let slice = data.get(off..off + 2)?;
+    Some(u16::from_be_bytes([slice[0], slice[1]]))
+}
+
+#[inline]
+fn read_i32_be(data: &[u8], off: usize) -> Option<i32> {
+    let slice = data.get(off..off + 4)?;
+    Some(i32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+const SCALAR_SIZES: [usize; 7] = [0, 1, 2, 4, 8, 4, 8];
+
+/// Verify that `data` is a well-formed, complete Java NBT compound (tag 10).
+fn validate_nbt_compound(data: &[u8]) -> bool {
+    if data.len() < 4 || data[0] != 10 {
+        return false;
+    }
+    let Some(name_len) = read_u16_be(data, 1) else {
+        return false;
+    };
+    let root = 3 + usize::from(name_len);
+    if root > data.len() {
+        return false;
+    }
+    skip_nbt_tag(data, 10, root, 0) == Some(data.len())
+}
+
+fn skip_nbt_tag(data: &[u8], kind: u8, mut off: usize, depth: usize) -> Option<usize> {
+    if depth > MAX_NBT_DEPTH {
+        return None;
+    }
+    match kind {
+        0..=6 => {
+            let end = off.checked_add(SCALAR_SIZES[usize::from(kind)])?;
+            (end <= data.len()).then_some(end)
+        }
+        7 => {
+            let count = usize::try_from(read_i32_be(data, off)?).ok()?;
+            let end = off.checked_add(4)?.checked_add(count)?;
+            (end <= data.len()).then_some(end)
+        }
+        8 => {
+            let len = usize::from(read_u16_be(data, off)?);
+            let end = off.checked_add(2)?.checked_add(len)?;
+            (end <= data.len()).then_some(end)
+        }
+        9 => {
+            let child_kind = *data.get(off)?;
+            let count = usize::try_from(read_i32_be(data, off + 1)?).ok()?;
+            off += 5;
+            if child_kind == 0 {
+                return (count == 0).then_some(off);
+            }
+            for _ in 0..count {
+                off = skip_nbt_tag(data, child_kind, off, depth + 1)?;
+            }
+            Some(off)
+        }
+        10 => loop {
+            let child_kind = *data.get(off)?;
+            off += 1;
+            if child_kind == 0 {
+                return Some(off);
+            }
+            let name_len = usize::from(read_u16_be(data, off)?);
+            off = off.checked_add(2)?.checked_add(name_len)?;
+            if off > data.len() {
+                return None;
+            }
+            off = skip_nbt_tag(data, child_kind, off, depth + 1)?;
+        },
+        11 => {
+            let count = usize::try_from(read_i32_be(data, off)?).ok()?;
+            let end = off.checked_add(4)?.checked_add(count.checked_mul(4)?)?;
+            (end <= data.len()).then_some(end)
+        }
+        12 => {
+            let count = usize::try_from(read_i32_be(data, off)?).ok()?;
+            let end = off.checked_add(4)?.checked_add(count.checked_mul(8)?)?;
+            (end <= data.len()).then_some(end)
+        }
+        _ => None,
+    }
+}
+
+fn push_path_segment(path: &mut Vec<u8>, seg: &[u8]) {
+    path.push(0xFF);
+    path.extend_from_slice(&(seg.len() as u16).to_be_bytes());
+    path.extend_from_slice(seg);
+}
+
+#[derive(Default)]
+struct ColumnEncoder {
+    fields: BTreeMap<Vec<u8>, Vec<u8>>,
+    string_map: FxHashMap<Vec<u8>, u32>,
+    string_table: Vec<u8>,
+    rc: Option<RangeEncoder>,
+    literals_u8: Vec<u8>,
+    literals_u16: Vec<u8>,
+    block_meta: Vec<u8>,
+    hm_meta: BTreeMap<Vec<u8>, Vec<u8>>,
+    hm_deltas: BTreeMap<Vec<u8>, Vec<u8>>,
+    light_flags: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+impl ColumnEncoder {
+    fn intern_string(&mut self, raw: &[u8]) -> u32 {
+        if let Some(&id) = self.string_map.get(raw) {
+            return id;
+        }
+        let id = self.string_map.len() as u32;
+        self.string_map.insert(raw.to_vec(), id);
+        self.string_table.extend_from_slice(raw);
+        id
+    }
+    fn new() -> Self {
+        Self {
+            rc: Some(RangeEncoder::new()),
+            ..Self::default()
+        }
+    }
+
+    fn encode_chunk_nbt(&mut self, data: &[u8]) -> io::Result<()> {
+        let name_len = usize::from(
+            read_u16_be(data, 1)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "short NBT root"))?,
+        );
+        let root = 3 + name_len;
+        self.fields
+            .entry(b"<root>".to_vec())
+            .or_default()
+            .extend_from_slice(&data[..root]);
+        let mut path = Vec::new();
+        let end = self.scan_tag(data, 10, root, &mut path, None)?;
+        if end != data.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "trailing bytes after NBT root",
+            ));
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn scan_tag(
+        &mut self,
+        data: &[u8],
+        kind: u8,
+        mut off: usize,
+        path: &mut Vec<u8>,
+        palette_len_out: Option<&mut usize>,
+    ) -> io::Result<usize> {
+        match kind {
+            0..=6 => Ok(off + SCALAR_SIZES[usize::from(kind)]),
+            7 => Ok(off + 4 + read_i32_be(data, off).unwrap_or(0) as usize),
+            8 => Ok(off + 2 + usize::from(read_u16_be(data, off).unwrap_or(0))),
+            11 => Ok(off + 4 + (read_i32_be(data, off).unwrap_or(0) as usize) * 4),
+            12 => Ok(off + 4 + (read_i32_be(data, off).unwrap_or(0) as usize) * 8),
+            9 => {
+                let child_kind = data[off];
+                let count = read_i32_be(data, off + 1).unwrap_or(0) as usize;
+                self.fields
+                    .entry(path.clone())
+                    .or_default()
+                    .extend_from_slice(&data[off..off + 5]);
+                off += 5;
+                if let Some(slot) = palette_len_out {
+                    *slot = count;
+                }
+                let saved = path.len();
+                push_path_segment(path, b"[]");
+                let composite = matches!(child_kind, 9 | 10);
+                let mut prev_short: u16 = 0;
+                for _ in 0..count {
+                    let elem_start = off;
+                    off = self.scan_tag(data, child_kind, off, path, None)?;
+                    if !composite {
+                        if child_kind == 8 {
+                            let id = self.intern_string(&data[elem_start..off]);
+                            write_varint_u32(id, self.fields.entry(path.clone()).or_default());
+                        } else if child_kind == 2 {
+                            let val = u16::from_be_bytes([data[elem_start], data[elem_start + 1]]);
+                            let diff = val.wrapping_sub(prev_short) as i16;
+                            prev_short = val;
+                            write_varint_zigzag(
+                                i32::from(diff),
+                                self.fields.entry(path.clone()).or_default(),
+                            );
+                        } else {
+                            self.fields
+                                .entry(path.clone())
+                                .or_default()
+                                .extend_from_slice(&data[elem_start..off]);
+                        }
+                    }
+                }
+                path.truncate(saved);
+                Ok(off)
+            }
+            10 => {
+                let is_block_states = ends_with_segment(path, b"block_states");
+                let is_heightmaps = ends_with_segment(path, b"Heightmaps");
+                let mut palette_len: usize = 0;
+                #[expect(clippy::type_complexity)]
+                let mut children: Vec<(u8, Vec<u8>, Vec<u8>, usize, usize)> = Vec::new();
+                let mut layout_key = path.clone();
+                push_path_segment(&mut layout_key, b"<layout>");
+
+                loop {
+                    let ck = data[off];
+                    if ck == 0 {
+                        self.fields.entry(layout_key).or_default().push(0);
+                        off += 1;
+                        break;
+                    }
+                    let nl = usize::from(read_u16_be(data, off + 1).unwrap_or(0));
+                    let cs = off + 3 + nl;
+                    let cn = &data[off + 3..cs];
+                    self.fields
+                        .entry(layout_key.clone())
+                        .or_default()
+                        .extend_from_slice(&data[off..cs]);
+
+                    let saved = path.len();
+                    push_path_segment(path, cn);
+                    let composite = matches!(ck, 9 | 10);
+                    let ce = if composite {
+                        let plen_slot =
+                            (is_block_states && cn == b"palette").then_some(&mut palette_len);
+                        self.scan_tag(data, ck, cs, path, plen_slot)?
+                    } else {
+                        let end = self.scan_tag(data, ck, cs, path, None)?;
+                        children.push((ck, cn.to_vec(), path.clone(), cs, end));
+                        end
+                    };
+                    path.truncate(saved);
+                    off = ce;
+                }
+
+                if is_heightmaps {
+                    self.encode_heightmaps(data, &children);
+                    return Ok(off);
+                }
+
+                for (ck, cn, cp, cs, ce) in children {
+                    if is_block_states && cn == b"data" && ck == 12 {
+                        self.encode_block_states(data, &cp, cs, ce, palette_len);
+                        continue;
+                    }
+                    if (cn == b"BlockLight" || cn == b"SkyLight") && ck == 7 {
+                        self.encode_light(data, &cn, &cp, cs, ce);
+                        continue;
+                    }
+                    if ck == 8 {
+                        let id = self.intern_string(&data[cs..ce]);
+                        write_varint_u32(id, self.fields.entry(cp).or_default());
+                        continue;
+                    }
+                    self.fields
+                        .entry(cp)
+                        .or_default()
+                        .extend_from_slice(&data[cs..ce]);
+                }
+                Ok(off)
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown NBT tag",
+            )),
+        }
+    }
+
+    #[expect(clippy::type_complexity)]
+    fn encode_heightmaps(
+        &mut self,
+        data: &[u8],
+        children: &[(u8, Vec<u8>, Vec<u8>, usize, usize)],
+    ) {
+        let mut unpacked: BTreeMap<&[u8], Vec<u16>> = BTreeMap::new();
+        for (ck, cn, _, cs, ce) in children {
+            if *ck == 12 && read_i32_be(data, *cs) == Some(37) {
+                unpacked.insert(cn.as_slice(), unpack_longs(&data[*cs + 4..*ce], 256, 9));
+            }
+        }
+        let base_name: Option<&[u8]> = if unpacked.contains_key(b"WORLD_SURFACE".as_slice()) {
+            Some(b"WORLD_SURFACE".as_slice())
+        } else {
+            unpacked.keys().next().copied()
+        };
+        let base_vals = base_name.and_then(|name| unpacked.get(name));
+
+        for (_, cn, cp, cs, ce) in children {
+            if let Some(vals) = unpacked.get(cn.as_slice()) {
+                let is_base = base_name == Some(cn.as_slice()) || base_vals.is_none();
+                self.hm_meta
+                    .entry(cn.clone())
+                    .or_default()
+                    .push(if is_base { 1 } else { 2 });
+                let stream = self.hm_deltas.entry(cn.clone()).or_default();
+                if is_base {
+                    for i in 0..256 {
+                        let x = i & 15;
+                        let z = i >> 4;
+                        let pred = if x > 0 {
+                            i32::from(vals[i - 1])
+                        } else if z > 0 {
+                            i32::from(vals[i - 16])
+                        } else {
+                            0
+                        };
+                        let mut diff = (i32::from(vals[i]) - pred) & 0x1FF;
+                        if diff >= 256 {
+                            diff -= 512;
+                        }
+                        write_varint_zigzag(diff, stream);
+                    }
+                } else if let Some(base) = base_vals {
+                    let mut prev_r = 0i32;
+                    for i in 0..256 {
+                        let r = i32::from(vals[i]) - i32::from(base[i]);
+                        write_varint_zigzag(r - prev_r, stream);
+                        prev_r = r;
+                    }
+                }
+            } else {
+                self.hm_meta.entry(cn.clone()).or_default().push(0);
+                self.fields
+                    .entry(cp.clone())
+                    .or_default()
+                    .extend_from_slice(&data[*cs..*ce]);
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn encode_block_states(
+        &mut self,
+        data: &[u8],
+        cp: &[u8],
+        cs: usize,
+        ce: usize,
+        palette_len: usize,
+    ) {
+        let n_longs = read_i32_be(data, cs).unwrap_or(-1);
+        let bits = if palette_len > 1 {
+            ((palette_len - 1).ilog2() as u8 + 1).max(4)
+        } else {
+            4
+        };
+        let expected_longs = 4096usize.div_ceil(64 / usize::from(bits)) as i32;
+        if n_longs != expected_longs || palette_len <= 1 || palette_len > 4096 {
+            self.block_meta.push(0);
+            self.fields
+                .entry(cp.to_vec())
+                .or_default()
+                .extend_from_slice(&data[cs..ce]);
+            return;
+        }
+        let vals = unpack_longs(&data[cs + 4..ce], 4096, bits);
+        if vals.iter().any(|&v| usize::from(v) >= palette_len) {
+            self.block_meta.push(0);
+            self.fields
+                .entry(cp.to_vec())
+                .or_default()
+                .extend_from_slice(&data[cs..ce]);
+            return;
+        }
+
+        self.block_meta.push(1);
+        self.block_meta.push(bits);
+        self.block_meta
+            .extend_from_slice(&(palette_len as u16).to_le_bytes());
+
+        let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+        let mut is_lit = [0u8; 4096];
+        let mut run = 0u32;
+        let mut prev_rank_nz = 0usize;
+        let Some(rc) = self.rc.as_mut() else {
+            return;
+        };
+
+        for i in 0..4096 {
+            let v = i32::from(vals[i]);
+            let x = i & 15;
+            let z = (i >> 4) & 15;
+            let y = i >> 8;
+            let l = if x > 0 { i32::from(vals[i - 1]) } else { -1 };
+            let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
+            let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
+            let pl = if x > 0 { usize::from(is_lit[i - 1]) } else { 0 };
+            let pz = if z > 0 {
+                usize::from(is_lit[i - 16])
+            } else {
+                0
+            };
+            let py = if y > 0 {
+                usize::from(is_lit[i - 256])
+            } else {
+                0
+            };
+            let sub = pl | (pz << 1) | (py << 2);
+
+            let (ctx, sym) = if l == b && l == d {
+                let rb = match run {
+                    0 => 0,
+                    1 => 1,
+                    2..=7 => 2,
+                    _ => 3,
+                };
+                let c = sub | (rb << 3);
+                if v == l {
+                    run += 1;
+                    (c, 0)
+                } else {
+                    is_lit[i] = 1;
+                    run = 0;
+                    (c, 1)
+                }
+            } else if l == b {
+                run = 0;
+                let c = 32 + sub;
+                if v == l {
+                    (c, 0)
+                } else if v == d {
+                    (c, 1)
+                } else {
+                    is_lit[i] = 1;
+                    (c, 2)
+                }
+            } else if l == d {
+                run = 0;
+                let c = 40 + sub;
+                if v == l {
+                    (c, 0)
+                } else if v == b {
+                    (c, 1)
+                } else {
+                    is_lit[i] = 1;
+                    (c, 2)
+                }
+            } else if b == d {
+                run = 0;
+                let c = 48 + sub;
+                if v == l {
+                    (c, 0)
+                } else if v == b {
+                    (c, 1)
+                } else {
+                    is_lit[i] = 1;
+                    (c, 2)
+                }
+            } else {
+                run = 0;
+                let c = 56 + sub;
+                if v == l {
+                    (c, 0)
+                } else if v == b {
+                    (c, 1)
+                } else if v == d {
+                    (c, 2)
+                } else {
+                    is_lit[i] = 1;
+                    (c, 3)
+                }
+            };
+            rc.encode(ctx, sym);
+            if is_lit[i] != 0 {
+                let target = vals[i];
+                let mut rank = 0usize;
+                let mut adj_rank = 0usize;
+                let mut avail = 0usize;
+                for (pos, &item) in mtf.iter().enumerate() {
+                    let it = i32::from(item);
+                    if it == l || it == b || it == d {
+                        continue;
+                    }
+                    if item == target {
+                        rank = pos;
+                        adj_rank = avail;
+                    }
+                    avail += 1;
+                }
+                if rank > 0 {
+                    mtf.copy_within(0..rank, 1);
+                    mtf[0] = target;
+                }
+                if avail > 1 {
+                    if palette_len <= 256 {
+                        if avail == 2 {
+                            rc.encode(CTX_LIT2_BASE + prev_rank_nz, adj_rank);
+                        } else if avail == 3 {
+                            rc.encode(CTX_LIT3_BASE + prev_rank_nz, adj_rank);
+                        } else if adj_rank < 15 {
+                            rc.encode(CTX_LIT_BASE + prev_rank_nz, adj_rank);
+                        } else {
+                            rc.encode(CTX_LIT_BASE + prev_rank_nz, 15);
+                            self.literals_u8.push(adj_rank as u8);
+                        }
+                        prev_rank_nz = usize::from(adj_rank != 0);
+                    } else {
+                        self.literals_u16
+                            .extend_from_slice(&(adj_rank as u16).to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+
+    fn encode_light(&mut self, data: &[u8], cn: &[u8], cp: &[u8], cs: usize, ce: usize) {
+        let n_bytes = read_i32_be(data, cs).unwrap_or(-1);
+        let arr = &data[cs + 4..ce];
+        if n_bytes != 2048 || arr.len() != 2048 {
+            self.light_flags.entry(cn.to_vec()).or_default().push(2);
+            self.fields
+                .entry(cp.to_vec())
+                .or_default()
+                .extend_from_slice(&data[cs..ce]);
+            return;
+        }
+        let first = arr[0];
+        if arr.iter().all(|&b| b == first) {
+            let flags = self.light_flags.entry(cn.to_vec()).or_default();
+            flags.push(1);
+            flags.push(first);
+            return;
+        }
+        self.light_flags.entry(cn.to_vec()).or_default().push(0);
+        let mut nibs = [0u8; 4096];
+        for (bi, &bv) in arr.iter().enumerate() {
+            nibs[bi * 2] = bv & 0xF;
+            nibs[bi * 2 + 1] = bv >> 4;
+        }
+        let sky = usize::from(cn == b"SkyLight");
+        let Some(rc) = self.rc.as_mut() else {
+            return;
+        };
+        let mut zero_run = 0u32;
+        for step in 0..4096 {
+            let y_scan = step >> 8;
+            let y = if sky != 0 { 15 - y_scan } else { y_scan };
+            let z = (step >> 4) & 15;
+            let x = step & 15;
+            let i = (y << 8) | (z << 4) | x;
+            let l = if x > 0 {
+                nibs[i - 1]
+            } else if z > 0 {
+                nibs[i - 16]
+            } else if y_scan > 0 {
+                nibs[if sky != 0 { i + 256 } else { i - 256 }]
+            } else {
+                0
+            };
+            let b = if z > 0 { nibs[i - 16] } else { l };
+            let d = if y_scan > 0 {
+                nibs[if sky != 0 { i + 256 } else { i - 256 }]
+            } else {
+                l
+            };
+            let all_eq = usize::from(l == b && l == d);
+            let pred = if all_eq != 0 {
+                l
+            } else if sky != 0 {
+                if d == l || d == b {
+                    d
+                } else if l == b {
+                    l
+                } else {
+                    d
+                }
+            } else {
+                l.max(b).max(d).saturating_sub(1)
+            };
+            let delta = usize::from(nibs[i].wrapping_sub(pred) & 0xF);
+            let rb = match zero_run {
+                0 => 0,
+                1..=3 => 1,
+                4..=15 => 2,
+                _ => 3,
+            };
+            let extreme = usize::from(pred == 0 || pred == 15);
+            let zctx = CTX_LIGHT_ZERO_BASE + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb;
+            if delta == 0 {
+                rc.encode(zctx, 0);
+                zero_run += 1;
+            } else {
+                rc.encode(zctx, 1);
+                rc.encode(CTX_LIGHT_NZ_BASE + (sky << 1) + all_eq, delta - 1);
+                zero_run = 0;
+            }
+        }
+    }
+}
+
+fn ends_with_segment(path: &[u8], seg: &[u8]) -> bool {
+    let suffix_len = 3 + seg.len();
+    if path.len() < suffix_len {
+        return false;
+    }
+    let start = path.len() - suffix_len;
+    path[start] == 0xFF
+        && path[start + 1..start + 3] == (seg.len() as u16).to_be_bytes()
+        && &path[start + 3..] == seg
+}
+
+fn write_slice(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.put_u32(bytes.len() as u32);
+    out.extend_from_slice(bytes);
+}
+
+fn read_slice<'a>(buf: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    if buf.remaining() < 4 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated slice length",
+        ));
+    }
+    let len = buf.get_u32() as usize;
+    if buf.remaining() < len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated slice body",
+        ));
+    }
+    let slice = &buf[..len];
+    buf.advance(len);
+    Ok(slice)
+}
+
+/// Encode a complete set of region chunks into a Pump v2 file byte buffer.
+pub fn encode_region(region_x: i32, region_z: i32, chunks: &[V2Chunk]) -> io::Result<Vec<u8>> {
+    if chunks.len() > CHUNK_COUNT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "region exceeds 1024 chunks",
+        ));
+    }
+    let mut enc = ColumnEncoder::new();
+    let mut dir = Vec::with_capacity(chunks.len() * 11);
+    let mut raw_payloads = Vec::new();
+
+    for chunk in chunks {
+        let is_nbt = validate_nbt_compound(&chunk.payload);
+        dir.put_u16(chunk.index);
+        dir.put_u8(if is_nbt { KIND_JAVA_NBT } else { KIND_RAW });
+        dir.put_u64(chunk.timestamp);
+        if is_nbt {
+            enc.encode_chunk_nbt(&chunk.payload)?;
+        } else {
+            write_slice(&mut raw_payloads, &chunk.payload);
+        }
+    }
+
+    let rc_bytes = if enc.block_meta.is_empty() && enc.light_flags.is_empty() {
+        Vec::new()
+    } else {
+        enc.rc.take().map(RangeEncoder::finish).unwrap_or_default()
+    };
+
+    // Pack all columnar streams into one contiguous buffer for solid compression.
+    let mut blob = Vec::new();
+    write_slice(&mut blob, &dir);
+    write_slice(&mut blob, &raw_payloads);
+    write_slice(&mut blob, &enc.literals_u8);
+    write_slice(&mut blob, &enc.literals_u16);
+    write_slice(&mut blob, &enc.block_meta);
+    write_slice(&mut blob, &enc.string_table);
+
+    blob.put_u16(enc.hm_meta.len() as u16);
+    for (name, meta) in &enc.hm_meta {
+        blob.put_u16(name.len() as u16);
+        blob.extend_from_slice(name);
+        write_slice(&mut blob, meta);
+        write_slice(
+            &mut blob,
+            enc.hm_deltas.get(name).map_or(&[], Vec::as_slice),
+        );
+    }
+
+    blob.put_u8(enc.light_flags.len() as u8);
+    for (name, flags) in &enc.light_flags {
+        blob.put_u16(name.len() as u16);
+        blob.extend_from_slice(name);
+        write_slice(&mut blob, flags);
+    }
+
+    blob.put_u32(enc.fields.len() as u32);
+    for (path, bytes) in &enc.fields {
+        write_slice(&mut blob, path);
+        write_slice(&mut blob, bytes);
+    }
+
+    let uncompressed_len = u32::try_from(blob.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "region blob exceeds u32"))?;
+
+    // Pick the smaller of zrip (zstd level 4) and raw deflate (level 9).
+    let zstd_compressed = zrip::compress(&blob, zrip::MAX_LEVEL).map_err(io::Error::other)?;
+    let mut deflate_encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    deflate_encoder.write_all(&blob)?;
+    let deflate_compressed = deflate_encoder.finish()?;
+
+    let (codec, compressed_blob) = if deflate_compressed.len() < zstd_compressed.len() {
+        (CODEC_DEFLATE, deflate_compressed)
+    } else {
+        (CODEC_ZSTD, zstd_compressed)
+    };
+
+    let mut body = Vec::with_capacity(8 + rc_bytes.len() + compressed_blob.len());
+    body.put_u32(rc_bytes.len() as u32);
+    body.put_u32(uncompressed_len);
+    body.extend_from_slice(&rc_bytes);
+    body.extend_from_slice(&compressed_blob);
+    let checksum = xxh64(&body, 0);
+
+    let mut out = Vec::with_capacity(HEADER_BYTES_V2 + rc_bytes.len() + compressed_blob.len());
+    out.extend_from_slice(&SIGNATURE_V2);
+    out.put_i32(region_x);
+    out.put_i32(region_z);
+    out.put_u16(chunks.len() as u16);
+    out.put_u8(codec);
+    out.put_u8(0);
+    out.put_u64(checksum);
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+struct StreamCursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> StreamCursor<'a> {
+    const fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "cursor overflow"))?;
+        let slice = self.data.get(self.pos..end).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "truncated column stream")
+        })?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn take_u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+}
+
+struct ColumnDecoder<'a> {
+    fields: BTreeMap<&'a [u8], StreamCursor<'a>>,
+    strings: Vec<&'a [u8]>,
+    rc: RangeDecoder<'a>,
+    literals_u8: StreamCursor<'a>,
+    literals_u16: StreamCursor<'a>,
+    block_meta: StreamCursor<'a>,
+    hm_meta: BTreeMap<&'a [u8], StreamCursor<'a>>,
+    hm_deltas: BTreeMap<&'a [u8], StreamCursor<'a>>,
+    light_flags: BTreeMap<&'a [u8], StreamCursor<'a>>,
+}
+
+impl<'a> ColumnDecoder<'a> {
+    fn take_field(&mut self, key: &[u8], n: usize) -> io::Result<&'a [u8]> {
+        self.fields
+            .get_mut(key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing NBT column"))?
+            .take(n)
+    }
+
+    fn take_field_u8(&mut self, key: &[u8]) -> io::Result<u8> {
+        Ok(self.take_field(key, 1)?[0])
+    }
+
+    fn decode_chunk_nbt(&mut self) -> io::Result<Bytes> {
+        let mut out = Vec::with_capacity(4096);
+        let root_head = self.take_field(b"<root>", 3)?;
+        let name_len = usize::from(u16::from_be_bytes([root_head[1], root_head[2]]));
+        out.extend_from_slice(root_head);
+        let root_name = self.take_field(b"<root>", name_len)?;
+        out.extend_from_slice(root_name);
+        let mut path = Vec::new();
+        self.decode_tag(10, &mut path, &mut out, None, 0)?;
+        Ok(Bytes::from(out))
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn decode_tag(
+        &mut self,
+        kind: u8,
+        path: &mut Vec<u8>,
+        out: &mut Vec<u8>,
+        palette_len_out: Option<&mut usize>,
+        depth: usize,
+    ) -> io::Result<()> {
+        if depth > MAX_NBT_DEPTH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "NBT nesting depth exceeded",
+            ));
+        }
+        match kind {
+            0..=6 => {
+                let bytes = self.take_field(path, SCALAR_SIZES[usize::from(kind)])?;
+                out.extend_from_slice(bytes);
+                Ok(())
+            }
+            7 => {
+                let len_bytes = self.take_field(path, 4)?;
+                let count = usize::try_from(i32::from_be_bytes([
+                    len_bytes[0],
+                    len_bytes[1],
+                    len_bytes[2],
+                    len_bytes[3],
+                ]))
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative byte array"))?;
+                out.extend_from_slice(len_bytes);
+                out.extend_from_slice(self.take_field(path, count)?);
+                Ok(())
+            }
+            8 => {
+                let cursor = self.fields.get_mut(path.as_slice()).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "missing string column")
+                })?;
+                let id = read_varint_u32(cursor.data, &mut cursor.pos)? as usize;
+                let s = self.strings.get(id).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "string id out of range")
+                })?;
+                out.extend_from_slice(s);
+                Ok(())
+            }
+            11 => {
+                let len_bytes = self.take_field(path, 4)?;
+                let count = usize::try_from(i32::from_be_bytes([
+                    len_bytes[0],
+                    len_bytes[1],
+                    len_bytes[2],
+                    len_bytes[3],
+                ]))
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative int array"))?;
+                let byte_len = count.checked_mul(4).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "int array overflow")
+                })?;
+                out.extend_from_slice(len_bytes);
+                out.extend_from_slice(self.take_field(path, byte_len)?);
+                Ok(())
+            }
+            12 => {
+                let len_bytes = self.take_field(path, 4)?;
+                let count = usize::try_from(i32::from_be_bytes([
+                    len_bytes[0],
+                    len_bytes[1],
+                    len_bytes[2],
+                    len_bytes[3],
+                ]))
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative long array"))?;
+                let byte_len = count.checked_mul(8).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "long array overflow")
+                })?;
+                out.extend_from_slice(len_bytes);
+                out.extend_from_slice(self.take_field(path, byte_len)?);
+                Ok(())
+            }
+            9 => {
+                let header = self.take_field(path, 5)?;
+                let child_kind = header[0];
+                let count = usize::try_from(i32::from_be_bytes([
+                    header[1], header[2], header[3], header[4],
+                ]))
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative list length"))?;
+                out.extend_from_slice(header);
+                if let Some(slot) = palette_len_out {
+                    *slot = count;
+                }
+                let saved = path.len();
+                push_path_segment(path, b"[]");
+                if child_kind == 2 {
+                    let mut prev_short: u16 = 0;
+                    for _ in 0..count {
+                        let cursor = self.fields.get_mut(path.as_slice()).ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "missing short list column")
+                        })?;
+                        let diff = read_varint_zigzag(cursor.data, &mut cursor.pos)? as i16;
+                        prev_short = prev_short.wrapping_add(diff as u16);
+                        out.put_u16(prev_short);
+                    }
+                } else {
+                    for _ in 0..count {
+                        self.decode_tag(child_kind, path, out, None, depth + 1)?;
+                    }
+                }
+                path.truncate(saved);
+                Ok(())
+            }
+            10 => {
+                let is_block_states = ends_with_segment(path, b"block_states");
+                let is_heightmaps = ends_with_segment(path, b"Heightmaps");
+                let mut layout_key = path.clone();
+                push_path_segment(&mut layout_key, b"<layout>");
+
+                // First read all layout headers for this compound so we know child order,
+                // then reconstruct composite children in stream order and leaf children
+                // (preserving exact original order in `out`).
+                #[expect(clippy::type_complexity)]
+                let mut entries: Vec<(u8, Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+                let mut palette_len: usize = 0;
+
+                loop {
+                    let ck = self.take_field_u8(&layout_key)?;
+                    if ck == 0 {
+                        break;
+                    }
+                    let nl_bytes = self.take_field(&layout_key, 2)?;
+                    let nl = usize::from(u16::from_be_bytes([nl_bytes[0], nl_bytes[1]]));
+                    let cn = self.take_field(&layout_key, nl)?.to_vec();
+                    let saved = path.len();
+                    push_path_segment(path, &cn);
+                    let cp = path.clone();
+                    let composite_bytes = if matches!(ck, 9 | 10) {
+                        let mut sub = Vec::new();
+                        let plen_slot =
+                            (is_block_states && cn == b"palette").then_some(&mut palette_len);
+                        self.decode_tag(ck, path, &mut sub, plen_slot, depth + 1)?;
+                        Some(sub)
+                    } else {
+                        None
+                    };
+                    path.truncate(saved);
+                    entries.push((ck, cn, cp, composite_bytes));
+                }
+
+                if is_heightmaps {
+                    self.decode_heightmaps(&entries, out)?;
+                    out.push(0);
+                    return Ok(());
+                }
+
+                // Decode leaf payloads in the exact same order the encoder wrote them
+                // (which is identical to `entries` order for non-composite children).
+                let mut leaf_payloads: Vec<Vec<u8>> = Vec::with_capacity(entries.len());
+                for (ck, cn, cp, composite) in &entries {
+                    if composite.is_some() {
+                        leaf_payloads.push(Vec::new());
+                        continue;
+                    }
+                    let mut buf = Vec::new();
+                    if is_block_states && cn == b"data" && *ck == 12 {
+                        self.decode_block_states(cp, &mut buf)?;
+                    } else if (cn == b"BlockLight" || cn == b"SkyLight") && *ck == 7 {
+                        self.decode_light(cn, cp, &mut buf)?;
+                    } else {
+                        let mut child_path = cp.clone();
+                        self.decode_tag(*ck, &mut child_path, &mut buf, None, depth + 1)?;
+                    }
+                    leaf_payloads.push(buf);
+                }
+
+                // Reassemble compound in exact original child order.
+                for ((ck, cn, _, composite), leaf) in entries.into_iter().zip(leaf_payloads) {
+                    out.push(ck);
+                    out.put_u16(cn.len() as u16);
+                    out.extend_from_slice(&cn);
+                    if let Some(sub) = composite {
+                        out.extend_from_slice(&sub);
+                    } else {
+                        out.extend_from_slice(&leaf);
+                    }
+                }
+                out.push(0);
+                let _ = palette_len;
+                Ok(())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown NBT tag",
+            )),
+        }
+    }
+
+    #[expect(clippy::type_complexity)]
+    fn decode_heightmaps(
+        &mut self,
+        entries: &[(u8, Vec<u8>, Vec<u8>, Option<Vec<u8>>)],
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        // Pass 1: read metadata and decode base heightmap (kind == 1) and raw fallbacks (kind == 0)
+        // in encoder order! Note the encoder iterates `children` in order, writing meta & delta
+        // for every non-composite child. For kind == 2, we decode the residuals now and add `base`
+        // once `base` is known (since `WORLD_SURFACE` might appear after another heightmap in compound order).
+        enum HmDecoded {
+            Raw(Vec<u8>),
+            Base(Vec<u16>),
+            Delta(Vec<i32>),
+        }
+        let mut decoded = Vec::with_capacity(entries.len());
+        let mut base_vals: Option<Vec<u16>> = None;
+
+        for (ck, cn, cp, composite) in entries {
+            if composite.is_some() {
+                decoded.push(HmDecoded::Raw(Vec::new()));
+                continue;
+            }
+            let mode = self
+                .hm_meta
+                .get_mut(cn.as_slice())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing hm meta"))?
+                .take_u8()?;
+            match mode {
+                0 => {
+                    let mut buf = Vec::new();
+                    let mut p = cp.clone();
+                    self.decode_tag(*ck, &mut p, &mut buf, None, 1)?;
+                    decoded.push(HmDecoded::Raw(buf));
+                }
+                1 => {
+                    let cursor = self.hm_deltas.get_mut(cn.as_slice()).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "missing hm deltas")
+                    })?;
+                    let mut vals = vec![0u16; 256];
+                    for i in 0..256 {
+                        let x = i & 15;
+                        let z = i >> 4;
+                        let pred = if x > 0 {
+                            i32::from(vals[i - 1])
+                        } else if z > 0 {
+                            i32::from(vals[i - 16])
+                        } else {
+                            0
+                        };
+                        let diff = read_varint_zigzag(cursor.data, &mut cursor.pos)?;
+                        vals[i] = ((pred + diff) & 0x1FF) as u16;
+                    }
+                    base_vals = Some(vals.clone());
+                    decoded.push(HmDecoded::Base(vals));
+                }
+                2 => {
+                    let cursor = self.hm_deltas.get_mut(cn.as_slice()).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "missing hm deltas")
+                    })?;
+                    let mut residuals = vec![0i32; 256];
+                    let mut prev_r = 0i32;
+                    for slot in &mut residuals {
+                        let diff = read_varint_zigzag(cursor.data, &mut cursor.pos)?;
+                        prev_r += diff;
+                        *slot = prev_r;
+                    }
+                    decoded.push(HmDecoded::Delta(residuals));
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid heightmap mode",
+                    ));
+                }
+            }
+        }
+
+        for ((ck, cn, _, composite), item) in entries.iter().zip(decoded) {
+            out.push(*ck);
+            out.put_u16(cn.len() as u16);
+            out.extend_from_slice(cn);
+            if let Some(sub) = composite {
+                out.extend_from_slice(sub);
+                continue;
+            }
+            match item {
+                HmDecoded::Raw(buf) => out.extend_from_slice(&buf),
+                HmDecoded::Base(vals) => pack_longs(&vals, 9, out),
+                HmDecoded::Delta(residuals) => {
+                    let base = base_vals.as_ref().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "missing base heightmap")
+                    })?;
+                    let mut vals = vec![0u16; 256];
+                    for i in 0..256 {
+                        vals[i] = ((i32::from(base[i]) + residuals[i]) & 0x1FF) as u16;
+                    }
+                    pack_longs(&vals, 9, out);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn decode_block_states(&mut self, cp: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
+        let encoded = self.block_meta.take_u8()?;
+        if encoded == 0 {
+            let mut p = cp.to_vec();
+            return self.decode_tag(12, &mut p, out, None, 1);
+        }
+        if encoded != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid block_meta mode",
+            ));
+        }
+        let bits = self.block_meta.take_u8()?;
+        let plen_bytes = self.block_meta.take(2)?;
+        let palette_len = usize::from(u16::from_le_bytes([plen_bytes[0], plen_bytes[1]]));
+        if palette_len <= 1 || palette_len > 4096 || !(4..=16).contains(&bits) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid block_states metadata",
+            ));
+        }
+
+        let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+        let mut vals = [0u16; 4096];
+        let mut is_lit = [0u8; 4096];
+        let mut run = 0u32;
+        let mut prev_rank_nz = 0usize;
+
+        for i in 0..4096 {
+            let x = i & 15;
+            let z = (i >> 4) & 15;
+            let y = i >> 8;
+            let l = if x > 0 { i32::from(vals[i - 1]) } else { -1 };
+            let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
+            let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
+            let pl = if x > 0 { usize::from(is_lit[i - 1]) } else { 0 };
+            let pz = if z > 0 {
+                usize::from(is_lit[i - 16])
+            } else {
+                0
+            };
+            let py = if y > 0 {
+                usize::from(is_lit[i - 256])
+            } else {
+                0
+            };
+            let sub = pl | (pz << 1) | (py << 2);
+
+            let v_opt: Option<i32> = if l == b && l == d {
+                let rb = match run {
+                    0 => 0,
+                    1 => 1,
+                    2..=7 => 2,
+                    _ => 3,
+                };
+                let sym = self.rc.decode(sub | (rb << 3));
+                if sym == 0 {
+                    run += 1;
+                    Some(l)
+                } else {
+                    is_lit[i] = 1;
+                    run = 0;
+                    None
+                }
+            } else if l == b {
+                run = 0;
+                match self.rc.decode(32 + sub) {
+                    0 => Some(l),
+                    1 => Some(d),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            } else if l == d {
+                run = 0;
+                match self.rc.decode(40 + sub) {
+                    0 => Some(l),
+                    1 => Some(b),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            } else if b == d {
+                run = 0;
+                match self.rc.decode(48 + sub) {
+                    0 => Some(l),
+                    1 => Some(b),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            } else {
+                run = 0;
+                match self.rc.decode(56 + sub) {
+                    0 => Some(l),
+                    1 => Some(b),
+                    2 => Some(d),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            };
+
+            vals[i] = if let Some(v) = v_opt {
+                if v < 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "predicted missing boundary voxel",
+                    ));
+                }
+                v as u16
+            } else {
+                let mut avail = 0usize;
+                for &item in &mtf {
+                    let it = i32::from(item);
+                    if it != l && it != b && it != d {
+                        avail += 1;
+                    }
+                }
+                if avail == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "no available MTF literal symbol",
+                    ));
+                }
+                let adj_rank = if avail == 1 {
+                    0
+                } else if palette_len <= 256 {
+                    let r = if avail == 2 {
+                        self.rc.decode(CTX_LIT2_BASE + prev_rank_nz)
+                    } else if avail == 3 {
+                        self.rc.decode(CTX_LIT3_BASE + prev_rank_nz)
+                    } else {
+                        let sym = self.rc.decode(CTX_LIT_BASE + prev_rank_nz);
+                        if sym < 15 {
+                            sym
+                        } else {
+                            usize::from(self.literals_u8.take_u8()?)
+                        }
+                    };
+                    prev_rank_nz = usize::from(r != 0);
+                    r
+                } else {
+                    let b_bytes = self.literals_u16.take(2)?;
+                    usize::from(u16::from_le_bytes([b_bytes[0], b_bytes[1]]))
+                };
+                if adj_rank >= avail {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "MTF literal rank out of range",
+                    ));
+                }
+                let mut rank = 0usize;
+                let mut seen = 0usize;
+                for (pos, &item) in mtf.iter().enumerate() {
+                    let it = i32::from(item);
+                    if it == l || it == b || it == d {
+                        continue;
+                    }
+                    if seen == adj_rank {
+                        rank = pos;
+                        break;
+                    }
+                    seen += 1;
+                }
+                let val = mtf[rank];
+                if rank > 0 {
+                    mtf.copy_within(0..rank, 1);
+                    mtf[0] = val;
+                }
+                val
+            };
+        }
+
+        pack_longs(&vals, bits, out);
+        Ok(())
+    }
+
+    fn decode_light(&mut self, cn: &[u8], cp: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
+        let mode = self
+            .light_flags
+            .get_mut(cn)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing light flags"))?
+            .take_u8()?;
+        match mode {
+            2 => {
+                let mut p = cp.to_vec();
+                self.decode_tag(7, &mut p, out, None, 1)
+            }
+            1 => {
+                let val = self
+                    .light_flags
+                    .get_mut(cn)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing light val"))?
+                    .take_u8()?;
+                out.put_i32(2048);
+                out.resize(out.len() + 2048, val);
+                Ok(())
+            }
+            0 => {
+                let mut nibs = [0u8; 4096];
+                let sky = usize::from(cn == b"SkyLight");
+                let mut zero_run = 0u32;
+                for step in 0..4096 {
+                    let y_scan = step >> 8;
+                    let y = if sky != 0 { 15 - y_scan } else { y_scan };
+                    let z = (step >> 4) & 15;
+                    let x = step & 15;
+                    let i = (y << 8) | (z << 4) | x;
+                    let l = if x > 0 {
+                        nibs[i - 1]
+                    } else if z > 0 {
+                        nibs[i - 16]
+                    } else if y_scan > 0 {
+                        nibs[if sky != 0 { i + 256 } else { i - 256 }]
+                    } else {
+                        0
+                    };
+                    let b = if z > 0 { nibs[i - 16] } else { l };
+                    let d = if y_scan > 0 {
+                        nibs[if sky != 0 { i + 256 } else { i - 256 }]
+                    } else {
+                        l
+                    };
+                    let all_eq = usize::from(l == b && l == d);
+                    let pred = if all_eq != 0 {
+                        l
+                    } else if sky != 0 {
+                        if d == l || d == b {
+                            d
+                        } else if l == b {
+                            l
+                        } else {
+                            d
+                        }
+                    } else {
+                        l.max(b).max(d).saturating_sub(1)
+                    };
+                    let rb = match zero_run {
+                        0 => 0,
+                        1..=3 => 1,
+                        4..=15 => 2,
+                        _ => 3,
+                    };
+                    let extreme = usize::from(pred == 0 || pred == 15);
+                    let zctx =
+                        CTX_LIGHT_ZERO_BASE + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb;
+                    let delta = if self.rc.decode(zctx) == 0 {
+                        zero_run += 1;
+                        0u8
+                    } else {
+                        zero_run = 0;
+                        (self.rc.decode(CTX_LIGHT_NZ_BASE + (sky << 1) + all_eq) + 1) as u8
+                    };
+                    nibs[i] = pred.wrapping_add(delta) & 0xF;
+                }
+                out.put_i32(2048);
+                out.reserve(2048);
+                for bi in 0..2048 {
+                    out.push(nibs[bi * 2] | (nibs[bi * 2 + 1] << 4));
+                }
+                Ok(())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid light mode",
+            )),
+        }
+    }
+}
+
+/// Decode an entire Pump v2 region file into its individual chunks.
+#[expect(clippy::too_many_lines)]
+pub fn decode_region(raw: &[u8]) -> Result<V2Region, ChunkReadingError> {
+    if raw.len() < HEADER_BYTES_V2 || raw[..8] != SIGNATURE_V2 {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let mut header = &raw[8..HEADER_BYTES_V2];
+    let region_x = header.get_i32();
+    let region_z = header.get_i32();
+    let chunk_count = usize::from(header.get_u16());
+    let codec = header.get_u8();
+    let _flags = header.get_u8();
+    let expected_checksum = header.get_u64();
+    let rc_len = header.get_u32() as usize;
+    let uncompressed_len = header.get_u32() as usize;
+
+    if chunk_count > CHUNK_COUNT || uncompressed_len > MAX_REGION_UNCOMPRESSED_BYTES {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let body = &raw[28..];
+    if xxh64(body, 0) != expected_checksum {
+        return Err(ChunkReadingError::IoError(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pump v2 region checksum mismatch",
+        )));
+    }
+    let rc_end = HEADER_BYTES_V2
+        .checked_add(rc_len)
+        .filter(|&end| end <= raw.len())
+        .ok_or(ChunkReadingError::InvalidHeader)?;
+    let rc_bytes = &raw[HEADER_BYTES_V2..rc_end];
+    let compressed_blob = &raw[rc_end..];
+
+    let blob = match codec {
+        CODEC_ZSTD => zrip::decompress_with_limit(compressed_blob, uncompressed_len)
+            .map_err(|e| ChunkReadingError::IoError(io::Error::other(e)))?,
+        CODEC_DEFLATE => {
+            let decoder = DeflateDecoder::new(compressed_blob);
+            let mut buf = Vec::with_capacity(uncompressed_len.min(1024 * 1024));
+            decoder
+                .take(uncompressed_len as u64 + 1)
+                .read_to_end(&mut buf)
+                .map_err(ChunkReadingError::IoError)?;
+            buf
+        }
+        _ => return Err(ChunkReadingError::InvalidHeader),
+    };
+    if blob.len() != uncompressed_len {
+        return Err(ChunkReadingError::IoError(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pump v2 uncompressed length mismatch",
+        )));
+    }
+
+    let mut cur: &[u8] = &blob;
+    let dir_bytes = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+    let raw_payloads_bytes = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+    let literals_u8 = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+    let literals_u16 = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+    let block_meta = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+    let string_table_bytes = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+    let mut strings = Vec::new();
+    let mut sp = 0usize;
+    while sp < string_table_bytes.len() {
+        let slen = usize::from(
+            read_u16_be(string_table_bytes, sp).ok_or(ChunkReadingError::InvalidHeader)?,
+        );
+        let send = sp
+            .checked_add(2)
+            .and_then(|v| v.checked_add(slen))
+            .filter(|&end| end <= string_table_bytes.len())
+            .ok_or(ChunkReadingError::InvalidHeader)?;
+        strings.push(&string_table_bytes[sp..send]);
+        sp = send;
+    }
+
+    if cur.remaining() < 2 {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let hm_count = usize::from(cur.get_u16());
+    let mut hm_meta = BTreeMap::new();
+    let mut hm_deltas = BTreeMap::new();
+    for _ in 0..hm_count {
+        if cur.remaining() < 2 {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let nlen = usize::from(cur.get_u16());
+        if cur.remaining() < nlen {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let name = &cur[..nlen];
+        cur.advance(nlen);
+        let meta = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+        let deltas = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+        hm_meta.insert(name, StreamCursor::new(meta));
+        hm_deltas.insert(name, StreamCursor::new(deltas));
+    }
+
+    if cur.remaining() < 1 {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let light_count = usize::from(cur.get_u8());
+    let mut light_flags = BTreeMap::new();
+    for _ in 0..light_count {
+        if cur.remaining() < 2 {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let nlen = usize::from(cur.get_u16());
+        if cur.remaining() < nlen {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let name = &cur[..nlen];
+        cur.advance(nlen);
+        let flags = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+        light_flags.insert(name, StreamCursor::new(flags));
+    }
+
+    if cur.remaining() < 4 {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let field_count = cur.get_u32() as usize;
+    let mut fields = BTreeMap::new();
+    for _ in 0..field_count {
+        let key = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+        let val = read_slice(&mut cur).map_err(ChunkReadingError::IoError)?;
+        fields.insert(key, StreamCursor::new(val));
+    }
+
+    let mut decoder = ColumnDecoder {
+        fields,
+        strings,
+        rc: RangeDecoder::new(rc_bytes),
+        literals_u8: StreamCursor::new(literals_u8),
+        literals_u16: StreamCursor::new(literals_u16),
+        block_meta: StreamCursor::new(block_meta),
+        hm_meta,
+        hm_deltas,
+        light_flags,
+    };
+
+    if dir_bytes.len() != chunk_count * 11 {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let mut dir_cur = dir_bytes;
+    let mut raw_cur = raw_payloads_bytes;
+    let mut chunks = Vec::with_capacity(chunk_count);
+    for _ in 0..chunk_count {
+        let index = dir_cur.get_u16();
+        let kind = dir_cur.get_u8();
+        let timestamp = dir_cur.get_u64();
+        if usize::from(index) >= CHUNK_COUNT {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let payload = match kind {
+            KIND_JAVA_NBT => decoder
+                .decode_chunk_nbt()
+                .map_err(ChunkReadingError::IoError)?,
+            KIND_RAW => {
+                let slice = read_slice(&mut raw_cur).map_err(ChunkReadingError::IoError)?;
+                Bytes::copy_from_slice(slice)
+            }
+            _ => return Err(ChunkReadingError::InvalidHeader),
+        };
+        chunks.push(V2Chunk {
+            index,
+            timestamp,
+            payload,
+        });
+    }
+
+    Ok(V2Region {
+        region_x,
+        region_z,
+        chunks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_coder_round_trips_all_contexts() {
+        let mut enc = RangeEncoder::new();
+        let mut expected = Vec::new();
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let ctx = (state as usize) % NUM_CTX;
+            let sym = ((state >> 8) as usize) % ctx_arity(ctx);
+            enc.encode(ctx, sym);
+            expected.push((ctx, sym));
+        }
+        let encoded = enc.finish();
+        let mut dec = RangeDecoder::new(&encoded);
+        for (ctx, sym) in expected {
+            assert_eq!(dec.decode(ctx), sym);
+        }
+    }
+
+    fn sample_chunk_nbt() -> Vec<u8> {
+        // Minimal valid NBT compound containing block_states, Heightmaps, SkyLight, and custom tags.
+        let mut nbt = Vec::new();
+        nbt.push(10); // root compound
+        nbt.put_u16(0); // empty name
+        // Int tag DataVersion
+        nbt.push(3);
+        nbt.put_u16(11);
+        nbt.extend_from_slice(b"DataVersion");
+        nbt.put_i32(4786);
+        // Compound Heightmaps with WORLD_SURFACE + OCEAN_FLOOR
+        nbt.push(10);
+        nbt.put_u16(10);
+        nbt.extend_from_slice(b"Heightmaps");
+        let ws: Vec<u16> = (0..256).map(|i| 64 + ((i / 16) as u16)).collect();
+        let of: Vec<u16> = (0..256).map(|i| 62 + ((i / 16) as u16)).collect();
+        nbt.push(12);
+        nbt.put_u16(13);
+        nbt.extend_from_slice(b"WORLD_SURFACE");
+        pack_longs(&ws, 9, &mut nbt);
+        nbt.push(12);
+        nbt.put_u16(11);
+        nbt.extend_from_slice(b"OCEAN_FLOOR");
+        pack_longs(&of, 9, &mut nbt);
+        nbt.push(0); // end Heightmaps
+        // List sections (1 compound)
+        nbt.push(9);
+        nbt.put_u16(8);
+        nbt.extend_from_slice(b"sections");
+        nbt.push(10);
+        nbt.put_i32(1);
+        // section compound: SkyLight (uniform) + BlockLight (non-uniform) + block_states
+        nbt.push(7);
+        nbt.put_u16(8);
+        nbt.extend_from_slice(b"SkyLight");
+        nbt.put_i32(2048);
+        nbt.resize(nbt.len() + 2048, 0xFF);
+        nbt.push(7);
+        nbt.put_u16(10);
+        nbt.extend_from_slice(b"BlockLight");
+        nbt.put_i32(2048);
+        for i in 0..2048u16 {
+            nbt.push(((i & 0xF) as u8) | ((((i + 1) & 0xF) as u8) << 4));
+        }
+        // block_states compound
+        nbt.push(10);
+        nbt.put_u16(12);
+        nbt.extend_from_slice(b"block_states");
+        // palette list of 3 compounds
+        nbt.push(9);
+        nbt.put_u16(7);
+        nbt.extend_from_slice(b"palette");
+        nbt.push(10);
+        nbt.put_i32(3);
+        for name in ["minecraft:stone", "minecraft:dirt", "minecraft:air"] {
+            nbt.push(8);
+            nbt.put_u16(4);
+            nbt.extend_from_slice(b"Name");
+            nbt.put_u16(name.len() as u16);
+            nbt.extend_from_slice(name.as_bytes());
+            nbt.push(0);
+        }
+        // data long array (4096 entries, 4 bits -> 256 longs)
+        let voxels: Vec<u16> = (0..4096)
+            .map(|i| {
+                let y = i >> 8;
+                if y < 6 {
+                    0
+                } else if y < 8 {
+                    1
+                } else {
+                    2
+                }
+            })
+            .collect();
+        nbt.push(12);
+        nbt.put_u16(4);
+        nbt.extend_from_slice(b"data");
+        pack_longs(&voxels, 4, &mut nbt);
+        nbt.push(0); // end block_states
+        nbt.push(0); // end section
+        nbt.push(0); // end root
+        nbt
+    }
+
+    #[test]
+    fn v2_round_trips_raw_and_nbt_chunks_bit_for_bit() {
+        let nbt = sample_chunk_nbt();
+
+        let chunks = vec![
+            V2Chunk {
+                index: 5,
+                timestamp: 1_700_000_005,
+                payload: Bytes::from(nbt.clone()),
+            },
+            V2Chunk {
+                index: 42,
+                timestamp: 1_700_000_042,
+                payload: Bytes::from_static(b"PCHKraw-native-chunk"),
+            },
+        ];
+        let encoded = encode_region(3, -2, &chunks).unwrap();
+        // Encoding must be deterministic and compress well below the raw NBT size.
+        assert_eq!(encoded, encode_region(3, -2, &chunks).unwrap());
+        let rc_len = u32::from_be_bytes([encoded[28], encoded[29], encoded[30], encoded[31]]);
+        let uncompressed_len =
+            u32::from_be_bytes([encoded[32], encoded[33], encoded[34], encoded[35]]);
+        assert_eq!(rc_len, 667);
+        assert_eq!(uncompressed_len, 1259);
+        assert!(
+            encoded.len() < nbt.len() / 5,
+            "unexpectedly large v2 region: {} (raw NBT {})",
+            encoded.len(),
+            nbt.len(),
+        );
+        let decoded = decode_region(&encoded).unwrap();
+        assert_eq!(decoded.region_x, 3);
+        assert_eq!(decoded.region_z, -2);
+        assert_eq!(decoded.chunks.len(), 2);
+        assert_eq!(decoded.chunks[0].index, 5);
+        assert_eq!(decoded.chunks[0].timestamp, 1_700_000_005);
+        assert_eq!(decoded.chunks[0].payload.as_ref(), nbt.as_slice());
+        assert_eq!(decoded.chunks[1].index, 42);
+        assert_eq!(decoded.chunks[1].payload.as_ref(), b"PCHKraw-native-chunk");
+    }
+}

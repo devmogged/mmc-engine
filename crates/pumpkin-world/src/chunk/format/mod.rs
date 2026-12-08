@@ -35,6 +35,7 @@ use super::{
 pub mod anvil;
 pub mod linear;
 pub mod pump;
+pub mod pump_v2;
 mod zstd;
 
 /// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
@@ -1865,6 +1866,16 @@ impl LightContainer {
     #[inline]
     pub fn fill(&mut self, value: u8) {
         *self = Self::new_filled(value);
+    }
+
+    /// Collapses uniform owned buffers back to static shared slices to reclaim heap memory.
+    #[inline]
+    pub fn compact(&mut self) {
+        if let Self::Full(Cow::Owned(bytes)) = self
+            && let Some(shared) = Self::shared_bytes(bytes)
+        {
+            *self = Self::Full(Cow::Borrowed(shared));
+        }
     }
 }
 
