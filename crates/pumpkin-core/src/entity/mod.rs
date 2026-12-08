@@ -2260,6 +2260,8 @@ fn empty_custom_name() -> Arc<Option<TextComponent>> {
     EMPTY.clone()
 }
 
+pub(crate) const NON_PLAYER_PORTAL_COOLDOWN: u32 = 300;
+
 impl Entity {
     #[must_use]
     pub fn get_server(&self) -> Option<std::sync::Arc<Server>> {
@@ -2955,7 +2957,7 @@ impl Entity {
         if self.entity_type == &EntityType::PLAYER {
             10
         } else {
-            300
+            NON_PLAYER_PORTAL_COOLDOWN
         }
     }
 
