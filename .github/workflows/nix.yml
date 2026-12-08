@@ -5,15 +5,13 @@ concurrency:
   cancel-in-progress: true
 
 on:
+  # A full Nix build of the engine. Only the Nix packaging triggers it; nothing here ships through Nix.
   push:
     branches:
       - "moddedmc"
     paths:
       - "**.nix"
       - "flake.lock"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/**"
       - ".github/workflows/nix.yml"
   workflow_dispatch:
 
