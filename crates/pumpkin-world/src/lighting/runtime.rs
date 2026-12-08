@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
 use crossbeam::queue::SegQueue;
@@ -289,7 +289,25 @@ pub struct DynamicLightEngine {
     // Generation jobs may light disjoint neighborhoods concurrently, but must
     // not read or write live light while a runtime decrease/increase is running.
     live_updates: RwLock<()>,
+    /// Non-zero while this world has parallel Rayon tasks running that may query
+    /// light levels; forces light flushes to run serially so `live_updates` is
+    /// never held across a nested Rayon `par_iter` while Rayon workers wait on it.
+    parallel_flush_suppressed: AtomicUsize,
     changed_chunks: SegQueue<Vector2<i32>>,
+}
+
+/// RAII guard suppressing parallel Rayon fan-out inside [`DynamicLightEngine::flush_updates`]
+/// while parallel world work (such as entity islands) is active on the global Rayon pool.
+pub struct ParallelLightFlushSuppressGuard<'a> {
+    engine: &'a DynamicLightEngine,
+}
+
+impl Drop for ParallelLightFlushSuppressGuard<'_> {
+    fn drop(&mut self) {
+        self.engine
+            .parallel_flush_suppressed
+            .fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl DynamicLightEngine {
@@ -305,8 +323,17 @@ impl DynamicLightEngine {
             sky_decrease: SegQueue::new(),
             sky_increase: SegQueue::new(),
             live_updates: RwLock::new(()),
+            parallel_flush_suppressed: AtomicUsize::new(0),
             changed_chunks: SegQueue::new(),
         }
+    }
+
+    /// Suppresses nested Rayon fan-out during `flush_updates` for the guard's lifetime.
+    #[must_use]
+    pub fn suppress_parallel_flush(&self) -> ParallelLightFlushSuppressGuard<'_> {
+        self.parallel_flush_suppressed
+            .fetch_add(1, Ordering::AcqRel);
+        ParallelLightFlushSuppressGuard { engine: self }
     }
 
     pub(crate) fn lock_generation(&self) -> RwLockReadGuard<'_, ()> {
@@ -368,6 +395,10 @@ impl DynamicLightEngine {
 
     /// Processes all queued block and sky light updates in a single chunk-cached pass.
     pub fn flush_updates(&self, level: &Arc<Level>) {
+        self.flush_updates_inner(level, true);
+    }
+
+    fn flush_updates_inner(&self, level: &Arc<Level>, allow_parallel: bool) {
         if !self.has_pending.swap(false, Ordering::AcqRel) {
             return;
         }
@@ -402,9 +433,11 @@ impl DynamicLightEngine {
 
         let engine_addr = std::ptr::from_ref(self) as usize;
         let (_live_guard, _live_scope) = self.acquire_live_write();
+        let use_parallel =
+            allow_parallel && self.parallel_flush_suppressed.load(Ordering::Acquire) == 0;
 
         if !dirty_block.is_empty() {
-            if let Some(islands) = partition_light_islands(&dirty_block) {
+            if use_parallel && let Some(islands) = partition_light_islands(&dirty_block) {
                 islands.into_par_iter().for_each(|island| {
                     let _worker_scope = LiveLightWriteScope::enter(engine_addr);
                     let mut cache = LightChunkCache::new(&self.changed_chunks);
@@ -427,7 +460,7 @@ impl DynamicLightEngine {
         }
 
         if !dirty_sky.is_empty() {
-            if let Some(islands) = partition_light_islands(&dirty_sky) {
+            if use_parallel && let Some(islands) = partition_light_islands(&dirty_sky) {
                 islands.into_par_iter().for_each(|island| {
                     let _worker_scope = LiveLightWriteScope::enter(engine_addr);
                     let mut cache = LightChunkCache::new(&self.changed_chunks);
@@ -513,7 +546,7 @@ impl DynamicLightEngine {
     /// This updates Block Light, Sky Light, and ensures the source block is valid.
     pub fn update_lighting_at(&self, level: &Arc<Level>, pos: BlockPos) {
         self.queue_lighting_at(pos, true, true);
-        self.flush_updates(level);
+        self.flush_updates_inner(level, false);
     }
 
     pub fn queue_block_light_decrease(&self, pos: BlockPos, level: u8) {
@@ -1672,7 +1705,7 @@ impl DynamicLightEngine {
 
     pub fn get_block_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> Option<u8> {
         if self.has_pending.load(Ordering::Acquire) {
-            self.flush_updates(level);
+            self.flush_updates_inner(level, false);
         }
         self.get_block_light_level_sync(level, position)
     }
@@ -1723,7 +1756,7 @@ impl DynamicLightEngine {
 
     pub fn get_sky_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> u8 {
         if self.has_pending.load(Ordering::Acquire) {
-            self.flush_updates(level);
+            self.flush_updates_inner(level, false);
         }
         self.get_sky_light_level_sync(level, position)
     }

@@ -360,4 +360,14 @@ impl Goal for BowAttackGoal {
     fn controls(&self) -> Controls {
         self.goal_control
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, running: bool) -> Option<super::GoalReach> {
+        if running && self.draw_ticks >= Self::DRAW_TIME - 1 {
+            return None;
+        }
+        Some(super::GoalReach {
+            speed: self.speed,
+            ..Default::default()
+        })
+    }
 }
