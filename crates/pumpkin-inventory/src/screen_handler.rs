@@ -271,7 +271,7 @@ pub trait InventoryPlayer: Send + Sync {
     fn close_screen_handler(&self) {}
 
     /// Performs anvil block damage and plays anvil sound events.
-    fn use_anvil(&self) {}
+    fn use_anvil(&self, _damage_allowed: bool) {}
 
     /// Performs grindstone experience drop and plays grindstone sound events.
     fn use_grindstone(&self, _xp_amount: i32) {}

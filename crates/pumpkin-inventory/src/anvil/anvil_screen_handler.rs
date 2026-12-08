@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::borrow::Cow;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
@@ -17,6 +17,18 @@ use crate::{
     slot::{NormalSlot, Slot},
     window_property::{Anvil, WindowProperty},
 };
+
+pub struct AnvilRules {
+    pub repair_material: fn(&ItemStack, &ItemStack) -> Option<bool>,
+    pub prevents_wear: fn(&ItemStack) -> bool,
+}
+
+static ANVIL_RULES: OnceLock<AnvilRules> = OnceLock::new();
+
+/// Install anvil rules before the server starts.
+pub fn install_anvil_rules(rules: AnvilRules) {
+    let _ = ANVIL_RULES.set(rules);
+}
 
 pub struct AnvilResultSlot {
     pub inventory: Arc<dyn Inventory>,
@@ -70,6 +82,10 @@ impl Slot for AnvilResultSlot {
     }
 
     fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {
+        let mut addition = self.inventory.get_stack(1);
+        let damage_allowed = ANVIL_RULES
+            .get()
+            .is_none_or(|rules| !(rules.prevents_wear)(&addition));
         let cost = self.cost.load(Ordering::Relaxed);
         if !player.has_infinite_materials() {
             player.add_experience_levels(-cost);
@@ -77,7 +93,6 @@ impl Slot for AnvilResultSlot {
 
         let repair_item_count_cost = self.repair_item_count_cost.load(Ordering::Relaxed);
         if repair_item_count_cost > 0 {
-            let mut addition = self.inventory.get_stack(1);
             if !addition.is_empty() && addition.item_count > repair_item_count_cost as u8 {
                 addition.decrement(repair_item_count_cost as u8);
                 self.inventory.set_stack(1, addition);
@@ -90,7 +105,7 @@ impl Slot for AnvilResultSlot {
 
         self.cost.store(0, Ordering::Relaxed);
         self.inventory.set_stack(0, ItemStack::EMPTY.clone());
-        player.use_anvil();
+        player.use_anvil(damage_allowed);
         self.mark_dirty();
     }
 
@@ -297,7 +312,12 @@ impl AnvilScreenHandler {
                         .get_data_component::<StoredEnchantmentsImpl>()
                         .is_some_and(|s| !s.enchantment.is_empty());
 
-                if result.is_damageable() && input.is_valid_repair_item(&addition) {
+                if result.is_damageable()
+                    && ANVIL_RULES
+                        .get()
+                        .and_then(|rules| (rules.repair_material)(&input, &addition))
+                        .unwrap_or_else(|| input.is_valid_repair_item(&addition))
+                {
                     let max_damage = result.get_max_damage().unwrap_or(0);
                     let mut repair_amount = result.get_damage().min(max_damage / 4);
                     if repair_amount <= 0 {
