@@ -48,6 +48,34 @@ enum RemainderOverride {
 
 static VANILLA_OVERRIDES: OnceLock<RwLock<HashMap<u16, VanillaItemOverrides>>> = OnceLock::new();
 
+pub type ItemComponentPatch = Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>;
+
+static VANILLA_COMPONENT_OVERRIDES: OnceLock<Box<[ItemComponentPatch]>> = OnceLock::new();
+
+/// Install pre-world vanilla defaults. Later registrations win per item and component.
+pub fn install_vanilla_component_overrides(
+    overrides: impl IntoIterator<Item = (&'static Item, ItemComponentPatch)>,
+) -> bool {
+    let mut defaults = Vec::<ItemComponentPatch>::new();
+    for (item, patch) in overrides {
+        if item.id == Item::AIR.id || item.id >= Item::VANILLA_COUNT || patch.is_empty() {
+            continue;
+        }
+        if defaults.is_empty() {
+            defaults.resize_with(usize::from(Item::VANILLA_COUNT), Vec::new);
+        }
+        let entry = &mut defaults[usize::from(item.id)];
+        for (id, value) in patch {
+            if let Some((_, current)) = entry.iter_mut().find(|(component, _)| *component == id) {
+                *current = value;
+            } else {
+                entry.push((id, value));
+            }
+        }
+    }
+    defaults.is_empty() || VANILLA_COMPONENT_OVERRIDES.set(defaults.into()).is_ok()
+}
+
 static BLOCKING_USE_DURATIONS: OnceLock<RwLock<HashMap<String, i32>>> = OnceLock::new();
 
 /// Register a custom item's maximum blocking duration before the world starts.
@@ -138,7 +166,7 @@ impl Item {
 pub struct ItemStack {
     pub item_count: u8,
     pub item: &'static Item,
-    pub patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
+    pub patch: ItemComponentPatch,
 
     // unique ID for Bedrock network; don't serialize
     // Should always be a positive value for non-empty stacks
@@ -245,20 +273,7 @@ impl ItemStack {
 
     #[must_use]
     pub fn get_data_component<T: DataComponentImpl + 'static>(&self) -> Option<&T> {
-        let to_get_id = &T::get_enum();
-        for (id, component) in &self.patch {
-            if id == to_get_id {
-                return component
-                    .as_ref()
-                    .map(|component| get::<T>(component.as_ref()));
-            }
-        }
-        for (id, component) in self.item.components {
-            if id == to_get_id {
-                return Some(get::<T>(*component));
-            }
-        }
-        None
+        self.get_data_component_by_id(T::get_enum()).map(get::<T>)
     }
 
     #[must_use]
@@ -271,12 +286,33 @@ impl ItemStack {
                 return component.as_deref();
             }
         }
-        for (id, component) in self.item.components {
+        self.default_component(to_get_id)
+    }
+
+    /// Startup default changes for this vanilla item, independent of its saved stack patch.
+    #[must_use]
+    pub fn vanilla_component_overrides(
+        &self,
+    ) -> &'static [(DataComponent, Option<Box<dyn DataComponentImpl>>)] {
+        VANILLA_COMPONENT_OVERRIDES
+            .get()
+            .and_then(|table| table.get(usize::from(self.item.id)))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn default_component(
+        &self,
+        to_get_id: DataComponent,
+    ) -> Option<&'static dyn DataComponentImpl> {
+        for (id, component) in self.vanilla_component_overrides() {
             if *id == to_get_id {
-                return Some(*component);
+                return component.as_deref();
             }
         }
-        None
+        self.item
+            .components
+            .iter()
+            .find_map(|(id, component)| (*id == to_get_id).then_some(*component))
     }
 
     /// Vanilla `ItemStack.transmuteCopy(ItemLike, count)`: creates a new stack of `target_item`
@@ -303,39 +339,18 @@ impl ItemStack {
                 .map(|component| get_mut::<T>(component.as_mut()));
         }
 
-        // If not in patch, clone from item to patch and return mut
-        let mut cloned = None;
-        for (id, component) in self.item.components {
-            if *id == to_get_id {
-                cloned = Some((*id, Some(component.clone_dyn())));
-                break;
-            }
-        }
-        if let Some((id, component)) = cloned {
-            self.patch.push((id, component));
-            return self
-                .patch
-                .last_mut()?
-                .1
-                .as_mut()
-                .map(|c| get_mut::<T>(c.as_mut()));
-        }
-        None
+        let component = self.default_component(to_get_id)?.clone_dyn();
+        self.patch.push((to_get_id, Some(component)));
+        self.patch
+            .last_mut()?
+            .1
+            .as_mut()
+            .map(|c| get_mut::<T>(c.as_mut()))
     }
 
     #[must_use]
     pub fn has_data_component(&self, to_get_id: DataComponent) -> bool {
-        for (id, component) in &self.patch {
-            if *id == to_get_id {
-                return component.is_some();
-            }
-        }
-        for (id, _) in self.item.components {
-            if *id == to_get_id {
-                return true;
-            }
-        }
-        false
+        self.get_data_component_by_id(to_get_id).is_some()
     }
 
     #[must_use]
