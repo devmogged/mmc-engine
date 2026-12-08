@@ -5,6 +5,7 @@ use std::sync::{
 };
 
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
+use pumpkin_data::item::Item;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::registry::{Registry, RegistryEntryData};
 use pumpkin_nbt::{
@@ -348,13 +349,89 @@ impl DynamicRegistryManager {
                 });
             }
         }
+        drop(reg_guard);
+        drop(order_guard);
+        if let Some(enchantments) = result
+            .iter_mut()
+            .find(|registry| registry.registry_id == "minecraft:enchantment")
+        {
+            for entry in &mut enchantments.registry_entries {
+                omit_native_enchantment_items(entry, |id| {
+                    Item::from_registry_key(id).is_some_and(|item| item.id >= Item::VANILLA_COUNT)
+                });
+            }
+        }
         result
+    }
+}
+
+// Native items use vanilla carriers on the wire. Their authoritative holders stay server-side.
+fn omit_native_enchantment_items(entry: &mut RegistryEntryData, is_native: impl Fn(&str) -> bool) {
+    let Some(data) = &entry.data else {
+        return;
+    };
+    let Ok(mut definition) = Nbt::read_unnamed(&mut NbtReadHelperJava::new(NbtStreamReader(
+        &mut std::io::Cursor::new(data),
+    ))) else {
+        return;
+    };
+    let mut changed = false;
+    for field in ["supported_items", "primary_items"] {
+        let Some(tag) = definition.root_tag.child_tags.get_mut(field) else {
+            continue;
+        };
+        match tag {
+            NbtTag::String(id) if is_native(id) => {
+                *tag = NbtTag::List(Vec::new());
+                changed = true;
+            }
+            NbtTag::List(items) => {
+                let len = items.len();
+                items.retain(|tag| !matches!(tag, NbtTag::String(id) if is_native(id)));
+                changed |= items.len() != len;
+            }
+            _ => {}
+        }
+    }
+    if changed {
+        entry.data = Some(definition.write_unnamed().to_vec().into_boxed_slice());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_nbt::NbtCompound;
+
+    #[test]
+    fn synced_enchantment_holders_exclude_only_native_items()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut definition = NbtCompound::new();
+        definition.put_list(
+            "supported_items",
+            vec!["fixture:board".into(), "minecraft:stick".into()],
+        );
+        definition.put("primary_items", "fixture:board");
+        let mut entry = RegistryEntryData {
+            entry_id: "fixture:enchantment".to_owned(),
+            data: Some(
+                Nbt::from(definition)
+                    .write_unnamed()
+                    .to_vec()
+                    .into_boxed_slice(),
+            ),
+        };
+        omit_native_enchantment_items(&mut entry, |id| id == "fixture:board");
+        let wire = Nbt::read_unnamed(&mut NbtReadHelperJava::new(NbtStreamReader(
+            &mut std::io::Cursor::new(entry.data.ok_or("missing enchantment")?),
+        )))?;
+        assert_eq!(
+            wire.root_tag.get_list("supported_items"),
+            Some(["minecraft:stick".into()].as_slice())
+        );
+        assert_eq!(wire.root_tag.get_list("primary_items"), Some([].as_slice()));
+        Ok(())
+    }
 
     #[test]
     fn keeps_running_world_biome_ids_across_reload() {
