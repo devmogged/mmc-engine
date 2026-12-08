@@ -211,6 +211,9 @@ impl BlockBehaviour for DetectorRailBlock {
             let count = command_block.get_success_count().max(0);
             return Some(u8::try_from(count).unwrap_or(u8::MAX));
         }
+        if let Some(output) = carts().find_map(AbstractMinecart::native_detector_output) {
+            return Some(output.min(15));
+        }
         Some(
             carts()
                 .filter(|cart| cart.vehicle.entity.is_alive())
