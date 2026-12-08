@@ -604,7 +604,6 @@ impl SkyLightPropagator {
         let end_z = start_z + 18;
 
         let bottom_y = cache.bottom_y() as i32;
-        let max_y = bottom_y + cache.height() as i32;
 
         let mut surface_heights = [0i32; 18 * 18];
         let mut max_top_y = bottom_y;
@@ -731,54 +730,10 @@ impl SkyLightPropagator {
                             }
                         }
                     }
-                    Chunk::Level(c) => {
-                        let mut light_engine = c
-                            .light_engine
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-                        for y in (top_y + 1)..max_y {
-                            let section_idx = ((y - bottom_y) >> 4) as usize;
-                            let local_y = (y & 15) as usize;
-                            if section_idx < light_engine.sky_light.len() {
-                                light_engine.sky_light[section_idx]
-                                    .set(local_x, local_y, local_z, 15);
-                            }
-                        }
-
-                        let mut light: i32 = 15;
-                        for y in (bottom_y..=top_y).rev() {
-                            let section_idx = ((y - bottom_y) >> 4) as usize;
-                            let local_y = (y & 15) as usize;
-
-                            let state_id = c
-                                .section
-                                .get_block_absolute_y(local_x, y, local_z)
-                                .unwrap_or(BlockStateId::AIR);
-                            let opacity = if state_id == BlockStateId::AIR {
-                                0
-                            } else {
-                                let s = state_id.to_state();
-                                if s.can_occlude() {
-                                    s.opacity.max(1) as i32
-                                } else {
-                                    s.opacity as i32
-                                }
-                            };
-
-                            light = light.saturating_sub(opacity);
-                            let light_val = if light <= 0 { 0 } else { light as u8 };
-
-                            if section_idx < light_engine.sky_light.len() {
-                                light_engine.sky_light[section_idx]
-                                    .set(local_x, local_y, local_z, light_val);
-                            }
-
-                            if light <= 0 {
-                                break;
-                            }
-                        }
-                    }
+                    // Existing chunks already have propagated light, including
+                    // lateral light below roofs. Read those values as boundary
+                    // sources below instead of resetting their columns.
+                    Chunk::Level(_) => {}
                 }
             }
         }
