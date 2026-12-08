@@ -60,7 +60,12 @@ async fn main() -> ExitCode {
     harness::spawn_java_listener(listener, server.clone(), cancel.clone(), &tasks);
 
     let mut summary_lines = Vec::new();
-    let result = bot_tests::run_bot_tests(&server, local_addr, &mut summary_lines).await;
+    let result = Box::pin(bot_tests::run_bot_tests(
+        &server,
+        local_addr,
+        &mut summary_lines,
+    ))
+    .await;
 
     cancel.cancel();
     for player in server.get_all_players() {

@@ -140,6 +140,13 @@ pub struct ChunkSender {
     pub max_in_flight: u16,
 }
 
+/// Solid multi-chunk batch encoded into one `moddedmc:compact_chunk` v3 packet.
+pub struct EncodedCompactBatch {
+    pub positions: Vec<Vector2<i32>>,
+    pub payload: Bytes,
+    logical_shapes: Vec<crate::net::java::logical_shapes::SectionSnapshot>,
+}
+
 impl ChunkSender {
     #[must_use]
     pub fn new() -> Self {
@@ -560,6 +567,7 @@ impl ChunkSender {
                     return None;
                 }
 
+                chunk_buf.shrink_to_fit();
                 let encoded = EncodedChunk {
                     position: pos,
                     payload: Bytes::from(chunk_buf),
@@ -570,6 +578,121 @@ impl ChunkSender {
                 Some(encoded)
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn encode_batch_compact(batch: &PreparedBatch) -> Option<EncodedCompactBatch> {
+        if batch.chunks.is_empty() {
+            return None;
+        }
+        let chunk_refs: Vec<&ChunkData> = batch.chunks.iter().map(|c| c.chunk.as_ref()).collect();
+        let positions: Vec<Vector2<i32>> = batch.chunks.iter().map(|c| c.position).collect();
+        let mut logical_shapes = Vec::new();
+        let payload = crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
+            &chunk_refs,
+            CURRENT_MC_VERSION,
+            Some(&mut logical_shapes),
+        )
+        .ok()?;
+        Some(EncodedCompactBatch {
+            positions,
+            payload: Bytes::from(payload),
+            logical_shapes,
+        })
+    }
+
+    pub fn commit_compact_batch(
+        &mut self,
+        batch: &PreparedBatch,
+        encoded: Option<&EncodedCompactBatch>,
+        client: &ClientPlatform,
+        current_epoch: u32,
+    ) -> Vec<Vector2<i32>> {
+        if current_epoch != batch.epoch_snapshot || batch.chunks.is_empty() {
+            return Vec::new();
+        }
+        let Some(encoded) = encoded else {
+            return Vec::new();
+        };
+
+        // Keep only chunks still pending; if any were unloaded mid-flight, re-encode the subset.
+        let all_still_pending = encoded
+            .positions
+            .iter()
+            .all(|pos| self.pending_chunks.contains(pos));
+        let reencoded;
+        let active = if all_still_pending {
+            encoded
+        } else {
+            let kept: Vec<&ChunkData> = batch
+                .chunks
+                .iter()
+                .filter(|c| self.pending_chunks.contains(&c.position))
+                .map(|c| c.chunk.as_ref())
+                .collect();
+            let positions: Vec<Vector2<i32>> = batch
+                .chunks
+                .iter()
+                .filter(|c| self.pending_chunks.contains(&c.position))
+                .map(|c| c.position)
+                .collect();
+            if kept.is_empty() {
+                return Vec::new();
+            }
+            let mut shapes = Vec::new();
+            let Ok(payload) = crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
+                &kept,
+                CURRENT_MC_VERSION,
+                Some(&mut shapes),
+            ) else {
+                return Vec::new();
+            };
+            reencoded = EncodedCompactBatch {
+                positions,
+                payload: Bytes::from(payload),
+                logical_shapes: shapes,
+            };
+            &reencoded
+        };
+
+        let ClientPlatform::Java(java_client) = client else {
+            return Vec::new();
+        };
+        let version = batch.target_version;
+        let uses_batch_framing = version >= JavaMinecraftVersion::V_1_20_2;
+        if uses_batch_framing && !java_client.try_send_packet(&CChunkBatchStart) {
+            return Vec::new();
+        }
+
+        let queued = java_client.try_enqueue_packet_data(active.payload.clone());
+        let mut dispatched = Vec::with_capacity(active.positions.len());
+        if queued {
+            if java_client.logical_shapes {
+                for data in &active.logical_shapes {
+                    crate::net::java::logical_shapes::send_snapshot(java_client, data);
+                }
+            }
+            for &pos in &active.positions {
+                self.pending_chunks.remove(&pos);
+                self.encode_failures.remove(&pos);
+                self.sent_chunks.insert(pos);
+                dispatched.push(pos);
+            }
+        } else {
+            for &pos in &active.positions {
+                self.pending_chunks.remove(&pos);
+                self.park(pos);
+            }
+        }
+
+        let sent_count = dispatched.len();
+        if uses_batch_framing
+            && java_client.try_send_packet(&CChunkBatchEnd::new(sent_count as u16))
+        {
+            self.in_flight_batches = self.in_flight_batches.saturating_add(1);
+        }
+        self.send_quota -= sent_count as f32;
+        dispatched
     }
 
     /// Chunks `encode_batch` dropped stay pending, retried a bounded number of times.

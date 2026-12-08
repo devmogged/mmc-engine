@@ -1,5 +1,5 @@
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU8, AtomicU32,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -44,6 +44,9 @@ use crate::world::World;
 use crate::world::chunker::get_view_distance;
 
 const ENTITY_DIMENSIONS_CHANNEL: &str = "moddedmc:entity_dimensions";
+/// Companion capability flag enabling client-side spin overlays and constant-velocity
+/// `CUpdateEntityPos` prediction.
+pub const COMPACT_ENTITY_ANIMATION_FLAG: u32 = 4096;
 
 fn encode_entity_dimensions(id: i32, uuid: Uuid, size: EntityDimensions) -> [u8; 33] {
     let mut body = [0; 33];
@@ -66,18 +69,26 @@ fn encode_pos(value: f64) -> i64 {
 #[derive(Clone, Copy)]
 enum MoveSync {
     Pos(Vector3<i16>),
+    KeepalivePos,
     Rot,
     PosRot(Vector3<i16>),
     Absolute,
+    KeepaliveAbsolute,
 }
 
 impl MoveSync {
     const fn sends_position(self) -> bool {
-        !matches!(self, Self::Rot)
+        !matches!(
+            self,
+            Self::Rot | Self::KeepalivePos | Self::KeepaliveAbsolute
+        )
     }
 
     const fn sends_rotation(self) -> bool {
-        !matches!(self, Self::Pos(_))
+        !matches!(
+            self,
+            Self::Pos(_) | Self::KeepalivePos | Self::KeepaliveAbsolute
+        )
     }
 }
 
@@ -105,6 +116,12 @@ pub struct TrackedEntity {
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
     was_riding: AtomicBool,
+    last_pos_delta: AtomicCell<[i16; 3]>,
+    last_pos_on_ground: AtomicBool,
+    pos_delta_streak: AtomicU8,
+    last_move_tick: AtomicU32,
+    predicted_pos_ticks: AtomicU8,
+    pos_has_delta_drift: AtomicBool,
     bedrock_pos: AtomicCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
     bedrock_rot: AtomicCell<[u8; 3]>,
@@ -149,6 +166,12 @@ impl TrackedEntity {
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
             was_riding: AtomicBool::new(false),
+            last_pos_delta: AtomicCell::new([0; 3]),
+            last_pos_on_ground: AtomicBool::new(on_ground),
+            pos_delta_streak: AtomicU8::new(0),
+            last_move_tick: AtomicU32::new(u32::MAX),
+            predicted_pos_ticks: AtomicU8::new(0),
+            pos_has_delta_drift: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
             bedrock_rot: AtomicCell::new(rot),
         }
@@ -181,7 +204,7 @@ impl TrackedEntity {
         let entity = self.entity.get_entity();
         let yaw = pack_degrees(entity.yaw.load());
         let pitch = pack_degrees(entity.pitch.load());
-        self.send_move(entity, MoveSync::Absolute, yaw, pitch, world);
+        self.send_move(entity, MoveSync::Absolute, yaw, pitch, 0, world);
         entity.last_sent_pos.store(entity.pos.load());
         entity.last_sent_yaw.store(yaw, Relaxed);
         entity.last_sent_pitch.store(pitch, Relaxed);
@@ -209,6 +232,7 @@ impl TrackedEntity {
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
             || entity.synched_data.is_dirty()
+            || self.pos_delta_streak.load(Relaxed) >= 2
         {
             let yaw = pack_degrees(entity.yaw.load());
             let pitch = pack_degrees(entity.pitch.load());
@@ -216,8 +240,10 @@ impl TrackedEntity {
                 || pitch != entity.last_sent_pitch.load(Relaxed);
 
             if self.entity.is_passenger() {
+                self.stop_predicted_pos(entity, world);
+                self.pos_has_delta_drift.store(false, Relaxed);
                 if rot_changed {
-                    self.send_move(entity, MoveSync::Rot, yaw, pitch, world);
+                    self.send_move(entity, MoveSync::Rot, yaw, pitch, tick, world);
                     entity.last_sent_yaw.store(yaw, Relaxed);
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
@@ -225,6 +251,8 @@ impl TrackedEntity {
                 entity.send_dirty_entity_data();
                 self.was_riding.store(true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
+                self.stop_predicted_pos(entity, world);
+                self.pos_has_delta_drift.store(false, Relaxed);
                 self.send_minecart_steps(entity, steps, tick, rot_changed, world);
                 entity.last_sent_yaw.store(yaw, Relaxed);
                 entity.last_sent_pitch.store(pitch, Relaxed);
@@ -232,15 +260,20 @@ impl TrackedEntity {
                 let pos = entity.pos.load();
                 let sync = self.pick_move(entity, pos, tick, rot_changed);
                 if needs_sync || self.track_deltas || entity.is_fall_flying() {
-                    self.send_motion(entity, world);
+                    self.send_motion(entity, world, needs_sync || entity.is_fall_flying());
                 }
+                let mut sent_pos = pos;
                 if let Some(sync) = sync {
-                    self.send_move(entity, sync, yaw, pitch, world);
+                    if let Some(predicted) = self.send_move(entity, sync, yaw, pitch, tick, world) {
+                        sent_pos = predicted;
+                    }
+                } else {
+                    self.stop_predicted_pos(entity, world);
                 }
                 entity.send_dirty_entity_data();
                 if let Some(sync) = sync {
                     if sync.sends_position() {
-                        entity.last_sent_pos.store(pos);
+                        entity.last_sent_pos.store(sent_pos);
                     }
                     if sync.sends_rotation() {
                         entity.last_sent_yaw.store(yaw, Relaxed);
@@ -254,7 +287,7 @@ impl TrackedEntity {
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
         // (`hurtMarked`) sends motion to tracking players (and self, for players).
         if entity.sync_velocity.swap(false, Ordering::SeqCst) {
-            self.send_motion(entity, world);
+            self.send_motion(entity, world, true);
         }
 
         // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
@@ -284,8 +317,8 @@ impl TrackedEntity {
     ) -> Option<MoveSync> {
         let teleport_delay = self.teleport_delay.fetch_add(1, Relaxed) + 1;
         let base = entity.last_sent_pos.load();
-        let send_pos = (pos - base).length_squared() >= f64::from(7.629_394_5e-6f32)
-            || tick.is_multiple_of(60);
+        let pos_moved = (pos - base).length_squared() >= f64::from(7.629_394_5e-6f32);
+        let send_pos = pos_moved || tick.is_multiple_of(60);
         let delta = match (
             i16::try_from(encode_pos(pos.x) - encode_pos(base.x)),
             i16::try_from(encode_pos(pos.y) - encode_pos(base.y)),
@@ -312,7 +345,14 @@ impl TrackedEntity {
                 if (send_pos && rot_changed) || is_arrow {
                     Some(MoveSync::PosRot(delta))
                 } else if send_pos {
-                    Some(MoveSync::Pos(delta))
+                    if !pos_moved
+                        && delta == Vector3::new(0, 0, 0)
+                        && self.pos_delta_streak.load(Relaxed) == 0
+                    {
+                        Some(MoveSync::KeepalivePos)
+                    } else {
+                        Some(MoveSync::Pos(delta))
+                    }
                 } else if rot_changed {
                     Some(MoveSync::Rot)
                 } else {
@@ -320,9 +360,22 @@ impl TrackedEntity {
                 }
             }
             _ => {
+                let stationary_keepalive = !entity.requires_precise_position.load(Relaxed)
+                    && teleport_delay > 400
+                    && !self.was_riding.load(Relaxed)
+                    && self.was_on_ground.load(Relaxed) == on_ground
+                    && !pos_moved
+                    && !rot_changed
+                    && !self.pos_has_delta_drift.load(Relaxed)
+                    && self.pos_delta_streak.load(Relaxed) == 0
+                    && entity.velocity.load() == Vector3::default();
                 self.was_on_ground.store(on_ground, Relaxed);
                 self.teleport_delay.store(0, Relaxed);
-                Some(MoveSync::Absolute)
+                if stationary_keepalive {
+                    Some(MoveSync::KeepaliveAbsolute)
+                } else {
+                    Some(MoveSync::Absolute)
+                }
             }
         }
     }
@@ -363,52 +416,199 @@ impl TrackedEntity {
         entity.last_sent_pos.store(pos);
     }
 
-    fn send_motion(&self, entity: &Entity, world: &World) {
+    fn send_motion(&self, entity: &Entity, world: &World, force_all: bool) {
         let velocity = entity.velocity.load();
         if entity.velocity_changed_since_sent() {
             entity.last_sent_velocity.store(velocity);
-            self.send_to_tracking_players_editioned(
-                &CEntityVelocity::new(VarInt(self.entity_id), velocity),
-                &CSetActorMotion {
-                    target_runtime_id: VarULong(self.entity_id as u64),
-                    motion: velocity.to_f32_lossy(),
-                    tick: VarULong(0),
-                },
-                world,
-            );
+            let je_packet = CEntityVelocity::new(VarInt(self.entity_id), velocity);
+            let be_packet = CSetActorMotion {
+                target_runtime_id: VarULong(self.entity_id as u64),
+                motion: velocity.to_f32_lossy(),
+                tick: VarULong(0),
+            };
+            // Grounded mobs oscillate resting gravity/drag every update interval while
+            // their client position is driven by MoveEntityPos; skip redundant motion
+            // packets for compact-animation viewers unless velocity was explicitly forced.
+            let grounded_resting = !force_all
+                && entity.entity_type.mob
+                && entity.on_ground.load(Relaxed)
+                && velocity.x.abs() < 0.08
+                && velocity.z.abs() < 0.08
+                && velocity.y <= 0.0
+                && velocity.y >= -0.1;
+            if grounded_resting {
+                self.send_to_tracking_players_filtered_editioned(
+                    &je_packet,
+                    &be_packet,
+                    world,
+                    |player| match player.client.as_ref() {
+                        ClientPlatform::Java(client) => {
+                            client.extension_flags & COMPACT_ENTITY_ANIMATION_FLAG == 0
+                        }
+                        ClientPlatform::Bedrock(_) | ClientPlatform::SimulatedPlayer(_) => true,
+                    },
+                );
+            } else {
+                self.send_to_tracking_players_editioned(&je_packet, &be_packet, world);
+            }
+        }
+    }
+
+    fn stop_predicted_pos(&self, entity: &Entity, world: &World) {
+        let prev_streak = self.pos_delta_streak.swap(0, Relaxed);
+        self.last_pos_delta.store([0; 3]);
+        self.predicted_pos_ticks.store(0, Relaxed);
+        if prev_streak >= 2 {
+            let on_ground = entity.on_ground.load(Relaxed);
+            let packet =
+                CUpdateEntityPos::new(VarInt(self.entity_id), Vector3::new(0, 0, 0), on_ground);
+            self.send_to_tracking_players_with_flag(COMPACT_ENTITY_ANIMATION_FLAG, &packet, world);
         }
     }
 
     /// Java only -> Bedrock uses [`Self::send_bedrock_move`].
-    fn send_move(&self, entity: &Entity, sync: MoveSync, yaw: u8, pitch: u8, world: &World) {
+    /// Returns `Some(predicted_pos)` when all viewers elided a `MoveSync::Pos` packet
+    /// using constant-velocity prediction so `last_sent_pos` tracks the client's position.
+    #[expect(clippy::too_many_lines)]
+    fn send_move(
+        &self,
+        entity: &Entity,
+        sync: MoveSync,
+        yaw: u8,
+        pitch: u8,
+        tick: u32,
+        world: &World,
+    ) -> Option<Vector3<f64>> {
+        const MAX_PREDICTED_TICKS: u8 = 120;
+        const MAX_RESIDUAL_UNITS: i32 = 16;
         let on_ground = entity.on_ground.load(Relaxed);
         let id = VarInt(self.entity_id);
         match sync {
+            MoveSync::KeepalivePos => {
+                // Stationary 60-tick keepalive: vanilla viewers receive it; compact viewers skip it.
+                let packet = CUpdateEntityPos::new(id, Vector3::new(0, 0, 0), on_ground);
+                self.send_to_tracking_players_without_flag(
+                    COMPACT_ENTITY_ANIMATION_FLAG,
+                    &packet,
+                    world,
+                );
+            }
             MoveSync::Pos(delta) => {
-                self.send_to_tracking_players(&CUpdateEntityPos::new(id, delta, on_ground), world);
+                let cur = [delta.x, delta.y, delta.z];
+                let prev = self.last_pos_delta.load();
+                let prev_ground = self.last_pos_on_ground.load(Relaxed);
+                let prev_streak = self.pos_delta_streak.load(Relaxed);
+                let prev_tick = self.last_move_tick.load(Relaxed);
+                let ticks = self.predicted_pos_ticks.load(Relaxed);
+                let consecutive = tick == prev_tick.wrapping_add(1);
+                if prev_streak >= 2
+                    && prev != [0; 3]
+                    && on_ground == prev_ground
+                    && ticks < MAX_PREDICTED_TICKS
+                    && consecutive
+                {
+                    let exact = cur == prev;
+                    let within_residual = !exact
+                        && self.all_viewers_have_flag(COMPACT_ENTITY_ANIMATION_FLAG)
+                        && (i32::from(cur[0]) - i32::from(prev[0])).abs() <= MAX_RESIDUAL_UNITS
+                        && (i32::from(cur[1]) - i32::from(prev[1])).abs() <= MAX_RESIDUAL_UNITS
+                        && (i32::from(cur[2]) - i32::from(prev[2])).abs() <= MAX_RESIDUAL_UNITS;
+                    if exact || within_residual {
+                        self.predicted_pos_ticks.store(ticks + 1, Relaxed);
+                        self.last_move_tick.store(tick, Relaxed);
+                        self.pos_has_delta_drift.store(true, Relaxed);
+                        if exact {
+                            let packet = CUpdateEntityPos::new(id, delta, on_ground);
+                            self.send_to_tracking_players_without_flag(
+                                COMPACT_ENTITY_ANIMATION_FLAG,
+                                &packet,
+                                world,
+                            );
+                        }
+                        if within_residual {
+                            let base = entity.last_sent_pos.load();
+                            return Some(Vector3::new(
+                                (encode_pos(base.x) + i64::from(prev[0])) as f64 / 4096.0,
+                                (encode_pos(base.y) + i64::from(prev[1])) as f64 / 4096.0,
+                                (encode_pos(base.z) + i64::from(prev[2])) as f64 / 4096.0,
+                            ));
+                        }
+                        return None;
+                    }
+                }
+                let new_streak = if cur == [0; 3] {
+                    0
+                } else if consecutive && prev_streak >= 1 && cur == prev && on_ground == prev_ground
+                {
+                    2
+                } else {
+                    1
+                };
+                if cur != [0; 3] {
+                    self.pos_has_delta_drift.store(true, Relaxed);
+                }
+                self.last_pos_delta.store(cur);
+                self.last_pos_on_ground.store(on_ground, Relaxed);
+                self.pos_delta_streak.store(new_streak, Relaxed);
+                self.last_move_tick.store(tick, Relaxed);
+                self.predicted_pos_ticks.store(0, Relaxed);
+                let packet = CUpdateEntityPos::new(id, delta, on_ground);
+                self.send_to_tracking_players(&packet, world);
             }
             MoveSync::Rot => {
+                self.stop_predicted_pos(entity, world);
                 self.send_to_tracking_players(
                     &CUpdateEntityRot::new(id, yaw, pitch, on_ground),
                     world,
                 );
             }
-            MoveSync::PosRot(delta) => self.send_to_tracking_players(
-                &CUpdateEntityPosRot::new(id, delta, yaw, pitch, on_ground),
-                world,
-            ),
-            MoveSync::Absolute => self.send_to_tracking_players(
-                &CEntityPositionSync::new(
-                    id,
-                    entity.pos.load(),
-                    entity.velocity.load(),
-                    entity.yaw.load(),
-                    entity.pitch.load(),
-                    on_ground,
-                ),
-                world,
-            ),
+            MoveSync::PosRot(delta) => {
+                self.last_pos_delta.store([0; 3]);
+                self.pos_delta_streak.store(0, Relaxed);
+                self.predicted_pos_ticks.store(0, Relaxed);
+                if delta != Vector3::new(0, 0, 0) {
+                    self.pos_has_delta_drift.store(true, Relaxed);
+                }
+                self.send_to_tracking_players(
+                    &CUpdateEntityPosRot::new(id, delta, yaw, pitch, on_ground),
+                    world,
+                );
+            }
+            MoveSync::KeepaliveAbsolute => {
+                // Stationary 400-tick keepalive with zero drift: vanilla viewers receive it;
+                // compact viewers already hold the exact position/rotation/velocity.
+                self.send_to_tracking_players_without_flag(
+                    COMPACT_ENTITY_ANIMATION_FLAG,
+                    &CEntityPositionSync::new(
+                        id,
+                        entity.pos.load(),
+                        entity.velocity.load(),
+                        entity.yaw.load(),
+                        entity.pitch.load(),
+                        on_ground,
+                    ),
+                    world,
+                );
+            }
+            MoveSync::Absolute => {
+                self.last_pos_delta.store([0; 3]);
+                self.pos_delta_streak.store(0, Relaxed);
+                self.predicted_pos_ticks.store(0, Relaxed);
+                self.pos_has_delta_drift.store(false, Relaxed);
+                self.send_to_tracking_players(
+                    &CEntityPositionSync::new(
+                        id,
+                        entity.pos.load(),
+                        entity.velocity.load(),
+                        entity.yaw.load(),
+                        entity.pitch.load(),
+                        on_ground,
+                    ),
+                    world,
+                );
+            }
         }
+        None
     }
 
     /// Bedrock -> every tick, only changed fields.
@@ -594,6 +794,32 @@ impl TrackedEntity {
                     if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
                         self.bedrock_watchers.fetch_add(1, Relaxed);
                     }
+                    // Reset linear motion prediction so existing viewers stop predicting
+                    // and the newly paired viewer receives a clean initial delta on the next tick.
+                    if self.last_pos_delta.swap([0; 3]) != [0; 3] {
+                        self.predicted_pos_ticks.store(0, Relaxed);
+                        let on_ground = self.entity.get_entity().on_ground.load(Relaxed);
+                        let stop = CUpdateEntityPos::new(
+                            VarInt(self.entity_id),
+                            Vector3::new(0, 0, 0),
+                            on_ground,
+                        );
+                        let seen_by = self
+                            .seen_by
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        World::broadcast_java_players(
+                            &stop,
+                            seen_by.values().filter(|other| {
+                                other.gameprofile.id != player.gameprofile.id
+                                    && matches!(
+                                        other.client.as_ref(),
+                                        ClientPlatform::Java(c)
+                                            if c.extension_flags & COMPACT_ENTITY_ANIMATION_FLAG != 0
+                                    )
+                            }),
+                        );
+                    }
                     self.add_pairing(player);
                 }
                 return;
@@ -682,6 +908,9 @@ impl TrackedEntity {
 
     #[allow(clippy::too_many_lines)]
     pub fn add_pairing(&self, player: &Arc<Player>) {
+        // Reset constant-velocity prediction so the newly paired viewer receives the next delta.
+        self.last_pos_delta.store([0; 3]);
+        self.predicted_pos_ticks.store(0, Relaxed);
         player.client.try_enqueue_spawn_packet(&self.entity);
         player.try_restore_vehicle(&self.entity);
 
@@ -1092,6 +1321,92 @@ impl TrackedEntity {
             return;
         }
         World::broadcast_java_players(packet, seen_by.values());
+    }
+
+    pub fn send_to_tracking_players_with_flag<P: ClientPacket + Sync>(
+        &self,
+        flag: u32,
+        packet: &P,
+        _world: &World,
+    ) {
+        let seen_by = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen_by.is_empty() {
+            return;
+        }
+        World::broadcast_java_players(
+            packet,
+            seen_by.values().filter(|player| {
+                matches!(
+                    player.client.as_ref(),
+                    ClientPlatform::Java(client) if client.extension_flags & flag != 0
+                )
+            }),
+        );
+    }
+
+    pub fn send_to_tracking_players_without_flag<P: ClientPacket + Sync>(
+        &self,
+        flag: u32,
+        packet: &P,
+        _world: &World,
+    ) {
+        let seen_by = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen_by.is_empty() {
+            return;
+        }
+        World::broadcast_java_players(
+            packet,
+            seen_by.values().filter(|player| {
+                matches!(
+                    player.client.as_ref(),
+                    ClientPlatform::Java(client) if client.extension_flags & flag == 0
+                )
+            }),
+        );
+    }
+
+    /// Returns whether every current viewer is a Java client with `flag` negotiated
+    /// (true when there are no viewers).
+    #[must_use]
+    pub fn all_viewers_have_flag(&self, flag: u32) -> bool {
+        if self.has_bedrock_watchers() {
+            return false;
+        }
+        let seen_by = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        seen_by.values().all(|player| {
+            matches!(
+                player.client.as_ref(),
+                ClientPlatform::Java(client) if client.extension_flags & flag != 0
+            )
+        })
+    }
+
+    /// Returns UUIDs of current Java viewers with `flag` negotiated.
+    #[must_use]
+    pub fn viewers_with_flag(&self, flag: u32) -> Vec<Arc<Player>> {
+        let seen_by = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        seen_by
+            .values()
+            .filter(|player| {
+                matches!(
+                    player.client.as_ref(),
+                    ClientPlatform::Java(client) if client.extension_flags & flag != 0
+                )
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn send_to_tracking_players_bedrock<P: BClientPacket + Sync>(

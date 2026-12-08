@@ -96,6 +96,7 @@ pub struct PendingConnection {
     extension_answered: bool,
     pub(super) logical_shapes: bool,
     pub(super) logical_shape_runs: bool,
+    pub(super) extension_flags: u32,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -150,6 +151,7 @@ impl PendingConnection {
             extension_answered: false,
             logical_shapes: false,
             logical_shape_runs: false,
+            extension_flags: 0,
             verify_token: None,
             vine_challenge: None,
             velocity_message_id: None,
@@ -615,11 +617,13 @@ impl PendingConnection {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn handle_config_packet(
         &mut self,
         server: &Arc<Server>,
         packet: &RawPacket,
     ) -> Result<Option<PacketHandlerResult>, ReadingError> {
+        const STREAM_COMPRESSION: u32 = 2048;
         debug!("Handling config group");
         let mut payload = &packet.payload[..];
         let version = CURRENT_MC_VERSION;
@@ -642,6 +646,11 @@ impl PendingConnection {
                     if let Some(answer) = (extension.answer)(message.data) {
                         (self.logical_shapes, self.logical_shape_runs) =
                             super::logical_shapes::negotiated(extension.channel, &answer);
+                        if extension.channel == "moddedmc:negotiate"
+                            && let [0, 1, a, b, c, d, ..] = answer.as_slice()
+                        {
+                            self.extension_flags = u32::from_be_bytes([*a, *b, *c, *d]);
+                        }
                         self.send_packet_now(&CPluginMessage::new(extension.channel, &answer))
                             .await;
                         self.extension_answered = true;
@@ -660,6 +669,9 @@ impl PendingConnection {
                     return Ok(Some(PacketHandlerResult::Stop));
                 };
                 let config = self.config.clone().unwrap_or_default();
+                if self.extension_flags & STREAM_COMPRESSION != 0 {
+                    self.network_writer.enable_stream_compression(6);
+                }
                 self.connection_state.store(ConnectionState::Play);
                 if let Some(reason) = can_not_join(&profile, &self.address, server).await {
                     self.kick(reason).await;

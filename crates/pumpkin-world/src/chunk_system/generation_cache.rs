@@ -714,64 +714,102 @@ impl Cache {
                     custom_gen.step_to_noise(self.chunks[mid].get_proto_chunk_mut());
                 }
             },
-            StagedChunkEnum::Surface => match generator {
-                generator::WorldGenerator::Noise(noise_gen) => {
-                    let surface_biomes = self
-                        .surface_biomes
-                        .take()
-                        .expect("surface stage requires a complete biome neighborhood");
-                    self.chunks[mid]
-                        .get_proto_chunk_mut()
-                        .step_to_surface(noise_gen, &surface_biomes);
+            StagedChunkEnum::Surface => {
+                match generator {
+                    generator::WorldGenerator::Noise(noise_gen) => {
+                        let surface_biomes = self
+                            .surface_biomes
+                            .take()
+                            .expect("surface stage requires a complete biome neighborhood");
+                        self.chunks[mid]
+                            .get_proto_chunk_mut()
+                            .step_to_surface(noise_gen, &surface_biomes);
+                    }
+                    generator::WorldGenerator::Flat(flat_gen) => {
+                        flat_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
+                    }
+                    generator::WorldGenerator::Custom(custom_gen) => {
+                        custom_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
+                    }
                 }
-                generator::WorldGenerator::Flat(flat_gen) => {
-                    flat_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
+                self.chunks[mid]
+                    .get_proto_chunk_mut()
+                    .flat_block_map
+                    .compact();
+            }
+            StagedChunkEnum::Carvers => {
+                match generator {
+                    generator::WorldGenerator::Noise(noise_gen) => {
+                        self.chunks[mid]
+                            .get_proto_chunk_mut()
+                            .step_to_carvers(noise_gen);
+                    }
+                    generator::WorldGenerator::Flat(flat_gen) => {
+                        flat_gen.step_to_carvers(self.chunks[mid].get_proto_chunk_mut());
+                    }
+                    generator::WorldGenerator::Custom(custom_gen) => {
+                        custom_gen.step_to_carvers(self.chunks[mid].get_proto_chunk_mut());
+                    }
                 }
-                generator::WorldGenerator::Custom(custom_gen) => {
-                    custom_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
+                self.chunks[mid]
+                    .get_proto_chunk_mut()
+                    .flat_block_map
+                    .compact();
+            }
+            StagedChunkEnum::Features => {
+                match generator {
+                    generator::WorldGenerator::Noise(noise_gen) => {
+                        ProtoChunk::generate_features_and_structure(
+                            self,
+                            block_registry,
+                            noise_gen,
+                        );
+                    }
+                    generator::WorldGenerator::Flat(_) => {
+                        self.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
+                    }
+                    generator::WorldGenerator::Custom(custom_gen) => {
+                        custom_gen.step_to_features(self, block_registry);
+                    }
                 }
-            },
-            StagedChunkEnum::Carvers => match generator {
-                generator::WorldGenerator::Noise(noise_gen) => {
-                    self.chunks[mid]
-                        .get_proto_chunk_mut()
-                        .step_to_carvers(noise_gen);
+                for chunk in &mut self.chunks {
+                    if let Chunk::Proto(proto) = chunk {
+                        proto.flat_block_map.compact();
+                    }
                 }
-                generator::WorldGenerator::Flat(flat_gen) => {
-                    flat_gen.step_to_carvers(self.chunks[mid].get_proto_chunk_mut());
-                }
-                generator::WorldGenerator::Custom(custom_gen) => {
-                    custom_gen.step_to_carvers(self.chunks[mid].get_proto_chunk_mut());
-                }
-            },
-            StagedChunkEnum::Features => match generator {
-                generator::WorldGenerator::Noise(noise_gen) => {
-                    ProtoChunk::generate_features_and_structure(self, block_registry, noise_gen);
-                }
-                generator::WorldGenerator::Flat(_) => {
-                    self.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
-                }
-                generator::WorldGenerator::Custom(custom_gen) => {
-                    custom_gen.step_to_features(self, block_registry);
-                }
-            },
+            }
             StagedChunkEnum::Lighting => {
-                thread_local! {
-                    static LIGHT_ENGINE: std::cell::RefCell<crate::lighting::LightEngine> =
-                        std::cell::RefCell::new(crate::lighting::LightEngine::new());
+                const MAX_POOLED_LIGHT_ENGINES: usize = 4;
+                static LIGHT_ENGINE_POOL: std::sync::Mutex<Vec<crate::lighting::LightEngine>> =
+                    std::sync::Mutex::new(Vec::new());
+                let mut engine = LIGHT_ENGINE_POOL
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .pop()
+                    .unwrap_or_default();
+                engine.initialize_light(self, lighting_config, generator.dimension().has_skylight);
+                let mut pool = LIGHT_ENGINE_POOL
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if pool.len() < MAX_POOLED_LIGHT_ENGINES {
+                    pool.push(engine);
                 }
-                LIGHT_ENGINE.with(|engine| {
-                    engine.borrow_mut().initialize_light(
-                        self,
-                        lighting_config,
-                        generator.dimension().has_skylight,
-                    );
-                });
+                drop(pool);
                 // Only set stage to Lighting if it wasn't already at Lighting or higher
                 // (initialize_light may short-circuit for already-lit chunks)
                 let chunk = self.chunks[mid].get_proto_chunk_mut();
                 if chunk.stage < StagedChunkEnum::Lighting {
                     chunk.stage = StagedChunkEnum::Lighting;
+                }
+                for c in &mut self.chunks {
+                    if let Chunk::Proto(proto) = c {
+                        for section in &mut proto.light.sky_light {
+                            section.compact();
+                        }
+                        for section in &mut proto.light.block_light {
+                            section.compact();
+                        }
+                    }
                 }
             }
             StagedChunkEnum::Spawn => {

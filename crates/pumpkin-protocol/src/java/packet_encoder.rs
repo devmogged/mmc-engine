@@ -22,6 +22,9 @@ pub struct TCPNetworkEncoder<W: AsyncWrite + Unpin> {
     compression: Option<(CompressionThreshold, CompressionLevel)>,
     // Reused compressor to avoid constructing zlib state per packet.
     compressor: Option<(CompressionLevel, Compress)>,
+    // Persistent-window raw DEFLATE stream negotiated for Play traffic.
+    stream_compressor: Option<Compress>,
+    stream_dirty: bool,
     // Reused compression buffer to avoid allocating a new Vec for each packet.
     compression_scratch: Vec<u8>,
     frame_scratch: Vec<u8>,
@@ -34,6 +37,8 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             cipher: None,
             compression: None,
             compressor: None,
+            stream_compressor: None,
+            stream_dirty: false,
             compression_scratch: Vec::new(),
             frame_scratch: Vec::new(),
         }
@@ -44,6 +49,18 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         compression_info: (CompressionThreshold, CompressionLevel),
     ) {
         self.compression = Some(compression_info);
+    }
+
+    /// Switches outbound framing to a persistent-dictionary raw DEFLATE stream
+    /// (sync-flushed once per tick flush) so consecutive packets share a 32 KiB LZ77 window.
+    pub fn enable_stream_compression(&mut self, level: CompressionLevel) {
+        self.stream_compressor = Some(Compress::new(Compression::new(level.max(6)), false));
+        self.stream_dirty = false;
+    }
+
+    #[must_use]
+    pub const fn is_stream_compressing(&self) -> bool {
+        self.stream_compressor.is_some()
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
@@ -165,8 +182,105 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
 
     #[must_use]
     pub fn is_compressing_packet(&self, packet_data: &Bytes) -> bool {
-        self.compression
-            .is_some_and(|(threshold, _)| packet_data.len() >= threshold)
+        self.stream_compressor.is_some()
+            || self
+                .compression
+                .is_some_and(|(threshold, _)| packet_data.len() >= threshold)
+    }
+
+    /// Frames a batch of packets into a single sync-flushed raw DEFLATE stream chunk
+    /// when stream compression is active, or falls back to per-packet framing otherwise.
+    pub fn frame_packet_slice<'a>(
+        &mut self,
+        packets: impl IntoIterator<Item = &'a Bytes>,
+        out: &mut Vec<u8>,
+    ) -> Result<(), PacketEncodeError> {
+        if self.stream_compressor.is_none() {
+            for packet in packets {
+                self.frame_packet(packet, out)?;
+            }
+            return Ok(());
+        }
+        self.compression_scratch.clear();
+        for packet in packets {
+            let data_len = packet.len();
+            if data_len > MAX_PACKET_DATA_SIZE {
+                return Err(PacketEncodeError::TooLong(data_len));
+            }
+            let len_var: VarInt = data_len.try_into().map_err(|_| {
+                PacketEncodeError::Message(format!(
+                    "Packet data length is too large to fit in VarInt! ({data_len})"
+                ))
+            })?;
+            len_var
+                .encode(&mut self.compression_scratch)
+                .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
+            self.compression_scratch.extend_from_slice(packet.as_ref());
+        }
+        if self.compression_scratch.is_empty() {
+            return Ok(());
+        }
+        self.compress_stream_scratch(out)
+    }
+
+    fn compress_stream_scratch(&mut self, out: &mut Vec<u8>) -> Result<(), PacketEncodeError> {
+        let Some(compressor) = self.stream_compressor.as_mut() else {
+            return Ok(());
+        };
+        let input = &self.compression_scratch;
+        let mut consumed = 0usize;
+        // Feed packets into the persistent DEFLATE stream without sync-flushing per micro-batch;
+        // `flush()` emits one sync flush marker per tick flush so all tick packets share one block.
+        while consumed < input.len() {
+            out.reserve((input.len() - consumed).max(64) + 64);
+            let before_in = compressor.total_in();
+            let status = compressor
+                .compress_vec(&input[consumed..], out, FlushCompress::None)
+                .map_err(|err| PacketEncodeError::CompressionFailed(err.to_string()))?;
+            consumed += (compressor.total_in() - before_in) as usize;
+            if matches!(status, Status::StreamEnd) {
+                break;
+            }
+        }
+        self.stream_dirty = true;
+        Ok(())
+    }
+
+    /// Emits a DEFLATE sync flush marker into `out` so the peer can immediately inflate
+    /// every packet framed so far.
+    pub fn flush_stream_sync(&mut self, out: &mut Vec<u8>) -> Result<(), PacketEncodeError> {
+        if !self.stream_dirty {
+            return Ok(());
+        }
+        let Some(compressor) = self.stream_compressor.as_mut() else {
+            self.stream_dirty = false;
+            return Ok(());
+        };
+        loop {
+            out.reserve(64);
+            let before_out = compressor.total_out();
+            let status = compressor
+                .compress_vec(&[], out, FlushCompress::Sync)
+                .map_err(|err| PacketEncodeError::CompressionFailed(err.to_string()))?;
+            let produced = (compressor.total_out() - before_out) as usize;
+            match status {
+                Status::Ok if out.ends_with(&[0, 0, 0xFF, 0xFF]) => {
+                    self.stream_dirty = false;
+                    return Ok(());
+                }
+                Status::Ok | Status::BufError => {
+                    if produced == 0 && out.ends_with(&[0, 0, 0xFF, 0xFF]) {
+                        self.stream_dirty = false;
+                        return Ok(());
+                    }
+                    out.reserve(out.capacity().max(256));
+                }
+                Status::StreamEnd => {
+                    self.stream_dirty = false;
+                    return Ok(());
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -175,6 +289,9 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         packet_data: &Bytes,
         out: &mut Vec<u8>,
     ) -> Result<(), PacketEncodeError> {
+        if self.stream_compressor.is_some() {
+            return self.frame_packet_slice(std::iter::once(packet_data), out);
+        }
         let data_len = packet_data.len();
         if data_len > MAX_PACKET_DATA_SIZE {
             return Err(PacketEncodeError::TooLong(data_len));
@@ -271,6 +388,18 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     }
 
     pub async fn flush(&mut self) -> Result<(), PacketEncodeError> {
+        if self.stream_dirty && self.stream_compressor.is_some() {
+            let mut tail = std::mem::take(&mut self.frame_scratch);
+            tail.clear();
+            let res = self.flush_stream_sync(&mut tail);
+            let write_res = match res {
+                Ok(()) if !tail.is_empty() => self.write_frame(&mut tail).await,
+                Ok(()) => Ok(()),
+                Err(err) => Err(err),
+            };
+            self.frame_scratch = tail;
+            write_res?;
+        }
         self.writer
             .flush()
             .await

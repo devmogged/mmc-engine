@@ -235,9 +235,9 @@ pub struct StateEntry {
     pub pane: bool,
     pub properties: Arc<BTreeMap<String, String>>,
     pub entity: Option<&'static str>,
-    pub shape: Vec<BoundingBox>,
+    pub shape: Arc<[BoundingBox]>,
     /// When present, both native shapes are explicit, including empty collision.
-    pub outline_shape: Option<Vec<BoundingBox>>,
+    pub outline_shape: Option<Arc<[BoundingBox]>>,
 }
 
 pub struct ItemEntry {
@@ -254,8 +254,12 @@ pub struct ItemEntry {
 pub struct Registry {
     blocks: HashMap<u16, &'static Block>,
     names: HashMap<&'static str, &'static Block>,
+    /// Direct lookup for contiguous custom state IDs (`id - BlockStateId::COUNT -> index + 1`).
+    state_slots: Vec<u32>,
+    /// Sparse fallback for any custom state ID outside `state_slots`.
     state_indices: HashMap<u32, usize>,
     states: Vec<StateEntry>,
+    shape_pool: HashMap<Vec<[u64; 6]>, Arc<[BoundingBox]>>,
     collision_padding: [[f64; 3]; 2],
     items: HashMap<u16, ItemEntry>,
     item_names: HashMap<&'static str, &'static Item>,
@@ -298,10 +302,15 @@ pub struct SavedIds(IdMap);
 impl SavedIds {
     /// Reads the saved ids, or starts empty when the file does not exist yet.
     pub fn read(path: &Path) -> io::Result<Self> {
+        if let Some(cached) = read_id_map_sidecar(path) {
+            return Ok(Self(cached));
+        }
         match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Self)
-                .map_err(io::Error::other),
+            Ok(bytes) => {
+                let loaded: IdMap = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                write_id_map_sidecar(path, &loaded);
+                Ok(Self(loaded))
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self(IdMap::default())),
             Err(err) => Err(err),
         }
@@ -320,6 +329,205 @@ impl IdMap {
     fn len(&self) -> usize {
         self.blocks.len() + self.states.len() + self.items.len() + self.fluids.len()
     }
+}
+
+const REGISTRY_SIDECAR_MAGIC: [u8; 6] = *b"MREG\x00\x02";
+
+fn file_stamp(path: &Path) -> Option<(u64, u64, u32)> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((meta.len(), dur.as_secs(), dur.subsec_nanos()))
+}
+
+fn sidecar_path(json_path: &Path) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let abs = fs::canonicalize(json_path).unwrap_or_else(|_| json_path.to_path_buf());
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    abs.hash(&mut hasher);
+    let digest = hasher.finish();
+    std::path::Path::new("cache/moddedmc").join(format!("registry-{digest:016x}.bin"))
+}
+
+fn read_id_map_sidecar(json_path: &Path) -> Option<IdMap> {
+    let (json_len, secs, nanos) = file_stamp(json_path)?;
+    let bin_path = sidecar_path(json_path);
+    let raw = fs::read(&bin_path).ok()?;
+    if raw.len() < 26 || raw[..6] != REGISTRY_SIDECAR_MAGIC {
+        return None;
+    }
+    let mut pos = 6usize;
+    let read_u64 = |pos: &mut usize| -> Option<u64> {
+        let bytes: [u8; 8] = raw.get(*pos..*pos + 8)?.try_into().ok()?;
+        *pos += 8;
+        Some(u64::from_le_bytes(bytes))
+    };
+    let read_u32 = |pos: &mut usize| -> Option<u32> {
+        let bytes: [u8; 4] = raw.get(*pos..*pos + 4)?.try_into().ok()?;
+        *pos += 4;
+        Some(u32::from_le_bytes(bytes))
+    };
+    let read_u16 = |pos: &mut usize| -> Option<u16> {
+        let bytes: [u8; 2] = raw.get(*pos..*pos + 2)?.try_into().ok()?;
+        *pos += 2;
+        Some(u16::from_le_bytes(bytes))
+    };
+    if read_u64(&mut pos)? != json_len
+        || read_u64(&mut pos)? != secs
+        || read_u32(&mut pos)? != nanos
+    {
+        return None;
+    }
+    let read_u16_map = |pos: &mut usize| -> Option<HashMap<String, u16>> {
+        let count = read_u32(pos)? as usize;
+        if count > raw.len().saturating_sub(*pos) / 6 {
+            return None;
+        }
+        let mut map = HashMap::with_capacity(count);
+        let mut prev = String::new();
+        for _ in 0..count {
+            let prefix = usize::from(read_u16(pos)?);
+            let suffix = usize::from(read_u16(pos)?);
+            if prefix > prev.len() {
+                return None;
+            }
+            let tail = std::str::from_utf8(raw.get(*pos..*pos + suffix)?).ok()?;
+            *pos += suffix;
+            let mut key = String::with_capacity(prefix + suffix);
+            key.push_str(&prev[..prefix]);
+            key.push_str(tail);
+            let val = read_u16(pos)?;
+            prev.clone_from(&key);
+            map.insert(key, val);
+        }
+        Some(map)
+    };
+    let read_u32_map = |pos: &mut usize| -> Option<HashMap<String, u32>> {
+        let count = read_u32(pos)? as usize;
+        if count > raw.len().saturating_sub(*pos) / 8 {
+            return None;
+        }
+        let mut map = HashMap::with_capacity(count);
+        let mut prev = String::new();
+        for _ in 0..count {
+            let prefix = usize::from(read_u16(pos)?);
+            let suffix = usize::from(read_u16(pos)?);
+            if prefix > prev.len() {
+                return None;
+            }
+            let tail = std::str::from_utf8(raw.get(*pos..*pos + suffix)?).ok()?;
+            *pos += suffix;
+            let mut key = String::with_capacity(prefix + suffix);
+            key.push_str(&prev[..prefix]);
+            key.push_str(tail);
+            let val = read_u32(pos)?;
+            prev.clone_from(&key);
+            map.insert(key, val);
+        }
+        Some(map)
+    };
+    let blocks = read_u16_map(&mut pos)?;
+    let states = read_u32_map(&mut pos)?;
+    let items = read_u16_map(&mut pos)?;
+    let fluids = read_u16_map(&mut pos)?;
+    (pos == raw.len()).then_some(IdMap {
+        blocks,
+        states,
+        items,
+        fluids,
+    })
+}
+
+fn shared_prefix_len(a: &str, b: &str) -> usize {
+    let mut n = 0usize;
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        if ca != cb {
+            break;
+        }
+        n += ca.len_utf8();
+    }
+    n.min(usize::from(u16::MAX))
+}
+
+fn write_id_map_sidecar(json_path: &Path, ids: &IdMap) {
+    let Some((json_len, secs, nanos)) = file_stamp(json_path) else {
+        return;
+    };
+    let bin_path = sidecar_path(json_path);
+    if let Some(parent) = bin_path.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
+    let draft = bin_path.with_extension("bin.tmp");
+    let write = || -> io::Result<()> {
+        let mut file = BufWriter::new(fs::File::create(&draft)?);
+        file.write_all(&REGISTRY_SIDECAR_MAGIC)?;
+        file.write_all(&json_len.to_le_bytes())?;
+        file.write_all(&secs.to_le_bytes())?;
+        file.write_all(&nanos.to_le_bytes())?;
+        let write_u16_map = |w: &mut BufWriter<fs::File>,
+                             map: &HashMap<String, u16>|
+         -> io::Result<()> {
+            let mut entries: Vec<(&str, u16)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+            entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            w.write_all(&(entries.len() as u32).to_le_bytes())?;
+            let mut prev = "";
+            for (k, v) in entries {
+                let prefix = shared_prefix_len(prev, k);
+                let tail = &k.as_bytes()[prefix..];
+                w.write_all(&(prefix as u16).to_le_bytes())?;
+                w.write_all(&(tail.len() as u16).to_le_bytes())?;
+                w.write_all(tail)?;
+                w.write_all(&v.to_le_bytes())?;
+                prev = k;
+            }
+            Ok(())
+        };
+        let write_u32_map = |w: &mut BufWriter<fs::File>,
+                             map: &HashMap<String, u32>|
+         -> io::Result<()> {
+            let mut entries: Vec<(&str, u32)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+            entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            w.write_all(&(entries.len() as u32).to_le_bytes())?;
+            let mut prev = "";
+            for (k, v) in entries {
+                let prefix = shared_prefix_len(prev, k);
+                let tail = &k.as_bytes()[prefix..];
+                w.write_all(&(prefix as u16).to_le_bytes())?;
+                w.write_all(&(tail.len() as u16).to_le_bytes())?;
+                w.write_all(tail)?;
+                w.write_all(&v.to_le_bytes())?;
+                prev = k;
+            }
+            Ok(())
+        };
+        write_u16_map(&mut file, &ids.blocks)?;
+        write_u32_map(&mut file, &ids.states)?;
+        write_u16_map(&mut file, &ids.items)?;
+        write_u16_map(&mut file, &ids.fluids)?;
+        file.flush()?;
+        drop(file);
+        fs::rename(&draft, &bin_path)?;
+        Ok(())
+    };
+    let _ = write();
+}
+
+fn shape_key(boxes: &[BoundingBox]) -> Vec<[u64; 6]> {
+    boxes
+        .iter()
+        .map(|b| {
+            [
+                b.min.x.to_bits(),
+                b.min.y.to_bits(),
+                b.min.z.to_bits(),
+                b.max.x.to_bits(),
+                b.max.y.to_bits(),
+                b.max.z.to_bits(),
+            ]
+        })
+        .collect()
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
@@ -497,7 +705,7 @@ impl Registry {
         let saved_ids = ids.len();
         let state_count = definitions.iter().map(|block| block.states.len()).sum();
         let mut registry = Self {
-            state_indices: HashMap::with_capacity(state_count),
+            state_slots: Vec::with_capacity(state_count),
             states: Vec::with_capacity(state_count),
             ..Self::default()
         };
@@ -745,9 +953,19 @@ impl Registry {
             for ((state, definition), comparator_output) in
                 states.iter().zip(&def.states).zip(outputs)
             {
-                registry
-                    .state_indices
-                    .insert(state.id.as_u32(), registry.states.len());
+                let idx = registry.states.len();
+                let raw = state.id.as_u32();
+                let base = u32::from(BlockStateId::COUNT);
+                if raw >= base && (raw - base) as usize <= state_count + 65536 {
+                    let off = (raw - base) as usize;
+                    if registry.state_slots.len() <= off {
+                        registry.state_slots.resize(off + 1, 0);
+                    }
+                    registry.state_slots[off] = (idx + 1) as u32;
+                } else {
+                    registry.state_indices.insert(raw, idx);
+                }
+                let shape = registry.intern_shape(&definition.shape);
                 registry.states.push(StateEntry {
                     state,
                     physical_state: definition.physical.id,
@@ -766,7 +984,7 @@ impl Registry {
                         &known_properties[&Arc::as_ptr(&definition.properties)].1,
                     ),
                     entity,
-                    shape: definition.shape.clone(),
+                    shape,
                     outline_shape: None,
                 });
             }
@@ -871,8 +1089,19 @@ impl Registry {
             file.get_ref().sync_all()?;
             drop(file);
             fs::rename(draft, path)?;
+            write_id_map_sidecar(path, &ids);
         }
         Ok(registry)
+    }
+
+    fn intern_shape(&mut self, boxes: &[BoundingBox]) -> Arc<[BoundingBox]> {
+        let key = shape_key(boxes);
+        if let Some(existing) = self.shape_pool.get(&key) {
+            return Arc::clone(existing);
+        }
+        let arc: Arc<[BoundingBox]> = Arc::from(boxes);
+        self.shape_pool.insert(key, Arc::clone(&arc));
+        arc
     }
 
     /// Include the envelope of a contextual collision shape in the movement search.
@@ -895,8 +1124,19 @@ impl Registry {
     /// Publish the completed registry once, before opening the worlds.
     pub fn install(mut self) -> io::Result<()> {
         self.extend_collision_padding(shape_padding(
-            self.states.iter().flat_map(|entry| &entry.shape),
+            self.states.iter().flat_map(|entry| entry.shape.iter()),
         ));
+        // Release temporary shape deduplication index and excess table capacity once frozen.
+        self.shape_pool.clear();
+        self.shape_pool.shrink_to_fit();
+        self.state_slots.shrink_to_fit();
+        self.state_indices.shrink_to_fit();
+        self.states.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+        self.names.shrink_to_fit();
+        self.items.shrink_to_fit();
+        self.item_names.shrink_to_fit();
+        self.replacements.shrink_to_fit();
         CONTENT
             .set(self)
             .map_err(|_| invalid("custom content already installed"))
@@ -907,13 +1147,25 @@ impl Registry {
         self.names.get(name).copied()
     }
 
+    fn state_index(&self, id: u32) -> Option<usize> {
+        let base = u32::from(BlockStateId::COUNT);
+        if id >= base
+            && let Some(&slot) = self.state_slots.get((id - base) as usize)
+            && slot != 0
+        {
+            return Some((slot - 1) as usize);
+        }
+        self.state_indices.get(&id).copied()
+    }
+
     #[must_use]
     pub fn state(&self, id: u32) -> Option<&StateEntry> {
-        self.states.get(*self.state_indices.get(&id)?)
+        self.states.get(self.state_index(id)?)
     }
 
     fn state_mut(&mut self, id: BlockStateId) -> Option<&mut StateEntry> {
-        self.states.get_mut(*self.state_indices.get(&id.as_u32())?)
+        let idx = self.state_index(id.as_u32())?;
+        self.states.get_mut(idx)
     }
 
     /// Set one native sound profile for every state of a registered custom block.
@@ -953,11 +1205,12 @@ impl Registry {
         id: BlockStateId,
         outline: Vec<BoundingBox>,
     ) -> io::Result<()> {
+        let interned = self.intern_shape(&outline);
         let entry = self
             .state_mut(id)
             .filter(|entry| entry.outline_shape.is_none())
             .ok_or_else(|| invalid("invalid or duplicate native shape state"))?;
-        entry.outline_shape = Some(outline);
+        entry.outline_shape = Some(interned);
         Ok(())
     }
 
@@ -969,7 +1222,7 @@ impl Registry {
     /// Override the filled-map color of a registered custom state.
     pub fn set_state_map_color(&mut self, state: BlockStateId, color: u8) -> io::Result<()> {
         // Map pixels store the shade in their low two bits.
-        if color > u8::MAX >> 2 || !self.state_indices.contains_key(&state.as_u32()) {
+        if color > u8::MAX >> 2 || self.state_index(state.as_u32()).is_none() {
             return Err(invalid("invalid custom state map color"));
         }
         if self.state_map_colors.contains_key(&state) {
@@ -1058,14 +1311,16 @@ impl Registry {
         carrier: BlockStateId,
         replacement: BlockStateId,
     ) -> io::Result<()> {
-        let entry = self
-            .state_indices
-            .get(&id.as_u32())
-            .and_then(|&index| self.states.get_mut(index))
-            .filter(|entry| entry.block_display_carrier.is_none())
+        let idx = self
+            .state_index(id.as_u32())
+            .filter(|&index| {
+                self.states
+                    .get(index)
+                    .is_some_and(|entry| entry.block_display_carrier.is_none())
+            })
             .ok_or_else(|| invalid("invalid or duplicate block display state"))?;
         Self::reserve_carrier(&mut self.replacements, carrier, replacement)?;
-        entry.block_display_carrier = Some(carrier);
+        self.states[idx].block_display_carrier = Some(carrier);
         Ok(())
     }
 

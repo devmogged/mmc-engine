@@ -238,6 +238,7 @@ use weather::Weather;
 const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
+const LEVEL_EVENT_RADIUS_SQ: f64 = 64.0 * 64.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Option<NbtCompound> {
@@ -246,9 +247,11 @@ fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Opti
 
 const UNSENT_BLOCK_SHARDS: usize = 32;
 
+type SectionBlockUpdates = (Vec<(BlockPos, BlockStateId)>, bool);
+
 struct UnsentBlockChanges {
     has_any: std::sync::atomic::AtomicBool,
-    shards: [std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>; UNSENT_BLOCK_SHARDS],
+    shards: [std::sync::Mutex<FxHashMap<BlockPos, (BlockStateId, bool)>>; UNSENT_BLOCK_SHARDS],
 }
 
 impl UnsentBlockChanges {
@@ -265,11 +268,16 @@ impl UnsentBlockChanges {
     }
 
     #[inline]
-    fn insert(&self, pos: BlockPos, state_id: BlockStateId) {
+    fn insert(&self, pos: BlockPos, state_id: BlockStateId, logical: bool) {
         self.shards[Self::shard_index(&pos)]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(pos, state_id);
+            .entry(pos)
+            .and_modify(|(state, had_logical)| {
+                *state = state_id;
+                *had_logical |= logical;
+            })
+            .or_insert((state_id, logical));
         self.has_any.store(true, Ordering::Release);
     }
 
@@ -281,14 +289,18 @@ impl UnsentBlockChanges {
             self.shards[Self::shard_index(&pos)]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(pos, state_id);
+                .entry(pos)
+                .and_modify(|(state, had_logical)| {
+                    *state = state_id;
+                    *had_logical = true;
+                })
+                .or_insert((state_id, true));
         }
         self.has_any.store(true, Ordering::Release);
     }
 
-    fn drain_into_sections(&self) -> FxHashMap<Vector3<i32>, Vec<(BlockPos, BlockStateId)>> {
-        let mut by_section: FxHashMap<Vector3<i32>, Vec<(BlockPos, BlockStateId)>> =
-            FxHashMap::default();
+    fn drain_into_sections(&self) -> FxHashMap<Vector3<i32>, SectionBlockUpdates> {
+        let mut by_section: FxHashMap<Vector3<i32>, SectionBlockUpdates> = FxHashMap::default();
         if !self.has_any.swap(false, Ordering::AcqRel) {
             return by_section;
         }
@@ -302,12 +314,13 @@ impl UnsentBlockChanges {
                 }
                 std::mem::take(&mut *guard)
             };
-            for (position, block_state_id) in drained {
+            for (position, (block_state_id, logical)) in drained {
                 let chunk_section = chunk_section_from_pos(&position);
-                by_section
+                let entry = by_section
                     .entry(chunk_section)
-                    .or_default()
-                    .push((position, block_state_id));
+                    .or_insert_with(|| (Vec::new(), false));
+                entry.0.push((position, block_state_id));
+                entry.1 |= logical;
             }
         }
         by_section
@@ -657,6 +670,7 @@ pub struct World {
         Vec<pumpkin_world::cylindrical_chunk_iterator::Cylindrical>,
         bool,
     )>,
+    pub(crate) block_change_gen: std::sync::atomic::AtomicU64,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -1134,6 +1148,7 @@ impl World {
             deferred_entity_removals: std::sync::atomic::AtomicBool::new(false),
             watched_sections_active: std::sync::atomic::AtomicBool::new(false),
             watched_sections_snapshot: ArcSwap::from_pointee((Vec::new(), false)),
+            block_change_gen: std::sync::atomic::AtomicU64::new(0),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -2710,7 +2725,14 @@ impl World {
             pitch,
             seed,
         );
-        self.broadcast_packet_all(&packet);
+        // Vanilla `SoundEvent.getRange(volume)`: 16.0 * max(1.0, volume), 3D Euclidean radius.
+        let radius = 16.0 * f64::from(volume.max(1.0));
+        let radius_sq = radius * radius;
+        let players = self.players.load();
+        let recipients = players
+            .iter()
+            .filter(|p| p.position().squared_distance_to_vec(position) < radius_sq);
+        Self::broadcast_java_players(&packet, recipients);
     }
 
     /// Spawns a cluster of particles in the world for all players in range.
@@ -2722,6 +2744,8 @@ impl World {
         offset: Vector3<f32>,
         max_speed: f32,
     ) {
+        // Vanilla `ServerLevel.sendParticles` (overrideLimiter = false): 32.0 block 3D radius.
+        const PARTICLE_RADIUS_SQ: f64 = 32.0 * 32.0;
         let packet = CParticle::new(
             false,
             false,
@@ -2732,7 +2756,11 @@ impl World {
             (particle.to_id() as i32).into(),
             &[],
         );
-        self.broadcast_packet_all(&packet);
+        let players = self.players.load();
+        let recipients = players
+            .iter()
+            .filter(|p| p.position().squared_distance_to_vec(&pos) <= PARTICLE_RADIUS_SQ);
+        Self::broadcast_java_players(&packet, recipients);
     }
 
     /// Plays a Bedrock level sound for players close enough to hear it.
@@ -2782,7 +2810,9 @@ impl World {
         volume: f32,
         pitch: f32,
     ) {
-        // Calculate the number of chunks the sound can be heard from based on its volume.
+        // Vanilla `SoundEvent.getRange(volume)`: 16.0 * max(1.0, volume), 3D Euclidean radius.
+        let radius = 16.0 * f64::from(volume.max(1.0));
+        let radius_sq = radius * radius;
         let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
         let chunk_pos = BlockPos::floored_v(*position).chunk_position();
         if audible_chunks <= 2
@@ -2795,21 +2825,19 @@ impl World {
         if players.is_empty() {
             return;
         }
-        if !players.iter().any(|p| {
-            let center = p.get_entity().chunk_pos.load();
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
-        }) {
+        if !players
+            .iter()
+            .any(|p| p.position().squared_distance_to_vec(position) < radius_sq)
+        {
             return;
         }
 
         let seed = rand::rng().random::<i64>();
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
 
-        let recipients = players.iter().filter(|p| {
-            let center = p.get_entity().chunk_pos.load();
-            // If the sound reaches their chunk, send it!
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
-        });
+        let recipients = players
+            .iter()
+            .filter(|p| p.position().squared_distance_to_vec(position) < radius_sq);
 
         Self::broadcast_java_players(&packet, recipients);
     }
@@ -2826,18 +2854,16 @@ impl World {
         let seed = rand::rng().random::<i64>();
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
 
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
+        // Vanilla `SoundEvent.getRange(volume)`: 16.0 * max(1.0, volume), 3D Euclidean radius.
+        let radius = 16.0 * f64::from(volume.max(1.0));
+        let radius_sq = radius * radius;
         let players = self.players.load();
         let recipients = players.iter().filter(|p| {
             // Skip the expected player
             if p.gameprofile.id == player.gameprofile.id {
                 return false;
             }
-
-            let center = p.get_entity().chunk_pos.load();
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
+            p.position().squared_distance_to_vec(position) < radius_sq
         });
 
         Self::broadcast_java_players(&packet, recipients);
@@ -3340,11 +3366,19 @@ impl World {
 
     fn flush_deferred_entity_removals(&self) {
         if self.deferred_entity_removals.swap(false, Ordering::AcqRel) {
+            let mut old_reg = None;
+            let mut new_reg = None;
             self.entities.rcu(|current_entities| {
+                old_reg = Some(Arc::clone(current_entities));
                 let mut new_entities = (**current_entities).clone();
                 new_entities.retain(|e| !e.get_entity().is_removed());
-                new_entities
+                let next = Arc::new(new_entities);
+                new_reg = Some(Arc::clone(&next));
+                next
             });
+            if let (Some(old), Some(new)) = (old_reg, new_reg) {
+                self.entity_index.sync_registry(&old, &new);
+            }
         }
     }
 
@@ -3405,7 +3439,11 @@ impl World {
         old_state: BlockStateId,
         new_state: BlockStateId,
     ) {
-        self.register_block_change(*position, new_state);
+        self.register_block_change_with_logical(
+            *position,
+            new_state,
+            !old_state.is_vanilla() || !new_state.is_vanilla(),
+        );
         // Extracted collision lists are canonical VoxelShape.toAabbs() geometry.
         if old_state.to_state().collision_shapes == new_state.to_state().collision_shapes {
             return;
@@ -3494,10 +3532,20 @@ impl World {
     }
 
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
+        self.register_block_change_with_logical(position, block_state_id, true);
+    }
+
+    fn register_block_change_with_logical(
+        &self,
+        position: BlockPos,
+        block_state_id: BlockStateId,
+        logical: bool,
+    ) {
         if !self.has_watching_player(position.chunk_position()) {
             return;
         }
-        self.unsent_block_changes.insert(position, block_state_id);
+        self.unsent_block_changes
+            .insert(position, block_state_id, logical);
     }
 
     /// Queues block state changes for broadcast to nearby players.
@@ -3526,7 +3574,7 @@ impl World {
         let mut bedrock_recipients = Vec::new();
 
         // TODO: only send packet to players who have the chunks loaded
-        for (chunk_section, updates) in block_state_updates_by_chunk_section {
+        for (chunk_section, (updates, any_logical)) in block_state_updates_by_chunk_section {
             if updates.is_empty() {
                 continue;
             }
@@ -3646,8 +3694,8 @@ impl World {
             }
 
             // The vanilla update is queued first, followed by the logical identity.
-            // Send zero for vanilla replacements, including the same wire carrier.
-            if !java_recipients.is_empty() {
+            // Skip when every update in the section transitioned between vanilla states.
+            if any_logical && !java_recipients.is_empty() {
                 let mut logical_payload = None;
                 for &client in &java_recipients {
                     if client.logical_shapes {
@@ -7133,6 +7181,12 @@ impl World {
         None
     }
 
+    /// Fast check whether any entity (excluding players) intersects `aabb`.
+    #[must_use]
+    pub fn has_entities_in_box(&self, aabb: &BoundingBox) -> bool {
+        self.entity_index.has_any(&self.entities.load_full(), aabb)
+    }
+
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
@@ -7757,7 +7811,7 @@ impl World {
         }
         // Same with entities.
         for entity in self.entities.load().iter() {
-            if !predicate(entity.as_ref()) {
+            if entity.get_entity().is_removed() || !predicate(entity.as_ref()) {
                 continue;
             }
             entity_islands::check_reached(entity.get_entity().entity_id);
@@ -8195,21 +8249,29 @@ impl World {
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
         let mut inserted = false;
+        let mut old_reg = None;
+        let mut new_reg = None;
         self.entities.rcu(|entities| {
             // Compare the UUID inside the write, including retries on a newer snapshot.
             inserted = !entities.iter().any(|existing| {
-                !existing.get_entity().is_removed()
-                    && existing.get_entity().entity_uuid == base_entity.entity_uuid
+                let base = existing.get_entity();
+                !base.is_removed() && base.entity_uuid == base_entity.entity_uuid
             });
             if !inserted {
                 return Arc::clone(entities);
             }
+            old_reg = Some(Arc::clone(entities));
             let mut entities = (**entities).clone();
             entities.push(entity.clone());
-            Arc::new(entities)
+            let next = Arc::new(entities);
+            new_reg = Some(Arc::clone(&next));
+            next
         });
         if !inserted {
             return false;
+        }
+        if let (Some(old), Some(new)) = (old_reg, new_reg) {
+            self.entity_index.on_add(&old, &new, &entity);
         }
         if Self::entity_may_be_collidable(entity.as_ref()) {
             self.collidable_entity_count.fetch_add(1, Relaxed);
@@ -8526,13 +8588,29 @@ impl World {
         }
         self.dec_entity_type_count(base_entity.entity_type);
         if self.batching_entity_removals.load(Ordering::Acquire) {
+            let cur = self.entities.load_full();
+            self.entity_index
+                .on_remove(&cur, None, base_entity.entity_id, base_entity.entity_uuid);
             self.deferred_entity_removals.store(true, Ordering::Release);
         } else {
+            let mut old_reg = None;
+            let mut new_reg = None;
             self.entities.rcu(|current_entities| {
+                old_reg = Some(Arc::clone(current_entities));
                 let mut new_entities = (**current_entities).clone();
                 new_entities.retain(|e| e.get_entity().entity_uuid != base_entity.entity_uuid);
-                new_entities
+                let next = Arc::new(new_entities);
+                new_reg = Some(Arc::clone(&next));
+                next
             });
+            if let (Some(old), Some(new)) = (old_reg, new_reg) {
+                self.entity_index.on_remove(
+                    &old,
+                    Some(&new),
+                    base_entity.entity_id,
+                    base_entity.entity_uuid,
+                );
+            }
         }
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
@@ -8823,8 +8901,12 @@ impl World {
                 },
             )?;
             // Mark chunk dirty if it isn't already
-            if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
-                chunk.mark_dirty(true);
+            if replaced_block_state_id != block_state_id {
+                self.block_change_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if !chunk.is_dirty() {
+                    chunk.mark_dirty(true);
+                }
             }
             Some(replaced_block_state_id)
         })
@@ -9417,20 +9499,33 @@ impl World {
                 position: position.to_centered_f64().to_f32_lossy(),
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
-            let chunk_pos = position.chunk_position();
+            // Vanilla `ServerLevel.levelEvent`: broadcast within 64.0 blocks (3D Euclidean radius).
+            let center = position.to_centered_f64();
+            let exclude = cause.map(|player| player.get_entity().entity_uuid);
             if let Some(player) = cause {
                 // Java predicts its own break effect; Bedrock needs the server event.
                 if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
                     client.try_enqueue_client_packet(&be_packet);
                 }
-                self.broadcast_to_chunk_except_editioned(
-                    chunk_pos,
-                    &[player.get_entity().entity_uuid],
-                    &je_packet,
-                    &be_packet,
-                );
-            } else {
-                self.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+            }
+            let players = self.players.load();
+            let mut java_recipients = Vec::new();
+            for player in players.iter() {
+                if exclude == Some(player.get_entity().entity_uuid)
+                    || player.position().squared_distance_to_vec(&center) >= LEVEL_EVENT_RADIUS_SQ
+                {
+                    continue;
+                }
+                match player.client.as_ref() {
+                    ClientPlatform::Java(client) => java_recipients.push(client),
+                    ClientPlatform::Bedrock(client) => {
+                        client.try_enqueue_client_packet(&be_packet);
+                    }
+                    ClientPlatform::SimulatedPlayer(_) => {}
+                }
+            }
+            if !java_recipients.is_empty() {
+                Self::broadcast_java_clients(&je_packet, java_recipients.into_iter());
             }
         }
     }
@@ -9548,7 +9643,25 @@ impl World {
                 position: position.to_centered_f64().to_f32_lossy(),
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
-            self.broadcast_to_chunk_editioned(position.chunk_position(), &je_packet, &be_packet);
+            // Vanilla `ServerLevel.levelEvent`: broadcast within 64.0 blocks (3D Euclidean radius).
+            let center = position.to_centered_f64();
+            let players = self.players.load();
+            let mut java_recipients = Vec::new();
+            for player in players.iter() {
+                if player.position().squared_distance_to_vec(&center) >= LEVEL_EVENT_RADIUS_SQ {
+                    continue;
+                }
+                match player.client.as_ref() {
+                    ClientPlatform::Java(client) => java_recipients.push(client),
+                    ClientPlatform::Bedrock(client) => {
+                        client.try_enqueue_client_packet(&be_packet);
+                    }
+                    ClientPlatform::SimulatedPlayer(_) => {}
+                }
+            }
+            if !java_recipients.is_empty() {
+                Self::broadcast_java_clients(&je_packet, java_recipients.into_iter());
+            }
         }
 
         broken_state_id != new_state_id || !broken_block.is_air()
@@ -10074,11 +10187,21 @@ impl World {
     /* End ItemScatterer.java */
 
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        let chunk_pos = position.chunk_position();
-        self.broadcast_to_chunk(
-            chunk_pos,
-            &CWorldEvent::new(world_event as i32, position, data, false),
-        );
+        // Vanilla `ServerLevel.levelEvent`: broadcast within 64.0 blocks (3D Euclidean radius).
+        let center = position.to_centered_f64();
+        let packet = CWorldEvent::new(world_event as i32, position, data, false);
+        let players = self.players.load();
+        let mut recipients = Vec::new();
+        for player in players.iter() {
+            if player.position().squared_distance_to_vec(&center) < LEVEL_EVENT_RADIUS_SQ
+                && let ClientPlatform::Java(client) = player.client.as_ref()
+            {
+                recipients.push(client);
+            }
+        }
+        if !recipients.is_empty() {
+            Self::broadcast_java_clients(&packet, recipients.into_iter());
+        }
     }
 
     pub fn sync_global_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {

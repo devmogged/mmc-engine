@@ -1,12 +1,14 @@
 use std::{
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use tempfile::NamedTempFile;
 use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
 
@@ -14,6 +16,7 @@ use crate::chunk::{
     ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     format::{
         anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer},
+        pump_v2::{self, HEADER_BYTES_V2, SIGNATURE_V2, V2Chunk},
         zstd,
     },
     io::{RegionFile, read_exact_at, write_all_at},
@@ -24,6 +27,11 @@ const SIGNATURE: [u8; 8] = *b"PUMP\x00\x00\x00\x01";
 
 /// Magic prefix for a native `.pump` binary chunk payload.
 pub const PUMP_CHUNK_MAGIC: [u8; 4] = *b"PCHK";
+
+/// In-memory passthrough prefix returned by `PumpFile::read_chunk` for v2 regions
+/// so `decode_chunk` returns the already-verified payload without re-compressing.
+/// Starts with `0xFF` so it can never collide with a valid v1 `uncompressed_len` (<= 64 MiB).
+const V2_PASSTHROUGH_MAGIC: [u8; 4] = [0xFF, b'P', b'V', b'2'];
 
 /// Per-chunk frame header: `u32` uncompressed byte length + `u64` `XXH64` checksum.
 const CHUNK_FRAME_HEADER_BYTES: usize = 12;
@@ -66,14 +74,176 @@ pub struct PumpFile {
     staged: FxHashMap<usize, Bytes>,
     inexact_header: bool,
     unsynced: bool,
+    /// When true, this region is stored as a Pump v2 solid columnar file (`PUMP\0\0\0\2`).
+    v2_solid: bool,
+    /// Decoded Pump v2 chunk payloads & timestamps (loaded lazily or initialized on v2 open).
+    v2_chunks: OnceLock<FxHashMap<usize, (u64, Bytes)>>,
+    /// Chunk indices deleted since last v2 flush.
+    v2_deleted: FxHashSet<usize>,
 }
 
 impl PumpFile {
+    /// Open or create a region file configured to flush in Pump v2 solid columnar format.
+    pub fn open_v2(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError> {
+        let mut this = Self::open(path, region)?;
+        this.v2_solid = true;
+        Ok(this)
+    }
+
+    /// Switch this region handle to flush in Pump v2 solid columnar format.
+    pub const fn set_v2_solid(&mut self, enabled: bool) {
+        self.v2_solid = enabled;
+    }
+
+    fn load_v2_map(&self) -> Result<&FxHashMap<usize, (u64, Bytes)>, ChunkReadingError> {
+        if let Some(map) = self.v2_chunks.get() {
+            return Ok(map);
+        }
+        let map = if self.file.is_some() && self.file_len >= HEADER_BYTES_V2 as u64 {
+            let raw = std::fs::read(&self.path).map_err(ChunkReadingError::IoError)?;
+            let decoded = pump_v2::decode_region(&raw)?;
+            let mut m = FxHashMap::with_capacity_and_hasher(decoded.chunks.len(), FxBuildHasher);
+            for chunk in decoded.chunks {
+                m.insert(usize::from(chunk.index), (chunk.timestamp, chunk.payload));
+            }
+            m
+        } else {
+            FxHashMap::default()
+        };
+        Ok(self.v2_chunks.get_or_init(|| map))
+    }
+
+    fn flush_v2(
+        &mut self,
+        sync: bool,
+        sync_file: impl Fn(&File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        if self.staged.is_empty() && self.v2_deleted.is_empty() {
+            if sync
+                && self.unsynced
+                && let Some(file) = &self.file
+            {
+                sync_file(file)?;
+                self.unsynced = false;
+            }
+            return Ok(());
+        }
+
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+
+        // Start from any existing persisted chunks (either v2 or v1 if upgrading).
+        let mut merged: FxHashMap<usize, (u64, Bytes)> = if self.v2_chunks.get().is_some()
+            || (self.file.is_some() && self.offsets.iter().all(|&o| o == 0))
+        {
+            self.load_v2_map()
+                .map_err(|e| std::io::Error::other(format!("{e:?}")))?
+                .clone()
+        } else {
+            let mut m = FxHashMap::default();
+            for index in 0..CHUNK_COUNT {
+                if self.offsets[index] != 0
+                    && let Some(raw) = self
+                        .read_v1_chunk(index)
+                        .map_err(|e| std::io::Error::other(format!("{e:?}")))?
+                {
+                    let payload = Self::decode_chunk(raw)
+                        .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+                    let ts = self.saved_v1_timestamp(index).unwrap_or(0);
+                    m.insert(index, (ts, payload));
+                }
+            }
+            m
+        };
+
+        for &index in &self.v2_deleted {
+            merged.remove(&index);
+        }
+        for (&index, encoded) in &self.staged {
+            let payload = Self::decode_chunk(encoded.clone())
+                .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+            merged.insert(index, (timestamp, payload));
+        }
+
+        let mut chunks: Vec<V2Chunk> = merged
+            .iter()
+            .map(|(&index, (ts, payload))| V2Chunk {
+                index: index as u16,
+                timestamp: *ts,
+                payload: payload.clone(),
+            })
+            .collect();
+        chunks.sort_unstable_by_key(|c| c.index);
+
+        let bytes = pump_v2::encode_region(self.region.x, self.region.y, &chunks)?;
+        let parent = self.path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent")
+        })?;
+        std::fs::create_dir_all(parent)?;
+        // Drop existing file handle before atomic replace on Windows.
+        self.file = None;
+        let mut temp = NamedTempFile::new_in(parent)?;
+        std::io::Write::write_all(temp.as_file_mut(), &bytes)?;
+        if sync {
+            sync_file(temp.as_file())?;
+        }
+        let persisted = temp.persist(&self.path).map_err(|e| e.error)?;
+        self.file = Some(persisted);
+        self.file_len = bytes.len() as u64;
+        self.offsets.fill(0);
+        self.lengths.fill(0);
+        // Release decoded chunk cache after flushing to disk so idle regions hold ~0 RAM.
+        self.v2_chunks = OnceLock::new();
+        self.staged.clear();
+        self.v2_deleted.clear();
+        self.unsynced = !sync;
+        Ok(())
+    }
+
+    fn read_v1_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
+        let offset = self.offsets[index];
+        let len = self.lengths[index];
+        let Some(file) = &self.file else {
+            return Ok(None);
+        };
+        if offset == 0 || len == 0 {
+            return Ok(None);
+        }
+        let start = u64::from(offset) * SECTOR_BYTES as u64;
+        let mut buf = vec![0; len as usize];
+        read_exact_at(file, &mut buf, start).map_err(ChunkReadingError::IoError)?;
+        Ok(Some(buf.into()))
+    }
+
+    fn saved_v1_timestamp(&self, index: usize) -> Option<u64> {
+        let offset = self.offsets[index];
+        if self.inexact_header || self.staged.contains_key(&index) || offset == 0 {
+            return None;
+        }
+        let frame_offset = (self.lengths[index] as usize).checked_sub(TIMESTAMP_FRAME_BYTES)?;
+        if frame_offset <= CHUNK_FRAME_HEADER_BYTES {
+            return None;
+        }
+        let start = u64::from(offset) * SECTOR_BYTES as u64 + frame_offset as u64;
+        let mut frame = [0; TIMESTAMP_FRAME_BYTES];
+        read_exact_at(self.file.as_ref()?, &mut frame, start).ok()?;
+        let (header, mut timestamp) = frame.split_at(TIMESTAMP_FRAME_HEADER.len());
+        if header != TIMESTAMP_FRAME_HEADER {
+            return None;
+        }
+        let timestamp = timestamp.get_u64();
+        (timestamp != 0).then_some(timestamp)
+    }
+
     fn flush_with_sync(
         &mut self,
         sync: bool,
         sync_file: impl Fn(&File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
+        if self.v2_solid {
+            return self.flush_v2(sync, sync_file);
+        }
         if self.staged.is_empty() {
             if sync
                 && self.unsynced
@@ -245,6 +415,9 @@ impl RegionFile for PumpFile {
             staged: FxHashMap::default(),
             inexact_header: false,
             unsynced: false,
+            v2_solid: false,
+            v2_chunks: OnceLock::new(),
+            v2_deleted: FxHashSet::default(),
         };
         this.used_sectors.set(0, HEADER_SECTORS, true);
 
@@ -258,6 +431,24 @@ impl RegionFile for PumpFile {
             this.file = Some(file);
             return Ok(this);
         }
+
+        // Check magic first so v2 files (which can be smaller than HEADER_BYTES) open cleanly.
+        if file_len >= 8 {
+            let mut sig = [0u8; 8];
+            read_exact_at(&file, &mut sig, 0).map_err(ChunkReadingError::IoError)?;
+            if sig == SIGNATURE_V2 {
+                if file_len < HEADER_BYTES_V2 as u64 {
+                    return Err(ChunkReadingError::InvalidHeader);
+                }
+                this.v2_solid = true;
+                this.file = Some(file);
+                this.file_len = file_len;
+                // Eagerly validate header + checksum and populate chunk map.
+                let _ = this.load_v2_map()?;
+                return Ok(this);
+            }
+        }
+
         if file_len < HEADER_BYTES as u64 {
             return Err(ChunkReadingError::InvalidHeader);
         }
@@ -296,31 +487,41 @@ impl RegionFile for PumpFile {
     }
 
     fn has_chunk(&self, index: usize) -> bool {
-        self.staged.contains_key(&index) || (self.offsets[index] != 0 && self.lengths[index] != 0)
+        if self.staged.contains_key(&index) {
+            return true;
+        }
+        if self.v2_deleted.contains(&index) {
+            return false;
+        }
+        if self.v2_solid {
+            return self.load_v2_map().is_ok_and(|map| map.contains_key(&index));
+        }
+        self.offsets[index] != 0 && self.lengths[index] != 0
     }
 
     fn saved_timestamp(&self, index: usize) -> Option<u64> {
-        let offset = self.offsets[index];
-        if self.inexact_header || self.staged.contains_key(&index) || offset == 0 {
-            return None;
+        if self.v2_solid {
+            if self.staged.contains_key(&index) || self.v2_deleted.contains(&index) {
+                return None;
+            }
+            let ts = self.load_v2_map().ok()?.get(&index)?.0;
+            return (ts != 0).then_some(ts);
         }
-        let frame_offset = (self.lengths[index] as usize).checked_sub(TIMESTAMP_FRAME_BYTES)?;
-        if frame_offset <= CHUNK_FRAME_HEADER_BYTES {
-            return None;
-        }
-        let start = u64::from(offset) * SECTOR_BYTES as u64 + frame_offset as u64;
-        let mut frame = [0; TIMESTAMP_FRAME_BYTES];
-        read_exact_at(self.file.as_ref()?, &mut frame, start).ok()?;
-        let (header, mut timestamp) = frame.split_at(TIMESTAMP_FRAME_HEADER.len());
-        if header != TIMESTAMP_FRAME_HEADER {
-            return None;
-        }
-        let timestamp = timestamp.get_u64();
-        (timestamp != 0).then_some(timestamp)
+        self.saved_v1_timestamp(index)
     }
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         let was_staged = self.staged.remove(&index).is_some();
+        if self.v2_solid {
+            let existed = self.load_v2_map().is_ok_and(|map| map.contains_key(&index))
+                && !self.v2_deleted.contains(&index);
+            if existed {
+                self.v2_deleted.insert(index);
+                self.flush_v2(false, File::sync_data)?;
+                return Ok(true);
+            }
+            return Ok(was_staged);
+        }
         let offset = self.offsets[index];
         let len = self.lengths[index];
         if offset == 0 || len == 0 {
@@ -352,19 +553,23 @@ impl RegionFile for PumpFile {
         if let Some(staged) = self.staged.get(&index) {
             return Ok(Some(staged.clone()));
         }
-        let offset = self.offsets[index];
-        let len = self.lengths[index];
-        let Some(file) = &self.file else {
-            return Ok(None);
-        };
-        if offset == 0 || len == 0 {
+        if self.v2_deleted.contains(&index) {
             return Ok(None);
         }
-
-        let start = u64::from(offset) * SECTOR_BYTES as u64;
-        let mut buf = vec![0; len as usize];
-        read_exact_at(file, &mut buf, start).map_err(ChunkReadingError::IoError)?;
-        Ok(Some(buf.into()))
+        if self.v2_solid {
+            let map = self.load_v2_map()?;
+            let Some((_, payload)) = map.get(&index) else {
+                return Ok(None);
+            };
+            // Return a lightweight raw-wrapped frame (uncompressed_len + checksum + raw tag)
+            // OR encode via v1 frame? Even cleaner: prefix with V2_RAW_FRAME_MAGIC so
+            // `decode_chunk` is zero-copy O(1) without re-compressing!
+            let mut framed = Vec::with_capacity(4 + payload.len());
+            framed.extend_from_slice(&V2_PASSTHROUGH_MAGIC);
+            framed.extend_from_slice(payload);
+            return Ok(Some(framed.into()));
+        }
+        self.read_v1_chunk(index)
     }
 
     fn read_chunk_exact(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
@@ -375,6 +580,9 @@ impl RegionFile for PumpFile {
     }
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {
+        if raw.starts_with(&V2_PASSTHROUGH_MAGIC) {
+            return Ok(raw.slice(V2_PASSTHROUGH_MAGIC.len()..));
+        }
         if raw.len() < CHUNK_FRAME_HEADER_BYTES {
             return Err(ChunkReadingError::IoError(std::io::Error::from(
                 std::io::ErrorKind::UnexpectedEof,
@@ -425,11 +633,12 @@ impl RegionFile for PumpFile {
     }
 
     fn stage_chunk(&mut self, index: usize, chunk: Bytes) {
+        self.v2_deleted.remove(&index);
         self.staged.insert(index, chunk);
     }
 
     fn has_staged(&self) -> bool {
-        !self.staged.is_empty()
+        !self.staged.is_empty() || !self.v2_deleted.is_empty()
     }
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {

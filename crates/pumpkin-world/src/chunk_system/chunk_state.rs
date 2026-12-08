@@ -5,7 +5,6 @@ use crate::chunk::{
 use crate::generation::biome_coords;
 use crate::tick::scheduler::ChunkTickScheduler;
 use pumpkin_config::lighting::LightingEngineConfig;
-use pumpkin_data::BlockStateId;
 use pumpkin_data::dimension::Dimension;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -216,8 +215,8 @@ impl Chunk {
         let biome_min_y = biome_coords::from_block(dimension.min_y);
         let block_sections = (0..total_sections)
             .map(|section_index| {
-                if section_index * BlockPalette::VOLUME >= proto_chunk.flat_block_map.len() {
-                    return BlockPalette::Homogeneous(BlockStateId::AIR);
+                if let Some(uniform) = proto_chunk.flat_block_map.section_uniform(section_index) {
+                    return BlockPalette::Homogeneous(uniform);
                 }
                 BlockPalette::from_fn(|x, y, z| {
                     let y = section_index * BlockPalette::SIZE + y;
@@ -335,7 +334,14 @@ impl Chunk {
         // Move the light data instead of cloning it
         // By taking ownership of proto_chunk, we can move the light data directly
         // This prevents keeping duplicate lighting data in memory
-        let light_data = proto_chunk.light;
+        let mut light_data = proto_chunk.light;
+        for section in light_data
+            .sky_light
+            .iter_mut()
+            .chain(light_data.block_light.iter_mut())
+        {
+            section.compact();
+        }
 
         // Only mark lit if past the lighting stage, and the lighting config is "default" ("full" and "dark" modes skip proper lighting)
         let is_lit = proto_chunk.stage >= StagedChunkEnum::Lighting

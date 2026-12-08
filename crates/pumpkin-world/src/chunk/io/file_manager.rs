@@ -32,7 +32,7 @@ use crate::{
 use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_blocking};
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
-const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 type ChunkDecoder<D> = fn(&bytes::Bytes, Vector2<i32>) -> Result<D, ChunkReadingError>;
 #[cfg(test)]
 pub(crate) type DirtySavePause = (

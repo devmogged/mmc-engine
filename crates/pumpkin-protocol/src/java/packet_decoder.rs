@@ -2,6 +2,7 @@ use std::io::Read;
 
 use aes::cipher::KeyIvInit;
 use bytes::BytesMut;
+use flate2::{Decompress, FlushDecompress, Status};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{
@@ -46,12 +47,63 @@ impl<R: AsyncRead + Unpin> AsyncRead for DecryptionReader<R> {
     }
 }
 
+struct StreamInflateState {
+    decompressor: Decompress,
+    wire_buf: Vec<u8>,
+    wire_pos: usize,
+    inflated: BytesMut,
+}
+
+impl StreamInflateState {
+    fn new() -> Self {
+        Self {
+            decompressor: Decompress::new(false),
+            wire_buf: Vec::new(),
+            wire_pos: 0,
+            inflated: BytesMut::new(),
+        }
+    }
+
+    fn drain_wire(&mut self) -> Result<(), PacketDecodeError> {
+        while self.wire_pos < self.wire_buf.len() {
+            self.inflated.reserve(4096);
+            let before_in = self.decompressor.total_in();
+            let before_out = self.decompressor.total_out();
+            // Inflate directly into a temporary Vec or spare capacity safely.
+            let mut chunk = [0u8; 8192];
+            let status = self
+                .decompressor
+                .decompress(
+                    &self.wire_buf[self.wire_pos..],
+                    &mut chunk,
+                    FlushDecompress::Sync,
+                )
+                .map_err(|err| PacketDecodeError::FailedDecompression(err.to_string()))?;
+            let consumed = (self.decompressor.total_in() - before_in) as usize;
+            let produced = (self.decompressor.total_out() - before_out) as usize;
+            self.wire_pos += consumed;
+            if produced > 0 {
+                self.inflated.extend_from_slice(&chunk[..produced]);
+            }
+            if matches!(status, Status::StreamEnd) || (consumed == 0 && produced == 0) {
+                break;
+            }
+        }
+        if self.wire_pos >= self.wire_buf.len() {
+            self.wire_buf.clear();
+            self.wire_pos = 0;
+        }
+        Ok(())
+    }
+}
+
 /// Decoder: Client -> Server
 /// Supports `ZLib` decoding/decompression
 /// Supports Aes128 Encryption
 pub struct TCPNetworkDecoder<R: AsyncRead + Unpin> {
     reader: Option<DecryptionReader<R>>,
     compression: Option<CompressionThreshold>,
+    stream_inflate: Option<StreamInflateState>,
     payload_scratch: BytesMut,
     compressed_scratch: Vec<u8>,
 }
@@ -61,6 +113,7 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
         Self {
             reader: Some(DecryptionReader::None(reader)),
             compression: None,
+            stream_inflate: None,
             payload_scratch: BytesMut::new(),
             compressed_scratch: Vec::new(),
         }
@@ -68,6 +121,11 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
 
     pub const fn set_compression(&mut self, threshold: CompressionThreshold) {
         self.compression = Some(threshold);
+    }
+
+    /// Switches inbound reading to a persistent-dictionary raw DEFLATE stream.
+    pub fn enable_stream_decompression(&mut self) {
+        self.stream_inflate = Some(StreamInflateState::new());
     }
 
     pub const fn reader_mut(&mut self) -> Option<&mut DecryptionReader<R>> {
@@ -90,8 +148,56 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
         Ok(())
     }
 
+    async fn get_raw_packet_stream(&mut self) -> Result<RawPacket, PacketDecodeError> {
+        let reader = self
+            .reader
+            .as_mut()
+            .ok_or_else(|| PacketDecodeError::Message("Reader missing".into()))?;
+        let state = self
+            .stream_inflate
+            .as_mut()
+            .ok_or_else(|| PacketDecodeError::Message("Stream inflate missing".into()))?;
+
+        loop {
+            state.drain_wire()?;
+            if let Some((packet_len, len_bytes)) = try_decode_varint(&state.inflated)? {
+                let packet_len = packet_len as u64;
+                if !(0..=(MAX_PACKET_DATA_SIZE as u64)).contains(&packet_len) {
+                    return Err(PacketDecodeError::OutOfBounds);
+                }
+                let total = len_bytes + packet_len as usize;
+                if state.inflated.len() >= total {
+                    let _ = state.inflated.split_to(len_bytes);
+                    let mut frame = state.inflated.split_to(packet_len as usize);
+                    let mut cursor = std::io::Cursor::new(&frame[..]);
+                    let packet_id = VarInt::decode(&mut cursor)
+                        .map_err(|_| PacketDecodeError::DecodeID)?
+                        .0;
+                    let id_len = cursor.position() as usize;
+                    let _ = frame.split_to(id_len);
+                    return Ok(RawPacket {
+                        id: packet_id,
+                        payload: frame.freeze(),
+                    });
+                }
+            }
+            let mut tmp = [0u8; 8192];
+            let n = reader
+                .read(&mut tmp)
+                .await
+                .map_err(|err| PacketDecodeError::FailedDecompression(err.to_string()))?;
+            if n == 0 {
+                return Err(PacketDecodeError::ConnectionClosed);
+            }
+            state.wire_buf.extend_from_slice(&tmp[..n]);
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     pub async fn get_raw_packet(&mut self) -> Result<RawPacket, PacketDecodeError> {
+        if self.stream_inflate.is_some() {
+            return self.get_raw_packet_stream().await;
+        }
         let reader = self
             .reader
             .as_mut()
@@ -242,12 +348,62 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
     }
 }
 
+fn try_decode_varint(buf: &[u8]) -> Result<Option<(i32, usize)>, PacketDecodeError> {
+    let mut val = 0i32;
+    for (idx, &byte) in buf.iter().enumerate().take(5) {
+        val |= i32::from(byte & 0x7F) << (idx * 7);
+        if byte & 0x80 == 0 {
+            return Ok(Some((val, idx + 1)));
+        }
+    }
+    if buf.len() >= 5 {
+        return Err(PacketDecodeError::MalformedLength("VarInt too long".into()));
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
 
     use std::io::Write;
 
+    use crate::java::packet_encoder::TCPNetworkEncoder;
     use crate::ser::NetworkWriteExt;
+
+    #[tokio::test]
+    async fn stream_deflate_round_trips_multiple_batches_and_shrinks_repetitive_traffic() {
+        let mut encoder = TCPNetworkEncoder::new(Vec::<u8>::new());
+        encoder.enable_stream_compression(6);
+        let mut wire = Vec::new();
+        let mut expected = Vec::new();
+        for batch_idx in 0..10u8 {
+            let mut batch = Vec::new();
+            for item in 0..20u8 {
+                let mut pkt = Vec::new();
+                VarInt(45).encode(&mut pkt).unwrap();
+                pkt.extend_from_slice(&[batch_idx, item, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+                expected.push((45, pkt[1..].to_vec()));
+                batch.push(bytes::Bytes::from(pkt));
+            }
+            encoder.frame_packet_slice(&batch, &mut wire).unwrap();
+            encoder.flush_stream_sync(&mut wire).unwrap();
+        }
+        let raw_total: usize = expected.iter().map(|(_, p)| p.len() + 2).sum();
+        assert!(
+            wire.len() * 4 < raw_total,
+            "expected >4x compression, got {} vs {} bytes",
+            wire.len(),
+            raw_total
+        );
+
+        let mut decoder = TCPNetworkDecoder::new(wire.as_slice());
+        decoder.enable_stream_decompression();
+        for (exp_id, exp_payload) in expected {
+            let decoded = decoder.get_raw_packet().await.unwrap();
+            assert_eq!(decoded.id, exp_id);
+            assert_eq!(decoded.payload.as_ref(), exp_payload.as_slice());
+        }
+    }
 
     use super::*;
     use aes::Aes128;

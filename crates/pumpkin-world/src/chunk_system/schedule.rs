@@ -99,6 +99,9 @@ pub struct GenerationSchedule {
     generation_pool: Arc<rayon::ThreadPool>,
 }
 
+static SHARED_GENERATION_POOL: std::sync::OnceLock<Arc<rayon::ThreadPool>> =
+    std::sync::OnceLock::new();
+
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
         let has_ticks = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
@@ -157,13 +160,17 @@ impl GenerationSchedule {
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let gen_threads = (cpus / 2).clamp(2, 16);
-        let generation_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(gen_threads)
-                .thread_name(|i| format!("ChunkGen-{i}"))
-                .build()
-                .expect("Failed to build Chunk Generation ThreadPool"),
-        );
+        let generation_pool = SHARED_GENERATION_POOL
+            .get_or_init(|| {
+                Arc::new(
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(gen_threads)
+                        .thread_name(|i| format!("ChunkGen-{i}"))
+                        .build()
+                        .expect("Failed to build Chunk Generation ThreadPool"),
+                )
+            })
+            .clone();
         let max_in_flight = (gen_threads * 2) as u16;
 
         let level_sched = level;
@@ -933,6 +940,9 @@ impl GenerationSchedule {
                 self.graph.drop_edge_chain(holder.occupied_by);
                 holder.occupied_by = EdgeKey::null();
             }
+        }
+        if self.chunk_map.capacity() > self.chunk_map.len().saturating_mul(2).max(2048) {
+            self.chunk_map.shrink_to_fit();
         }
     }
 

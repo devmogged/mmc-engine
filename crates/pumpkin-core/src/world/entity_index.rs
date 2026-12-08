@@ -65,13 +65,15 @@ impl CellRange {
 #[derive(Default)]
 struct Index {
     registry: Weak<Registry>,
+    entries: Vec<Option<Weak<dyn EntityBase>>>,
+    live_count: usize,
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
     bounds: Vec<AtomicCell<BoundingBox>>,
     types: Vec<&'static EntityType>,
-    /// Mobs with game event listeners, in list order.
+    /// Mobs with game event listeners, in slot order.
     listeners: Vec<usize>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
@@ -82,7 +84,19 @@ impl Index {
         self.registry.as_ptr() == Arc::as_ptr(registry)
     }
 
+    fn get(&self, slot: usize) -> Option<Arc<dyn EntityBase>> {
+        self.entries[slot].as_ref().and_then(Weak::upgrade)
+    }
+
+    fn is_live(&self, slot: usize) -> bool {
+        self.entries[slot]
+            .as_ref()
+            .is_some_and(|weak| weak.strong_count() > 0)
+    }
+
     fn rebuild(&mut self, registry: &Arc<Registry>) {
+        self.entries.clear();
+        self.live_count = 0;
         self.slots.clear();
         self.uuids.clear();
         self.ranges.clear();
@@ -91,22 +105,82 @@ impl Index {
         self.types.clear();
         self.bounds.clear();
         self.listeners.clear();
-        for (slot, registered) in registry.iter().enumerate() {
-            let entity = registered.get_entity();
-            self.slots.insert(entity.entity_id, slot);
-            // The first in list order wins, like a linear search.
-            self.uuids.entry(entity.entity_uuid).or_insert(slot);
-            self.types.push(entity.entity_type);
-            if registered.get_mob().is_some_and(has_game_event_listener) {
-                self.listeners.push(slot);
+        for registered in registry.iter() {
+            if registered.get_entity().is_removed() {
+                continue;
             }
-            let bounds = entity.bounding_box.load();
-            self.bounds.push(AtomicCell::new(bounds));
-            let range = Self::entity_range(&bounds);
-            self.ranges.push(range);
-            self.insert(slot, range);
+            self.push_entity(registered);
         }
         self.registry = Arc::downgrade(registry);
+    }
+
+    fn push_entity(&mut self, registered: &Arc<dyn EntityBase>) {
+        let slot = self.entries.len();
+        let entity = registered.get_entity();
+        self.slots.insert(entity.entity_id, slot);
+        // The first in list order wins, like a linear search.
+        self.uuids.entry(entity.entity_uuid).or_insert(slot);
+        self.types.push(entity.entity_type);
+        if registered.get_mob().is_some_and(has_game_event_listener) {
+            self.listeners.push(slot);
+        }
+        let bounds = entity.bounding_box.load();
+        self.bounds.push(AtomicCell::new(bounds));
+        let range = Self::entity_range(&bounds);
+        self.ranges.push(range);
+        self.entries.push(Some(Arc::downgrade(registered)));
+        self.live_count += 1;
+        self.insert(slot, range);
+    }
+
+    fn remove_entity(&mut self, entity_id: i32, entity_uuid: Uuid) {
+        let Some(slot) = self.slots.remove(&entity_id) else {
+            return;
+        };
+        if self.uuids.get(&entity_uuid) == Some(&slot) {
+            self.uuids.remove(&entity_uuid);
+        }
+        if let Some(range) = self.ranges[slot].take() {
+            for cell in range.cells() {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    self.cells.entry(cell)
+                {
+                    entry.get_mut().retain(|member| *member != slot);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
+        } else {
+            self.oversized.retain(|member| *member != slot);
+        }
+        if let Ok(pos) = self.listeners.binary_search(&slot) {
+            self.listeners.remove(pos);
+        }
+        if self.entries[slot].take().is_some() {
+            self.live_count = self.live_count.saturating_sub(1);
+        }
+        if self.entries.len() >= 256 && self.live_count * 2 <= self.entries.len() {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        let old_entries = std::mem::take(&mut self.entries);
+        self.live_count = 0;
+        self.slots.clear();
+        self.uuids.clear();
+        self.ranges.clear();
+        self.cells.clear();
+        self.oversized.clear();
+        self.types.clear();
+        self.bounds.clear();
+        self.listeners.clear();
+        for weak in old_entries.into_iter().flatten() {
+            if let Some(entity) = weak.upgrade() {
+                self.push_entity(&entity);
+            }
+        }
     }
 
     fn entity_range(area: &BoundingBox) -> Option<CellRange> {
@@ -155,6 +229,42 @@ impl Index {
         area.intersects(&self.bounds[slot].load())
     }
 
+    fn has_any(&self, area: &BoundingBox) -> bool {
+        let Some(range) = CellRange::of(area) else {
+            return (0..self.entries.len())
+                .any(|slot| self.is_live(slot) && self.intersects(slot, area));
+        };
+        if self
+            .oversized
+            .iter()
+            .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
+        {
+            return true;
+        }
+        if range.count() <= self.cells.len() as u64 {
+            for cell in range.cells() {
+                if let Some(members) = self.cells.get(&cell)
+                    && members
+                        .iter()
+                        .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
+                {
+                    return true;
+                }
+            }
+        } else {
+            for (&cell, members) in &self.cells {
+                if range.contains(cell)
+                    && members
+                        .iter()
+                        .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Slots in registry order whose type passes `matches` and whose cells touch `area`.
     fn candidates(
         &self,
@@ -163,10 +273,16 @@ impl Index {
     ) -> Vec<usize> {
         let matches = |slot: &usize| matches(self.types[*slot]);
         let Some(range) = CellRange::of(area) else {
-            return (0..self.types.len()).filter(matches).collect();
+            return (0..self.entries.len())
+                .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
+                .collect();
         };
-        let mut slots: Vec<usize> = self.oversized.iter().copied().filter(matches).collect();
-        if range.count() <= self.cells.len() as u64 {
+        let mut slots = Vec::new();
+        if !self.oversized.is_empty() {
+            slots.extend(self.oversized.iter().copied().filter(matches));
+        }
+        let cell_count = range.count();
+        if cell_count <= self.cells.len() as u64 {
             for cell in range.cells() {
                 if let Some(members) = self.cells.get(&cell) {
                     slots.extend(members.iter().copied().filter(matches));
@@ -179,9 +295,11 @@ impl Index {
                 }
             }
         }
-        // Keep the registry order, including entities spanning several cells.
-        slots.sort_unstable();
-        slots.dedup();
+        if slots.len() > 1 && (cell_count > 1 || !self.oversized.is_empty()) {
+            // Keep the registry order, including entities spanning several cells.
+            slots.sort_unstable();
+            slots.dedup();
+        }
         slots
     }
 }
@@ -338,6 +456,66 @@ impl EntityIndex {
         query(&index)
     }
 
+    pub fn on_add(
+        &self,
+        old_registry: &Arc<Registry>,
+        new_registry: &Arc<Registry>,
+        entity: &Arc<dyn EntityBase>,
+    ) {
+        let mut index = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if index.matches(old_registry) {
+            index.push_entity(entity);
+            index.registry = Arc::downgrade(new_registry);
+        }
+    }
+
+    pub fn on_remove(
+        &self,
+        expected_registry: &Arc<Registry>,
+        new_registry: Option<&Arc<Registry>>,
+        entity_id: i32,
+        entity_uuid: Uuid,
+    ) {
+        let mut index = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match new_registry {
+            Some(new_registry) => {
+                if index.matches(expected_registry) {
+                    index.remove_entity(entity_id, entity_uuid);
+                    index.registry = Arc::downgrade(new_registry);
+                }
+            }
+            None => {
+                // Deferred sweep mode: `base.removed` is already published, so even if a
+                // concurrent spawn replaced `world.entities`, removing the slot here keeps
+                // the live index accurate and any subsequent rebuild skips removed entities.
+                index.remove_entity(entity_id, entity_uuid);
+            }
+        }
+    }
+
+    pub fn sync_registry(&self, old_registry: &Arc<Registry>, new_registry: &Arc<Registry>) {
+        let mut index = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if index.matches(old_registry) {
+            index.registry = Arc::downgrade(new_registry);
+        }
+    }
+
+    pub fn has_any(&self, registry: &Arc<Registry>, area: &BoundingBox) -> bool {
+        if registry.is_empty() {
+            return false;
+        }
+        self.with_index(registry, |index| index.has_any(area))
+    }
+
     pub fn query(
         &self,
         registry: Arc<Registry>,
@@ -347,18 +525,22 @@ impl EntityIndex {
     }
 
     /// Like [`Self::query`], limited to entity types that pass `matches`.
+    #[expect(clippy::needless_pass_by_value)]
     pub fn query_types<F: Fn(&'static EntityType) -> bool>(
         &self,
         registry: Arc<Registry>,
         area: BoundingBox,
         matches: F,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
-        let slots = self.with_index(&registry, |index| {
-            let mut slots = index.candidates(&area, matches);
-            slots.retain(|&slot| index.intersects(slot, &area));
+        let entities = self.with_index(&registry, |index| {
+            let slots = index.candidates(&area, matches);
             slots
+                .into_iter()
+                .filter(|&slot| index.intersects(slot, &area))
+                .filter_map(|slot| index.get(slot))
+                .collect::<Vec<_>>()
         });
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        entities.into_iter()
     }
 
     pub fn query_players(
@@ -375,31 +557,37 @@ impl EntityIndex {
     }
 
     /// Mobs with game event listeners whose body overlaps `area`, in list order.
+    #[expect(clippy::needless_pass_by_value)]
     pub fn listeners(
         &self,
         registry: Arc<Registry>,
         area: BoundingBox,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<> {
-        let slots: Vec<usize> = self.with_index(&registry, |index| {
+        let entities = self.with_index(&registry, |index| {
             index
                 .listeners
                 .iter()
                 .copied()
                 .filter(|&slot| index.intersects(slot, &area))
-                .collect()
+                .filter_map(|slot| index.get(slot))
+                .collect::<Vec<_>>()
         });
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        entities.into_iter()
     }
 
     pub fn by_id(&self, registry: &Arc<Registry>, id: i32) -> Option<Arc<dyn EntityBase>> {
-        let slot = self.with_index(registry, |index| index.slots.get(&id).copied())?;
-        Some(registry[slot].clone())
+        self.with_index(registry, |index| {
+            let slot = *index.slots.get(&id)?;
+            index.get(slot)
+        })
     }
 
     /// The first entity with `uuid` in registry order, without a scan.
     pub fn by_uuid(&self, registry: &Arc<Registry>, uuid: Uuid) -> Option<Arc<dyn EntityBase>> {
-        let slot = self.with_index(registry, |index| index.uuids.get(&uuid).copied())?;
-        Some(registry[slot].clone())
+        self.with_index(registry, |index| {
+            let slot = *index.uuids.get(&uuid)?;
+            index.get(slot)
+        })
     }
 
     pub fn player_by_id(&self, registry: &Arc<PlayerRegistry>, id: i32) -> Option<Arc<Player>> {
@@ -551,9 +739,11 @@ mod tests {
         );
         world.entities.store(Arc::new(Vec::new()));
         let removed = Arc::downgrade(&replacement);
-        assert!(ids(&world, &area).is_empty());
+        // The index holds weak references, so dropping the entity from `world.entities`
+        // releases it immediately without waiting for another query or rebuild.
         drop(replacement);
         assert!(removed.upgrade().is_none());
+        assert!(ids(&world, &area).is_empty());
         world.level.shutdown().await;
         Ok(())
     }

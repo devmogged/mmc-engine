@@ -5,30 +5,55 @@ pub use pumpkin_util::noise::volume::DensityVolume;
 
 const BUFFER_SIZE_INCREMENT: usize = 16;
 const MAX_REUSE_SIZE_FACTOR: usize = 2;
-const MAX_POOLED_BUFFERS: usize = 1024;
+/// Maximum total bytes cached in each thread's local density buffer pool.
+/// Bounding by bytes prevents `ChunkGen` workers from pinning full-chunk density
+/// arrays indefinitely after a generation burst.
+const MAX_POOLED_BYTES: usize = 256 * 1024;
+const MAX_POOLED_BUFFERS: usize = 32;
+
+#[derive(Default)]
+struct BufferPool {
+    buffers: Vec<Box<[f32]>>,
+    total_bytes: usize,
+}
 
 thread_local! {
-    static DENSITY_BUFFER_POOL: RefCell<Vec<Box<[f32]>>> = const { RefCell::new(Vec::new()) };
+    static DENSITY_BUFFER_POOL: RefCell<BufferPool> = const {
+        RefCell::new(BufferPool {
+            buffers: Vec::new(),
+            total_bytes: 0,
+        })
+    };
 }
 
 fn take_best(
-    pool: &mut Vec<Box<[f32]>>,
+    pool: &mut BufferPool,
     min_capacity: usize,
     max_capacity: usize,
 ) -> Option<Box<[f32]>> {
     let mut best_index = None;
     let mut best_capacity = max_capacity + 1;
-    for i in (0..pool.len()).rev() {
-        let capacity = pool[i].len();
+    for i in (0..pool.buffers.len()).rev() {
+        let capacity = pool.buffers[i].len();
         if capacity == min_capacity {
-            return Some(pool.remove(i));
+            let buf = pool.buffers.remove(i);
+            pool.total_bytes = pool
+                .total_bytes
+                .saturating_sub(std::mem::size_of_val(&*buf));
+            return Some(buf);
         }
         if capacity > min_capacity && capacity < best_capacity {
             best_index = Some(i);
             best_capacity = capacity;
         }
     }
-    best_index.map(|i| pool.remove(i))
+    best_index.map(|i| {
+        let buf = pool.buffers.remove(i);
+        pool.total_bytes = pool
+            .total_bytes
+            .saturating_sub(std::mem::size_of_val(&*buf));
+        buf
+    })
 }
 
 pub struct DensityBuffer {
@@ -82,10 +107,17 @@ impl DerefMut for DensityBuffer {
 impl Drop for DensityBuffer {
     fn drop(&mut self) {
         let values = std::mem::take(&mut self.values);
+        let bytes = std::mem::size_of_val(&*values);
+        if bytes == 0 || bytes > MAX_POOLED_BYTES {
+            return;
+        }
         DENSITY_BUFFER_POOL.with(|pool| {
             let mut pool = pool.borrow_mut();
-            if pool.len() < MAX_POOLED_BUFFERS {
-                pool.push(values);
+            if pool.buffers.len() < MAX_POOLED_BUFFERS
+                && pool.total_bytes.saturating_add(bytes) <= MAX_POOLED_BYTES
+            {
+                pool.total_bytes += bytes;
+                pool.buffers.push(values);
             }
         });
     }

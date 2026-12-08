@@ -3886,7 +3886,7 @@ impl Player {
 
         if let Some((world, batch)) = prepared_batch {
             match self.client.as_ref() {
-                ClientPlatform::Java(_) => {
+                ClientPlatform::Java(java_client) => {
                     let mut batch = batch;
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
@@ -3894,18 +3894,38 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
-                        &batch,
-                        &world.encoded_chunk_cache,
-                    );
-                    let sent = self.chunk_sender.try_lock().map_or_else(
-                        |_| Vec::new(),
-                        |mut sender| {
-                            let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                            sender.cancel_pending(&batch, current_epoch, &cancelled);
-                            sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
-                        },
-                    );
+                    let sent = if java_client.extension_flags
+                        & crate::net::java::compact_chunk::CAPABILITY
+                        != 0
+                    {
+                        let encoded = crate::net::ChunkSender::encode_batch_compact(&batch);
+                        self.chunk_sender.try_lock().map_or_else(
+                            |_| Vec::new(),
+                            |mut sender| {
+                                let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                                sender.cancel_pending(&batch, current_epoch, &cancelled);
+                                sender.commit_compact_batch(
+                                    &batch,
+                                    encoded.as_ref(),
+                                    &self.client,
+                                    current_epoch,
+                                )
+                            },
+                        )
+                    } else {
+                        let encoded = crate::net::ChunkSender::encode_batch_shared(
+                            &batch,
+                            &world.encoded_chunk_cache,
+                        );
+                        self.chunk_sender.try_lock().map_or_else(
+                            |_| Vec::new(),
+                            |mut sender| {
+                                let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                                sender.cancel_pending(&batch, current_epoch, &cancelled);
+                                sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
+                            },
+                        )
+                    };
                     self.pair_entities_in_chunks(&world, &sent);
                 }
                 ClientPlatform::Bedrock(bedrock) => {
