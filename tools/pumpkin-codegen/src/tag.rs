@@ -463,14 +463,15 @@ pub(crate) fn build() -> TokenStream {
             }
 
             if is_latest {
-                if key == "item" {
+                if matches!(key.as_str(), "item" | "block") {
+                    let definitions = format_ident!("{}_TAG_DEFINITIONS", key.to_uppercase());
                     let direct_entries = raw_tags
                         .get(&key)
                         .into_iter()
                         .flatten()
                         .map(|(name, values)| quote! { #name => &[#(#values),*] });
                     latest_tag_modules.push(quote! {
-                        static ITEM_TAG_DEFINITIONS: phf::Map<&'static str, &'static [&'static str]> = phf::phf_map! {
+                        static #definitions: phf::Map<&'static str, &'static [&'static str]> = phf::phf_map! {
                             #(#direct_entries),*
                         };
                     });
@@ -576,6 +577,12 @@ pub(crate) fn build() -> TokenStream {
         #[must_use]
         pub fn get_item_tag_definition(tag: &str) -> &'static [&'static str] {
             ITEM_TAG_DEFINITIONS.get(tag).copied().unwrap_or_default()
+        }
+
+        /// Direct vanilla block tag entries, including unexpanded nested references.
+        #[must_use]
+        pub fn get_block_tag_definition(tag: &str) -> &'static [&'static str] {
+            BLOCK_TAG_DEFINITIONS.get(tag).copied().unwrap_or_default()
         }
 
         /// The tags a generated tag names directly with `#`. Its members already include theirs;
