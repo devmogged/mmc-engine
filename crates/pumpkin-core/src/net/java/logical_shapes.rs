@@ -90,9 +90,48 @@ impl SectionSnapshot {
     }
 }
 
+fn is_unit_cube(
+    mut iter: impl Iterator<Item = pumpkin_util::math::boundingbox::BoundingBox>,
+) -> bool {
+    matches!(
+        (iter.next(), iter.next()),
+        (Some(b), None)
+            if b.min.x == 0.0
+                && b.min.y == 0.0
+                && b.min.z == 0.0
+                && b.max.x == 1.0
+                && b.max.y == 1.0
+                && b.max.z == 1.0
+    )
+}
+
+/// Returns whether the companion needs a logical state id for `state`.
+/// Full-cube custom blocks on full-cube carriers (other than custom chests) are omitted from
+/// `logical_block_shapes.json` and `chest_materials.json`, so sending them has no effect.
+fn needs_logical_identity(state: BlockStateId) -> bool {
+    if state.is_vanilla() {
+        return false;
+    }
+    let Some(entry) = pumpkin_data::content::state(state.as_u32()) else {
+        return true;
+    };
+    if matches!(
+        entry.entity,
+        Some("minecraft:chest" | "minecraft:trapped_chest")
+    ) {
+        return true;
+    }
+    let s = entry.state;
+    let carrier = entry.carrier.to_state();
+    !(is_unit_cube(s.get_block_selection_shapes())
+        && is_unit_cube(s.get_block_collision_shapes())
+        && is_unit_cube(carrier.get_block_selection_shapes())
+        && is_unit_cube(carrier.get_block_collision_shapes()))
+}
+
 pub fn snapshot(section: Vector3<i32>, palette: &BlockPalette) -> Option<SectionSnapshot> {
     if let BlockPalette::Homogeneous(state) = palette {
-        return (!state.is_vanilla()).then(|| {
+        return needs_logical_identity(*state).then(|| {
             SectionSnapshot::from_runs(
                 section,
                 1,
@@ -100,14 +139,14 @@ pub fn snapshot(section: Vector3<i32>, palette: &BlockPalette) -> Option<Section
             )
         });
     }
-    if !palette.contains_matching(|state| !state.is_vanilla()) {
+    if !palette.contains_matching(needs_logical_identity) {
         return None;
     }
     // The palette iterator and wire indices both use y, z, x order.
     let entries: Vec<_> = palette
         .iter()
         .enumerate()
-        .filter(|(_, state)| !state.is_vanilla())
+        .filter(|(_, state)| needs_logical_identity(*state))
         .map(|(index, state)| (index as u16, state.as_u32()))
         .collect();
     Some(encode_snapshot(section, &entries))
@@ -157,10 +196,10 @@ pub fn delta(section: Vector3<i32>, updates: &[(BlockPos, BlockStateId)]) -> Vec
             let p = pos.0;
             (
                 index(p.x, p.y, p.z),
-                if state.is_vanilla() {
-                    0
-                } else {
+                if needs_logical_identity(*state) {
                     state.as_u32()
+                } else {
+                    0
                 },
             )
         })

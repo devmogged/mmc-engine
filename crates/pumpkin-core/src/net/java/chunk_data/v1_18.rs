@@ -312,7 +312,7 @@ pub(crate) fn write_chunk_data_with_shapes(
     Ok(())
 }
 
-fn block_entity_client_nbt(saved: &NbtCompound) -> NbtCompound {
+pub(crate) fn block_entity_client_nbt(saved: &NbtCompound) -> NbtCompound {
     let mut client = saved.clone();
     // Chunk packets read persisted records, not the live block entity's update NBT.
     // Keep native IDs on disk and translate the embedded record only for Java.

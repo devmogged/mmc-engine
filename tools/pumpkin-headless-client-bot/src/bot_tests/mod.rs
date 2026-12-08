@@ -14,8 +14,12 @@ pub async fn run_bot_tests(
 ) -> Result<(), String> {
     status_ping::run_bot_status_ping_test(addr, summary_lines).await?;
 
-    let (bot1, bot2) =
-        login_and_movement::run_login_and_movement_tests(server, addr, summary_lines).await?;
+    let (bot1, bot2) = Box::pin(login_and_movement::run_login_and_movement_tests(
+        server,
+        addr,
+        summary_lines,
+    ))
+    .await?;
 
     // Use this isolated server to control the clock and difficulty without affecting
     // other GameTests sharing a world.
@@ -32,7 +36,7 @@ pub async fn run_bot_tests(
     drop(bot1);
     drop(bot2);
 
-    embedded_stop::run_embedded_stop_test(summary_lines).await?;
+    Box::pin(embedded_stop::run_embedded_stop_test(summary_lines)).await?;
 
     Ok(())
 }

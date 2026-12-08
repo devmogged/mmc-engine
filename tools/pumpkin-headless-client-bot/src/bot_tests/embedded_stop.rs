@@ -70,9 +70,10 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
         server.stop();
         joined.map(|bot| (bot, player_id))
     };
-    let ((), joined) = timeout(STOP_TIMEOUT, async {
-        tokio::join!(pumpkin_server.start(), session)
-    })
+    let ((), joined) = timeout(
+        STOP_TIMEOUT,
+        Box::pin(async { tokio::join!(pumpkin_server.start(), session) }),
+    )
     .await
     .map_err(|_| "Embedded server did not finish stopping".to_string())?;
     let (_bot, player_id) = joined?;

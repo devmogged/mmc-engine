@@ -58,6 +58,7 @@ pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
 pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub mod chunk_data;
+pub(crate) mod compact_chunk;
 pub mod handshake;
 pub(crate) mod logical_shapes;
 pub mod login;
@@ -99,6 +100,8 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
 pub struct JavaClient {
     pub(crate) logical_shapes: bool,
     logical_shape_runs: bool,
+    /// Negotiated capability bitmask from `moddedmc:negotiate` (0 if unnegotiated).
+    pub extension_flags: u32,
     pub id: u64,
     /// The protocol the client speaks. Play packets are always encoded/decoded as
     /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
@@ -309,6 +312,7 @@ impl JavaClient {
         Self {
             logical_shapes: pending.logical_shapes,
             logical_shape_runs: pending.logical_shape_runs,
+            extension_flags: pending.extension_flags,
             id: pending.id,
             gameprofile,
             config: ArcSwap::from_pointee(config),
@@ -534,10 +538,26 @@ impl JavaClient {
 
         let (tx, rx) = oneshot::channel();
         let logical_shapes = self.logical_shapes;
+        let compact_chunks = self.extension_flags & compact_chunk::CAPABILITY != 0;
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);
+                let mut shapes = Vec::new();
+                if compact_chunks {
+                    match compact_chunk::serialize_compact_chunk_packet(
+                        &chunk,
+                        CURRENT_MC_VERSION,
+                        logical_shapes.then_some(&mut shapes),
+                    ) {
+                        Ok(buf) => serialized.push((pos, Some((Bytes::from(buf), shapes)))),
+                        Err(err) => {
+                            error!("Failed to write compact chunk data: {err:?}");
+                            serialized.push((pos, None));
+                        }
+                    }
+                    continue;
+                }
                 let mut buf = Vec::with_capacity(32 * 1024);
                 if let Err(err) = buf.write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
                 {
@@ -545,7 +565,6 @@ impl JavaClient {
                     serialized.push((pos, None));
                     continue;
                 }
-                let mut shapes = Vec::new();
                 if let Err(err) = chunk_data::v1_18::write_chunk_data_with_shapes(
                     &chunk,
                     &mut buf,

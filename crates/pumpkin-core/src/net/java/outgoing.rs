@@ -141,13 +141,9 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     batch: &[FramePacket],
 ) -> (TCPNetworkEncoder<W>, Vec<u8>, Option<PacketEncodeError>) {
     let mut frame = Vec::new();
-    let mut frame_err = None;
-    for packet in batch {
-        if let Err(err) = writer.frame_packet(&packet.data, &mut frame) {
-            frame_err = Some(err);
-            break;
-        }
-    }
+    let frame_err = writer
+        .frame_packet_slice(batch.iter().map(|packet| &packet.data), &mut frame)
+        .err();
     (writer, frame, frame_err)
 }
 
@@ -164,9 +160,17 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     ),
     tokio::task::JoinError,
 > {
-    let needs_offload = packet_batch
-        .iter()
-        .any(|packet| writer.is_compressing_packet(&packet.data));
+    let needs_offload = if writer.is_stream_compressing() {
+        packet_batch
+            .iter()
+            .map(|packet| packet.data.len())
+            .sum::<usize>()
+            >= 512
+    } else {
+        packet_batch
+            .iter()
+            .any(|packet| writer.is_compressing_packet(&packet.data))
+    };
 
     if needs_offload {
         tokio::task::spawn_blocking(move || {
