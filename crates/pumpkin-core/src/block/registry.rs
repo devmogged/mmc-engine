@@ -832,14 +832,10 @@ impl BlockRegistry {
             return true;
         }
 
-        world.entities.load().iter().any(|entity| {
-            Self::entity_blocks_block_placement(entity.as_ref())
-                && entity
-                    .get_entity()
-                    .bounding_box
-                    .load()
-                    .intersects(placed_box)
-        })
+        world
+            .get_entities_at_box(placed_box)
+            .into_iter()
+            .any(|entity| Self::entity_blocks_block_placement(entity.as_ref()))
     }
 
     fn extends_scaffolding(&self, clicked: &Block, placed: &Block) -> bool {
