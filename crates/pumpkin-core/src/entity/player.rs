@@ -4089,6 +4089,7 @@ impl Player {
         self.tick_health();
         self.tick_raid_omen();
         self.tick_maps(server);
+        crate::item::registry::tick_player_inventory(self);
 
         // Anti-spam counter decay
         let anti_spam = &server.advanced_config.chat.anti_spam;

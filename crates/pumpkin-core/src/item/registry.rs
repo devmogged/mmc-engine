@@ -7,6 +7,7 @@ use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -20,6 +21,56 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
 }
 
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
+
+/// Native inventory observers receive the item ID, vanilla player inventory index and count.
+pub type InventoryTickHook = fn(&Player, u16, u8, u8);
+type InventoryTickFilter = fn(u16) -> bool;
+static INVENTORY_TICK: std::sync::OnceLock<(InventoryTickFilter, InventoryTickHook)> =
+    std::sync::OnceLock::new();
+
+/// Install the registered-item filter and observer. The filter must be read-only.
+pub fn install_inventory_tick_hook(filter: fn(u16) -> bool, observe: InventoryTickHook) -> bool {
+    INVENTORY_TICK.set((filter, observe)).is_ok()
+}
+
+pub(crate) fn tick_player_inventory(player: &Player) {
+    let Some(&(registered, observe)) = INVENTORY_TICK.get() else {
+        return;
+    };
+    let inventory = player.inventory();
+    let mut candidates = Vec::new();
+    let mut visit = |slot: usize, stack: &ItemStack| {
+        if !stack.is_empty()
+            && registered(stack.item.id)
+            && let Ok(slot) = u8::try_from(slot)
+        {
+            candidates.push((stack.item.id, slot, stack.item_count));
+        }
+    };
+    {
+        let main = inventory
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slot, stack) in main.iter().enumerate() {
+            visit(slot, stack);
+        }
+    }
+    {
+        let equipment = inventory
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for slot in PlayerInventory::MAIN_SIZE..=PlayerInventory::OFF_HAND_SLOT {
+            if let Some(kind) = inventory.equipment_slots.get(&slot) {
+                visit(slot, &equipment.get(kind));
+            }
+        }
+    }
+    for (item, slot, count) in candidates {
+        observe(player, item, slot, count);
+    }
+}
 
 pub(crate) fn vaporize_bucket(
     item: &Item,
