@@ -405,16 +405,17 @@ impl BlockEntity for PistonBlockEntity {
         let pushed_block_state = nbt
             .get_compound(BLOCK_STATE)
             .and_then(|state| {
-                if let Some(id) = state.get_string("id") {
-                    let mut saved_state = NbtCompound::new();
-                    saved_state.put_string("Name", id.to_owned());
-                    if let Some(properties) = state.get_compound("properties") {
-                        saved_state.put_compound("Properties", properties.clone());
-                    }
-                    BlockStateCodec::state_from_nbt(&saved_state)
-                } else {
-                    BlockStateCodec::state_from_nbt(state)
-                }
+                state.get_string("id").map_or_else(
+                    || BlockStateCodec::state_from_nbt(state),
+                    |id| {
+                        let mut saved_state = NbtCompound::new();
+                        saved_state.put_string("Name", id.to_owned());
+                        if let Some(properties) = state.get_compound("properties") {
+                            saved_state.put_compound("Properties", properties.clone());
+                        }
+                        BlockStateCodec::state_from_nbt(&saved_state)
+                    },
+                )
             })
             .map_or(Block::AIR.default_state, BlockStateId::to_state);
         let facing = nbt
