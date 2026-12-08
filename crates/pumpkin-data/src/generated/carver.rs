@@ -157,7 +157,7 @@ pub static CAVE: CarverConfig = CarverConfig {
     probability: 0.15f32,
     y: HeightProvider::Uniform(UniformHeightProvider {
         min_inclusive: YOffset::AboveBottom(pumpkin_util::y_offset::AboveBottom {
-            above_bottom: 8i8,
+            above_bottom: 8i16,
         }),
         max_inclusive: YOffset::Absolute(pumpkin_util::y_offset::Absolute { absolute: 180i16 }),
     }),
@@ -193,7 +193,7 @@ pub static CAVE_EXTRA_UNDERGROUND: CarverConfig = CarverConfig {
     probability: 0.07f32,
     y: HeightProvider::Uniform(UniformHeightProvider {
         min_inclusive: YOffset::AboveBottom(pumpkin_util::y_offset::AboveBottom {
-            above_bottom: 8i8,
+            above_bottom: 8i16,
         }),
         max_inclusive: YOffset::Absolute(pumpkin_util::y_offset::Absolute { absolute: 47i16 }),
     }),
@@ -229,7 +229,7 @@ pub static NETHER_CAVE: CarverConfig = CarverConfig {
     probability: 0.2f32,
     y: HeightProvider::Uniform(UniformHeightProvider {
         min_inclusive: YOffset::Absolute(pumpkin_util::y_offset::Absolute { absolute: 0i16 }),
-        max_inclusive: YOffset::BelowTop(pumpkin_util::y_offset::BelowTop { below_top: 1i8 }),
+        max_inclusive: YOffset::BelowTop(pumpkin_util::y_offset::BelowTop { below_top: 1i16 }),
     }),
     additional: CarverAdditionalConfig::Cave(CaveCarverConfig {
         count: IntProvider::Object(NormalIntProvider::VeryBiasedToBottom(
