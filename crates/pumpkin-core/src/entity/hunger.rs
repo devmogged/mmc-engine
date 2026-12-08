@@ -3,6 +3,7 @@ use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const MAX_FOOD: u8 = 20;
 const EXHAUSTION_COST: f32 = 4.0;
@@ -13,6 +14,7 @@ pub struct HungerManager {
     pub saturation: AtomicCell<f32>,
     pub exhaustion: AtomicCell<f32>,
     pub tick_timer: AtomicCell<u32>,
+    food_level_mutation: Mutex<()>,
 }
 
 impl Default for HungerManager {
@@ -22,12 +24,37 @@ impl Default for HungerManager {
             saturation: AtomicCell::new(5.0),
             exhaustion: AtomicCell::new(0.0),
             tick_timer: AtomicCell::new(0),
+            food_level_mutation: Mutex::new(()),
         }
     }
 }
 
 impl HungerManager {
+    fn lock_food_level(&self) -> MutexGuard<'_, ()> {
+        self.food_level_mutation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Publish a food-level edit only after the persistence callback commits.
+    pub fn compare_food_level_with(
+        &self,
+        expected: u8,
+        replacement: u8,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        let Ok(_mutation) = self.food_level_mutation.try_lock() else {
+            return false;
+        };
+        if replacement > MAX_FOOD || self.level.load() != expected || !commit() {
+            return false;
+        }
+        self.level.store(replacement);
+        true
+    }
+
     pub fn tick(&self, player: &Player) {
+        let mutation = self.lock_food_level();
         let mut level = self.level.load();
         let mut saturation = self.saturation.load();
         let mut exhaustion = self.exhaustion.load();
@@ -94,6 +121,7 @@ impl HungerManager {
             self.tick_timer.store(timer);
         }
 
+        drop(mutation);
         if needs_sync {
             player.send_health();
         }
@@ -109,11 +137,13 @@ impl HungerManager {
 
     pub fn eat(&self, player: &Player, food: u8, saturation: f32) {
         let _mutation = player.living_entity.entity.checkpoint_mutation();
+        let mutation = self.lock_food_level();
         let (new_level, new_sat) =
             Self::after_eating(self.level.load(), self.saturation.load(), food, saturation);
 
         self.level.store(new_level);
         self.saturation.store(new_sat);
+        drop(mutation);
 
         player.send_health();
     }
@@ -132,6 +162,7 @@ impl HungerManager {
 
     /// Add hunger manually
     pub fn add_hunger(&self, hunger: u8) {
+        let _mutation = self.lock_food_level();
         let current = self.level.load();
         self.level
             .store(current.saturating_add(hunger).min(MAX_FOOD));
@@ -145,6 +176,7 @@ impl HungerManager {
     }
 
     pub fn set_level(&self, level: u8) {
+        let _mutation = self.lock_food_level();
         self.level.store(level);
     }
 
@@ -161,6 +193,7 @@ impl HungerManager {
     }
 
     pub fn restart(&self) {
+        let _mutation = self.lock_food_level();
         self.level.store(MAX_FOOD);
         self.saturation.store(5.0);
         self.exhaustion.store(0.0);
@@ -177,6 +210,7 @@ impl NBTStorage for HungerManager {
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
+        let _mutation = self.lock_food_level();
         self.level
             .store(nbt.get_int("foodLevel").unwrap_or(20) as u8);
         self.saturation
@@ -193,6 +227,16 @@ impl NBTStorageInit for HungerManager {}
 #[cfg(test)]
 mod tests {
     use super::{HungerManager, MAX_FOOD};
+
+    #[test]
+    fn food_debit_follows_the_durable_decision() {
+        let hunger = HungerManager::default();
+        assert!(!hunger.compare_food_level_with(MAX_FOOD, 15, || false));
+        assert_eq!(hunger.level.load(), MAX_FOOD);
+        assert!(hunger.compare_food_level_with(MAX_FOOD, 15, || true));
+        assert!(!hunger.compare_food_level_with(MAX_FOOD, 14, || true));
+        assert_eq!(hunger.level.load(), 15);
+    }
 
     #[test]
     fn saturation_amplifier_255_at_full_food_stays_at_max() {

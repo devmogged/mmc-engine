@@ -793,10 +793,36 @@ impl Server {
         rotation: (f32, f32),
         complete: impl FnOnce(bool) + Send + 'static,
     ) {
+        self.request_dimension_teleport_with(
+            source,
+            entity_id,
+            destination,
+            position,
+            rotation,
+            None,
+            complete,
+        );
+    }
+
+    /// Settle a non-player tree after destination activation and before movement.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "dimension teleport plus a settlement callback"
+    )]
+    pub fn request_dimension_teleport_with(
+        self: &Arc<Self>,
+        source: Arc<World>,
+        entity_id: i32,
+        destination: Arc<World>,
+        position: Vector3<f64>,
+        rotation: (f32, f32),
+        settle: Option<crate::world::EntityTreeSettlement>,
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) {
         let server = self.clone();
         self.spawn_task(async move {
             let transferred = server
-                .dimension_teleport(source, entity_id, destination, position, rotation)
+                .dimension_teleport(source, entity_id, destination, position, rotation, settle)
                 .await;
             complete(transferred);
         });
@@ -809,6 +835,7 @@ impl Server {
         destination: Arc<World>,
         position: Vector3<f64>,
         rotation: (f32, f32),
+        settle: Option<crate::world::EntityTreeSettlement>,
     ) -> bool {
         use crate::plugin::player::player_changed_world::PlayerChangedWorldEvent;
         use pumpkin_util::math::vector2::Vector2;
@@ -856,7 +883,7 @@ impl Server {
         let to = destination.clone();
         self.dimension_transfers.push(Box::new(move || {
             let result = if !commit_claim.swap(true, Ordering::AcqRel) && !stop.is_cancelled() {
-                from.transfer_entity_tree(&tree, &to, position, rotation)
+                from.transfer_entity_tree(&tree, &to, position, rotation, settle)
             } else {
                 None
             };

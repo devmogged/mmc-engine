@@ -40,8 +40,10 @@ pub use passenger_checkpoint::RootEntityCheckpoint;
 pub mod chunker;
 pub mod container_conversion;
 mod entity_index;
+mod entity_tree_checkpoint;
 pub(crate) use entity_index::EntityIndex;
 pub use entity_index::EntityStore;
+pub use entity_tree_checkpoint::{EntityTreeArrival, EntityTreeSettlement, EntityTreeSlot};
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
@@ -7467,6 +7469,31 @@ impl World {
         before: Option<&NbtCompound>,
         after: Option<&NbtCompound>,
     ) -> Result<(), String> {
+        self.replace_dormant_root_record(id, before, after, false)
+            .await
+    }
+
+    /// Replay a previously fenced entity tree before admitting players or ticks.
+    pub async fn replace_dormant_entity_tree(
+        &self,
+        id: Uuid,
+        before: Option<&NbtCompound>,
+        after: Option<&NbtCompound>,
+    ) -> Result<(), String> {
+        if before.is_some() == after.is_some() {
+            return Err("entity tree replay requires one exact image".into());
+        }
+        self.replace_dormant_root_record(id, before, after, true)
+            .await
+    }
+
+    async fn replace_dormant_root_record(
+        &self,
+        id: Uuid,
+        before: Option<&NbtCompound>,
+        after: Option<&NbtCompound>,
+        allow_passengers: bool,
+    ) -> Result<(), String> {
         let gate = self.level.lock_entity_checkpoint().await;
         if self.dormant_entity_record(id).await?.as_ref() != before {
             return Err("stale entity record".into());
@@ -7485,7 +7512,8 @@ impl World {
         {
             return Err("invalid replacement identity or chunk".into());
         }
-        if !same_checkpoint_passengers(before, after)
+        if !allow_passengers
+            && !same_checkpoint_passengers(before, after)
             && !checkpoint_preserves_passengers(before, after)
         {
             return Err("passenger trees require a separate transfer".into());
@@ -8230,11 +8258,12 @@ impl World {
         expected: &DimensionTransferTree,
         destination: &Arc<Self>,
         position: Vector3<f64>,
-        (yaw, pitch): (f32, f32),
+        rotation: (f32, f32),
+        settle: Option<EntityTreeSettlement>,
     ) -> Option<DimensionTransferArrival> {
-        let _source_gate = self.try_entity_checkpoint()?;
+        let source_gate = self.try_entity_checkpoint()?;
         let same_world = Arc::ptr_eq(self, destination);
-        let _destination_gate = if same_world {
+        let destination_gate = if same_world {
             None
         } else {
             Some(destination.try_entity_checkpoint()?)
@@ -8262,8 +8291,130 @@ impl World {
         {
             return None;
         }
+        if let Some(settle) = settle {
+            let destination_gate = destination_gate.as_ref()?;
+            if !current.players.is_empty()
+                || current
+                    .nodes
+                    .iter()
+                    .any(|(entity, _)| !entity.saves_with_chunk())
+            {
+                return None;
+            }
+            let mutations = current
+                .nodes
+                .iter()
+                .map(|(entity, _)| entity.get_entity().try_checkpoint_mutation())
+                .collect::<Option<Vec<_>>>()?;
+            let arrival = EntityTreeArrival::prepare(
+                self,
+                destination,
+                &source_gate,
+                destination_gate,
+                root.as_ref(),
+                position,
+                rotation,
+            )?;
+            if !settle(root.as_ref(), arrival) {
+                return None;
+            }
+            drop(mutations);
+        }
+        Some(self.publish_dimension_transfer_tree(current, root, destination, position, rotation))
+    }
 
-        let DimensionTransferTree { nodes, players } = current;
+    /// Prepare durable moves for existing non-player roots while both worlds are fenced.
+    /// Publish the trees only after the caller commits all participants.
+    pub fn settle_entity_arrivals(
+        self: &Arc<Self>,
+        destination: &Arc<Self>,
+        roots: &[(i32, Uuid)],
+        position: Vector3<f64>,
+        rotation: (f32, f32),
+        settle: impl FnOnce(&[EntityTreeArrival<'_, '_>]) -> bool,
+    ) -> bool {
+        if Arc::ptr_eq(self, destination)
+            || self.level.cancel_token.is_cancelled()
+            || destination.level.cancel_token.is_cancelled()
+            || roots.is_empty()
+        {
+            return false;
+        }
+        let (Some(source_gate), Some(destination_gate)) = (
+            self.try_entity_checkpoint(),
+            destination.try_entity_checkpoint(),
+        ) else {
+            return false;
+        };
+        let mut seen = FxHashSet::default();
+        let mut trees = Vec::with_capacity(roots.len());
+        for &(id, uuid) in roots {
+            let Some(root) = self.get_entity_by_id(id) else {
+                return false;
+            };
+            if root.get_entity().entity_uuid != uuid || root.get_entity().get_vehicle().is_some() {
+                return false;
+            }
+            let Some(tree) = self.dimension_transfer_tree(id) else {
+                return false;
+            };
+            if !tree.players.is_empty()
+                || tree.nodes.iter().any(|(entity, _)| {
+                    let base = entity.get_entity();
+                    !seen.insert(base.entity_uuid)
+                        || !entity.saves_with_chunk()
+                        || destination.entity_uuid_present_or_unknown(base.entity_uuid)
+                })
+            {
+                return false;
+            }
+            trees.push((root, tree));
+        }
+        let Some(mutations) = trees
+            .iter()
+            .flat_map(|(_, tree)| &tree.nodes)
+            .map(|(entity, _)| entity.get_entity().try_checkpoint_mutation())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let Some(arrivals) = trees
+            .iter()
+            .map(|(root, _)| {
+                EntityTreeArrival::prepare(
+                    self,
+                    destination,
+                    &source_gate,
+                    &destination_gate,
+                    root.as_ref(),
+                    position,
+                    rotation,
+                )
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if !settle(&arrivals) {
+            return false;
+        }
+        drop(mutations);
+        for (root, tree) in trees {
+            self.publish_dimension_transfer_tree(tree, &root, destination, position, rotation);
+        }
+        true
+    }
+
+    fn publish_dimension_transfer_tree(
+        self: &Arc<Self>,
+        transfer: DimensionTransferTree,
+        root: &Arc<dyn EntityBase>,
+        destination: &Arc<Self>,
+        position: Vector3<f64>,
+        (yaw, pitch): (f32, f32),
+    ) -> DimensionTransferArrival {
+        let same_world = Arc::ptr_eq(self, destination);
+        let DimensionTransferTree { nodes, players } = transfer;
         let mut unwatched = Vec::new();
         let delta_yaw = yaw - root.get_entity().yaw.load();
         if !same_world {
@@ -8374,7 +8525,7 @@ impl World {
                 }
             }
         }
-        Some(DimensionTransferArrival { players, unwatched })
+        DimensionTransferArrival { players, unwatched }
     }
 
     /// Returns whether this call claimed the entity's removal.
@@ -13535,7 +13686,7 @@ mod tests {
 
         assert!(
             source
-                .transfer_entity_tree(&old_tree, &destination, end, (90.0, 0.0))
+                .transfer_entity_tree(&old_tree, &destination, end, (90.0, 0.0), None)
                 .is_none()
         );
         assert_eq!(boat.get_entity().pos.load(), start);
@@ -13547,7 +13698,7 @@ mod tests {
         let transfer = rider.dimension_transfer.lock().await;
         assert!(
             source
-                .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
+                .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0), None)
                 .is_none()
         );
         drop(transfer);
@@ -13561,7 +13712,7 @@ mod tests {
         assert!(destination.spawn_entity(duplicate.clone()));
         assert!(
             source
-                .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
+                .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0), None)
                 .is_none()
         );
         assert_eq!(boat.get_entity().pos.load(), start);
@@ -13569,7 +13720,7 @@ mod tests {
         assert!(destination.discard_entity(duplicate.as_ref()));
 
         let arrival = source
-            .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0))
+            .transfer_entity_tree(&plan, &destination, end, (90.0, 0.0), None)
             .ok_or("transfer rejected")?;
         assert_eq!(arrival.players.len(), 2);
 
