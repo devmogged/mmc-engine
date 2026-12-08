@@ -26,6 +26,17 @@ fn native_block_entity_type(item: &pumpkin_data::content::ItemEntry) -> Option<&
 
 pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     if stack.item.id < Item::VANILLA_COUNT {
+        let changes = stack.vanilla_component_overrides();
+        if !changes.is_empty() {
+            let mut view = stack.clone();
+            for (id, default) in changes {
+                if !view.patch.iter().any(|(patched, _)| patched == id) {
+                    view.patch
+                        .push((*id, default.as_deref().map(DataComponentImpl::clone_dyn)));
+                }
+            }
+            return Cow::Owned(view);
+        }
         return Cow::Borrowed(stack);
     }
     let Some(entry) = pumpkin_data::content::item(stack.item.id) else {
@@ -138,6 +149,20 @@ pub(super) fn restore_content_item(mut stack: ItemStack) -> ItemStack {
                 kind == id && value.as_deref().is_some_and(|value| default.equal(value))
             })
         });
+    } else if stack.item.id < Item::VANILLA_COUNT {
+        let defaults = stack.vanilla_component_overrides();
+        if !defaults.is_empty() {
+            stack.patch.retain(|(id, value)| {
+                !defaults.iter().any(|(kind, default)| {
+                    kind == id
+                        && match (default.as_deref(), value.as_deref()) {
+                            (Some(default), Some(value)) => default.equal(value),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                })
+            });
+        }
     }
     stack
 }
@@ -1353,6 +1378,46 @@ mod tests {
         JavaMinecraftVersion::V_26_1,
         JavaMinecraftVersion::V_26_3,
     ];
+
+    #[test]
+    fn vanilla_startup_defaults_are_sent_without_becoming_saved_patches() {
+        let item = &Item::BEETROOT_SOUP;
+        let size = DataComponent::MaxStackSize;
+        let mut stack = ItemStack::new(16, item);
+        assert!(
+            pumpkin_data::item_stack::install_vanilla_component_overrides([
+                (
+                    item,
+                    vec![(
+                        size,
+                        Some(Box::new(MaxStackSizeImpl { size: 8 }) as Box<dyn DataComponentImpl>)
+                    )]
+                ),
+                (
+                    item,
+                    vec![(
+                        size,
+                        Some(Box::new(MaxStackSizeImpl { size: 16 }) as Box<dyn DataComponentImpl>)
+                    )]
+                ),
+            ])
+        );
+        assert_eq!(stack.get_max_stack_size(), 16);
+        assert!(stack.patch.is_empty());
+        let wire = vanilla_stack(&stack).into_owned();
+        assert_eq!(wire.patch.len(), 1);
+        assert_eq!(wire.get_max_stack_size(), 16);
+        assert!(restore_content_item(wire).patch.is_empty());
+
+        stack.set_data_component(MaxStackSizeImpl { size: 4 });
+        let explicit = restore_content_item(vanilla_stack(&stack).into_owned());
+        assert_eq!(explicit.get_max_stack_size(), 4);
+        assert_eq!(explicit.patch.len(), 1);
+        assert_eq!(
+            ItemStack::new(1, &Item::MUSHROOM_STEW).get_max_stack_size(),
+            1
+        );
+    }
 
     fn component_body(id: DataComponent, value: &dyn DataComponentImpl) -> Vec<u8> {
         let mut bytes = Vec::new();
