@@ -175,6 +175,7 @@ where
 }
 
 pub enum PlacementModifier {
+    FixedFilter(bool),
     BlockPredicateFilter(BlockFilterPlacementModifier),
     RarityFilter(RarityFilterPlacementModifier),
     RandomChance(RandomChancePlacementModifier),
@@ -209,6 +210,7 @@ impl PlacementModifier {
         pos: BlockPos,
     ) -> Box<dyn Iterator<Item = BlockPos>> {
         match self {
+            Self::FixedFilter(allowed) => Box::new(allowed.then_some(pos).into_iter()),
             Self::BlockPredicateFilter(modifier) => {
                 modifier.get_positions(block_registry, chunk, feature, random, pos)
             }
