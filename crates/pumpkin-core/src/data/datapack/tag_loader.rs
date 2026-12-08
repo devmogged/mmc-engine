@@ -4,7 +4,8 @@ use std::path::Path;
 
 use pumpkin_data::item::Item;
 use pumpkin_data::tag::{
-    RegistryKey, get_item_tag_definition, get_latest_map, get_tag_ids, get_tag_references,
+    RegistryKey, get_block_tag_definition, get_item_tag_definition, get_latest_map, get_tag_ids,
+    get_tag_references,
 };
 use pumpkin_data::{Block, BlockId};
 use serde::Deserialize;
@@ -229,10 +230,15 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
         );
         return;
     }
-    if key == RegistryKey::Item {
+    if matches!(key, RegistryKey::Item | RegistryKey::Block) {
         if !entry.is_some_and(|entry| entry.replace) {
-            for value in get_item_tag_definition(name) {
-                resolve_item_tag_value(tags, lookup, value, depth, out);
+            let definitions = if key == RegistryKey::Item {
+                get_item_tag_definition(name)
+            } else {
+                get_block_tag_definition(name)
+            };
+            for value in definitions {
+                resolve_tag_value(tags, key, lookup, value, depth, out);
             }
         }
         if let Some(entry) = entry {
@@ -266,18 +272,7 @@ fn apply_operations<S: std::hash::BuildHasher>(
     out: &mut Vec<u16>,
 ) {
     let resolve = |value: &str, members: &mut Vec<u16>| {
-        if let Some(nested) = value.strip_prefix('#') {
-            let full;
-            let nested = if nested.contains(':') {
-                nested
-            } else {
-                full = format!("minecraft:{nested}");
-                &full
-            };
-            resolve_tag(tags, key, lookup, nested, depth + 1, members);
-        } else if let Some(id) = lookup(value) {
-            members.push(id);
-        }
+        resolve_tag_value(tags, key, lookup, value, depth, members);
     };
     for (value, remove) in entry.operations() {
         if remove {
@@ -318,24 +313,26 @@ fn resolve_mining_tag<S: std::hash::BuildHasher>(
     let entry = tags.get(name);
     let start = out.len();
     if !entry.is_some_and(|entry| entry.replace) {
-        let mut inherited = get_tag_ids(RegistryKey::Block, name)
-            .unwrap_or_default()
-            .to_vec();
-        for nested in get_tag_references(RegistryKey::Block, name) {
-            let mut members = Vec::new();
-            resolve_tag(
-                tags,
-                RegistryKey::Block,
-                lookup,
-                nested,
-                depth + 1,
-                &mut members,
-            );
-            inherited.extend(
-                members
-                    .into_iter()
-                    .filter(|id| is_mining_tag(nested) || *id < BlockId::COUNT),
-            );
+        let mut inherited = Vec::new();
+        for value in get_block_tag_definition(name) {
+            if let Some(nested) = value.strip_prefix('#') {
+                let mut members = Vec::new();
+                resolve_tag_value(tags, RegistryKey::Block, lookup, value, depth, &mut members);
+                let full;
+                let nested = if nested.contains(':') {
+                    nested
+                } else {
+                    full = format!("minecraft:{nested}");
+                    &full
+                };
+                inherited.extend(
+                    members
+                        .into_iter()
+                        .filter(|id| is_mining_tag(nested) || *id < BlockId::COUNT),
+                );
+            } else if let Some(id) = lookup(value) {
+                inherited.push(id);
+            }
         }
         out.extend(
             materials.filter_map(|(id, material)| inherited.contains(&material).then_some(id)),
@@ -348,8 +345,9 @@ fn resolve_mining_tag<S: std::hash::BuildHasher>(
     }
 }
 
-fn resolve_item_tag_value<S: std::hash::BuildHasher>(
+fn resolve_tag_value<S: std::hash::BuildHasher>(
     tags: &HashMap<String, DynamicTagEntry, S>,
+    key: RegistryKey,
     lookup: impl Fn(&str) -> Option<u16> + Copy,
     value: &str,
     depth: u8,
@@ -357,11 +355,11 @@ fn resolve_item_tag_value<S: std::hash::BuildHasher>(
 ) {
     if let Some(nested) = value.strip_prefix('#') {
         if nested.contains(':') {
-            resolve_tag(tags, RegistryKey::Item, lookup, nested, depth + 1, out);
+            resolve_tag(tags, key, lookup, nested, depth + 1, out);
         } else {
             resolve_tag(
                 tags,
-                RegistryKey::Item,
+                key,
                 lookup,
                 &format!("minecraft:{nested}"),
                 depth + 1,
@@ -620,6 +618,34 @@ mod tests {
         assert!(ids.contains(&Item::SPRUCE_LOG.id));
         assert!(!ids.contains(&Item::OAK_LOG.id));
         assert!(!ids.contains(&Item::BIRCH_LOG.id));
+    }
+
+    #[test]
+    fn generated_block_parent_follows_child_subtraction() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("block");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("oak_logs.json"),
+            r#"{"values":[],"remove":["minecraft:oak_log"]}"#,
+        )
+        .unwrap();
+        let mut tags: HashMap<String, HashMap<String, DynamicTagEntry>> = HashMap::new();
+        load_tags_from_dir("minecraft", temp.path(), &mut tags);
+        let lookup = |name: &str| Block::from_registry_key(name).map(|block| block.id.as_u16());
+        for name in ["minecraft:oak_logs", "minecraft:logs"] {
+            let mut ids = Vec::new();
+            resolve_tag(
+                &tags["block"],
+                RegistryKey::Block,
+                lookup,
+                name,
+                0,
+                &mut ids,
+            );
+            assert!(!ids.contains(&Block::OAK_LOG.id.as_u16()), "{name}");
+            assert!(ids.contains(&Block::OAK_WOOD.id.as_u16()), "{name}");
+        }
     }
 
     #[test]
