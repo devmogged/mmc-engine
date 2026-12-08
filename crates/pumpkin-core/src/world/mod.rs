@@ -4383,7 +4383,10 @@ impl World {
                         collisions.push(shape);
                     }
                 }
-            } else if block == &Block::LAVA || block == &Block::WATER {
+            } else if block == &Block::LAVA
+                || block == &Block::WATER
+                || pumpkin_data::content::fluid_at_state(state.id).is_some()
+            {
                 if let Some(shape) =
                     Self::liquid_collision_shape_for_entity(entity, self, &pos, state.id)
                 {
@@ -4447,14 +4450,15 @@ impl World {
         position: &BlockPos,
         state_id: BlockStateId,
     ) -> Option<BoundingBox> {
-        if pumpkin_data::block_properties::WaterLikeProperties::from_state_id(state_id).level != 0 {
+        // LiquidBlock.getCollisionShape: only a source block (level 0) is stable.
+        let (fluid, fluid_state) = pumpkin_data::fluid::Fluid::fluid_state_of(state_id);
+        if !fluid_state.is_source {
             return None;
         }
         let mob = entity.get_mob()?;
-        let shape = mob.liquid_collision_shape()?;
-        let fluid = pumpkin_data::fluid::Fluid::from_state_id(state_id)?;
+        let shape = crate::entity::mob::liquid_collision_shape(mob)?;
         (entity.get_entity().is_above_shape(&shape, position)
-            && mob.can_stand_on_fluid(fluid)
+            && crate::entity::mob::can_stand_on_fluid(mob, fluid)
             && !world.get_fluid(&position.up()).matches_type(fluid))
         .then_some(shape)
     }

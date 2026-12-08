@@ -2537,7 +2537,10 @@ impl LivingEntity {
         let can_stand_on_fluid = || {
             caller.get_mob().is_some_and(|mob| {
                 let world = self.entity.world.load();
-                mob.can_stand_on_fluid(world.get_fluid(&self.entity.block_pos.load()))
+                crate::entity::mob::can_stand_on_fluid(
+                    mob,
+                    world.get_fluid(&self.entity.block_pos.load()),
+                )
             })
         };
         if self.entity.is_in_liquid() && should_swim_in_fluids && !can_stand_on_fluid() {
