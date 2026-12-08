@@ -231,9 +231,16 @@ impl PistonBlockEntity {
         )
     }
 
-    fn write_movement_nbt(&self, nbt: &mut NbtCompound, state: NbtCompound) {
+    fn write_movement_nbt(&self, nbt: &mut NbtCompound, state_id: BlockStateId) {
+        let mut state = BlockStateCodec::state_to_nbt(state_id);
+        // Java 26.3 uses StateHolder.CODEC for stored and clientbound movement.
+        for (legacy, current) in [("Name", "id"), ("Properties", "properties")] {
+            if let Some(tag) = state.child_tags.remove(legacy) {
+                state.put(current, tag);
+            }
+        }
         nbt.put_compound(BLOCK_STATE, state);
-        nbt.put_int(FACING, i32::from(self.facing.to_index()));
+        nbt.put_byte(FACING, self.facing.to_index().cast_signed());
         nbt.put_float(LAST_PROGRESS, self.last_progress.load());
         nbt.put_bool(EXTENDING, self.extending);
         nbt.put_bool(SOURCE, self.source);
@@ -397,7 +404,18 @@ impl BlockEntity for PistonBlockEntity {
     {
         let pushed_block_state = nbt
             .get_compound(BLOCK_STATE)
-            .and_then(BlockStateCodec::state_from_nbt)
+            .and_then(|state| {
+                if let Some(id) = state.get_string("id") {
+                    let mut saved_state = NbtCompound::new();
+                    saved_state.put_string("Name", id.to_owned());
+                    if let Some(properties) = state.get_compound("properties") {
+                        saved_state.put_compound("Properties", properties.clone());
+                    }
+                    BlockStateCodec::state_from_nbt(&saved_state)
+                } else {
+                    BlockStateCodec::state_from_nbt(state)
+                }
+            })
             .map_or(Block::AIR.default_state, BlockStateId::to_state);
         let facing = nbt
             .get_numeric_int(FACING)
@@ -426,10 +444,9 @@ impl BlockEntity for PistonBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_movement_nbt(
-            nbt,
-            BlockStateCodec::state_to_nbt(self.pushed_block_state.id),
-        );
+        self.write_movement_nbt(nbt, self.pushed_block_state.id);
+        nbt.put_compound("components", NbtCompound::new());
+        nbt.put_bool("keepPacked", false);
         if let Some(carried_entity) = &self.carried_entity {
             nbt.put_compound(CARRIED_ENTITY, carried_entity.clone());
         }
@@ -444,15 +461,8 @@ impl BlockEntity for PistonBlockEntity {
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut state = BlockStateCodec::state_to_nbt(self.pushed_block_state.id.vanilla_view());
-        // Java 26.3 decodes the update with StateHolder.CODEC.
-        for (saved, wire) in [("Name", "id"), ("Properties", "properties")] {
-            if let Some(tag) = state.child_tags.remove(saved) {
-                state.put(wire, tag);
-            }
-        }
         let mut nbt = NbtCompound::new();
-        self.write_movement_nbt(&mut nbt, state);
+        self.write_movement_nbt(&mut nbt, self.pushed_block_state.id.vanilla_view());
         Some(nbt)
     }
 
@@ -488,7 +498,7 @@ mod tests {
         state.put_compound("Properties", properties.clone());
 
         let mut nbt = NbtCompound::new();
-        nbt.put_compound("blockState", state.clone());
+        nbt.put_compound("blockState", state);
         nbt.put_int("facing", 5);
         nbt.put_float("progress", 0.5);
         nbt.put_bool("extending", true);
@@ -504,11 +514,17 @@ mod tests {
         );
         let mut saved = NbtCompound::new();
         piston.write_nbt(&mut saved);
-        assert_eq!(saved.get_compound("blockState"), Some(&state));
         let mut wire_state = NbtCompound::new();
         wire_state.put_string("id", "minecraft:oak_log".into());
         wire_state.put_compound("properties", properties);
-        saved.put_compound("blockState", wire_state);
+        assert_eq!(saved.get_compound("blockState"), Some(&wire_state));
+        assert_eq!(saved.get_byte("facing"), Some(5));
+        let reloaded = PistonBlockEntity::from_nbt(&saved, piston.position);
+        assert_eq!(reloaded.pushed_block_state.id, piston.pushed_block_state.id);
+        assert_eq!(saved.get_bool("keepPacked"), Some(false));
+        assert!(saved.get_compound("components").is_some());
+        let _ = saved.child_tags.remove("components");
+        let _ = saved.child_tags.remove("keepPacked");
         assert_eq!(piston.chunk_data_nbt(), Some(saved));
         assert!(piston.update_packet_nbt().is_none());
     }
