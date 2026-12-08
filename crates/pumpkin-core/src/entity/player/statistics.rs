@@ -51,10 +51,13 @@ impl Statistics {
         self.custom.get(id).copied().unwrap_or(0)
     }
 
-    pub fn increment_named_custom(&mut self, id: &str, amount: i32) -> i32 {
+    pub fn increment_named_custom(&mut self, id: &str, amount: i32) -> Option<i32> {
+        if amount <= 0 {
+            return None;
+        }
         let value = self.custom.entry(id.to_owned()).or_default();
         *value = value.saturating_add(amount).max(0);
-        *value
+        Some(*value)
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
@@ -118,15 +121,49 @@ mod tests {
     #[test]
     fn named_statistics_survive_reload_without_numeric_registry_ids() {
         let mut stats = Statistics::default();
-        assert_eq!(stats.increment_named_custom("first:looted", 9), 9);
-        assert_eq!(stats.increment_named_custom("second:looted", 1), 1);
+        assert_eq!(stats.increment_named_custom("first:looted", 9), Some(9));
+        assert_eq!(stats.increment_named_custom("second:looted", 1), Some(1));
         let mut nbt = NbtCompound::new();
         stats.write_nbt(&mut nbt);
         let mut restored = Statistics::default();
         restored.read_nbt(&nbt);
-        assert_eq!(restored.increment_named_custom("first:looted", 1), 10);
+        assert_eq!(restored.increment_named_custom("first:looted", 1), Some(10));
         assert_eq!(restored.get_named_custom("second:looted"), 1);
         assert_eq!(restored.get_named_custom("third:looted"), 0);
         assert!(restored.stats.is_empty());
+    }
+
+    #[test]
+    fn named_statistics_are_isolated_per_player() {
+        let mut first_player = Statistics::default();
+        let mut second_player = Statistics::default();
+
+        assert_eq!(
+            first_player.increment_named_custom("shared:counter", 3),
+            Some(3)
+        );
+        assert_eq!(second_player.get_named_custom("shared:counter"), 0);
+        assert_eq!(
+            second_player.increment_named_custom("shared:counter", 8),
+            Some(8)
+        );
+        assert_eq!(first_player.get_named_custom("shared:counter"), 3);
+    }
+
+    #[test]
+    fn named_statistics_reject_non_positive_increments_and_saturate_overflow() {
+        let mut stats = Statistics::default();
+
+        assert_eq!(stats.increment_named_custom("test:counter", 0), None);
+        assert_eq!(stats.increment_named_custom("test:counter", -1), None);
+        assert_eq!(stats.get_named_custom("test:counter"), 0);
+        assert_eq!(
+            stats.increment_named_custom("test:counter", i32::MAX - 1),
+            Some(i32::MAX - 1)
+        );
+        assert_eq!(
+            stats.increment_named_custom("test:counter", 10),
+            Some(i32::MAX)
+        );
     }
 }
