@@ -432,12 +432,17 @@ impl Mob for ArmadilloEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
+        region: Option<usize>,
     ) -> (f32, f32) {
         self.mob_entity.reset_love_ticks();
-        let damage_result =
-            self.mob_entity
-                .living_entity
-                .actually_hurt(caller, damage_type, source, cause, damage);
+        let damage_result = self.mob_entity.living_entity.actually_hurt(
+            caller,
+            damage_type,
+            source,
+            cause,
+            damage,
+            region,
+        );
         if self.mob_entity.is_no_ai()
             || self.mob_entity.living_entity.is_dead_or_dying()
             || self
@@ -680,6 +685,7 @@ mod tests {
                 Some(attacker.as_ref()),
                 Some(attacker.as_ref()),
                 damage,
+                None,
             );
         }
         let after_kill = (killed.get_state(), killed.get_entity().velocity.load());

@@ -6456,6 +6456,7 @@ impl Player {
             position,
             source,
             cause,
+            None,
         )
     }
 

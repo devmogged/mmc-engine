@@ -2791,6 +2791,7 @@ pub trait Mob: EntityBase + Send + Sync {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
+        region: Option<usize>,
     ) -> (f32, f32) {
         if self.as_animal().is_some() || self.has_logical_breeding() {
             self.get_mob_entity().reset_love_ticks();
@@ -2801,6 +2802,7 @@ pub trait Mob: EntityBase + Send + Sync {
             source,
             cause,
             damage,
+            region,
         )
     }
 
@@ -3887,34 +3889,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if let Some(hurt) = self.mob_hurt_server(amount, damage_type, position, source, cause) {
-            if hurt && self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep(caller);
-            }
-            return hurt;
-        }
-        // pre_damage hook: allows mobs to dodge/cancel damage (e.g. enderman projectile dodge)
-        if !self.pre_damage_with_context(damage_type, source, cause) {
-            return false;
-        }
-        // Mob-specific damage modifier (e.g. shulker armor when closed).
-        let amount = self.modify_incoming_damage(amount, damage_type);
-        let damaged = self.get_mob_entity().living_entity.damage_with_context(
-            caller,
-            amount,
-            damage_type,
-            position,
-            source,
-            cause,
-        );
-        self.post_damage_with_context(damage_type, source, cause);
-        if damaged {
-            if self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep(caller);
-            }
-            return self.on_damage_with_context(damage_type, source, cause);
-        }
-        damaged
+        self.damage_with_region(caller, amount, damage_type, position, source, cause, None)
     }
 
     fn damage_with_region(
@@ -3933,7 +3908,35 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         {
             return hurt;
         }
-        self.damage_with_context(caller, amount, damage_type, position, source, cause)
+        if let Some(hurt) = self.mob_hurt_server(amount, damage_type, position, source, cause) {
+            if hurt && self.get_mob_entity().is_forced_sleeping() {
+                self.get_mob_entity().stop_bed_sleep(caller);
+            }
+            return hurt;
+        }
+        // pre_damage hook: allows mobs to dodge/cancel damage (e.g. enderman projectile dodge)
+        if !self.pre_damage_with_context(damage_type, source, cause) {
+            return false;
+        }
+        // Mob-specific damage modifier (e.g. shulker armor when closed).
+        let amount = self.modify_incoming_damage(amount, damage_type);
+        let damaged = self.get_mob_entity().living_entity.damage_with_region(
+            caller,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+            region,
+        );
+        self.post_damage_with_context(damage_type, source, cause);
+        if damaged {
+            if self.get_mob_entity().is_forced_sleeping() {
+                self.get_mob_entity().stop_bed_sleep(caller);
+            }
+            return self.on_damage_with_context(damage_type, source, cause);
+        }
+        damaged
     }
 
     fn interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {

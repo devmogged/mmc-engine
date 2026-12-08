@@ -4899,15 +4899,30 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        self.damage_with_region(caller, amount, damage_type, position, source, cause, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn damage_with_region(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        region: Option<usize>,
+    ) -> bool {
         if caller.get_player().is_some_and(|player| {
             super::player::player_damage_vetoed(player, &damage_type, amount, source, cause)
         }) {
             return false;
         }
-        self.damage_after_player_veto(caller, amount, damage_type, position, source, cause)
+        self.damage_after_player_veto(caller, amount, damage_type, position, source, cause, region)
     }
 
     // Player::damage_with_context already checked its veto before player-specific processing.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn damage_after_player_veto(
         &self,
         caller: &dyn EntityBase,
@@ -4916,10 +4931,18 @@ impl LivingEntity {
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
+        region: Option<usize>,
     ) -> bool {
         let _mutation = self.entity.checkpoint_mutation();
-        let accepted =
-            self.apply_damage_with_context(caller, amount, damage_type, position, source, cause);
+        let accepted = self.apply_damage_with_context(
+            caller,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+            region,
+        );
         if !accepted
             && let Some(server) = self.entity.world.load().server.upgrade()
             && server
@@ -4935,14 +4958,15 @@ impl LivingEntity {
                 .with_source(
                     cause.map(|entity| entity.get_entity().entity_id),
                     source.map(|entity| entity.get_entity().entity_id),
-                ),
+                )
+                .with_hit_region(region),
             };
             server.plugin_manager.fire_blocking(&server, event);
         }
         accepted
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn apply_damage_with_context(
         &self,
         caller: &dyn EntityBase,
@@ -4951,6 +4975,7 @@ impl LivingEntity {
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
+        region: Option<usize>,
     ) -> bool {
         let mut amount = amount;
 
@@ -4968,7 +4993,8 @@ impl LivingEntity {
                 .with_source(
                     cause.map(|entity| entity.get_entity().entity_id),
                     source.map(|entity| entity.get_entity().entity_id),
-                ),
+                )
+                .with_hit_region(region),
             };
             server.plugin_manager.fire_blocking(&server, observed);
         }
@@ -4994,7 +5020,8 @@ impl LivingEntity {
             .with_source(
                 cause.map(|entity| entity.get_entity().entity_id),
                 source.map(|entity| entity.get_entity().entity_id),
-            );
+            )
+            .with_hit_region(region);
         if let Some(server) = self.entity.world.load().server.upgrade() {
             damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
         }
@@ -5169,8 +5196,8 @@ impl LivingEntity {
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
         let (dmg_to_health, absorbed_damage) = caller.get_mob().map_or_else(
-            || self.actually_hurt(caller, damage_type, source, cause, incoming),
-            |mob| mob.actually_hurt(caller, damage_type, source, cause, incoming),
+            || self.actually_hurt(caller, damage_type, source, cause, incoming, region),
+            |mob| mob.actually_hurt(caller, damage_type, source, cause, incoming, region),
         );
         let play_sound = took_full_damage && self.health.load() > 0.0;
 
@@ -5331,6 +5358,7 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
+        region: Option<usize>,
     ) -> (f32, f32) {
         let world = self.entity.world.load();
         let damage_after_armor =
@@ -5356,7 +5384,8 @@ impl LivingEntity {
                 .with_source(
                     cause.map(|entity| entity.get_entity().entity_id),
                     source.map(|entity| entity.get_entity().entity_id),
-                ),
+                )
+                .with_hit_region(region),
                 lethal: effective_amount >= self.health.load() + absorption,
                 absorption,
             };

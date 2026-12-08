@@ -159,6 +159,7 @@ impl ToFromWasmEvent for EntityDamageEvent {
             damage_type: from_wit_damage_type(data.damage_type),
             causing_entity_id: None,
             direct_entity_id: None,
+            hit_region: None,
             cancelled: data.cancelled,
         }
     }
@@ -166,7 +167,9 @@ impl ToFromWasmEvent for EntityDamageEvent {
     fn apply_wasm_event(&mut self, event: Self::Wit, state: &mut PluginHostState) {
         let causing = self.causing_entity_id;
         let direct = self.direct_entity_id;
-        *self = Self::from_wasm_event(event, state).with_source(causing, direct);
+        *self = Self::from_wasm_event(event, state)
+            .with_source(causing, direct)
+            .with_hit_region(self.hit_region);
     }
 }
 
