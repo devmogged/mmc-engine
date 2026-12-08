@@ -24,6 +24,10 @@ impl ComparatorBlockEntity {
 const OUTPUT_SIGNAL: &str = "OutputSignal";
 
 impl BlockEntity for ComparatorBlockEntity {
+    fn needs_tick(&self) -> bool {
+        false
+    }
+
     fn resource_location(&self) -> &'static str {
         Self::ID
     }
@@ -50,15 +54,6 @@ impl BlockEntity for ComparatorBlockEntity {
         );
     }
 
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        nbt.put_int(
-            OUTPUT_SIGNAL,
-            self.output_signal.load(Ordering::Relaxed) as i32,
-        );
-        Some(nbt)
-    }
-
     fn bedrock_block_actor_data(
         &self,
         _state_id: pumpkin_data::BlockStateId,
@@ -71,6 +66,10 @@ impl BlockEntity for ComparatorBlockEntity {
                 )
                 .finish(),
         )
+    }
+
+    fn needs_world_ref(&self) -> bool {
+        false
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

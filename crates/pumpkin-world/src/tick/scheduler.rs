@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
@@ -6,6 +12,7 @@ use rustc_hash::FxHashSet;
 use crate::tick::{MAX_TICK_DELAY, OrderedTick, ScheduledTick};
 
 pub struct ChunkTickScheduler<T> {
+    has_any: AtomicBool,
     inner: Mutex<Option<Box<ChunkTickSchedulerInner<T>>>>,
 }
 
@@ -29,11 +36,15 @@ impl<T> Default for ChunkTickSchedulerInner<T> {
 
 impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     pub fn step_tick(&self) -> Vec<OrderedTick<&'a T>> {
+        if !self.has_any.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         let mut inner_guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(inner) = inner_guard.as_mut() else {
+            self.has_any.store(false, Ordering::Release);
             return Vec::new();
         };
 
@@ -46,24 +57,45 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         }
 
         if !res.is_empty() {
-            for next_tick in &res {
-                inner
-                    .queued_ticks
-                    .remove(&(next_tick.position, next_tick.value));
-            }
-            if inner.queued_ticks.is_empty() {
-                *inner_guard = None;
+            if inner.queued_ticks.len() == res.len() {
+                inner.queued_ticks.clear();
+                self.has_any.store(false, Ordering::Release);
+            } else {
+                for next_tick in &res {
+                    inner
+                        .queued_ticks
+                        .remove(&(next_tick.position, next_tick.value));
+                }
+                if inner.queued_ticks.is_empty() {
+                    self.has_any.store(false, Ordering::Release);
+                } else if res.len() > 4 {
+                    // Active repeating chunks (e.g. clocks) refill this slot shortly;
+                    // pre-reserve to avoid repeated doubling reallocations.
+                    inner.tick_queue[index] = Vec::with_capacity(res.len().min(64));
+                }
             }
         }
         res
     }
 
     pub fn schedule_tick(&self, tick: &ScheduledTick<&'a T>, sub_tick_order: u64) {
+        self.schedule_tick_returning_was_empty(tick, sub_tick_order);
+    }
+
+    /// Schedules a tick and returns `true` if this chunk had no queued ticks
+    /// prior to this insertion (meaning the chunk may need to be registered in
+    /// `Level::chunks_with_scheduled_ticks`).
+    pub fn schedule_tick_returning_was_empty(
+        &self,
+        tick: &ScheduledTick<&'a T>,
+        sub_tick_order: u64,
+    ) -> bool {
         let mut inner_guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let inner = inner_guard.get_or_insert_with(Default::default);
+        let was_empty = inner.queued_ticks.is_empty();
 
         if inner.queued_ticks.insert((tick.position, tick.value)) {
             // The next bucket corresponds to a delay of one. Overdue saved ticks run there too.
@@ -80,10 +112,19 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
                 position: tick.position,
                 value: tick.value,
             });
+            if was_empty {
+                self.has_any.store(true, Ordering::Release);
+            }
+            was_empty
+        } else {
+            false
         }
     }
 
     pub fn is_scheduled(&self, pos: BlockPos, value: &T) -> bool {
+        if !self.has_any.load(Ordering::Acquire) {
+            return false;
+        }
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -122,16 +163,13 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         let became_empty = inner.queued_ticks.is_empty();
 
         if became_empty {
+            self.has_any.store(false, Ordering::Release);
             *inner_guard = None;
         }
     }
 
     pub fn has_ticks(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|inner| !inner.queued_ticks.is_empty())
+        self.has_any.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -192,6 +230,7 @@ impl<'a, T: std::hash::Hash + Eq + 'static> FromIterator<ScheduledTick<&'a T>>
 impl<T> Default for ChunkTickScheduler<T> {
     fn default() -> Self {
         Self {
+            has_any: AtomicBool::new(false),
             inner: Mutex::new(None),
         }
     }
@@ -251,5 +290,52 @@ mod tests {
         assert_eq!(due[0].priority, TickPriority::High);
         assert_eq!(due[0].value.id, Block::SNIFFER_EGG.id);
         assert!(!reloaded.has_ticks());
+    }
+
+    #[test]
+    fn schedule_returning_was_empty_and_reuse_across_empty_cycles() {
+        let scheduler = ChunkTickScheduler::default();
+        let a = BlockPos::new(1, 64, 1);
+        let b = BlockPos::new(2, 64, 1);
+        assert!(!scheduler.has_ticks());
+        assert!(!scheduler.is_scheduled(a, &Block::OBSERVER));
+        assert!(scheduler.step_tick().is_empty());
+
+        let tick_a = ScheduledTick {
+            delay: 1,
+            priority: TickPriority::Normal,
+            position: a,
+            value: &Block::OBSERVER,
+        };
+        let tick_b = ScheduledTick {
+            delay: 2,
+            priority: TickPriority::Normal,
+            position: b,
+            value: &Block::OBSERVER,
+        };
+        assert!(scheduler.schedule_tick_returning_was_empty(&tick_a, 1));
+        assert!(!scheduler.schedule_tick_returning_was_empty(&tick_a, 2));
+        assert!(!scheduler.schedule_tick_returning_was_empty(&tick_b, 3));
+        assert!(scheduler.has_ticks());
+        assert!(scheduler.is_scheduled(a, &Block::OBSERVER));
+
+        // Step 1: only `a` fires; `b` remains queued.
+        let due1 = scheduler.step_tick();
+        assert_eq!(due1.len(), 1);
+        assert_eq!(due1[0].position, a);
+        assert!(scheduler.has_ticks());
+        assert!(!scheduler.is_scheduled(a, &Block::OBSERVER));
+        assert!(scheduler.is_scheduled(b, &Block::OBSERVER));
+
+        // Step 2: `b` fires (exact queued_ticks.len() == res.len() O(1) clear path).
+        let due2 = scheduler.step_tick();
+        assert_eq!(due2.len(), 1);
+        assert_eq!(due2[0].position, b);
+        assert!(!scheduler.has_ticks());
+        assert!(!scheduler.is_scheduled(b, &Block::OBSERVER));
+
+        // Re-scheduling after empty still reports `was_empty == true`.
+        assert!(scheduler.schedule_tick_returning_was_empty(&tick_a, 4));
+        assert!(scheduler.has_ticks());
     }
 }

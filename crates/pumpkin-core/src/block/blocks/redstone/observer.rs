@@ -23,8 +23,8 @@ impl BlockBehaviour for ObserverBlock {
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let state = args.world.get_block_state(args.position);
-        let mut props = ObserverLikeProperties::from_state_id(state.id);
+        let state_id = args.world.get_block_state_id(args.position);
+        let mut props = ObserverLikeProperties::from_state_id(state_id);
 
         if props.powered {
             props.powered = false;
@@ -52,12 +52,8 @@ impl BlockBehaviour for ObserverBlock {
     ) -> BlockStateId {
         let props = ObserverLikeProperties::from_state_id(args.state_id);
 
-        if props.facing.to_block_direction() == args.direction
-            && !props.powered
-            && !args
-                .world
-                .is_block_tick_scheduled(args.position, &Block::OBSERVER)
-        {
+        if props.facing.to_block_direction() == args.direction && !props.powered {
+            // `schedule_block_tick` deduplicates by `(pos, block)` in a single lock.
             Self::schedule_tick(args.world, args.position);
         }
 
@@ -122,8 +118,7 @@ impl ObserverBlock {
         let facing = props.facing.to_block_direction();
         let opposite_facing_pos = block_pos.offset(facing.opposite().to_offset());
 
-        world.update_neighbor(&opposite_facing_pos, block);
-        world.update_neighbors(&opposite_facing_pos, Some(facing));
+        world.update_neighbors_in_front(&opposite_facing_pos, block, facing);
     }
 
     fn schedule_tick(world: &World, block_pos: &BlockPos) {

@@ -170,11 +170,11 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
         if world.is_block_tick_scheduled(&pos, block) {
             return;
         }
-        let i = self.calculate_output_signal(world, pos, state, block);
-        let j = RedstoneGateBlock::get_output_level(self, world, pos);
+        let (output_signal, has_power) = self.evaluate_signal(world, pos, state, block);
+        let current_level = RedstoneGateBlock::get_output_level(self, world, pos);
         let props = ComparatorLikeProperties::from_state_id(state.id);
 
-        if i != j || props.powered != self.has_power(world, pos, state, block) {
+        if output_signal != current_level || props.powered != has_power {
             let priority =
                 if RedstoneGateBlock::is_target_not_aligned(self, world, pos, state, block) {
                     TickPriority::High
@@ -278,29 +278,28 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
 }
 
 impl ComparatorBlock {
-    fn calculate_output_signal(
+    /// Computes `(output_signal, has_power)` in a single pass over rear and side inputs.
+    fn evaluate_signal(
         &self,
         world: &World,
         pos: BlockPos,
         state: &BlockState,
         block: &Block,
-    ) -> u8 {
+    ) -> (u8, bool) {
         let power = self.get_power(world, pos, state, block);
         if power == 0 {
-            return 0;
+            return (0, false);
         }
 
         let sub_power = self.get_max_input_level_sides(world, pos, state.id, block, false);
-
         if sub_power > power {
-            return 0;
+            return (0, false);
         }
 
         let props = ComparatorLikeProperties::from_state_id(state.id);
-        if props.mode == ModeComparator::Subtract {
-            power - sub_power
-        } else {
-            power
+        match props.mode {
+            ModeComparator::Subtract => (power - sub_power, power > sub_power),
+            ModeComparator::Compare => (power, true),
         }
     }
 
@@ -328,21 +327,20 @@ impl ComparatorBlock {
     }
 
     fn update(&self, world: &Arc<World>, pos: BlockPos, state: &BlockState, block: &Block) {
-        let future_level = i32::from(self.calculate_output_signal(world, pos, state, block));
-        let mut now_level = 0;
+        let (future_level, future_power) = self.evaluate_signal(world, pos, state, block);
+        let mut now_level = 0u8;
 
         if let Some(blockentity) = world.get_block_entity(&pos)
             && let Some(comparator) = blockentity.as_any().downcast_ref::<ComparatorBlockEntity>()
         {
-            now_level = i32::from(comparator.output_signal.load(Ordering::Relaxed));
+            now_level = comparator.output_signal.load(Ordering::Relaxed);
             comparator
                 .output_signal
-                .store(future_level as u8, Ordering::Relaxed);
+                .store(future_level, Ordering::Relaxed);
         }
 
         let mut props = ComparatorLikeProperties::from_state_id(state.id);
         if now_level != future_level || props.mode == ModeComparator::Compare {
-            let future_power = self.has_power(world, pos, state, block);
             let now_power = props.powered;
 
             if now_power && !future_power {

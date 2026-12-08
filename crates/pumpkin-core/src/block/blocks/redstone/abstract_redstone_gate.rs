@@ -73,10 +73,10 @@ pub trait RedstoneGateBlock<T: Send + Sync + BlockProperties + RedstoneGateBlock
     {
         // Vanilla `DiodeBlock.neighborChanged`: `getBlockState(pos).is(this)` first.
         // Shape updates may already have popped this cell (`replaceWithStateForNeighborUpdate`).
-        if args.world.get_block(args.position) != args.block {
+        let (block, state) = args.world.get_block_and_state(args.position);
+        if block != args.block {
             return;
         }
-        let state = args.world.get_block_state(args.position);
         if RedstoneGateBlock::can_place_at(self, args.world.as_ref(), *args.position) {
             self.update_powered(args.world, *args.position, state, args.block);
             return;
@@ -115,10 +115,28 @@ pub trait RedstoneGateBlock<T: Send + Sync + BlockProperties + RedstoneGateBlock
         let facing = props.get_facing();
 
         let power_left = get_power_on_side(world, &pos, facing.rotate_clockwise(), only_gate);
+        if power_left >= 15 {
+            return power_left;
+        }
         let power_right =
             get_power_on_side(world, &pos, facing.rotate_counter_clockwise(), only_gate);
 
         std::cmp::max(power_left, power_right)
+    }
+
+    fn has_input_level_sides(
+        &self,
+        world: &World,
+        pos: BlockPos,
+        state_id: BlockStateId,
+        block: &Block,
+        only_gate: bool,
+    ) -> bool {
+        let props = T::from_state_id(state_id, block);
+        let facing = props.get_facing();
+
+        get_power_on_side(world, &pos, facing.rotate_clockwise(), only_gate) > 0
+            || get_power_on_side(world, &pos, facing.rotate_counter_clockwise(), only_gate) > 0
     }
 
     fn update_target(
@@ -131,8 +149,7 @@ pub trait RedstoneGateBlock<T: Send + Sync + BlockProperties + RedstoneGateBlock
         let props = T::from_state_id(state_id, block);
         let facing = props.get_facing();
         let front_pos = pos.offset(facing.opposite().to_offset());
-        world.update_neighbor(&front_pos, block);
-        world.update_neighbors(&front_pos, Some(facing.to_block_direction()));
+        world.update_neighbors_in_front(&front_pos, block, facing.to_block_direction());
     }
 
     fn on_place(&self, player: &Player, block: &Block) -> BlockStateId {
@@ -214,23 +231,17 @@ pub fn get_power<T: BlockProperties + RedstoneGateBlockProperties + Send>(
     let facing = props.get_facing();
     let source_pos = pos.offset(facing.to_offset());
     let (source_block, source_state) = world.get_block_and_state(&source_pos);
-    let source_level = get_redstone_power(
+    if source_block == &Block::REDSTONE_WIRE {
+        // Wire weak power is always <= wire.power, so the max below equals wire.power directly.
+        return RedstoneWireLikeProperties::from_state_id(source_state.id).power;
+    }
+    get_redstone_power(
         source_block,
         source_state,
         world,
         &source_pos,
         facing.to_block_direction(),
-    );
-    if source_level >= 15 {
-        source_level
-    } else {
-        source_level.max(if source_block == &Block::REDSTONE_WIRE {
-            let props = RedstoneWireLikeProperties::from_state_id(source_state.id);
-            props.power
-        } else {
-            0
-        })
-    }
+    )
 }
 
 pub fn get_power_on_side(

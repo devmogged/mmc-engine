@@ -36,31 +36,61 @@ impl UpdateKind {
     }
 }
 
+const MAX_RETAINED_STACK_CAPACITY: usize = 4096;
+
 struct QueuedUpdate<W> {
-    world: W,
+    /// `None` reuses the active cascade's primary world without cloning `Arc<World>`.
+    world: Option<W>,
     kind: UpdateKind,
 }
 
 struct UpdateStack<W> {
+    /// Pointer identity of the active cascade's primary world (`0` when idle).
+    primary_world_id: usize,
     remaining: Vec<QueuedUpdate<W>>,
     staged: Vec<QueuedUpdate<W>>,
     submitted: usize,
     limit: usize,
     gave_up: bool,
+    active: bool,
 }
 
 impl<W: Clone> UpdateStack<W> {
     const fn new(limit: usize) -> Self {
         Self {
+            primary_world_id: 0,
             remaining: Vec::new(),
             staged: Vec::new(),
             submitted: 0,
             limit,
             gave_up: false,
+            active: false,
         }
     }
 
-    fn stage(&mut self, world: &W, kinds: impl Iterator<Item = UpdateKind>) {
+    fn reset(&mut self, limit: usize) {
+        self.primary_world_id = 0;
+        self.remaining.clear();
+        self.staged.clear();
+        if self.remaining.capacity() > MAX_RETAINED_STACK_CAPACITY {
+            self.remaining.shrink_to(MAX_RETAINED_STACK_CAPACITY);
+        }
+        if self.staged.capacity() > MAX_RETAINED_STACK_CAPACITY {
+            self.staged.shrink_to(MAX_RETAINED_STACK_CAPACITY);
+        }
+        self.submitted = 0;
+        self.limit = limit;
+        self.gave_up = false;
+        self.active = false;
+    }
+
+    fn stage_with(&mut self, world: &W, world_id: usize, kinds: impl Iterator<Item = UpdateKind>) {
+        let is_primary = if self.primary_world_id == 0 {
+            self.primary_world_id = world_id;
+            true
+        } else {
+            self.primary_world_id == world_id
+        };
         for kind in kinds {
             if self.submitted >= self.limit {
                 if !self.gave_up {
@@ -75,7 +105,11 @@ impl<W: Clone> UpdateStack<W> {
             }
             self.submitted += 1;
             self.staged.push(QueuedUpdate {
-                world: world.clone(),
+                world: if is_primary {
+                    None
+                } else {
+                    Some(world.clone())
+                },
                 kind,
             });
         }
@@ -87,17 +121,17 @@ impl<W: Clone> UpdateStack<W> {
     }
 }
 
-// allow each Rayon worker to drain its cascade
+// allow each Rayon worker to drain its cascade while reusing Vec buffers across cascades
 thread_local! {
-    static PENDING_UPDATES: RefCell<Option<UpdateStack<Arc<World>>>> =
-        const { RefCell::new(None) };
+    static PENDING_UPDATES: RefCell<UpdateStack<Arc<World>>> =
+        const { RefCell::new(UpdateStack::new(MAX_CHAINED_UPDATES)) };
 }
 
 struct CascadeGuard;
 
 impl Drop for CascadeGuard {
     fn drop(&mut self) {
-        drop(PENDING_UPDATES.try_with(|pending| pending.borrow_mut().take()));
+        let _ = PENDING_UPDATES.try_with(|pending| pending.borrow_mut().reset(MAX_CHAINED_UPDATES));
     }
 }
 
@@ -135,6 +169,52 @@ pub(super) fn update_neighbor(world: &Arc<World>, position: &BlockPos, source_bl
     );
 }
 
+pub(super) fn update_neighbors_in_front(
+    world: &Arc<World>,
+    front_pos: &BlockPos,
+    source_block: &Block,
+    except: BlockDirection,
+) {
+    let source_block = source_block.id;
+    let front = *front_pos;
+    let first = std::iter::once(UpdateKind::Neighbor {
+        position: front,
+        source_position: front,
+        source_block,
+        include_fluid: false,
+    });
+    let rest = BlockDirection::update_order()
+        .into_iter()
+        .filter(move |direction| *direction != except)
+        .map(move |direction| UpdateKind::Neighbor {
+            position: front.offset(direction.to_offset()),
+            source_position: front,
+            source_block,
+            include_fluid: true,
+        });
+    submit(world, first.chain(rest));
+}
+
+pub(super) fn update_neighbors_batch(
+    world: &Arc<World>,
+    positions: &[BlockPos],
+    source_block: &Block,
+) {
+    if positions.is_empty() {
+        return;
+    }
+    let source_block = source_block.id;
+    submit(
+        world,
+        positions.iter().map(|&position| UpdateKind::Neighbor {
+            position,
+            source_position: position,
+            source_block,
+            include_fluid: false,
+        }),
+    );
+}
+
 pub(super) fn update_shape(
     world: &Arc<World>,
     position: &BlockPos,
@@ -144,6 +224,24 @@ pub(super) fn update_shape(
     let neighbor_position = position.offset(direction.to_offset());
     // captures the source state when an update is submitted
     let neighbor_state_id = world.get_block_state_id(&neighbor_position);
+    update_shape_with_state(
+        world,
+        position,
+        direction,
+        neighbor_position,
+        neighbor_state_id,
+        flags,
+    );
+}
+
+pub(super) fn update_shape_with_state(
+    world: &Arc<World>,
+    position: &BlockPos,
+    direction: BlockDirection,
+    neighbor_position: BlockPos,
+    neighbor_state_id: BlockStateId,
+    flags: BlockFlags,
+) {
     submit(
         world,
         std::iter::once(UpdateKind::Shape {
@@ -156,54 +254,74 @@ pub(super) fn update_shape(
     );
 }
 
+pub(super) fn update_shapes_around(
+    world: &Arc<World>,
+    position: &BlockPos,
+    neighbor_state_id: BlockStateId,
+    flags: BlockFlags,
+) {
+    let neighbor_position = *position;
+    submit(
+        world,
+        BlockDirection::abstract_block_update_order()
+            .into_iter()
+            .map(|direction| UpdateKind::Shape {
+                position: neighbor_position.offset(direction.to_offset()),
+                direction: direction.opposite(),
+                neighbor_position,
+                neighbor_state_id,
+                flags,
+            }),
+    );
+}
+
+#[cfg(test)]
 fn cascade_in_progress() -> bool {
-    PENDING_UPDATES.with(|pending| pending.borrow().is_some())
+    PENDING_UPDATES.with(|pending| pending.borrow().active)
 }
 
 fn submit(world: &Arc<World>, updates: impl Iterator<Item = UpdateKind>) {
-    if cascade_in_progress() {
-        PENDING_UPDATES.with(|pending| {
-            if let Some(stack) = pending.borrow_mut().as_mut() {
-                stack.stage(world, updates);
-            }
-        });
+    let world_id = Arc::as_ptr(world) as usize;
+    let already_active = PENDING_UPDATES.with(|pending| {
+        let mut stack = pending.borrow_mut();
+        if stack.active {
+            stack.stage_with(world, world_id, updates);
+            true
+        } else {
+            stack.reset(MAX_CHAINED_UPDATES);
+            stack.active = true;
+            stack.stage_with(world, world_id, updates);
+            stack.promote_staged();
+            false
+        }
+    });
+    if already_active {
         return;
     }
 
-    let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
-    stack.stage(world, updates);
-    stack.promote_staged();
-
-    PENDING_UPDATES.with(|pending| {
-        *pending.borrow_mut() = Some(stack);
-    });
-
     let _guard = CascadeGuard;
-    run_cascade();
+    run_cascade(world);
 }
 
-fn run_cascade() {
-    while let Some(update) = pop_update() {
-        execute(update);
-        PENDING_UPDATES.with(|pending| {
-            if let Some(stack) = pending.borrow_mut().as_mut() {
+fn run_cascade(primary_world: &Arc<World>) {
+    loop {
+        let update = PENDING_UPDATES.with(|pending| {
+            let mut stack = pending.borrow_mut();
+            if !stack.staged.is_empty() {
                 stack.promote_staged();
             }
+            stack.remaining.pop()
         });
+        let Some(update) = update else {
+            break;
+        };
+        execute(primary_world, update);
     }
 }
 
-fn pop_update() -> Option<QueuedUpdate<Arc<World>>> {
-    PENDING_UPDATES.with(|pending| {
-        pending
-            .borrow_mut()
-            .as_mut()
-            .and_then(|stack| stack.remaining.pop())
-    })
-}
-
-fn execute(update: QueuedUpdate<Arc<World>>) {
+fn execute(primary_world: &Arc<World>, update: QueuedUpdate<Arc<World>>) {
     let QueuedUpdate { world, kind } = update;
+    let world = world.as_ref().unwrap_or(primary_world);
     match kind {
         UpdateKind::Neighbor {
             position,
@@ -267,15 +385,27 @@ mod tests {
             .collect()
     }
 
-    fn remaining_worlds(stack: &UpdateStack<&'static str>) -> Vec<&'static str> {
-        stack.remaining.iter().map(|update| update.world).collect()
+    fn remaining_worlds(
+        stack: &UpdateStack<&'static str>,
+        primary: &'static str,
+    ) -> Vec<&'static str> {
+        stack
+            .remaining
+            .iter()
+            .map(|update| update.world.unwrap_or(primary))
+            .collect()
+    }
+
+    fn world_id(name: &'static str) -> usize {
+        name.as_ptr() as usize
     }
 
     #[test]
     fn staged_updates_are_popped_in_submission_order() {
         let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
-        stack.stage(
+        stack.stage_with(
             &OVERWORLD,
+            world_id(OVERWORLD),
             [neighbor_at(1), neighbor_at(2), neighbor_at(3)].into_iter(),
         );
         stack.promote_staged();
@@ -293,11 +423,19 @@ mod tests {
     #[test]
     fn updates_staged_while_running_are_handled_before_the_rest() {
         let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
-        stack.stage(&OVERWORLD, [neighbor_at(1), neighbor_at(2)].into_iter());
+        stack.stage_with(
+            &OVERWORLD,
+            world_id(OVERWORLD),
+            [neighbor_at(1), neighbor_at(2)].into_iter(),
+        );
         stack.promote_staged();
         stack.remaining.pop();
 
-        stack.stage(&OVERWORLD, [neighbor_at(10), neighbor_at(11)].into_iter());
+        stack.stage_with(
+            &OVERWORLD,
+            world_id(OVERWORLD),
+            [neighbor_at(10), neighbor_at(11)].into_iter(),
+        );
         stack.promote_staged();
 
         assert_eq!(remaining_positions(&stack), vec![2, 11, 10]);
@@ -306,33 +444,39 @@ mod tests {
     #[test]
     fn updates_stay_bound_to_the_world_that_staged_them() {
         let mut stack = UpdateStack::new(MAX_CHAINED_UPDATES);
-        stack.stage(&OVERWORLD, [neighbor_at(1), neighbor_at(2)].into_iter());
+        stack.stage_with(
+            &OVERWORLD,
+            world_id(OVERWORLD),
+            [neighbor_at(1), neighbor_at(2)].into_iter(),
+        );
         stack.promote_staged();
 
         assert_eq!(
-            stack
-                .remaining
-                .pop()
-                .map(|update| (update.world, update.kind.position().0.x)),
+            stack.remaining.pop().map(|update| (
+                update.world.unwrap_or(OVERWORLD),
+                update.kind.position().0.x
+            )),
             Some((OVERWORLD, 1)),
         );
 
-        stack.stage(&NETHER, std::iter::once(neighbor_at(10)));
+        stack.stage_with(&NETHER, world_id(NETHER), std::iter::once(neighbor_at(10)));
         stack.promote_staged();
 
         assert_eq!(remaining_positions(&stack), vec![2, 10]);
-        assert_eq!(remaining_worlds(&stack), vec![OVERWORLD, NETHER]);
+        assert_eq!(remaining_worlds(&stack, OVERWORLD), vec![OVERWORLD, NETHER]);
     }
 
     #[test]
     fn updates_chained_past_the_budget_are_skipped() {
         let mut stack = UpdateStack::new(2);
-        stack.stage(
+        stack.stage_with(
             &OVERWORLD,
+            world_id(OVERWORLD),
             [neighbor_at(1), neighbor_at(2), neighbor_at(3)].into_iter(),
         );
-        stack.stage(
+        stack.stage_with(
             &OVERWORLD,
+            world_id(OVERWORLD),
             std::iter::once(UpdateKind::Shape {
                 position: BlockPos(Vector3::new(4, 0, 0)),
                 direction: BlockDirection::Up,
@@ -352,7 +496,9 @@ mod tests {
     fn panic_does_not_leave_a_cascade_running() {
         let result = std::panic::catch_unwind(|| {
             PENDING_UPDATES.with(|pending| {
-                *pending.borrow_mut() = Some(UpdateStack::new(MAX_CHAINED_UPDATES));
+                let mut stack = pending.borrow_mut();
+                stack.reset(MAX_CHAINED_UPDATES);
+                stack.active = true;
             });
             let _guard = CascadeGuard;
             panic!("block callback panicked");

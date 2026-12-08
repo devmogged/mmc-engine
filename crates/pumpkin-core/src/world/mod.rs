@@ -244,6 +244,227 @@ fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Opti
     crate::block::entities::chest_like_block_entity::build_chest_actor(position, state_id, None)
 }
 
+const UNSENT_BLOCK_SHARDS: usize = 32;
+
+struct UnsentBlockChanges {
+    has_any: std::sync::atomic::AtomicBool,
+    shards: [std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>; UNSENT_BLOCK_SHARDS],
+}
+
+impl UnsentBlockChanges {
+    fn new() -> Self {
+        Self {
+            has_any: std::sync::atomic::AtomicBool::new(false),
+            shards: std::array::from_fn(|_| std::sync::Mutex::new(FxHashMap::default())),
+        }
+    }
+
+    #[inline]
+    const fn shard_index(pos: &BlockPos) -> usize {
+        (((pos.0.x >> 4).wrapping_mul(31) ^ (pos.0.z >> 4)) as usize) & (UNSENT_BLOCK_SHARDS - 1)
+    }
+
+    #[inline]
+    fn insert(&self, pos: BlockPos, state_id: BlockStateId) {
+        self.shards[Self::shard_index(&pos)]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos, state_id);
+        self.has_any.store(true, Ordering::Release);
+    }
+
+    fn insert_batch(&self, changes: &[(BlockPos, BlockStateId)]) {
+        if changes.is_empty() {
+            return;
+        }
+        for &(pos, state_id) in changes {
+            self.shards[Self::shard_index(&pos)]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(pos, state_id);
+        }
+        self.has_any.store(true, Ordering::Release);
+    }
+
+    fn drain_into_sections(&self) -> FxHashMap<Vector3<i32>, Vec<(BlockPos, BlockStateId)>> {
+        let mut by_section: FxHashMap<Vector3<i32>, Vec<(BlockPos, BlockStateId)>> =
+            FxHashMap::default();
+        if !self.has_any.swap(false, Ordering::AcqRel) {
+            return by_section;
+        }
+        for shard in &self.shards {
+            let drained = {
+                let mut guard = shard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.is_empty() {
+                    continue;
+                }
+                std::mem::take(&mut *guard)
+            };
+            for (position, block_state_id) in drained {
+                let chunk_section = chunk_section_from_pos(&position);
+                by_section
+                    .entry(chunk_section)
+                    .or_default()
+                    .push((position, block_state_id));
+            }
+        }
+        by_section
+    }
+}
+
+const CHUNK_LOOKUP_SLOTS: usize = 128;
+
+struct ChunkLookupCache {
+    world_ptr: usize,
+    depth: u32,
+    occupied: u128,
+    slots: [Option<(Vector2<i32>, pumpkin_world::level::SyncChunk)>; CHUNK_LOOKUP_SLOTS],
+}
+
+impl ChunkLookupCache {
+    const fn new() -> Self {
+        Self {
+            world_ptr: 0,
+            depth: 0,
+            occupied: 0,
+            slots: [const { None }; CHUNK_LOOKUP_SLOTS],
+        }
+    }
+
+    #[inline]
+    const fn slot_index(pos: Vector2<i32>) -> usize {
+        // Maps any 8x16 chunk window (128x256 blocks) collision-free into 128 slots.
+        (((pos.x & 7) << 4) | (pos.y & 15)) as usize
+    }
+
+    fn clear_slots(&mut self) {
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let idx = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            self.slots[idx] = None;
+        }
+        self.occupied = 0;
+    }
+}
+
+thread_local! {
+    static CHUNK_LOOKUP_CACHE: std::cell::RefCell<ChunkLookupCache> =
+        const { std::cell::RefCell::new(ChunkLookupCache::new()) };
+}
+
+struct ChunkLookupCacheGuard {
+    prev_world: usize,
+    prev_depth: u32,
+}
+
+impl Drop for ChunkLookupCacheGuard {
+    fn drop(&mut self) {
+        let _ = CHUNK_LOOKUP_CACHE.try_with(|cell| {
+            let mut cache = cell.borrow_mut();
+            cache.depth = self.prev_depth;
+            cache.world_ptr = self.prev_world;
+            if cache.depth == 0 {
+                cache.clear_slots();
+            }
+        });
+    }
+}
+
+struct WatchedSectionsGuard<'a>(&'a World);
+
+impl Drop for WatchedSectionsGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .watched_sections_active
+            .store(false, Ordering::Release);
+    }
+}
+
+/// Partitions position-keyed work items into spatially independent chunk islands
+/// separated by at least 3 chunks (> 48 blocks) so unrelated circuits run in
+/// parallel without chunk-lock contention while preserving exact Vanilla order
+/// within every connected circuit. Returns `None` when all items belong to a
+/// single island (run serially with zero Rayon overhead).
+fn partition_positions_into_islands(
+    len: usize,
+    pos_of: impl Fn(usize) -> BlockPos,
+) -> Option<Vec<Vec<usize>>> {
+    let mut chunk_ids: FxHashMap<(i32, i32), usize> = FxHashMap::default();
+    let mut chunk_coords: Vec<(i32, i32)> = Vec::new();
+    let mut item_chunk: Vec<usize> = Vec::with_capacity(len);
+
+    for i in 0..len {
+        let pos = pos_of(i);
+        let key = (pos.0.x >> 4, pos.0.z >> 4);
+        let id = *chunk_ids.entry(key).or_insert_with(|| {
+            let next = chunk_coords.len();
+            chunk_coords.push(key);
+            next
+        });
+        item_chunk.push(id);
+    }
+
+    let n_chunks = chunk_coords.len();
+    if n_chunks <= 1 {
+        return None;
+    }
+
+    let mut parent: Vec<usize> = (0..n_chunks).collect();
+    let find = |parent: &mut [usize], mut x: usize| {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+
+    for (id, &(cx, cz)) in chunk_coords.iter().enumerate() {
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                if let Some(&other) = chunk_ids.get(&(cx + dx, cz + dz)) {
+                    let ra = find(&mut parent, id);
+                    let rb = find(&mut parent, other);
+                    if ra != rb {
+                        parent[rb] = ra;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut root_to_island: FxHashMap<usize, usize> = FxHashMap::default();
+    let mut chunk_island = vec![0usize; n_chunks];
+    for (id, slot) in chunk_island.iter_mut().enumerate() {
+        let root = find(&mut parent, id);
+        let next_island = root_to_island.len();
+        *slot = *root_to_island.entry(root).or_insert(next_island);
+    }
+
+    let n_islands = root_to_island.len();
+    if n_islands <= 1 {
+        return None;
+    }
+
+    let mut islands: Vec<Vec<usize>> = (0..n_islands).map(|_| Vec::new()).collect();
+    for (idx, &chunk_id) in item_chunk.iter().enumerate() {
+        islands[chunk_island[chunk_id]].push(idx);
+    }
+    islands.sort_by_key(|island| std::cmp::Reverse(island.len()));
+    Some(islands)
+}
+
+fn partition_block_tick_islands(
+    ticks: &[pumpkin_world::tick::OrderedTick<&Block>],
+) -> Option<Vec<Vec<usize>>> {
+    partition_positions_into_islands(ticks.len(), |i| ticks[i].position)
+}
+
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     let base = entity.get_entity();
     let mutation = base.checkpoint_mutation();
@@ -320,6 +541,9 @@ impl PumpkinError for GetBlockError {
     }
 }
 
+type NavMobEntry = ([f64; 4], Option<Weak<dyn EntityBase>>);
+type NavMobSnapshotEntry = ([f64; 4], Weak<dyn EntityBase>);
+
 /// Represents a Minecraft world, containing entities, players, and the underlying level data.
 ///
 /// Each dimension (Overworld, Nether, End) typically has its own `World`.
@@ -366,9 +590,10 @@ pub struct World {
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
+    plugin_event_flags: std::sync::OnceLock<Arc<std::sync::atomic::AtomicU32>>,
     synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
     /// A map of unsent block changes, keyed by block position.
-    unsent_block_changes: std::sync::Mutex<HashMap<BlockPos, BlockStateId>>,
+    unsent_block_changes: UnsentBlockChanges,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
@@ -388,11 +613,26 @@ pub struct World {
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
+    /// Spatial bounds `[mid_x, mid_y, mid_z, radius_sq]` for mobs with an active path.
+    navigating_mobs_map: DashMap<i32, NavMobEntry>,
+    navigating_mobs_dirty: std::sync::atomic::AtomicBool,
+    navigating_mobs_snapshot: ArcSwap<Vec<NavMobSnapshotEntry>>,
+    /// Live entities that implement game-event listeners (e.g., Wardens, Allays).
+    game_event_listener_ids: dashmap::DashSet<i32>,
+    pub(super) has_game_event_listeners: std::sync::atomic::AtomicBool,
+    /// Lock-free snapshot of non-simulated players' watched sections and bedrock presence
+    /// active during parallel tick phases so workers never contend on `AtomicCell<Cylindrical>`.
+    watched_sections_active: std::sync::atomic::AtomicBool,
+    watched_sections_snapshot: ArcSwap<(
+        Vec<pumpkin_world::cylindrical_chunk_iterator::Cylindrical>,
+        bool,
+    )>,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    forced_chunks_dirty: std::sync::atomic::AtomicBool,
     /// Temporary ticking leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Block entities indexed by chunk, so ticking only visits the currently
@@ -829,7 +1069,7 @@ impl World {
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
-            unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
+            unsent_block_changes: UnsentBlockChanges::new(),
             portal_poi: std::sync::Mutex::new(portal_poi),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
@@ -844,12 +1084,21 @@ impl World {
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
+            navigating_mobs_map: DashMap::new(),
+            navigating_mobs_dirty: std::sync::atomic::AtomicBool::new(false),
+            navigating_mobs_snapshot: ArcSwap::from_pointee(Vec::new()),
+            game_event_listener_ids: dashmap::DashSet::new(),
+            has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
+            watched_sections_active: std::sync::atomic::AtomicBool::new(false),
+            watched_sections_snapshot: ArcSwap::from_pointee((Vec::new(), false)),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
+            forced_chunks_dirty: std::sync::atomic::AtomicBool::new(true),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
+            plugin_event_flags: std::sync::OnceLock::new(),
             block_entities: DashMap::new(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
@@ -894,6 +1143,11 @@ impl World {
         }
     }
 
+    #[inline]
+    pub(crate) fn mark_forced_chunks_dirty(&self) {
+        self.forced_chunks_dirty.store(true, Ordering::Release);
+    }
+
     pub(crate) fn acquire_ticking_chunk(&self, pos: Vector2<i32>) {
         let mut leases = self
             .game_test_forced_chunks
@@ -908,6 +1162,7 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             loading.add_force_ticket(pos);
             loading.send_change();
+            self.mark_forced_chunks_dirty();
         }
         *count += 1;
     }
@@ -930,6 +1185,7 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             loading.remove_force_ticket(pos);
             loading.send_change();
+            self.mark_forced_chunks_dirty();
         }
     }
 
@@ -958,36 +1214,31 @@ impl World {
             s.advanced_config.networking.java.simulation_distance.get()
         }) as i32;
         let players = self.players.load();
-        let mut forced_chunks = self
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        forced_chunks.extend(
-            self.game_test_forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .keys()
-                .copied(),
-        );
-        if let Some(center) = self.dragon_fight.as_ref().and_then(|fight| {
+        let dragon_arena_center = self.dragon_fight.as_ref().and_then(|fight| {
             fight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .active_arena_center()
-        }) {
-            forced_chunks.extend(
-                pumpkin_data::chunk_view_lut::get_chebyshev_square(
-                    dragon_fight::ARENA_TICKET_LEVEL,
-                )
-                .iter()
-                .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
-            );
-        }
+        });
+        let forced_len = self
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        let game_test_len = self
+            .game_test_forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
         let mut tracker = self
             .active_chunk_tracker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let forced_changed = self.forced_chunks_dirty.swap(false, Ordering::AcqRel)
+            || forced_len != tracker.last_forced_len
+            || game_test_len != tracker.last_game_test_len
+            || dragon_arena_center != tracker.dragon_arena_center;
+
         let mut active_chunks = self
             .active_chunks
             .write()
@@ -1006,30 +1257,60 @@ impl World {
             }
             let id = player.gameprofile.id;
             current_players.insert(id);
-            tracker.update_player(
-                id,
-                ActivePlayerArea {
-                    center: player.get_entity().chunk_pos.load(),
-                    simulation_distance: sim_dist,
-                },
+            let area = ActivePlayerArea {
+                center: player.get_entity().chunk_pos.load(),
+                simulation_distance: sim_dist,
+            };
+            if tracker.players.get(&id) != Some(&area) {
+                tracker.update_player(
+                    id,
+                    area,
+                    Arc::make_mut(&mut active_chunks),
+                    &mut newly_active,
+                );
+            }
+        }
+        if tracker.players.len() != current_players.len() {
+            let removed_players: Vec<_> = tracker
+                .players
+                .keys()
+                .filter(|id| !current_players.contains(id))
+                .copied()
+                .collect();
+            for id in removed_players {
+                tracker.remove_player(id, Arc::make_mut(&mut active_chunks));
+            }
+        }
+        if forced_changed {
+            let mut forced_chunks = self
+                .forced_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            tracker.last_forced_len = forced_chunks.len();
+            let leases = self
+                .game_test_forced_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tracker.last_game_test_len = leases.len();
+            forced_chunks.extend(leases.keys().copied());
+            drop(leases);
+            tracker.dragon_arena_center = dragon_arena_center;
+            if let Some(center) = dragon_arena_center {
+                forced_chunks.extend(
+                    pumpkin_data::chunk_view_lut::get_chebyshev_square(
+                        dragon_fight::ARENA_TICKET_LEVEL,
+                    )
+                    .iter()
+                    .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
+                );
+            }
+            tracker.sync_forced_chunks(
+                &forced_chunks,
                 Arc::make_mut(&mut active_chunks),
                 &mut newly_active,
             );
         }
-        let removed_players: Vec<_> = tracker
-            .players
-            .keys()
-            .filter(|id| !current_players.contains(id))
-            .copied()
-            .collect();
-        for id in removed_players {
-            tracker.remove_player(id, Arc::make_mut(&mut active_chunks));
-        }
-        tracker.sync_forced_chunks(
-            &forced_chunks,
-            Arc::make_mut(&mut active_chunks),
-            &mut newly_active,
-        );
 
         for pos in newly_active {
             loaded_for_poi.insert(pos);
@@ -1063,6 +1344,9 @@ impl World {
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_active_chunks.remove(&pos);
+                        if tracker.is_forced(pos) {
+                            tracker.unloaded_forced_entity_chunks.insert(pos);
+                        }
                         if observes_content_chunks {
                             content_chunk_changes.push((pos, false));
                         }
@@ -1087,6 +1371,23 @@ impl World {
                 .copied()
                 .filter(|pos| active_chunks.contains(pos)),
         );
+        let mut forced_to_spawn = Vec::new();
+        if !tracker.unloaded_forced_entity_chunks.is_empty() {
+            tracker.unloaded_forced_entity_chunks.retain(|&pos| {
+                if !self.level.is_chunk_loaded(&pos) {
+                    return true;
+                }
+                if self
+                    .level
+                    .read_entity_chunk_sync(&pos, |chunk| chunk.live.load(Ordering::Acquire))
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+                forced_to_spawn.push(pos);
+                true
+            });
+        }
         drop(active_chunks);
         drop(tracker);
         for pos in ready {
@@ -1108,15 +1409,7 @@ impl World {
             crate::block::entities::content::notify_chunk(self, pos, loaded);
         }
 
-        for pos in forced_chunks {
-            if !self.level.is_chunk_loaded(&pos)
-                || self
-                    .level
-                    .read_entity_chunk_sync(&pos, |chunk| chunk.live.load(Ordering::Acquire))
-                    .unwrap_or(false)
-            {
-                continue;
-            }
+        for pos in forced_to_spawn {
             let mut pending = self
                 .pending_forced_entity_chunks
                 .lock()
@@ -1761,6 +2054,56 @@ impl World {
         queue.push(BlockEvent { pos, r#type, data });
     }
 
+    fn enter_watched_sections_snapshot(&self) -> WatchedSectionsGuard<'_> {
+        let players = self.players.load();
+        let mut sections = Vec::with_capacity(players.len());
+        let mut has_bedrock = false;
+        for p in players.iter() {
+            match p.client.as_ref() {
+                ClientPlatform::Java(_) => sections.push(p.watched_section.load()),
+                ClientPlatform::Bedrock(_) => {
+                    has_bedrock = true;
+                    sections.push(p.watched_section.load());
+                }
+                ClientPlatform::SimulatedPlayer(_) => {}
+            }
+        }
+        self.watched_sections_snapshot
+            .store(Arc::new((sections, has_bedrock)));
+        self.watched_sections_active.store(true, Ordering::Release);
+        WatchedSectionsGuard(self)
+    }
+
+    #[inline]
+    fn has_watching_player(&self, chunk_pos: Vector2<i32>) -> bool {
+        if self.watched_sections_active.load(Ordering::Acquire) {
+            return self
+                .watched_sections_snapshot
+                .load()
+                .0
+                .iter()
+                .any(|s| s.is_within_distance(chunk_pos.x, chunk_pos.y));
+        }
+        let players = self.players.load();
+        players.iter().any(|p| {
+            !matches!(p.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                && p.watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+        })
+    }
+
+    #[inline]
+    fn has_bedrock_players(&self) -> bool {
+        if self.watched_sections_active.load(Ordering::Acquire) {
+            return self.watched_sections_snapshot.load().1;
+        }
+        self.players
+            .load()
+            .iter()
+            .any(|p| matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)))
+    }
+
     pub fn flush_synced_block_events(self: &Arc<Self>) {
         // THIS IS IMPORTANT
         // it prevents deadlocks and also removes the need to wait for a lock when adding a new synced block
@@ -1772,7 +2115,10 @@ impl World {
             std::mem::take(&mut *queue)
         };
 
-        for event in events {
+        if events.is_empty() {
+            return;
+        }
+        let run_event = |event: &BlockEvent| {
             let block = self.get_block(&event.pos);
             if !self.block_registry.on_synced_block_event(
                 block,
@@ -1781,9 +2127,12 @@ impl World {
                 event.r#type,
                 event.data,
             ) {
-                continue;
+                return;
             }
             let chunk_pos = event.pos.chunk_position();
+            if !self.has_watching_player(chunk_pos) {
+                return;
+            }
             self.broadcast_to_chunk_editioned(
                 chunk_pos,
                 &CBlockEvent::new(
@@ -1798,6 +2147,51 @@ impl World {
                     event_value: event.data.into(),
                 },
             );
+        };
+
+        let dbg_timing = tracing::enabled!(tracing::Level::DEBUG);
+        let t0 = dbg_timing.then(std::time::Instant::now);
+        if events.len() > 8
+            && let Some(islands) = partition_positions_into_islands(events.len(), |i| events[i].pos)
+        {
+            let t_part = t0.map(|t| t.elapsed());
+            let island_count = islands.len();
+            let _watch_guard = self.enter_watched_sections_snapshot();
+            let base_order = self.level.reserve_entity_tick_orders(island_count);
+            islands
+                .par_iter()
+                .with_max_len(1)
+                .enumerate()
+                .for_each(|(island_idx, island)| {
+                    let _mutation_batch = self.enter_block_mutation_batch();
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    order::set_entity_order(Some(
+                        base_order + island_idx as u64 * order::ORDERS_PER_ENTITY,
+                    ));
+                    for &idx in island {
+                        run_event(&events[idx]);
+                    }
+                    order::set_entity_order(None);
+                });
+            if let (Some(t0), Some(t_part)) = (t0, t_part) {
+                let total = t0.elapsed();
+                if total.as_millis() >= 20 {
+                    debug!(
+                        "Slow flush_synced_block_events [{:?}]: {} events, part={:?} ({} isl), run={:?}",
+                        total,
+                        events.len(),
+                        t_part,
+                        island_count,
+                        total.saturating_sub(t_part)
+                    );
+                }
+            }
+        } else {
+            let _mutation_batch = self.enter_block_mutation_batch();
+            let _chunk_cache = self.enter_chunk_lookup_cache();
+            for event in &events {
+                run_event(event);
+            }
         }
     }
 
@@ -2345,14 +2739,29 @@ impl World {
         volume: f32,
         pitch: f32,
     ) {
-        let seed = rand::rng().random::<i64>();
-        let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
-
         // Calculate the number of chunks the sound can be heard from based on its volume.
         let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
         let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
+        if audible_chunks <= 2
+            && self.watched_sections_active.load(Ordering::Acquire)
+            && !self.has_watching_player(chunk_pos)
+        {
+            return;
+        }
         let players = self.players.load();
+        if players.is_empty() {
+            return;
+        }
+        if !players.iter().any(|p| {
+            let center = p.get_entity().chunk_pos.load();
+            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
+        }) {
+            return;
+        }
+
+        let seed = rand::rng().random::<i64>();
+        let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
+
         let recipients = players.iter().filter(|p| {
             let center = p.get_entity().chunk_pos.load();
             // If the sound reaches their chunk, send it!
@@ -2457,7 +2866,9 @@ impl World {
         let start = std::time::Instant::now();
 
         self.flush_block_updates();
+        let t_events = std::time::Instant::now();
         self.flush_synced_block_events();
+        let events_elapsed = t_events.elapsed();
         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
         self.process_poi_chunks();
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
@@ -2467,7 +2878,9 @@ impl World {
             player.process_inbound_packets();
         });
         let packet_elapsed = t_packets.elapsed();
+        let t_active = std::time::Instant::now();
         self.update_active_chunks();
+        let active_elapsed = t_active.elapsed();
         self.large_explosions.tick(self);
         self.tick_environment();
         self.tick_raids();
@@ -2731,13 +3144,21 @@ impl World {
         if self.block_entities.len() < active_chunks.len() {
             for chunk_block_entities in &self.block_entities {
                 if active_chunks.contains(chunk_block_entities.key()) {
-                    block_entities.extend(chunk_block_entities.values().cloned());
+                    for be in chunk_block_entities.values() {
+                        if be.needs_tick() {
+                            block_entities.push(Arc::clone(be));
+                        }
+                    }
                 }
             }
         } else {
             for chunk_pos in active_chunks.iter() {
                 if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
-                    block_entities.extend(chunk_block_entities.values().cloned());
+                    for be in chunk_block_entities.values() {
+                        if be.needs_tick() {
+                            block_entities.push(Arc::clone(be));
+                        }
+                    }
                 }
             }
         }
@@ -2749,22 +3170,31 @@ impl World {
             .block_entity_tick_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let serial_hoppers: Vec<_> = block_entities
-            .par_iter()
-            .with_min_len(16)
-            .filter_map(|be| {
-                if be
-                    .as_any()
-                    .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
-                    .is_some_and(|hopper| hopper.has_journaled_content_endpoint(self))
-                {
-                    Some(be)
-                } else {
-                    be.tick(self);
-                    None
-                }
-            })
-            .collect();
+        let serial_hoppers: Vec<_> = if block_entities.is_empty() {
+            Vec::new()
+        } else {
+            let _watch_guard = self.enter_watched_sections_snapshot();
+            block_entities
+                .par_chunks(16)
+                .flat_map_iter(|chunk| {
+                    let _mutation_batch = self.enter_block_mutation_batch();
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    let mut hoppers = Vec::new();
+                    for be in chunk {
+                        if be
+                            .as_any()
+                            .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
+                            .is_some_and(|hopper| hopper.has_journaled_content_endpoint(self))
+                        {
+                            hoppers.push(be);
+                        } else {
+                            be.tick(self);
+                        }
+                    }
+                    hoppers
+                })
+                .collect()
+        };
         // A journaled hopper needs to checkpoint its own inventory. Run it
         // only after the parallel workers finish, still under the same fence.
         self.with_serial_block_entity_ticks(&block_entity_ticks, || {
@@ -2776,6 +3206,10 @@ impl World {
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
         let block_entity_elapsed = t_be.elapsed();
+
+        let t_light = std::time::Instant::now();
+        self.level.light_engine.flush_updates(&self.level);
+        let light_elapsed = t_light.elapsed();
 
         self.level
             .chunk_loading
@@ -2790,9 +3224,11 @@ impl World {
         let total_elapsed = start.elapsed();
         if total_elapsed.as_millis() > 50 {
             debug!(
-                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
+                "Slow Tick [{}ms]: Events: {:?} | Packets: {:?} | Active: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?} | Light: {:?}",
                 total_elapsed.as_millis(),
+                events_elapsed,
                 packet_elapsed,
+                active_elapsed,
                 chunk_elapsed,
                 player_count,
                 player_elapsed,
@@ -2800,9 +3236,61 @@ impl World {
                 entity_elapsed,
                 block_entity_count,
                 block_entity_elapsed,
+                light_elapsed,
             );
         }
         content_random_ticks
+    }
+
+    pub(crate) fn sync_navigating_mob(&self, entity_id: i32, bounds: Option<[f64; 4]>) {
+        if let Some(new_bounds) = bounds {
+            if let Some(mut entry) = self.navigating_mobs_map.get_mut(&entity_id) {
+                let old = entry.0;
+                let moved_sq = (old[0] - new_bounds[0]).powi(2)
+                    + (old[1] - new_bounds[1]).powi(2)
+                    + (old[2] - new_bounds[2]).powi(2);
+                if moved_sq > 1.0 || (old[3] - new_bounds[3]).abs() > 4.0 {
+                    entry.0 = new_bounds;
+                    self.navigating_mobs_dirty.store(true, Ordering::Release);
+                }
+                return;
+            }
+            let weak = self.get_entity_by_id(entity_id).map(|e| Arc::downgrade(&e));
+            self.navigating_mobs_map
+                .insert(entity_id, (new_bounds, weak));
+            self.navigating_mobs_dirty.store(true, Ordering::Release);
+        } else if self.navigating_mobs_map.remove(&entity_id).is_some() {
+            self.navigating_mobs_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn unregister_navigating_mob(&self, entity_id: i32) {
+        if self.navigating_mobs_map.remove(&entity_id).is_some() {
+            self.navigating_mobs_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    fn register_game_event_listener(&self, entity: &dyn EntityBase) {
+        let has_listener = entity.get_mob().is_some_and(|mob| {
+            let mut any = false;
+            mob.for_each_game_event_listener(&mut |_| any = true);
+            any
+        });
+        if has_listener {
+            self.game_event_listener_ids
+                .insert(entity.get_entity().entity_id);
+            self.has_game_event_listeners.store(true, Ordering::Release);
+        }
+    }
+
+    fn unregister_game_event_listener(&self, entity_id: i32) {
+        if self.has_game_event_listeners.load(Ordering::Relaxed)
+            && self.game_event_listener_ids.remove(&entity_id).is_some()
+            && self.game_event_listener_ids.is_empty()
+        {
+            self.has_game_event_listeners
+                .store(false, Ordering::Release);
+        }
     }
 
     fn send_block_updated(
@@ -2816,69 +3304,120 @@ impl World {
         if old_state.to_state().collision_shapes == new_state.to_state().collision_shapes {
             return;
         }
-        let ticking = {
-            let active = self
-                .active_chunks
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            active.contains(&position.chunk_position())
-        };
-        if !ticking {
+        if self.navigating_mobs_dirty.load(Ordering::Relaxed)
+            && self.navigating_mobs_dirty.swap(false, Ordering::AcqRel)
+        {
+            let mut next = Vec::with_capacity(self.navigating_mobs_map.len());
+            let mut stale = Vec::new();
+            let mut resolved = Vec::new();
+            let mut unresolved = false;
+            for entry in &self.navigating_mobs_map {
+                let id = *entry.key();
+                let bounds = entry.value().0;
+                if let Some(weak) = &entry.value().1 {
+                    if weak.strong_count() > 0 {
+                        next.push((bounds, Weak::clone(weak)));
+                    } else {
+                        stale.push(id);
+                    }
+                } else if let Some(entity) = self.get_entity_by_id(id).or_else(|| {
+                    self.entities
+                        .load()
+                        .iter()
+                        .find(|e| e.get_entity().entity_id == id)
+                        .cloned()
+                }) {
+                    let weak = Arc::downgrade(&entity);
+                    next.push((bounds, Weak::clone(&weak)));
+                    resolved.push((id, weak));
+                } else {
+                    unresolved = true;
+                }
+            }
+            for (id, weak) in resolved {
+                if let Some(mut entry) = self.navigating_mobs_map.get_mut(&id) {
+                    entry.1 = Some(weak);
+                }
+            }
+            for id in stale {
+                self.navigating_mobs_map.remove(&id);
+            }
+            self.navigating_mobs_snapshot.store(Arc::new(next));
+            if unresolved {
+                self.navigating_mobs_dirty.store(true, Ordering::Release);
+            }
+        }
+        let nav_mobs = self.navigating_mobs_snapshot.load();
+        if nav_mobs.is_empty() {
             return;
         }
-        let sequence = self
-            .navigation_change_sequence
-            .fetch_add(1, Ordering::AcqRel)
-            + 1;
-        let entities = self.entities.load_full();
-        for entity in entities.iter() {
-            if let Some(mob) = entity.get_mob() {
+        let px = f64::from(position.0.x) + 0.5;
+        let py = f64::from(position.0.y) + 0.5;
+        let pz = f64::from(position.0.z) + 0.5;
+        let mut ticking: Option<bool> = None;
+        let mut sequence = None;
+        for (bounds, weak_entity) in nav_mobs.iter() {
+            let dx = px - bounds[0];
+            let dy = py - bounds[1];
+            let dz = pz - bounds[2];
+            if dx * dx + dy * dy + dz * dz >= bounds[3] {
+                continue;
+            }
+            let is_ticking = *ticking.get_or_insert_with(|| {
+                let active = self
+                    .active_chunks
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                active.contains(&position.chunk_position())
+            });
+            if !is_ticking {
+                return;
+            }
+            if let Some(entity) = weak_entity.upgrade()
+                && let Some(mob) = entity.get_mob()
+            {
+                let seq = *sequence.get_or_insert_with(|| {
+                    self.navigation_change_sequence
+                        .fetch_add(1, Ordering::AcqRel)
+                        + 1
+                });
                 mob.get_mob_entity()
-                    .on_navigation_block_changed(*position, self.uuid, sequence);
+                    .on_navigation_block_changed(*position, self.uuid, seq);
             }
         }
     }
 
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
-        self.unsent_block_changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(position, block_state_id);
+        if !self.has_watching_player(position.chunk_position()) {
+            return;
+        }
+        self.unsent_block_changes.insert(position, block_state_id);
     }
 
     /// Queues block state changes for broadcast to nearby players.
     ///
     /// Call [`flush_block_updates`](Self::flush_block_updates) afterward to send the packets.
     pub fn queue_block_updates(&self, changes: &[(BlockPos, BlockStateId)]) {
-        let mut guard = self
-            .unsent_block_changes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, state_id) in changes {
-            guard.insert(*pos, *state_id);
+        if self.players.load().is_empty() {
+            return;
         }
+        self.unsent_block_changes.insert_batch(changes);
     }
 
     #[expect(clippy::too_many_lines)]
     pub fn flush_block_updates(&self) {
-        let mut block_state_updates_by_chunk_section: HashMap<
-            Vector3<i32>,
-            Vec<(BlockPos, BlockStateId)>,
-        > = HashMap::new();
-        let changes = {
-            let mut guard = self
-                .unsent_block_changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        for (position, block_state_id) in changes {
-            let chunk_section = chunk_section_from_pos(&position);
-            block_state_updates_by_chunk_section
-                .entry(chunk_section)
-                .or_default()
-                .push((position, block_state_id));
+        self.level.light_engine.flush_updates(&self.level);
+        let block_state_updates_by_chunk_section = self.unsent_block_changes.drain_into_sections();
+        if block_state_updates_by_chunk_section.is_empty() {
+            return;
         }
+
+        let players = self.players.load();
+        if players.is_empty() {
+            return;
+        }
+        let mut java_recipients = Vec::new();
+        let mut bedrock_recipients = Vec::new();
 
         // TODO: only send packet to players who have the chunks loaded
         for (chunk_section, updates) in block_state_updates_by_chunk_section {
@@ -2886,145 +3425,150 @@ impl World {
                 continue;
             }
             let chunk_pos = Vector2::new(chunk_section.x, chunk_section.z);
-            if updates.len() == 1 {
-                let (block_pos, block_state_id) = updates[0];
-                let be_block_id = BlockState::to_be_network_id(block_state_id);
-                self.broadcast_to_chunk_editioned(
-                    chunk_pos,
-                    &CBlockUpdate::new(block_pos, (block_state_id.as_u32() as i32).into()),
-                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
-                );
-                if let Some(block_entity) = self.get_block_entity(&block_pos)
-                    && let Some(nbt) = block_entity.chunk_data_nbt()
+            java_recipients.clear();
+            bedrock_recipients.clear();
+            for p in players.iter() {
+                if p.watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
                 {
-                    let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                    self.broadcast_to_chunk(
-                        chunk_pos,
-                        &CBlockEntityData::new(
-                            block_pos,
-                            VarInt(block_entity.get_id() as i32),
-                            bytes.as_ref().into(),
-                        ),
-                    );
-                }
-                if let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos) {
-                    self.broadcast_to_chunk_bedrock(
-                        chunk_pos,
-                        &CBlockActorData::new(block_pos, data),
-                    );
-                }
-            } else {
-                let players = self.players.load();
-                let mut java_recipients = Vec::new();
-
-                let recipients = players.iter().filter(|p| {
-                    p.watched_section
-                        .load()
-                        .is_within_distance(chunk_pos.x, chunk_pos.y)
-                });
-
-                let mut bedrock_packets = Vec::new();
-                for (block_pos, block_state_id) in &updates {
-                    let be_block_id = BlockState::to_be_network_id(*block_state_id);
-                    let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                        *block_pos,
-                        be_block_id,
-                    );
-                    let actor_packet = self
-                        .bedrock_block_entity_data(*block_state_id, *block_pos)
-                        .map(|data| CBlockActorData::new(*block_pos, data));
-                    bedrock_packets.push((update_packet, actor_packet));
-                }
-
-                let mut bedrock_recipients = Vec::new();
-                for p in recipients {
                     match p.client.as_ref() {
                         ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                        ClientPlatform::Bedrock(be_client) => {
-                            bedrock_recipients.push(be_client);
-                        }
+                        ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
                         ClientPlatform::SimulatedPlayer(_) => {}
                     }
                 }
+            }
+            if java_recipients.is_empty() && bedrock_recipients.is_empty() {
+                continue;
+            }
 
-                for be_client in bedrock_recipients {
-                    for (update_packet, actor_packet) in &bedrock_packets {
-                        if let Ok(data) = be_client.serialize_packet(update_packet) {
+            if updates.len() == 1 {
+                let (block_pos, block_state_id) = updates[0];
+                if !java_recipients.is_empty() {
+                    Self::broadcast_java_clients(
+                        &CBlockUpdate::new(block_pos, (block_state_id.as_u32() as i32).into()),
+                        java_recipients.iter().copied(),
+                    );
+                    if block_state_id.to_state().block_entity_type != u16::MAX
+                        && let Some(block_entity) = self.get_block_entity(&block_pos)
+                        && let Some(nbt) = block_entity.update_packet_nbt()
+                    {
+                        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+                        Self::broadcast_java_clients(
+                            &CBlockEntityData::new(
+                                block_pos,
+                                VarInt(block_entity.get_id() as i32),
+                                bytes.as_ref().into(),
+                            ),
+                            java_recipients.iter().copied(),
+                        );
+                    }
+                }
+                if !bedrock_recipients.is_empty() {
+                    let be_block_id = BlockState::to_be_network_id(block_state_id);
+                    let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                        block_pos,
+                        be_block_id,
+                    );
+                    let actor_packet = self
+                        .bedrock_block_entity_data(block_state_id, block_pos)
+                        .map(|data| CBlockActorData::new(block_pos, data));
+                    for be_client in &bedrock_recipients {
+                        if let Ok(data) = be_client.serialize_packet(&update_packet) {
                             be_client.try_enqueue_packet(data);
                         }
-                        if let Some(actor_packet) = actor_packet
+                        if let Some(actor_packet) = &actor_packet
                             && let Ok(data) = be_client.serialize_packet(actor_packet)
                         {
                             be_client.try_enqueue_packet(data);
                         }
                     }
                 }
-
-                Self::broadcast_java_clients(
-                    &CMultiBlockUpdate::new(&updates),
-                    java_recipients.into_iter(),
-                );
-
-                for (block_pos, _) in &updates {
-                    if let Some(block_entity) = self.get_block_entity(block_pos)
-                        && let Some(nbt) = block_entity.chunk_data_nbt()
-                    {
-                        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                        self.broadcast_to_chunk(
-                            chunk_pos,
-                            &CBlockEntityData::new(
-                                *block_pos,
-                                VarInt(block_entity.get_id() as i32),
-                                bytes.as_ref().into(),
-                            ),
+            } else {
+                if !bedrock_recipients.is_empty() {
+                    let mut bedrock_packets = Vec::with_capacity(updates.len());
+                    for (block_pos, block_state_id) in &updates {
+                        let be_block_id = BlockState::to_be_network_id(*block_state_id);
+                        let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                            *block_pos,
+                            be_block_id,
                         );
+                        let actor_packet = self
+                            .bedrock_block_entity_data(*block_state_id, *block_pos)
+                            .map(|data| CBlockActorData::new(*block_pos, data));
+                        bedrock_packets.push((update_packet, actor_packet));
+                    }
+
+                    for be_client in &bedrock_recipients {
+                        for (update_packet, actor_packet) in &bedrock_packets {
+                            if let Ok(data) = be_client.serialize_packet(update_packet) {
+                                be_client.try_enqueue_packet(data);
+                            }
+                            if let Some(actor_packet) = actor_packet
+                                && let Ok(data) = be_client.serialize_packet(actor_packet)
+                            {
+                                be_client.try_enqueue_packet(data);
+                            }
+                        }
+                    }
+                }
+
+                if !java_recipients.is_empty() {
+                    Self::broadcast_java_clients(
+                        &CMultiBlockUpdate::new(&updates),
+                        java_recipients.iter().copied(),
+                    );
+
+                    for (block_pos, block_state_id) in &updates {
+                        if block_state_id.to_state().block_entity_type != u16::MAX
+                            && let Some(block_entity) = self.get_block_entity(block_pos)
+                            && let Some(nbt) = block_entity.update_packet_nbt()
+                        {
+                            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+                            Self::broadcast_java_clients(
+                                &CBlockEntityData::new(
+                                    *block_pos,
+                                    VarInt(block_entity.get_id() as i32),
+                                    bytes.as_ref().into(),
+                                ),
+                                java_recipients.iter().copied(),
+                            );
+                        }
                     }
                 }
             }
 
             // The vanilla update is queued first, followed by the logical identity.
             // Send zero for vanilla replacements, including the same wire carrier.
-            let mut logical_payload = None;
-            for player in self.players.load().iter() {
-                if player
-                    .watched_section
-                    .load()
-                    .is_within_distance(chunk_pos.x, chunk_pos.y)
-                    && let ClientPlatform::Java(client) = player.client.as_ref()
-                    && client.logical_shapes
-                {
-                    let data = logical_payload.get_or_insert_with(|| {
-                        crate::net::java::logical_shapes::delta(chunk_section, &updates)
-                    });
-                    crate::net::java::logical_shapes::send(client, data);
+            if !java_recipients.is_empty() {
+                let mut logical_payload = None;
+                for &client in &java_recipients {
+                    if client.logical_shapes {
+                        let data = logical_payload.get_or_insert_with(|| {
+                            crate::net::java::logical_shapes::delta(chunk_section, &updates)
+                        });
+                        crate::net::java::logical_shapes::send(client, data);
+                    }
                 }
             }
 
-            let mut bedrock_water_packets = Vec::new();
-            for (block_pos, block_state_id) in &updates {
-                let water_state = bedrock_water_state(*block_state_id);
-                let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
-                    *block_pos,
-                    BlockState::to_be_network_id(water_state),
-                    1,
-                );
-                bedrock_water_packets.push(packet);
-            }
+            if !bedrock_recipients.is_empty() {
+                let mut bedrock_water_packets = Vec::with_capacity(updates.len());
+                for (block_pos, block_state_id) in &updates {
+                    let water_state = bedrock_water_state(*block_state_id);
+                    let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
+                        *block_pos,
+                        BlockState::to_be_network_id(water_state),
+                        1,
+                    );
+                    bedrock_water_packets.push(packet);
+                }
 
-            if !bedrock_water_packets.is_empty() {
-                let players = self.players.load();
-                let recipients = players.iter().filter(|player| {
-                    player
-                        .watched_section
-                        .load()
-                        .is_within_distance(chunk_pos.x, chunk_pos.y)
-                });
-                for player in recipients {
-                    if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-                        for packet in &bedrock_water_packets {
-                            if let Ok(data) = client.serialize_packet(packet) {
-                                client.try_enqueue_packet(data);
-                            }
+                for client in &bedrock_recipients {
+                    for packet in &bedrock_water_packets {
+                        if let Ok(data) = client.serialize_packet(packet) {
+                            client.try_enqueue_packet(data);
                         }
                     }
                 }
@@ -3034,6 +3578,7 @@ impl World {
 
     /// Publish the final changed light sections after block changes and chunk batches.
     pub(crate) fn flush_light_updates(&self) {
+        self.level.light_engine.flush_updates(&self.level);
         let players = self.players.load();
         while let Some(pos) = self.level.light_engine.pop_changed_chunk() {
             let recipients: Vec<_> = players
@@ -3184,39 +3729,82 @@ impl World {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
+        let empty_chunks = FxHashSet::default();
+        let random_tick_chunks = if random_tick_speed > 0 {
+            &*active_chunks
+        } else {
+            &empty_chunks
+        };
+        let dbg_timing = tracing::enabled!(tracing::Level::DEBUG);
+        let t0 = dbg_timing.then(std::time::Instant::now);
+        let tick_data = self
+            .level
+            .get_tick_data(random_tick_chunks, random_tick_speed);
+        let t1 = dbg_timing.then(std::time::Instant::now);
 
         // Native callbacks need the scheduler's order relative to other block ticks.
-        let run_block_ticks = |batch: &[pumpkin_world::tick::OrderedTick<&Block>]| {
-            for scheduled_tick in batch {
-                let pos = scheduled_tick.position;
-                let block = self.get_block(&pos);
-                if block.id != scheduled_tick.value.id {
-                    continue;
-                }
-                if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
-                    pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
-                        world: self,
-                        block,
-                        position: &pos,
-                    });
-                }
+        let run_one_block_tick = |scheduled_tick: &pumpkin_world::tick::OrderedTick<&Block>| {
+            let pos = scheduled_tick.position;
+            let block = self.get_block(&pos);
+            if block.id != scheduled_tick.value.id {
+                return;
+            }
+            if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
+                pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
+                    world: self,
+                    block,
+                    position: &pos,
+                });
             }
         };
-        if tick_data.block_ticks.iter().any(|tick| {
-            tick.value.id.as_u16() >= pumpkin_data::BlockId::COUNT
-                && self
-                    .block_registry
-                    .get_pumpkin_block(tick.value.id)
-                    .is_some_and(|behaviour| behaviour.needs_serial_scheduled_tick(tick.value))
-        }) {
-            run_block_ticks(&tick_data.block_ticks);
+        let needs_serial = tick_data.block_ticks.len() <= 64
+            || tick_data.block_ticks.iter().any(|tick| {
+                tick.value.id.as_u16() >= pumpkin_data::BlockId::COUNT
+                    && self
+                        .block_registry
+                        .get_pumpkin_block(tick.value.id)
+                        .is_some_and(|behaviour| behaviour.needs_serial_scheduled_tick(tick.value))
+            });
+        let mut t_part = std::time::Duration::ZERO;
+        let mut island_count = 0usize;
+        if needs_serial {
+            let _mutation_batch = self.enter_block_mutation_batch();
+            let _chunk_cache = self.enter_chunk_lookup_cache();
+            for scheduled_tick in &tick_data.block_ticks {
+                run_one_block_tick(scheduled_tick);
+            }
+        } else if let Some(islands) = partition_block_tick_islands(&tick_data.block_ticks) {
+            if let Some(t1) = t1 {
+                t_part = t1.elapsed();
+            }
+            island_count = islands.len();
+            let _watch_guard = self.enter_watched_sections_snapshot();
+            let base_order = self.level.reserve_entity_tick_orders(islands.len());
+            islands
+                .par_iter()
+                .with_max_len(1)
+                .enumerate()
+                .for_each(|(island_idx, island)| {
+                    let _mutation_batch = self.enter_block_mutation_batch();
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    order::set_entity_order(Some(
+                        base_order + island_idx as u64 * order::ORDERS_PER_ENTITY,
+                    ));
+                    for &idx in island {
+                        run_one_block_tick(&tick_data.block_ticks[idx]);
+                    }
+                    order::set_entity_order(None);
+                });
         } else {
-            tick_data
-                .block_ticks
-                .par_chunks(BATCH_SIZE)
-                .for_each(run_block_ticks);
+            let _mutation_batch = self.enter_block_mutation_batch();
+            let _chunk_cache = self.enter_chunk_lookup_cache();
+            for scheduled_tick in &tick_data.block_ticks {
+                run_one_block_tick(scheduled_tick);
+            }
         }
+        let t2 = dbg_timing.then(std::time::Instant::now);
+        self.level.light_engine.flush_updates(&self.level);
+        let t3 = dbg_timing.then(std::time::Instant::now);
 
         // 2. Parallel Fluid Ticks via Rayon
         let world = self.clone();
@@ -3297,8 +3885,10 @@ impl World {
         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
 
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        for &chunk_pos in active_chunks.iter() {
-            self.tick_chunk_weather(chunk_pos, random_tick_speed);
+        if random_tick_speed > 0 || (self.is_raining() && self.is_thundering()) {
+            for &chunk_pos in active_chunks.iter() {
+                self.tick_chunk_weather(chunk_pos, random_tick_speed);
+            }
         }
 
         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
@@ -3326,6 +3916,7 @@ impl World {
 
         // Batch these cheap lookups and atomic increments to avoid waking Rayon
         // workers for tiny tasks every tick, while retaining parallelism for large sets.
+        let t4 = dbg_timing.then(std::time::Instant::now);
         let loaded_chunks = self.level.loaded_chunks.clone();
         let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
         active_chunks_vec
@@ -3336,6 +3927,23 @@ impl World {
                     chunk.inhabited_time.fetch_add(1, Relaxed);
                 }
             });
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t0, t1, t2, t3, t4) {
+            let total = t0.elapsed();
+            if total.as_millis() >= 25 {
+                debug!(
+                    "Slow tick_chunks [{:?}]: get_tick_data={:?} ({} ticks), part={:?} ({} isl), run={:?}, light={:?}, inhabited={:?} ({} chunks)",
+                    total,
+                    t1.duration_since(t0),
+                    tick_data.block_ticks.len(),
+                    t_part,
+                    island_count,
+                    t2.duration_since(t1).saturating_sub(t_part),
+                    t3.duration_since(t2),
+                    t4.elapsed(),
+                    active_chunks_vec.len()
+                );
+            }
+        }
         tick_data.content_random_ticks
     }
 
@@ -7285,6 +7893,7 @@ impl World {
             self.multipart_entities
                 .insert(entity.get_entity().entity_id, Arc::downgrade(&entity));
         }
+        self.register_game_event_listener(entity.as_ref());
         self.record_tick_spawn(entity.get_entity().entity_id);
         self.add_pending_riders(&entity);
         if let Some(hook) = ENTITY_ADDED.get() {
@@ -7464,6 +8073,7 @@ impl World {
             self.multipart_entities
                 .insert(base_entity.entity_id, Arc::downgrade(&entity));
         }
+        self.register_game_event_listener(entity.as_ref());
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
 
@@ -7585,6 +8195,9 @@ impl World {
                 {
                     destination.multipart_entities.insert(id, part);
                 }
+                self.unregister_navigating_mob(entity.get_entity().entity_id);
+                self.unregister_game_event_listener(entity.get_entity().entity_id);
+                destination.register_game_event_listener(entity.as_ref());
             }
             self.entities.rcu(|current| {
                 let mut retained = (**current).clone();
@@ -7732,6 +8345,8 @@ impl World {
         drop(leash);
         on_claim();
         self.multipart_entities.remove(&base_entity.entity_id);
+        self.unregister_navigating_mob(base_entity.entity_id);
+        self.unregister_game_event_listener(base_entity.entity_id);
 
         if let Some(vehicle) = base_entity.get_vehicle() {
             vehicle
@@ -7816,6 +8431,8 @@ impl World {
             }
             self.entity_tracker.remove_entity(entity.as_ref(), self);
             self.spawn_state.load().remove_entity(self, entity.as_ref());
+            self.unregister_navigating_mob(base.entity_id);
+            self.unregister_game_event_listener(base.entity_id);
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity().finish_removal(mob);
             }
@@ -7967,6 +8584,52 @@ impl World {
         ))
     }
 
+    fn enter_chunk_lookup_cache(&self) -> ChunkLookupCacheGuard {
+        let world_ptr = std::ptr::from_ref(self) as usize;
+        CHUNK_LOOKUP_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            let prev_world = cache.world_ptr;
+            let prev_depth = cache.depth;
+            if prev_world == world_ptr {
+                cache.depth = prev_depth + 1;
+            } else {
+                cache.clear_slots();
+                cache.world_ptr = world_ptr;
+                cache.depth = 1;
+            }
+            ChunkLookupCacheGuard {
+                prev_world,
+                prev_depth,
+            }
+        })
+    }
+
+    #[inline]
+    fn with_cached_chunk<R>(
+        &self,
+        chunk_coordinate: &Vector2<i32>,
+        f: impl FnOnce(&pumpkin_world::level::SyncChunk) -> R,
+    ) -> Option<R> {
+        let world_ptr = std::ptr::from_ref(self) as usize;
+        CHUNK_LOOKUP_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.depth == 0 || cache.world_ptr != world_ptr {
+                drop(cache);
+                return self.level.read_chunk_sync(chunk_coordinate, f);
+            }
+            let idx = ChunkLookupCache::slot_index(*chunk_coordinate);
+            let hit = cache.slots[idx]
+                .as_ref()
+                .is_some_and(|(p, _)| *p == *chunk_coordinate);
+            if !hit {
+                let chunk = self.level.read_chunk_sync(chunk_coordinate, Arc::clone)?;
+                cache.slots[idx] = Some((*chunk_coordinate, chunk));
+                cache.occupied |= 1u128 << idx;
+            }
+            cache.slots[idx].as_ref().map(|(_, chunk)| f(chunk))
+        })
+    }
+
     /// Writes the state into the loaded chunk
     fn write_block_state_if(
         &self,
@@ -7975,24 +8638,23 @@ impl World {
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
-        self.level
-            .read_chunk_sync(&chunk_coordinate, |chunk| {
-                let replaced_block_state_id = chunk.set_block_absolute_y_if(
-                    relative.x as usize,
-                    relative.y,
-                    relative.z as usize,
-                    block_state_id,
-                    |current| {
-                        ordinary_cell_write_allowed(current, block_state_id) && condition(current)
-                    },
-                )?;
-                // Mark chunk dirty if it isn't already
-                if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
-                    chunk.mark_dirty(true);
-                }
-                Some(replaced_block_state_id)
-            })
-            .flatten()
+        self.with_cached_chunk(&chunk_coordinate, |chunk| {
+            let replaced_block_state_id = chunk.set_block_absolute_y_if(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+                block_state_id,
+                |current| {
+                    ordinary_cell_write_allowed(current, block_state_id) && condition(current)
+                },
+            )?;
+            // Mark chunk dirty if it isn't already
+            if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
+                chunk.mark_dirty(true);
+            }
+            Some(replaced_block_state_id)
+        })
+        .flatten()
     }
 
     /// Everything `set_block_state` does after the chunk write: callbacks, neighbour updates,
@@ -8065,41 +8727,53 @@ impl World {
             {
                 entity.on_block_replaced(self, position);
             }
-            self.remove_block_entity(position);
+            if !is_protected_cell(block_state_id) {
+                self.remove_block_entity_unchecked(position);
+            }
         }
 
-        if is_new_block && (flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved) {
-            self.block_registry.on_state_replaced(
-                self,
-                old_block,
+        let mut may_have_changed_state = if is_new_block
+            && (flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved)
+            && let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(old_block.id)
+        {
+            pumpkin_block.on_state_replaced(crate::block::OnStateReplacedArgs {
+                world: self,
+                block: old_block,
+                old_state_id: replaced_block_state_id,
                 position,
-                replaced_block_state_id,
-                block_moved,
+                moved: block_moved,
                 flags,
-            );
-        }
+            });
+            true
+        } else {
+            false
+        };
 
         if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK) && is_new_block {
-            self.on_block_placed(
+            if self.on_block_placed_checked(
                 position,
                 new_block,
                 block_state_id,
                 replaced_block_state_id,
                 block_moved,
-            );
+            ) {
+                may_have_changed_state = true;
+            }
         } else if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
             && !is_new_block
             && let Some((fluid, state)) = pumpkin_data::content::fluid_at_state(block_state_id)
             && state.is_source
         {
-            self.block_registry.on_placed_fluid(
+            if self.block_registry.on_placed_fluid(
                 self,
                 fluid,
                 block_state_id,
                 position,
                 replaced_block_state_id,
                 block_moved,
-            );
+            ) {
+                may_have_changed_state = true;
+            }
         } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
             && is_new_block
             && new_block.default_state.block_entity_type != u16::MAX
@@ -8111,7 +8785,12 @@ impl World {
         }
 
         // Level.java setBlock
-        if self.get_block_state_id(position) == block_state_id {
+        let state_unchanged = if may_have_changed_state {
+            self.get_block_state_id(position) == block_state_id
+        } else {
+            true
+        };
+        if state_unchanged {
             if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                 self.send_block_updated(position, replaced_block_state_id, block_state_id);
             }
@@ -8138,8 +8817,12 @@ impl World {
                     replaced_block_state_id,
                     neighbour_update_flags,
                 );
-                self.block_registry
-                    .update_neighbors(self, position, neighbour_update_flags);
+                self.block_registry.update_neighbors_with_state(
+                    self,
+                    position,
+                    block_state_id,
+                    neighbour_update_flags,
+                );
                 self.block_registry.prepare(
                     self,
                     position,
@@ -8154,27 +8837,32 @@ impl World {
 
         let old_state = replaced_block_state_id.to_state();
         let new_state = block_state_id.to_state();
-        if pumpkin_world::lighting::LightEngine::has_different_light_properties(
-            old_state, new_state,
-        ) {
-            self.level
-                .light_engine
-                .update_lighting_at(&self.level, *position);
+        let block_light_changed =
+            old_state.luminance != new_state.luminance || old_state.opacity != new_state.opacity;
+        let sky_light_changed = old_state.opacity != new_state.opacity
+            || old_state.can_occlude() != new_state.can_occlude()
+            || old_state.is_solid_render() != new_state.is_solid_render();
+        if block_light_changed || sky_light_changed {
+            self.level.light_engine.queue_lighting_at(
+                *position,
+                block_light_changed,
+                sky_light_changed,
+            );
         }
 
         replaced_block_state_id
     }
 
     /// Runs the placed callbacks for a block and its fluid, like vanilla `BlockState.onPlace`.
-    pub(crate) fn on_block_placed(
+    fn on_block_placed_checked(
         self: &Arc<Self>,
         position: &BlockPos,
         new_block: &Block,
         block_state_id: BlockStateId,
         replaced_block_state_id: BlockStateId,
         moved: bool,
-    ) {
-        self.block_registry.on_placed(
+    ) -> bool {
+        let block_cb_ran = self.block_registry.on_placed_checked(
             self,
             new_block,
             block_state_id,
@@ -8182,8 +8870,12 @@ impl World {
             replaced_block_state_id,
             moved,
         );
-        let new_fluid = self.get_fluid(position);
-        self.block_registry.on_placed_fluid(
+        let new_fluid = if block_cb_ran {
+            self.get_fluid(position)
+        } else {
+            Fluid::of_block_state(block_state_id)
+        };
+        let fluid_cb_ran = self.block_registry.on_placed_fluid(
             self,
             new_fluid,
             block_state_id,
@@ -8191,6 +8883,7 @@ impl World {
             replaced_block_state_id,
             moved,
         );
+        block_cb_ran || fluid_cb_ran
     }
 
     pub fn break_block(
@@ -8921,6 +9614,31 @@ impl World {
         delay: i32,
         priority: TickPriority,
     ) -> bool {
+        if let Some(tick_order) = order::next_entity_order() {
+            let scheduled_tick = pumpkin_world::tick::ScheduledTick {
+                delay,
+                position: block_pos,
+                priority,
+                // SAFETY: `block` is valid for the duration of `schedule_tick_returning_was_empty`.
+                value: unsafe { &*std::ptr::from_ref::<Block>(block) },
+            };
+            let chunk_pos = block_pos.chunk_position();
+            if let Some(was_empty) = self.with_cached_chunk(&chunk_pos, |chunk| {
+                let was_empty = chunk
+                    .block_ticks
+                    .schedule_tick_returning_was_empty(&scheduled_tick, tick_order);
+                if !chunk.is_dirty() {
+                    chunk.mark_dirty(true);
+                }
+                was_empty
+            }) {
+                if was_empty && !self.level.chunks_with_scheduled_ticks.contains(&chunk_pos) {
+                    self.level.chunks_with_scheduled_ticks.insert(chunk_pos);
+                }
+                return true;
+            }
+            return false;
+        }
         self.level
             .schedule_block_tick(block, block_pos, delay, priority)
     }
@@ -8937,11 +9655,17 @@ impl World {
     }
 
     pub fn is_block_tick_scheduled(&self, block_pos: &BlockPos, block: &Block) -> bool {
-        self.level.is_block_tick_scheduled(block_pos, block)
+        self.with_cached_chunk(&block_pos.chunk_position(), |chunk| {
+            chunk.block_ticks.is_scheduled(*block_pos, block)
+        })
+        .unwrap_or(false)
     }
 
     pub fn is_fluid_tick_scheduled(&self, block_pos: &BlockPos, fluid: &Fluid) -> bool {
-        self.level.is_fluid_tick_scheduled(block_pos, fluid)
+        self.with_cached_chunk(&block_pos.chunk_position(), |chunk| {
+            chunk.fluid_ticks.is_scheduled(*block_pos, fluid)
+        })
+        .unwrap_or(false)
     }
 
     /// Close container screens for all players who have a container open at the given block position.
@@ -9234,7 +9958,7 @@ impl World {
         }
 
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
-        self.level.read_chunk_sync(&chunk_coordinate, |chunk| {
+        self.with_cached_chunk(&chunk_coordinate, |chunk| {
             chunk
                 .section
                 .get_block_absolute_y(relative.x as usize, relative.y, relative.z as usize)
@@ -9394,6 +10118,39 @@ impl World {
         neighbor_updater::update_neighbor(self, neighbor_block_pos, source_block);
     }
 
+    pub(crate) fn update_neighbors_batch(
+        self: &Arc<Self>,
+        positions: &[BlockPos],
+        source_block: &Block,
+    ) {
+        neighbor_updater::update_neighbors_batch(self, positions, source_block);
+    }
+
+    /// Mirrors vanilla `DiodeBlock.updateNeighborsInFront` / `ObserverBlock.updateNeighborsInFront`:
+    /// notifies `front_pos` directly and then updates its neighbors except `except`, in one pass.
+    pub(crate) fn update_neighbors_in_front(
+        self: &Arc<Self>,
+        front_pos: &BlockPos,
+        source_block: &Block,
+        except: BlockDirection,
+    ) {
+        neighbor_updater::update_neighbors_in_front(self, front_pos, source_block, except);
+    }
+
+    #[inline]
+    pub(crate) fn has_plugin_event(&self, flag: u32) -> bool {
+        if let Some(flags) = self.plugin_event_flags.get() {
+            return (flags.load(Ordering::Relaxed) & flag) != 0;
+        }
+        if let Some(server) = self.server.upgrade() {
+            let flags = self
+                .plugin_event_flags
+                .get_or_init(|| Arc::clone(&server.plugin_manager.event_flags));
+            return (flags.load(Ordering::Relaxed) & flag) != 0;
+        }
+        false
+    }
+
     fn execute_neighbor_update(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -9408,15 +10165,18 @@ impl World {
             (self.get_block(position), None)
         };
 
-        let mut event = crate::plugin::api::events::block::block_physics::BlockPhysicsEvent::new(
-            *position,
-            *source_position,
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
-            return;
+        if self.has_plugin_event(crate::plugin::EVENT_FLAG_BLOCK_PHYSICS) {
+            let mut event =
+                crate::plugin::api::events::block::block_physics::BlockPhysicsEvent::new(
+                    *position,
+                    *source_position,
+                );
+            if let Some(server) = self.server.upgrade() {
+                event = server.plugin_manager.fire_blocking(&server, event);
+            }
+            if event.cancelled {
+                return;
+            }
         }
 
         if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
@@ -9430,6 +10190,7 @@ impl World {
         }
 
         if let Some(fluid) = fluid
+            && fluid.id != Fluid::EMPTY.id
             && let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id)
         {
             pumpkin_fluid.on_neighbor_update(self, fluid, position, false);
@@ -9484,16 +10245,21 @@ impl World {
         let mut current_state_id = state_id;
         for direction in BlockDirection::abstract_block_update_order() {
             let block = Block::from_state_id(current_state_id);
+            let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) else {
+                break;
+            };
             let neighbor_pos = pos.offset(direction.to_offset());
             let neighbor_state_id = self.get_block_state_id(&neighbor_pos);
-            current_state_id = self.block_registry.get_state_for_neighbor_update(
-                self,
-                block,
-                current_state_id,
-                pos,
-                direction,
-                &neighbor_pos,
-                neighbor_state_id,
+            current_state_id = pumpkin_block.get_state_for_neighbor_update(
+                crate::block::GetStateForNeighborUpdateArgs {
+                    world: self,
+                    block,
+                    state_id: current_state_id,
+                    position: pos,
+                    direction,
+                    neighbor_position: &neighbor_pos,
+                    neighbor_state_id,
+                },
             );
         }
         current_state_id
@@ -9620,6 +10386,15 @@ impl World {
         flags: BlockFlags,
     ) {
         neighbor_updater::update_shape(self, block_pos, direction, flags);
+    }
+
+    pub(crate) fn update_shapes_around(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        neighbor_state_id: BlockStateId,
+        flags: BlockFlags,
+    ) {
+        neighbor_updater::update_shapes_around(self, position, neighbor_state_id, flags);
     }
 
     fn execute_shape_update(
@@ -10411,20 +11186,23 @@ impl World {
 
     fn add_block_entity_inner(&self, block_entity: &Arc<dyn BlockEntity>, preserve_metadata: bool) {
         let _mutation = self.block_mutation();
-        if let Some(weak) = self.weak_self() {
+        if block_entity.needs_world_ref()
+            && let Some(weak) = self.weak_self()
+        {
             block_entity.set_world(weak);
         }
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
+        let block_entity_nbt = block_entity.update_packet_nbt();
         // Network update NBT is deliberately incomplete (for example, chests
         // omit deferred loot metadata). Never use it as the persisted record.
-        let full_nbt = self::block_entity_nbt(block_entity.as_ref());
+        let full_nbt = block_entity
+            .eager_pending_nbt()
+            .then(|| self::block_entity_nbt(block_entity.as_ref()));
 
         // Both representations change together under the pending-record lock.
         if self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
+            .with_cached_chunk(&chunk_pos, |chunk| {
                 let mut pending = chunk
                     .pending_block_entities
                     .lock()
@@ -10434,16 +11212,23 @@ impl World {
                     .get(&block_pos)
                     .is_some_and(|old| Arc::ptr_eq(old, block_entity))
                 {
-                    self.native_block_entity_identities.remove(&block_pos);
-                    if !preserve_metadata {
+                    if !self.native_block_entity_identities.is_empty() {
+                        self.native_block_entity_identities.remove(&block_pos);
+                    }
+                    if !preserve_metadata && !self.custom_block_entity_data.is_empty() {
                         self.custom_block_entity_data.remove(&block_pos);
                     }
                 }
                 entities.insert(block_pos, block_entity.clone());
-                let mut saved = full_nbt.clone();
-                self.copy_block_entity_metadata(&block_pos, &mut saved);
-                pending.insert(block_pos, saved);
-                chunk.mark_dirty(true);
+                if let Some(mut saved) = full_nbt {
+                    self.copy_block_entity_metadata(&block_pos, &mut saved);
+                    pending.insert(block_pos, saved);
+                } else if !pending.is_empty() {
+                    pending.remove(&block_pos);
+                }
+                if !chunk.is_dirty() {
+                    chunk.mark_dirty(true);
+                }
             })
             .is_none()
         {
@@ -10460,8 +11245,10 @@ impl World {
             entities.insert(block_pos, block_entity.clone());
         }
 
-        if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
+        if let Some(nbt) = block_entity_nbt
+            && self.has_watching_player(chunk_pos)
+        {
+            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
             self.broadcast_to_chunk(
                 chunk_pos,
                 &CBlockEntityData::new(
@@ -10472,11 +11259,13 @@ impl World {
             );
         }
 
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
-        {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+        if self.has_bedrock_players() {
+            let state = self.get_block_state(&block_pos);
+            if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
+                .or_else(|| block_entity.bedrock_block_actor_data(state.id))
+            {
+                self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
+            }
         }
     }
 
@@ -10509,29 +11298,40 @@ impl World {
         {
             return;
         }
+        self.remove_block_entity_unchecked(block_pos);
+    }
+
+    fn remove_block_entity_unchecked(&self, block_pos: &BlockPos) {
+        let _mutation = self.block_mutation();
         let chunk_pos = block_pos.chunk_position();
         // The NBT copy also serves lazy loading; leaving it revives removed entities.
         let remove_live = || {
-            let removed = self
-                .block_entities
-                .get_mut(&chunk_pos)
-                .is_some_and(|mut entities| entities.remove(block_pos).is_some());
-            self.block_entities
-                .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+            let (removed, became_empty) =
+                self.block_entities
+                    .get_mut(&chunk_pos)
+                    .map_or((false, false), |mut entities| {
+                        let removed = entities.remove(block_pos).is_some();
+                        (removed, removed && entities.is_empty())
+                    });
+            if became_empty {
+                self.block_entities
+                    .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+            }
             removed
         };
         let removed = self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
+            .with_cached_chunk(&chunk_pos, |chunk| {
                 let mut pending = chunk
                     .pending_block_entities
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let removed_pending = pending.remove(block_pos).is_some();
+                let removed_pending = !pending.is_empty() && pending.remove(block_pos).is_some();
                 let removed = remove_live() || removed_pending;
                 if removed {
                     self.clear_block_entity_metadata(block_pos);
-                    chunk.mark_dirty(true);
+                    if !chunk.is_dirty() {
+                        chunk.mark_dirty(true);
+                    }
                 }
                 removed
             })
@@ -10668,7 +11468,7 @@ impl World {
         {
             return;
         }
-        let block_entity_nbt = block_entity.chunk_data_nbt();
+        let block_entity_nbt = block_entity.update_packet_nbt();
 
         if let Some(nbt) = &block_entity_nbt {
             let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
@@ -11179,6 +11979,24 @@ impl World {
         Self::broadcast_bedrock_grouped(be_packet, bedrock_recipients.into_iter());
     }
 
+    pub fn emit_game_event_kind(
+        &self,
+        kind: pumpkin_data::game_event::GameEvent,
+        position: Vector3<f64>,
+    ) {
+        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
+            self.emit_game_event(kind.name(), position);
+            return;
+        }
+        self.post_game_event(
+            kind,
+            position,
+            &game_event::GameEventContext {
+                source_entity: None,
+            },
+        );
+    }
+
     pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
         self.emit_game_event_with_context(
             event_key,
@@ -11195,18 +12013,24 @@ impl World {
         position: Vector3<f64>,
         context: &game_event::GameEventContext<'_>,
     ) {
-        let mut event = crate::plugin::api::events::world::generic_game::GenericGameEvent::new(
-            event_key.into(),
-            position,
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        let key = event_key.into();
+        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
+            let mut event = crate::plugin::api::events::world::generic_game::GenericGameEvent::new(
+                key, position,
+            );
+            if let Some(server) = self.server.upgrade() {
+                event = server.plugin_manager.fire_blocking(&server, event);
+            }
+            if event.cancelled {
+                return;
+            }
+            if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&event.event_key) {
+                self.post_game_event(kind, event.position, context);
+            }
             return;
         }
-        if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&event.event_key) {
-            self.post_game_event(kind, event.position, context);
+        if let Some(kind) = pumpkin_data::game_event::GameEvent::from_name(&key) {
+            self.post_game_event(kind, position, context);
         }
     }
 
@@ -13414,6 +14238,133 @@ mod tests {
             categories
                 .iter()
                 .any(|category| category.id == MobCategory::CREATURE.id)
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn partition_positions_into_islands_merges_near_and_splits_far() {
+        // Single chunk -> None.
+        let single = [BlockPos::new(1, 64, 1), BlockPos::new(2, 64, 2)];
+        assert!(super::partition_positions_into_islands(single.len(), |i| single[i]).is_none());
+
+        // Chunks within Chebyshev distance 2 merge into one island -> None.
+        let near = [BlockPos::new(0, 64, 0), BlockPos::new(32, 64, 32)];
+        assert!(super::partition_positions_into_islands(near.len(), |i| near[i]).is_none());
+
+        // Two separated groups (chunk 0 and chunk 10): split, sorted largest first, preserving order.
+        let far = [
+            BlockPos::new(0, 64, 0),
+            BlockPos::new(160, 64, 0),
+            BlockPos::new(161, 64, 0),
+            BlockPos::new(162, 64, 0),
+            BlockPos::new(1, 64, 0),
+        ];
+        let islands = super::partition_positions_into_islands(far.len(), |i| far[i])
+            .expect("separated chunks should produce multiple islands");
+        assert_eq!(islands.len(), 2);
+        assert_eq!(islands[0], vec![1, 2, 3]);
+        assert_eq!(islands[1], vec![0, 4]);
+    }
+
+    #[test]
+    fn chunk_lookup_cache_is_collision_free_on_8x16_window() {
+        let mut seen = [false; super::CHUNK_LOOKUP_SLOTS];
+        for cx in -3..5 {
+            for cz in 10..26 {
+                let idx = super::ChunkLookupCache::slot_index(Vector2::new(cx, cz));
+                assert!(!seen[idx], "collision at ({cx}, {cz}) -> slot {idx}");
+                seen[idx] = true;
+            }
+        }
+        assert!(seen.iter().all(|&s| s));
+    }
+
+    #[tokio::test]
+    async fn dynamic_light_engine_sky_column_block_and_restore_batched_horizontal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::{
+            chunk::{ChunkData, format::LightContainer},
+            world::BlockFlags,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let chunk = ChunkData::empty_sync(cx, cz);
+                let mut light = chunk
+                    .light_engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                light.sky_light = (0..chunk.section.count)
+                    .map(|_| LightContainer::new_empty(15))
+                    .collect();
+                light.block_light = (0..chunk.section.count)
+                    .map(|_| LightContainer::new_empty(0))
+                    .collect();
+                drop(light);
+                chunk
+                    .light_populated
+                    .store(true, std::sync::atomic::Ordering::Release);
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(cx, cz), chunk);
+            }
+        }
+
+        // Solid floor at y = 60, tall 20-block sky column below roof at y = 80 (triggers batched horizontal >= 8).
+        for x in 4..=12 {
+            for z in 4..=12 {
+                world.set_block_state(
+                    &BlockPos::new(x, 60, z),
+                    Block::STONE.default_state.id,
+                    BlockFlags::FORCE_STATE,
+                );
+            }
+        }
+        world.level.light_engine.flush_updates(&world.level);
+
+        // Place a 5x5 stone roof at y = 80 centered on (8, 80, 8).
+        for x in 6..=10 {
+            for z in 6..=10 {
+                world.set_block_state(
+                    &BlockPos::new(x, 80, z),
+                    Block::STONE.default_state.id,
+                    BlockFlags::FORCE_STATE,
+                );
+            }
+        }
+        world.level.light_engine.flush_updates(&world.level);
+
+        // Center column (8, 70, 8) is 3 blocks inside the roof edge -> horizontal sky light = 15 - 3 = 12.
+        assert_eq!(
+            world
+                .level
+                .light_engine
+                .get_sky_light_level(&world.level, &BlockPos::new(8, 70, 8)),
+            12
+        );
+        // Remove the roof -> sky light restores to 15 throughout the column.
+        for x in 6..=10 {
+            for z in 6..=10 {
+                world.set_block_state(
+                    &BlockPos::new(x, 80, z),
+                    Block::AIR.default_state.id,
+                    BlockFlags::FORCE_STATE,
+                );
+            }
+        }
+        world.level.light_engine.flush_updates(&world.level);
+        assert_eq!(
+            world
+                .level
+                .light_engine
+                .get_sky_light_level(&world.level, &BlockPos::new(8, 70, 8)),
+            15
         );
 
         world.level.shutdown().await;

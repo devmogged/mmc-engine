@@ -42,7 +42,10 @@ pub fn is_emitting_redstone_power(
     pos: &BlockPos,
     facing: BlockDirection,
 ) -> bool {
-    get_redstone_power(block, state, world, pos, facing) > 0
+    if state.is_solid_block() && has_strong_power(world, pos, true) {
+        return true;
+    }
+    get_weak_power(block, state, world, pos, facing, true) > 0
 }
 
 pub fn get_redstone_power(
@@ -53,8 +56,12 @@ pub fn get_redstone_power(
     facing: BlockDirection,
 ) -> u8 {
     if state.is_solid_block() {
+        let strong = get_max_strong_power(world, pos, true);
+        if strong >= SIGNAL_MAX {
+            return strong;
+        }
         return std::cmp::max(
-            get_max_strong_power(world, pos, true),
+            strong,
             get_weak_power(block, state, world, pos, facing, true),
         );
     }
@@ -68,27 +75,77 @@ pub fn get_redstone_power_no_dust(
     pos: BlockPos,
     facing: BlockDirection,
 ) -> u8 {
+    get_redstone_power_no_dust_inner(block, state, world, pos, facing, None)
+}
+
+/// Like [`get_redstone_power_no_dust`], when `pos` is a neighbor of a `REDSTONE_WIRE`
+/// reached in direction `facing`, so the wire itself at `pos.offset(facing.opposite())`
+/// cannot contribute strong power (`dust_power == false`) and can be skipped.
+pub(crate) fn get_redstone_power_no_dust_from_wire(
+    block: &Block,
+    state: &BlockState,
+    world: &World,
+    pos: BlockPos,
+    facing: BlockDirection,
+) -> u8 {
+    get_redstone_power_no_dust_inner(block, state, world, pos, facing, Some(facing.opposite()))
+}
+
+fn get_redstone_power_no_dust_inner(
+    block: &Block,
+    state: &BlockState,
+    world: &World,
+    pos: BlockPos,
+    facing: BlockDirection,
+    skip_strong_side: Option<BlockDirection>,
+) -> u8 {
     if state.is_solid_block() {
+        let strong = get_max_strong_power_except(world, &pos, false, skip_strong_side);
+        if strong >= SIGNAL_MAX {
+            return strong;
+        }
         return std::cmp::max(
-            get_max_strong_power(world, &pos, false),
+            strong,
             get_weak_power(block, state, world, &pos, facing, false),
         );
     }
     get_weak_power(block, state, world, &pos, facing, false)
 }
 
+fn has_strong_power(world: &World, pos: &BlockPos, dust_power: bool) -> bool {
+    for side in BlockDirection::all() {
+        let side_pos = pos.offset(side.to_offset());
+        let (block, state) = world.get_block_and_state(&side_pos);
+        if get_strong_power(block, state, world, &side_pos, side, dust_power) > 0 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn get_max_strong_power(world: &World, pos: &BlockPos, dust_power: bool) -> u8 {
+    get_max_strong_power_except(world, pos, dust_power, None)
+}
+
+fn get_max_strong_power_except(
+    world: &World,
+    pos: &BlockPos,
+    dust_power: bool,
+    except: Option<BlockDirection>,
+) -> u8 {
     let mut max_power = 0;
     for side in BlockDirection::all() {
-        let (block, state) = world.get_block_and_state(&pos.offset(side.to_offset()));
+        if except == Some(side) {
+            continue;
+        }
+        let side_pos = pos.offset(side.to_offset());
+        let (block, state) = world.get_block_and_state(&side_pos);
         max_power = max_power.max(get_strong_power(
-            block,
-            state,
-            world,
-            &pos.offset(side.to_offset()),
-            side,
-            dust_power,
+            block, state, world, &side_pos, side, dust_power,
         ));
+        if max_power >= SIGNAL_MAX {
+            return SIGNAL_MAX;
+        }
     }
     max_power
 }
@@ -96,15 +153,14 @@ pub fn get_max_strong_power(world: &World, pos: &BlockPos, dust_power: bool) -> 
 pub fn get_max_weak_power(world: &World, pos: &BlockPos, dust_power: bool) -> u8 {
     let mut max_power = 0;
     for side in BlockDirection::all() {
-        let (block, state) = world.get_block_and_state(&pos.offset(side.to_offset()));
+        let side_pos = pos.offset(side.to_offset());
+        let (block, state) = world.get_block_and_state(&side_pos);
         max_power = max_power.max(get_weak_power(
-            block,
-            state,
-            world,
-            &pos.offset(side.to_offset()),
-            side,
-            dust_power,
+            block, state, world, &side_pos, side, dust_power,
         ));
+        if max_power >= SIGNAL_MAX {
+            return SIGNAL_MAX;
+        }
     }
     max_power
 }

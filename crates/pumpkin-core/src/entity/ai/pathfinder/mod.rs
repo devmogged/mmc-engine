@@ -654,6 +654,26 @@ impl PathNavigation {
         ));
         self.target_pos = Some(path.get_target());
         self.path = Some(path);
+        self.sync_world_navigation_index(entity);
+    }
+
+    pub(crate) fn sync_world_navigation_index(&self, entity: &LivingEntity) {
+        let bounds = self
+            .path
+            .as_ref()
+            .filter(|path| !path.is_done())
+            .and_then(|path| {
+                let end = path.get_end_node()?;
+                let pos = entity.entity.pos.load();
+                let middle = (end.pos.0.to_f64() + pos) * 0.5;
+                let radius = (path.get_node_count() - path.get_next_node_index()) as f64 + 2.0;
+                Some([middle.x, middle.y, middle.z, radius * radius])
+            });
+        entity
+            .entity
+            .world
+            .load()
+            .sync_navigating_mob(entity.entity.entity_id, bounds);
     }
 
     fn ground_target(&self, entity: &LivingEntity) -> Option<NavigationTarget> {
@@ -948,6 +968,7 @@ impl PathNavigation {
             self.path = self.create_path(entity, target.0.to_f64(), self.reach_range);
             self.time_last_recompute = world_age;
             self.has_delayed_recomputation = false;
+            self.sync_world_navigation_index(entity);
         }
     }
 
@@ -966,6 +987,7 @@ impl PathNavigation {
                 if self.path.as_ref().is_some_and(|path| !path.is_done()) {
                     self.trim_path(entity);
                 }
+                self.sync_world_navigation_index(entity);
             }
         }
     }

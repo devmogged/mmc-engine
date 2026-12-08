@@ -456,6 +456,20 @@ impl BlockEntity for PistonBlockEntity {
         Some(nbt)
     }
 
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        // Vanilla `PistonMovingBlockEntity` overrides `getUpdateTag` for chunk data
+        // but does not override `getUpdatePacket`; clients animate from `CBlockEvent`.
+        None
+    }
+
+    fn needs_world_ref(&self) -> bool {
+        false
+    }
+
+    fn eager_pending_nbt(&self) -> bool {
+        self.carried_entity.is_some()
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -496,6 +510,7 @@ mod tests {
         wire_state.put_compound("properties", properties);
         saved.put_compound("blockState", wire_state);
         assert_eq!(piston.chunk_data_nbt(), Some(saved));
+        assert!(piston.update_packet_nbt().is_none());
     }
 
     #[test]

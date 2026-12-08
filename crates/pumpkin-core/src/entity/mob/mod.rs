@@ -747,11 +747,27 @@ impl MobEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.apply_navigation_updates(&mut navigator);
-            if mob.ticks_navigation() {
+            let target = if mob.ticks_navigation() {
                 navigator.tick(&self.living_entity)
             } else {
                 None
-            }
+            };
+            let bounds = navigator
+                .get_path()
+                .filter(|path| !path.is_done())
+                .and_then(|path| {
+                    let end = path.get_end_node()?;
+                    let pos = self.living_entity.entity.pos.load();
+                    let middle = (end.pos.0.to_f64() + pos) * 0.5;
+                    let radius = (path.get_node_count() - path.get_next_node_index()) as f64 + 2.0;
+                    Some([middle.x, middle.y, middle.z, radius * radius])
+                });
+            self.living_entity
+                .entity
+                .world
+                .load()
+                .sync_navigating_mob(self.living_entity.entity.entity_id, bounds);
+            target
         };
 
         // Vanilla PathNavigation.tick hands its waypoint to `mob.getMoveControl()`.

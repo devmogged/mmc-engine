@@ -91,6 +91,7 @@ impl CommandExecutor for ForceloadAddExecutor {
         chunk_loading.send_change();
         drop(chunk_loading);
         drop(forced);
+        world.mark_forced_chunks_dirty();
 
         world.update_active_chunks();
 
@@ -183,6 +184,7 @@ impl CommandExecutor for ForceloadRemoveExecutor {
         chunk_loading.send_change();
         drop(chunk_loading);
         drop(forced);
+        world.mark_forced_chunks_dirty();
 
         world.update_active_chunks();
 
@@ -242,6 +244,7 @@ impl CommandExecutor for ForceloadRemoveAllExecutor {
             chunk_loading.send_change();
             count
         };
+        world.mark_forced_chunks_dirty();
 
         world.update_active_chunks();
 

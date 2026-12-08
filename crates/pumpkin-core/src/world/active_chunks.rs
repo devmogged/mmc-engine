@@ -13,6 +13,10 @@ pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
     pub loaded_active_chunks: FxHashSet<Vector2<i32>>,
     pub pending_post_processing: FxHashSet<Vector2<i32>>,
+    pub unloaded_forced_entity_chunks: FxHashSet<Vector2<i32>>,
+    pub dragon_arena_center: Option<Vector2<i32>>,
+    pub last_forced_len: usize,
+    pub last_game_test_len: usize,
     watcher_counts: FxHashMap<Vector2<i32>, u32>,
     forced_chunks: FxHashSet<Vector2<i32>>,
 }
@@ -115,6 +119,11 @@ impl ActiveChunkTracker {
         }
     }
 
+    #[inline]
+    pub fn is_forced(&self, pos: Vector2<i32>) -> bool {
+        self.forced_chunks.contains(&pos)
+    }
+
     pub fn sync_forced_chunks(
         &mut self,
         forced_chunks: &FxHashSet<Vector2<i32>>,
@@ -131,12 +140,15 @@ impl ActiveChunkTracker {
             .copied()
             .collect();
         for pos in removed {
+            self.forced_chunks.remove(&pos);
+            self.unloaded_forced_entity_chunks.remove(&pos);
             self.remove_chunk(pos, active_chunks);
         }
         for pos in added {
+            self.forced_chunks.insert(pos);
+            self.unloaded_forced_entity_chunks.insert(pos);
             self.add_chunk(pos, active_chunks, newly_active);
         }
-        self.forced_chunks.clone_from(forced_chunks);
     }
 }
 
