@@ -85,11 +85,21 @@ type PlayerDeathDropHook =
     fn(&Player, &World, Vector3<f64>, PlayerDeathCause, &[PlayerInventoryDrop]) -> bool;
 static DEATH_DROP_HOOK: OnceLock<PlayerDeathDropHook> = OnceLock::new();
 
+type PlayerDeathWithKeptInventoryHook = fn(&Player, &World, Vector3<f64>, PlayerDeathCause);
+static DEATH_WITH_KEPT_INVENTORY_HOOK: OnceLock<PlayerDeathWithKeptInventoryHook> = OnceLock::new();
+
 /// The hook sees the batch (including an empty eligible batch) before removal,
 /// with inventory locks released.
 /// True means the embedder has retired the inventory itself and suppresses item entities.
 pub fn install_player_death_drop_hook(hook: PlayerDeathDropHook) -> bool {
     DEATH_DROP_HOOK.set(hook).is_ok()
+}
+
+/// Observe an accepted player death when the keep-inventory rule retains the items.
+pub fn install_player_death_with_kept_inventory_hook(
+    hook: PlayerDeathWithKeptInventoryHook,
+) -> bool {
+    DEATH_WITH_KEPT_INVENTORY_HOOK.set(hook).is_ok()
 }
 
 type BrewedPotionHook = fn(&Player, &ItemStack);
@@ -6901,8 +6911,14 @@ impl Player {
             block_pos,
         ));
 
-        if !world.level_info.load().game_rules.keep_inventory && !self.is_spectator() {
-            self.drop_inventory_on_death(world, position, cause);
+        if !self.is_spectator() {
+            if world.level_info.load().game_rules.keep_inventory {
+                if let Some(hook) = DEATH_WITH_KEPT_INVENTORY_HOOK.get() {
+                    hook(self, world, position, cause);
+                }
+            } else {
+                self.drop_inventory_on_death(world, position, cause);
+            }
         }
 
         // Reset air supply & drowning ticks on death
