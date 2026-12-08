@@ -7389,6 +7389,20 @@ impl World {
             .collect()
     }
 
+    /// Visits non-player entities intersecting `aabb` in list order without collecting into a `Vec`.
+    pub fn visit_entities_at_box(
+        &self,
+        aabb: &BoundingBox,
+        mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
+    ) {
+        for entity in self.entity_index.query(&self.entities, *aabb) {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+            if visit(entity).is_break() {
+                break;
+            }
+        }
+    }
+
     /// Multipart bounds are combat geometry only; keep them out of the physical entity index.
     pub fn track_multipart_entity(&self, id: i32, active: bool) {
         if active {

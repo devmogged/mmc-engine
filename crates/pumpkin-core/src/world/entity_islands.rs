@@ -41,6 +41,7 @@ const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
 /// Grid cell size for large boxes.
 const CELL_SIZE: f64 = 16.0;
 const SMALL_CELL_SIZE: f64 = 4.0;
+const FINE_CELL_SIZE: f64 = 2.0;
 const MIN_COLUMN_DENSITY: usize = 32;
 
 /// Largest speed one `Entity.push` adds.
@@ -1498,7 +1499,7 @@ enum ParallelPartition {
 
 type CoarseChunkMeta = (
     rustc_hash::FxHashSet<(i32, i32)>,
-    Vec<((i32, i32), (i32, i32))>,
+    rustc_hash::FxHashSet<((i32, i32), (i32, i32))>,
 );
 
 /// Groups entities into disjoint coarse spatial components and runs exact
@@ -1579,7 +1580,8 @@ fn partition_reaches_parallel_inner(
             .map(|(slice, out_keys)| {
                 let mut local_keys: rustc_hash::FxHashSet<(i32, i32)> =
                     rustc_hash::FxHashSet::default();
-                let mut local_edges: Vec<((i32, i32), (i32, i32))> = Vec::new();
+                let mut local_edges: rustc_hash::FxHashSet<((i32, i32), (i32, i32))> =
+                    rustc_hash::FxHashSet::default();
                 for (r, out_key) in slice.iter().zip(out_keys.iter_mut()) {
                     let mut area = if r.reads_entities {
                         union(&r.body, &r.entities)
@@ -1614,7 +1616,12 @@ fn partition_reaches_parallel_inner(
                             for rz in zs.clone() {
                                 let k = (rx, rz);
                                 if k != first_key {
-                                    local_edges.push((first_key, k));
+                                    let edge = if first_key < k {
+                                        (first_key, k)
+                                    } else {
+                                        (k, first_key)
+                                    };
+                                    local_edges.insert(edge);
                                 }
                             }
                         }
@@ -2201,9 +2208,10 @@ fn partition_impl<'a>(
             {
                 true
             } else if !entity_grid.small_cells.is_empty() {
+                let small_size = entity_grid.small_cell_size();
                 let home = (
-                    (reach.body.min.x / SMALL_CELL_SIZE).floor() as i32,
-                    (reach.body.min.z / SMALL_CELL_SIZE).floor() as i32,
+                    (reach.body.min.x / small_size).floor() as i32,
+                    (reach.body.min.z / small_size).floor() as i32,
                 );
                 entity_grid
                     .small_cells
@@ -2226,9 +2234,10 @@ fn partition_impl<'a>(
                 )?;
                 prev_query = Some((slot, reach.entities));
                 if !entity_grid.small_cells.is_empty() {
+                    let small_size = entity_grid.small_cell_size();
                     let home = (
-                        (reach.body.min.x / SMALL_CELL_SIZE).floor() as i32,
-                        (reach.body.min.z / SMALL_CELL_SIZE).floor() as i32,
+                        (reach.body.min.x / small_size).floor() as i32,
+                        (reach.body.min.z / small_size).floor() as i32,
                     );
                     if let Some(cell) = entity_grid.small_cells.get_mut(&home) {
                         cell.last_query = Some((slot, reach.entities));
@@ -2517,9 +2526,10 @@ struct Cell {
 #[derive(Default)]
 struct Grid {
     refined: bool,
+    fine: bool,
     small_cells: FxHashMap<(i32, i32), Cell>,
-    /// 4x4 bitmask of occupied `small_cells` inside each 16x16 coarse cell.
-    small_coarse: FxHashMap<(i32, i32), u16>,
+    /// Bitmask of occupied `small_cells` inside each 16x16 coarse cell (4x4 for 4.0, 8x8 for 2.0).
+    small_coarse: FxHashMap<(i32, i32), u64>,
     cells: FxHashMap<(i32, i32), Cell>,
     member_slot: Vec<u32>,
     member_next: Vec<u32>,
@@ -2527,10 +2537,28 @@ struct Grid {
 }
 
 impl Grid {
+    const fn small_cell_size(&self) -> f64 {
+        if self.fine {
+            FINE_CELL_SIZE
+        } else {
+            SMALL_CELL_SIZE
+        }
+    }
+
+    const fn small_per_coarse(&self) -> i32 {
+        if self.fine { 8 } else { 4 }
+    }
+
+    const fn small_shift(&self) -> u32 {
+        if self.fine { 3 } else { 2 }
+    }
+
     fn with_capacity(capacity: usize) -> Self {
         let refined = capacity >= MIN_COLUMN_DENSITY * 4;
+        let fine = capacity >= 256;
         Self {
             refined,
+            fine,
             small_cells: if refined {
                 FxHashMap::with_capacity_and_hasher(
                     (capacity / 8).max(64),
@@ -2578,11 +2606,14 @@ impl Grid {
         area: BoundingBox,
         budget: &mut PlanningBudget,
     ) -> Option<()> {
+        let small_size = self.small_cell_size();
+        let per_coarse = self.small_per_coarse();
+        let shift = self.small_shift();
         let is_small = self.refined
-            && area.max.x - area.min.x <= SMALL_CELL_SIZE
-            && area.max.z - area.min.z <= SMALL_CELL_SIZE;
+            && area.max.x - area.min.x <= small_size
+            && area.max.z - area.min.z <= small_size;
         let (cells, size) = if is_small {
-            (&mut self.small_cells, SMALL_CELL_SIZE)
+            (&mut self.small_cells, small_size)
         } else {
             (&mut self.cells, CELL_SIZE)
         };
@@ -2590,10 +2621,11 @@ impl Grid {
         for x in xs {
             for z in zs.clone() {
                 if is_small {
-                    let cx = x.div_euclid(4);
-                    let cz = z.div_euclid(4);
-                    let bit = ((x.rem_euclid(4) as u32) << 2) | (z.rem_euclid(4) as u32);
-                    *self.small_coarse.entry((cx, cz)).or_insert(0) |= 1u16 << bit;
+                    let cx = x.div_euclid(per_coarse);
+                    let cz = z.div_euclid(per_coarse);
+                    let bit = ((x.rem_euclid(per_coarse) as u32) << shift)
+                        | (z.rem_euclid(per_coarse) as u32);
+                    *self.small_coarse.entry((cx, cz)).or_insert(0) |= 1u64 << bit;
                 }
                 let cell = cells.entry((x, z)).or_insert_with(|| Cell {
                     head: NO_MEMBER,
@@ -2643,10 +2675,8 @@ impl Grid {
         mut visit: impl FnMut(usize),
     ) -> Option<()> {
         query.next();
-        for (cells, size) in [
-            (&self.small_cells, SMALL_CELL_SIZE),
-            (&self.cells, CELL_SIZE),
-        ] {
+        let small_size = self.small_cell_size();
+        for (cells, size) in [(&self.small_cells, small_size), (&self.cells, CELL_SIZE)] {
             if cells.is_empty() {
                 continue;
             }
@@ -2690,11 +2720,12 @@ impl Grid {
         mut visit: impl FnMut(usize) -> bool,
     ) -> Option<()> {
         query.next();
+        let small_size = self.small_cell_size();
         let member_slot = &self.member_slot;
         let member_next = &mut self.member_next;
         let boxes = &self.boxes;
         for (cells, size) in [
-            (&mut self.small_cells, SMALL_CELL_SIZE),
+            (&mut self.small_cells, small_size),
             (&mut self.cells, CELL_SIZE),
         ] {
             if cells.is_empty() {
@@ -2834,8 +2865,13 @@ impl Grid {
         };
 
         if !self.small_cells.is_empty() {
-            let broad_query = area.max.x - area.min.x > CELL_SIZE * 2.0
-                || area.max.z - area.min.z > CELL_SIZE * 2.0;
+            let small_size = self.small_cell_size();
+            let per_coarse = self.small_per_coarse();
+            let shift = self.small_shift();
+            let low_mask = (1u32 << shift) - 1;
+            let broad_limit = small_size * 8.0;
+            let broad_query =
+                area.max.x - area.min.x > broad_limit || area.max.z - area.min.z > broad_limit;
             if broad_query {
                 let [cxs, czs] = budget.cells(area, CELL_SIZE)?;
                 for cx in cxs {
@@ -2847,8 +2883,8 @@ impl Grid {
                         while bits != 0 {
                             let bit = bits.trailing_zeros();
                             bits &= bits - 1;
-                            let sx = cx * 4 + (bit >> 2) as i32;
-                            let sz = cz * 4 + (bit & 3) as i32;
+                            let sx = cx * per_coarse + (bit >> shift) as i32;
+                            let sz = cz * per_coarse + (bit & low_mask) as i32;
                             if let Some(cell) = self.small_cells.get_mut(&(sx, sz)) {
                                 visit_cell(cell, sets, query, budget)?;
                             }
@@ -2856,7 +2892,7 @@ impl Grid {
                     }
                 }
             } else {
-                let [xs, zs] = budget.cells(area, SMALL_CELL_SIZE)?;
+                let [xs, zs] = budget.cells(area, small_size)?;
                 for x in xs {
                     for z in zs.clone() {
                         if let Some(cell) = self.small_cells.get_mut(&(x, z)) {
