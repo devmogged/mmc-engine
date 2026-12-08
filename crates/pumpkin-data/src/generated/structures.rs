@@ -1456,7 +1456,7 @@ impl Structure {
         terrain_adaptation: TerrainAdaptation::BeardThin,
         start_height: Some(HeightProvider::Uniform(UniformHeightProvider {
             min_inclusive: YOffset::Absolute(Absolute { absolute: 32i16 }),
-            max_inclusive: YOffset::BelowTop(BelowTop { below_top: 2i8 }),
+            max_inclusive: YOffset::BelowTop(BelowTop { below_top: 2i16 }),
         })),
         project_start_to_heightmap: None,
         max_distance_from_center: None,

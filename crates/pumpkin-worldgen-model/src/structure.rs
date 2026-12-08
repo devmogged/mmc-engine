@@ -699,10 +699,10 @@ mod tokens {
             let val = abs.as_i64().unwrap_or(0) as i16;
             quote!(YOffset::Absolute(Absolute { absolute: #val }))
         } else if let Some(ab) = v.get("above_bottom") {
-            let val = ab.as_i64().unwrap_or(0) as i8;
+            let val = ab.as_i64().unwrap_or(0) as i16;
             quote!(YOffset::AboveBottom(AboveBottom { above_bottom: #val }))
         } else if let Some(bt) = v.get("below_top") {
-            let val = bt.as_i64().unwrap_or(0) as i8;
+            let val = bt.as_i64().unwrap_or(0) as i16;
             quote!(YOffset::BelowTop(BelowTop { below_top: #val }))
         } else if let Some(sl) = v.get("relative_to_sea_level") {
             let val = sl.as_i64().unwrap_or(0) as i16;
@@ -988,24 +988,23 @@ mod runtime {
 
     fn y_offset(value: &Value) -> Result<YOffset, String> {
         let int = |key: &str| value.get(key).and_then(Value::as_i64);
-        let small = |value: i64| i8::try_from(value).map_err(|_| format!("Y offset {value}"));
-        let wide = |value: i64| i16::try_from(value).map_err(|_| format!("Y offset {value}"));
+        let coordinate = |value: i64| i16::try_from(value).map_err(|_| format!("Y offset {value}"));
         Ok(
             if let Some(absolute) = int("absolute").or_else(|| value.as_i64()) {
                 YOffset::Absolute(Absolute {
-                    absolute: wide(absolute)?,
+                    absolute: coordinate(absolute)?,
                 })
             } else if let Some(above_bottom) = int("above_bottom") {
                 YOffset::AboveBottom(AboveBottom {
-                    above_bottom: small(above_bottom)?,
+                    above_bottom: coordinate(above_bottom)?,
                 })
             } else if let Some(below_top) = int("below_top") {
                 YOffset::BelowTop(BelowTop {
-                    below_top: small(below_top)?,
+                    below_top: coordinate(below_top)?,
                 })
             } else if let Some(sea_level) = int("relative_to_sea_level") {
                 YOffset::RelativeToSeaLevel(RelativeToSeaLevel {
-                    relative_to_sea_level: wide(sea_level)?,
+                    relative_to_sea_level: coordinate(sea_level)?,
                 })
             } else {
                 return Err(format!("invalid vertical anchor {value}"));

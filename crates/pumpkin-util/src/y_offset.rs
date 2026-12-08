@@ -77,14 +77,14 @@ pub struct Absolute {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct AboveBottom {
     /// Number of blocks above the minimum Y.
-    pub above_bottom: i8,
+    pub above_bottom: i16,
 }
 
 /// Offset measured downward from the world's top boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct BelowTop {
     /// Number of blocks below the maximum Y.
-    pub below_top: i8,
+    pub below_top: i16,
 }
 
 /// Offset measured relative to the world's sea level.
