@@ -38,10 +38,57 @@ const MAX_VISITED_NODES_MULTIPLIER: f32 = 16.0;
 
 pub struct PathFinder {
     max_visited_nodes: usize,
-    open_set: BinaryHeap,
-    neighbors_buf: Vec<Node>,
     debug_until: Option<Instant>,
     debug: Option<PathSearchDebug>,
+}
+
+struct PathSearchScratch {
+    open_set: BinaryHeap,
+    neighbors_buf: Vec<Node>,
+}
+
+thread_local! {
+    static PATH_SEARCH_SCRATCH: std::cell::RefCell<Option<PathSearchScratch>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct PathSearchScratchGuard(PathSearchScratch);
+
+impl PathSearchScratchGuard {
+    fn acquire() -> Self {
+        let mut scratch = PATH_SEARCH_SCRATCH
+            .with(|cell| cell.borrow_mut().take())
+            .unwrap_or_else(|| PathSearchScratch {
+                open_set: BinaryHeap::new(),
+                neighbors_buf: Vec::with_capacity(32),
+            });
+        scratch.open_set.clear();
+        scratch.neighbors_buf.clear();
+        Self(scratch)
+    }
+
+    const fn get_mut(&mut self) -> &mut PathSearchScratch {
+        &mut self.0
+    }
+}
+
+impl Drop for PathSearchScratchGuard {
+    fn drop(&mut self) {
+        let mut scratch = std::mem::replace(
+            &mut self.0,
+            PathSearchScratch {
+                open_set: BinaryHeap::new(),
+                neighbors_buf: Vec::new(),
+            },
+        );
+        scratch.open_set.clear();
+        scratch.neighbors_buf.clear();
+        let _ = PATH_SEARCH_SCRATCH.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = Some(scratch);
+            }
+        });
+    }
 }
 
 /// Bounded observation of the last actual search, allocated only while watched.
@@ -55,11 +102,9 @@ pub struct PathSearchDebug {
 
 impl PathFinder {
     #[must_use]
-    pub fn new(max_visited_nodes: usize) -> Self {
+    pub const fn new(max_visited_nodes: usize) -> Self {
         Self {
             max_visited_nodes,
-            open_set: BinaryHeap::new(),
-            neighbors_buf: Vec::new(),
             debug_until: None,
             debug: None,
         }
@@ -100,8 +145,6 @@ impl PathFinder {
         reach_range: i32,
         max_visited_nodes_multiplier: f32,
     ) -> Option<Path> {
-        self.open_set.clear();
-        self.neighbors_buf.clear();
         self.debug = None;
         let started = self
             .debug_until
@@ -110,6 +153,11 @@ impl PathFinder {
         if targets.is_empty() {
             return None;
         }
+
+        let mut scratch_guard = PathSearchScratchGuard::acquire();
+        let scratch = scratch_guard.get_mut();
+        let open_set = &mut scratch.open_set;
+        let neighbors_buf = &mut scratch.neighbors_buf;
 
         let mut from = evaluator.get_start()?;
 
@@ -127,20 +175,20 @@ impl PathFinder {
         from.closed = false;
 
         evaluator.base_mut().update_node(from);
-        self.open_set.insert(from);
+        open_set.insert(from);
 
         let mut count = 0usize;
         let mut reached_targets: Vec<usize> = Vec::new();
         let max_visited_nodes_adjusted =
             (self.max_visited_nodes as f32 * max_visited_nodes_multiplier) as usize;
 
-        while !self.open_set.is_empty() {
+        while !open_set.is_empty() {
             count += 1;
             if count >= max_visited_nodes_adjusted {
                 break;
             }
 
-            let Some(mut current) = self.open_set.pop() else {
+            let Some(mut current) = open_set.pop() else {
                 break;
             };
 
@@ -162,10 +210,10 @@ impl PathFinder {
             }
 
             if current.distance_to_node(&from) < max_path_length {
-                self.neighbors_buf.clear();
-                evaluator.get_neighbors(&current, &mut self.neighbors_buf);
+                neighbors_buf.clear();
+                evaluator.get_neighbors(&current, neighbors_buf);
 
-                for neighbor in self.neighbors_buf.drain(..) {
+                for neighbor in neighbors_buf.drain(..) {
                     let mut neighbor = evaluator.base_mut().get_node(neighbor.pos);
                     if neighbor.closed {
                         continue;
@@ -174,7 +222,7 @@ impl PathFinder {
                     neighbor.walked_dist = current.walked_dist + distance;
                     let tentative_g = current.g + distance + neighbor.cost_malus;
 
-                    let in_open = self.open_set.contains(&neighbor);
+                    let in_open = open_set.contains(&neighbor);
                     let is_better = !in_open || tentative_g < neighbor.g;
 
                     if neighbor.walked_dist < max_path_length && is_better {
@@ -185,9 +233,9 @@ impl PathFinder {
                         neighbor.f = neighbor.g + neighbor.h;
 
                         if in_open {
-                            self.open_set.update_node(&neighbor, neighbor);
+                            open_set.update_node(&neighbor, neighbor);
                         } else {
-                            self.open_set.insert(neighbor);
+                            open_set.insert(neighbor);
                         }
                     }
                     evaluator.base_mut().update_node(neighbor);
@@ -201,7 +249,7 @@ impl PathFinder {
             self.debug = Some(PathSearchDebug {
                 open: all_nodes
                     .values()
-                    .filter(|node| self.open_set.contains(*node))
+                    .filter(|node| open_set.contains(*node))
                     .take(512)
                     .map(|node| node.pos)
                     .collect(),
