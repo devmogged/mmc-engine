@@ -15,9 +15,16 @@ from typing import Any
 
 PACKAGE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
-# Pull requests test on Linux only: the free runners are shared by every repository in the org.
-# Pushes to moddedmc run the full matrix.
+# The free runners are shared by every repository in the org. Pull requests test on Linux,
+# pushes to moddedmc add Windows (where most servers run), and only manual runs use every platform.
 PR_TEST_MATRIX = {"include": [{"name": "Linux x64", "os": "ubuntu-latest"}]}
+
+PUSH_TEST_MATRIX = {
+    "include": [
+        {"name": "Linux x64", "os": "ubuntu-latest"},
+        {"name": "Windows x64", "os": "windows-latest"},
+    ]
+}
 
 FULL_TEST_MATRIX = {
     "include": [
@@ -51,6 +58,7 @@ RUST_CI_IGNORED_FILES = {
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/workflows/nix.yml",
     ".github/workflows/docker.yml",
+    ".github/workflows/gametest-cli.yml",
     ".github/workflows/nightly.yml",
     ".github/workflows/release.yml",
     ".github/workflows/sync-wit.yml",
@@ -238,8 +246,18 @@ def plan(args: argparse.Namespace) -> None:
     package_roots, reverse_dependencies = package_graph(workspace_root, packages)
     all_packages = sorted(reverse_dependencies)
 
+    changed = None
     if args.event == "pull_request":
         changed = changed_paths(args.base, args.head)
+    elif args.event == "push" and args.base:
+        # The base is the last commit a push run passed on, so changes from pushes whose runs
+        # were cancelled or failed are still checked. Fall back to everything if it is gone.
+        try:
+            changed = changed_paths(args.base, args.head)
+        except subprocess.CalledProcessError:
+            print(f"Cannot diff from {args.base}; checking everything")
+
+    if changed is not None:
         selected, run_full, reason = select_packages(
             changed, package_roots, reverse_dependencies
         )
@@ -249,12 +267,15 @@ def plan(args: argparse.Namespace) -> None:
         run_full = True
         should_check_wit = True
         reason = {
-            "push": "Pushed to master",
+            "push": "Pushed to moddedmc with no passing run to diff against",
             "workflow_dispatch": "Started manually",
         }.get(args.event, f"Triggered by {args.event.replace('_', ' ')}")
 
     has_code = bool(selected)
-    test_matrix = FULL_TEST_MATRIX if run_full and args.event != "pull_request" else PR_TEST_MATRIX
+    test_matrix = {
+        "workflow_dispatch": FULL_TEST_MATRIX,
+        "push": PUSH_TEST_MATRIX,
+    }.get(args.event, PR_TEST_MATRIX)
     outputs = {
         "affected_packages": json.dumps(selected, separators=(",", ":")),
         "has_code": str(has_code).lower(),
