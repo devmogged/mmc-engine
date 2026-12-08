@@ -14,6 +14,7 @@ enum BorrowKind {
 struct GoalSlot {
     value: Option<PrioritizedGoal>,
     borrowed: Option<BorrowKind>,
+    waiters: u32,
 }
 
 struct RegisteredGoal {
@@ -43,7 +44,11 @@ impl Drop for BorrowedGoal<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.value = self.value.take();
         slot.borrowed = None;
-        self.entry.available.notify_all();
+        let has_waiters = slot.waiters > 0;
+        drop(slot);
+        if has_waiters {
+            self.entry.available.notify_all();
+        }
     }
 }
 
@@ -68,10 +73,12 @@ impl RegisteredGoal {
             if kind == BorrowKind::Reach {
                 return None;
             }
+            slot.waiters += 1;
             slot = self
                 .available
                 .wait(slot)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.waiters -= 1;
         }
         if !self.registered.load(Relaxed) {
             return None;
@@ -95,10 +102,12 @@ impl RegisteredGoal {
                 Some(BorrowKind::Callback) => return,
                 // Reporting must not invoke gameplay callbacks, including stop.
                 Some(BorrowKind::Reach) => {
+                    slot.waiters += 1;
                     slot = self
                         .available
                         .wait(slot)
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    slot.waiters -= 1;
                 }
                 None => break,
             }
@@ -175,6 +184,7 @@ impl GoalSelector {
             goal: Mutex::new(GoalSlot {
                 value: Some(goal),
                 borrowed: None,
+                waiters: 0,
             }),
             available: Condvar::new(),
         });
@@ -365,7 +375,10 @@ impl GoalSelector {
             None
         };
         drop(borrowed);
-        mob.get_mob_entity().process_navigation_updates();
+        let mob_entity = mob.get_mob_entity();
+        if !mob_entity.pending_navigation_updates.is_empty() {
+            mob_entity.process_navigation_updates();
+        }
         if !entry.registered.load(Relaxed) {
             entry.finish_retirement(mob);
             return None;
@@ -374,31 +387,39 @@ impl GoalSelector {
     }
 
     fn can_replace_all(selector: &Self, entry: &RegisteredGoal, mob: &dyn Mob) -> bool {
-        for control in Controls::ITER {
-            let owner = {
-                let state = Self::lock(selector);
-                if !Self::candidate(entry, state.disabled_controls.load()) {
-                    return false;
-                }
-                if !entry.controls.load().get(control) {
+        let owners = {
+            let state = Self::lock(selector);
+            if !Self::candidate(entry, state.disabled_controls.load()) {
+                return false;
+            }
+            let controls = entry.controls.load();
+            let mut owners: [Option<Arc<RegisteredGoal>>; 4] = [None, None, None, None];
+            for control in Controls::ITER {
+                if !controls.get(control) {
                     continue;
                 }
-                state.goals_by_control[control.idx()].clone()
-            };
-            if let Some(owner) = owner {
-                if owner.priority < entry.priority
-                    || (owner.priority == entry.priority && (!entry.before_native || owner.managed))
-                {
-                    return false;
+                if let Some(owner) = &state.goals_by_control[control.idx()] {
+                    if owner.priority < entry.priority
+                        || (owner.priority == entry.priority
+                            && (!entry.before_native || owner.managed))
+                    {
+                        return false;
+                    }
+                    owners[control.idx()] = Some(Arc::clone(owner));
                 }
-                let can_stop = Self::call(selector, &owner, mob, None, |goal| goal.can_stop());
+            }
+            owners
+        };
+        for control in Controls::ITER {
+            if let Some(owner) = &owners[control.idx()] {
+                let can_stop = Self::call(selector, owner, mob, None, |goal| goal.can_stop());
                 let state = Self::lock(selector);
                 if !Self::candidate(entry, state.disabled_controls.load()) {
                     return false;
                 }
                 if state.goals_by_control[control.idx()]
                     .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &owner))
+                    .is_some_and(|current| Arc::ptr_eq(current, owner))
                     && can_stop != Some(true)
                 {
                     return false;
