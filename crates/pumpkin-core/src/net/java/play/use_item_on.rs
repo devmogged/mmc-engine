@@ -318,6 +318,17 @@ impl JavaClient {
                 item,
             );
         }
+        if let Some(placed_position) = placed_position
+            && let Some(hook) = crate::block::registry::player_block_placement_committed_hook()
+        {
+            hook(
+                &world,
+                player,
+                hand,
+                placed_position,
+                world.get_block_state_id(&placed_position),
+            );
+        }
 
         Ok(())
     }
