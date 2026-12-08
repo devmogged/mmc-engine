@@ -83,6 +83,18 @@ pub trait BlockEntity: Any + Send + Sync {
     where
         Self: Sized;
     fn tick(&self, _world: &Arc<World>) {}
+    /// Returns `false` when this block entity neither overrides [`Self::tick`] nor
+    /// [`Self::is_comparator_dirty`], allowing `World::tick` to skip cloning and scanning it.
+    fn needs_tick(&self) -> bool {
+        true
+    }
+    /// Returns `false` for transient block entities (such as moving pistons without a
+    /// carried container) whose NBT does not need to be eagerly serialized into
+    /// `ChunkData::pending_block_entities` on placement. Chunk saves and unloads still
+    /// persist live entities via `World::snapshot_block_entities`.
+    fn eager_pending_nbt(&self) -> bool {
+        true
+    }
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 
@@ -145,6 +157,12 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
+    /// Obtain NBT data for `CBlockEntityData` updates after initial chunk send
+    /// (Vanilla `BlockEntity.getUpdatePacket()`). Defaults to [`Self::chunk_data_nbt`].
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        self.chunk_data_nbt()
+    }
+
     /// Obtain block actor NBT for fields Bedrock does not include in its block state.
     fn bedrock_block_actor_data(&self, _state_id: BlockStateId) -> Option<NbtCompound> {
         None
@@ -186,6 +204,10 @@ pub trait BlockEntity: Any + Send + Sync {
     }
 
     fn set_block_state(&mut self, _block_state: BlockStateId) {}
+
+    fn needs_world_ref(&self) -> bool {
+        true
+    }
 
     fn set_world(&self, _world: std::sync::Weak<World>) {}
 

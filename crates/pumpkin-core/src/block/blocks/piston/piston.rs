@@ -149,16 +149,18 @@ impl PistonBlock {
 
         // Extend Piston
         if r#type == 0 {
-            let mut event =
-                crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
-                    *pos,
-                    format!("{dir:?}"),
-                );
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.cancelled {
-                return false;
+            if world.has_plugin_event(crate::plugin::EVENT_FLAG_PISTON_EXTEND) {
+                let mut event =
+                    crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
+                        *pos,
+                        format!("{dir:?}"),
+                    );
+                if let Some(server) = world.server.upgrade() {
+                    event = server.plugin_manager.fire_blocking(&server, event);
+                }
+                if event.cancelled {
+                    return false;
+                }
             }
 
             if !move_piston(world, dir, pos, true, sticky) {
@@ -179,29 +181,32 @@ impl PistonBlock {
                 0.5,
                 pitch,
             );
-            world.emit_game_event(
-                pumpkin_data::game_event::GameEvent::BlockActivate.name(),
+            world.emit_game_event_kind(
+                pumpkin_data::game_event::GameEvent::BlockActivate,
                 pos.to_centered_f64(),
             );
             return true;
         }
         // Reduce Piston
 
-        let mut event =
-            crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
-                *pos,
-                format!("{dir:?}"),
-            );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
-            return false;
+        if world.has_plugin_event(crate::plugin::EVENT_FLAG_PISTON_RETRACT) {
+            let mut event =
+                crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+                    *pos,
+                    format!("{dir:?}"),
+                );
+            if let Some(server) = world.server.upgrade() {
+                event = server.plugin_manager.fire_blocking(&server, event);
+            }
+            if event.cancelled {
+                return false;
+            }
         }
 
         let extended_pos = pos.offset(dir.to_offset());
 
-        if let Some(block_entity) = world.get_block_entity(&extended_pos)
+        if world.get_block(&extended_pos) == &Block::MOVING_PISTON
+            && let Some(block_entity) = world.get_block_entity(&extended_pos)
             && let Some(piston) = block_entity.as_any().downcast_ref::<PistonBlockEntity>()
         {
             piston.finish(world);
@@ -290,8 +295,8 @@ impl PistonBlock {
             0.5,
             pitch,
         );
-        world.emit_game_event(
-            pumpkin_data::game_event::GameEvent::BlockDeactivate.name(),
+        world.emit_game_event_kind(
+            pumpkin_data::game_event::GameEvent::BlockDeactivate,
             pos.to_centered_f64(),
         );
         true
@@ -300,24 +305,26 @@ impl PistonBlock {
 
 fn should_extend(world: &World, block_pos: &BlockPos, piston_dir: BlockDirection) -> bool {
     for dir in BlockDirection::all() {
+        // Pistons can't be powered from the same direction as they are facing
+        if dir == piston_dir {
+            continue;
+        }
         let neighbor_pos = block_pos.offset(dir.to_offset());
         let (block, state) = world.get_block_and_state(&neighbor_pos);
-        // Pistons can't be powered from the same direction as they are facing
-        if dir == piston_dir || !is_emitting_redstone_power(block, state, world, &neighbor_pos, dir)
-        {
-            continue;
+        if is_emitting_redstone_power(block, state, world, &neighbor_pos, dir) {
+            return true;
         }
-        return true;
     }
+    let above = block_pos.up();
     for dir in BlockDirection::all() {
-        let neighbor_pos = block_pos.up().offset(dir.to_offset());
-        let (block, state) = world.get_block_and_state(&neighbor_pos);
-        if dir == BlockDirection::Down
-            || !is_emitting_redstone_power(block, state, world, &neighbor_pos, dir)
-        {
+        if dir == BlockDirection::Down {
             continue;
         }
-        return true;
+        let neighbor_pos = above.offset(dir.to_offset());
+        let (block, state) = world.get_block_and_state(&neighbor_pos);
+        if is_emitting_redstone_power(block, state, world, &neighbor_pos, dir) {
+            return true;
+        }
     }
     false
 }
@@ -378,15 +385,16 @@ fn move_piston(
         return false;
     }
 
-    let mut moved_blocks_map: FxHashMap<BlockPos, &BlockState> = FxHashMap::default();
     let moved_blocks: Vec<BlockPos> = handler.moved_blocks;
+    // At most 12 moved blocks (`MAX_MOVABLE_BLOCKS`); a small Vec avoids FxHashMap allocation.
+    let mut moved_block_states: Vec<&BlockState> = Vec::with_capacity(moved_blocks.len());
+    let mut remaining_vacated: Vec<(BlockPos, &BlockState)> =
+        Vec::with_capacity(moved_blocks.len());
 
-    let mut moved_block_states: Vec<&BlockState> = Vec::new();
-
-    for &block_pos in &moved_blocks {
-        let block_state = world.get_block_state(&block_pos);
+    for &pos in &moved_blocks {
+        let block_state = world.get_block_state(&pos);
         moved_block_states.push(block_state);
-        moved_blocks_map.insert(block_pos, block_state);
+        remaining_vacated.push((pos, block_state));
     }
 
     let broken_blocks: Vec<BlockPos> = handler.broken_blocks;
@@ -430,43 +438,43 @@ fn move_piston(
         return false;
     }
 
-    for (index, &moved_block_pos) in moved_blocks.iter().rev().enumerate() {
-        let block_state = world.get_block_state(&moved_block_pos);
-        let target_pos = moved_block_pos.offset(move_direction.to_offset());
-        moved_blocks_map.remove(&target_pos);
+    let mut moving_props = MovingPistonLikeProperties::default(&Block::MOVING_PISTON);
+    moving_props.facing = dir.to_facing();
+    let moving_state = moving_props.to_state_id(&Block::MOVING_PISTON);
 
-        let mut props = MovingPistonLikeProperties::default(&Block::MOVING_PISTON);
-        props.facing = dir.to_facing();
-        let state = props.to_state_id(&Block::MOVING_PISTON);
+    for (index, &moved_block_pos) in moved_blocks.iter().rev().enumerate() {
+        let moved_state = moved_block_states[moved_blocks.len() - 1 - index];
+        let target_pos = moved_block_pos.offset(move_direction.to_offset());
+        if let Some(vacated_idx) = remaining_vacated.iter().position(|(p, _)| *p == target_pos) {
+            remaining_vacated.swap_remove(vacated_idx);
+        }
 
         world.set_block_state(
             &target_pos,
-            state,
+            moving_state,
             BlockFlags::NOTIFY_LISTENERS | BlockFlags::MOVED,
         );
 
-        if let Some(moved_state) = moved_block_states.get(moved_blocks.len() - 1 - index) {
-            let carried_entity = carried_entities.remove(&moved_block_pos);
-            if carried_entity.is_some() {
-                if world.get_block_state_id_if_loaded(&target_pos) != Some(state) {
-                    return false;
-                }
-                // Detach the source without running its inventory drop callback.
-                world.remove_block_entity(&moved_block_pos);
+        let carried_entity = carried_entities.remove(&moved_block_pos);
+        if carried_entity.is_some() {
+            if world.get_block_state_id_if_loaded(&target_pos) != Some(moving_state) {
+                return false;
             }
-            world.add_block_entity(Arc::new(PistonBlockEntity {
-                position: target_pos,
-                facing: dir.to_facing().to_block_direction(),
-                pushed_block_state: moved_state,
-                current_progress: 0.0.into(),
-                last_progress: 0.0.into(),
-                extending: extend,
-                source: false,
-                carried_entity,
-                payload_claimed: false.into(),
-            }));
+            // Detach the source without running its inventory drop callback.
+            world.remove_block_entity(&moved_block_pos);
         }
-        affected_block_states.push(block_state);
+        world.add_block_entity(Arc::new(PistonBlockEntity {
+            position: target_pos,
+            facing: dir,
+            pushed_block_state: moved_state,
+            current_progress: 0.0.into(),
+            last_progress: 0.0.into(),
+            extending: extend,
+            source: false,
+            carried_entity,
+            payload_claimed: false.into(),
+        }));
+        affected_block_states.push(moved_state);
     }
 
     if extend {
@@ -478,7 +486,12 @@ fn move_piston(
         let mut props = MovingPistonLikeProperties::default(&Block::MOVING_PISTON);
         props.facing = dir.to_facing();
         props.r#type = pistion_type;
-        moved_blocks_map.remove(&extended_pos);
+        if let Some(vacated_idx) = remaining_vacated
+            .iter()
+            .position(|(p, _)| *p == extended_pos)
+        {
+            remaining_vacated.swap_remove(vacated_idx);
+        }
         world.set_block_state(
             &extended_pos,
             props.to_state_id(&Block::MOVING_PISTON),
@@ -501,7 +514,7 @@ fn move_piston(
     }
 
     let air_state = Block::AIR.default_state.id;
-    for &pos in moved_blocks_map.keys() {
+    for &(pos, _) in &remaining_vacated {
         world.set_block_state(
             &pos,
             air_state,
@@ -509,21 +522,17 @@ fn move_piston(
         );
     }
 
-    for (pos, state) in &moved_blocks_map {
+    for &(pos, state) in &remaining_vacated {
         world.block_registry.prepare(
             world,
-            pos,
+            &pos,
             Block::from_state_id(state.id),
             state.id,
             BlockFlags::NOTIFY_LISTENERS,
         );
-        world
-            .block_registry
-            .update_neighbors(world, pos, BlockFlags::NOTIFY_LISTENERS);
-        world.block_registry.prepare(
+        world.block_registry.update_neighbors_with_state(
             world,
-            pos,
-            &Block::AIR,
+            &pos,
             air_state,
             BlockFlags::NOTIFY_LISTENERS,
         );

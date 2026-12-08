@@ -2049,7 +2049,21 @@ impl BlockRegistry {
         old_state_id: BlockStateId,
         notify: bool,
     ) {
-        let state = world.get_block_state(position);
+        let _ = self.on_placed_checked(world, block, state_id, position, old_state_id, notify);
+    }
+
+    /// Runs block placement hooks and returns `true` when a `PumpkinBlock` callback executed
+    /// (meaning the block at `position` may have been mutated during placement).
+    pub(crate) fn on_placed_checked(
+        &self,
+        world: &Arc<World>,
+        block: &Block,
+        state_id: BlockStateId,
+        position: &BlockPos,
+        old_state_id: BlockStateId,
+        notify: bool,
+    ) -> bool {
+        let state = BlockState::from_id(state_id);
         if state.has_block_entity()
             && world.get_block_entity(position).is_none()
             && let Some(entity) =
@@ -2068,7 +2082,9 @@ impl BlockRegistry {
                 position,
                 notify,
             });
+            return true;
         }
+        false
     }
 
     pub fn on_placed_fluid(
@@ -2079,11 +2095,16 @@ impl BlockRegistry {
         position: &BlockPos,
         old_state_id: BlockStateId,
         notify: bool,
-    ) {
+    ) -> bool {
+        if fluid.id == Fluid::EMPTY.id {
+            return false;
+        }
         let pumpkin_fluid = self.get_pumpkin_fluid(fluid.id);
         if let Some(pumpkin_fluid) = pumpkin_fluid {
             pumpkin_fluid.placed(world, fluid, state_id, position, old_state_id, notify);
+            return true;
         }
+        false
     }
 
     pub fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
@@ -2269,11 +2290,18 @@ impl BlockRegistry {
     }
 
     pub fn update_neighbors(&self, world: &Arc<World>, position: &BlockPos, flags: BlockFlags) {
-        for direction in BlockDirection::abstract_block_update_order() {
-            let pos = position.offset(direction.to_offset());
+        let state_id = world.get_block_state_id(position);
+        self.update_neighbors_with_state(world, position, state_id, flags);
+    }
 
-            world.replace_with_state_for_neighbor_update(&pos, direction.opposite(), flags);
-        }
+    pub fn update_neighbors_with_state(
+        &self,
+        world: &Arc<World>,
+        position: &BlockPos,
+        state_id: BlockStateId,
+        flags: BlockFlags,
+    ) {
+        world.update_shapes_around(position, state_id, flags);
     }
 
     pub fn on_neighbor_update(

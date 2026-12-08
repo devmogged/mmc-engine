@@ -54,44 +54,24 @@ impl BlockBehaviour for RepeaterBlock {
         // in front. Pumpkin's `placed` only sets the block-type, so `update_target` below does it.
         if now_powered && !should_be_powered {
             props.powered = false;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
-            RedstoneGateBlock::update_target(
-                self,
-                args.world,
-                *args.position,
-                props.to_state_id(block),
-                block,
-            );
+            let new_state_id = props.to_state_id(block);
+            args.world
+                .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_LISTENERS);
+            RedstoneGateBlock::update_target(self, args.world, *args.position, new_state_id, block);
         } else if !now_powered {
             props.powered = true;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
+            let new_state_id = props.to_state_id(block);
+            args.world
+                .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_LISTENERS);
             if !should_be_powered {
                 args.world.schedule_block_tick(
                     block,
                     *args.position,
-                    RedstoneGateBlock::get_update_delay_internal(
-                        self,
-                        props.to_state_id(block),
-                        block,
-                    ),
+                    props.delay * 2,
                     TickPriority::VeryHigh,
                 );
             }
-            RedstoneGateBlock::update_target(
-                self,
-                args.world,
-                *args.position,
-                props.to_state_id(block),
-                block,
-            );
+            RedstoneGateBlock::update_target(self, args.world, *args.position, new_state_id, block);
         }
     }
 
@@ -204,12 +184,7 @@ impl RedstoneGateBlock<RepeaterProperties> for RepeaterBlock {
                     TickPriority::High
                 };
 
-            world.schedule_block_tick(
-                block,
-                pos,
-                RedstoneGateBlock::get_update_delay_internal(self, state.id, block),
-                priority,
-            );
+            world.schedule_block_tick(block, pos, props.delay * 2, priority);
         }
     }
 
@@ -241,6 +216,6 @@ impl RepeaterBlock {
         state_id: BlockStateId,
         block: &Block,
     ) -> bool {
-        Self::get_max_input_level_sides(self, world, pos, state_id, block, true) > 0
+        Self::has_input_level_sides(self, world, pos, state_id, block, true)
     }
 }

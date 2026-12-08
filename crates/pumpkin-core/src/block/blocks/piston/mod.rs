@@ -57,7 +57,7 @@ impl<'a> PistonHandler<'a> {
             retracted,
             motion_direction,
             pos_to,
-            moved_blocks: Vec::new(),
+            moved_blocks: Vec::with_capacity(MAX_MOVABLE_BLOCKS),
             broken_blocks: Vec::new(),
         }
     }
@@ -212,16 +212,7 @@ impl<'a> PistonHandler<'a> {
     }
 
     fn set_moved_blocks(&mut self, from: usize, to: usize) {
-        let mut list = Vec::new();
-        let mut list2 = Vec::new();
-        let mut list3 = Vec::new();
-        list.extend_from_slice(&self.moved_blocks[0..to]);
-        list2.extend_from_slice(&self.moved_blocks[self.moved_blocks.len() - from..]);
-        list3.extend_from_slice(&self.moved_blocks[to..self.moved_blocks.len() - from]);
-        self.moved_blocks.clear();
-        self.moved_blocks.extend(list);
-        self.moved_blocks.extend(list2);
-        self.moved_blocks.extend(list3);
+        self.moved_blocks[to..].rotate_right(from);
     }
 
     fn connects(from: &BlockState, to: &BlockState, side: BlockDirection, vanilla: bool) -> bool {

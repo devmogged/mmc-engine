@@ -1,4 +1,8 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{
@@ -20,7 +24,7 @@ use crate::block::{
 };
 use crate::world::World;
 
-use super::get_redstone_power_no_dust;
+use super::get_redstone_power_no_dust_from_wire;
 
 type RedstoneWireProperties = RedstoneWireLikeProperties;
 
@@ -201,9 +205,8 @@ impl BlockBehaviour for RedstoneWireBlock {
         if args.direction == BlockDirection::Up {
             return wire.power;
         }
-        let wire = get_connection_state(args.world, wire, args.position);
         if let Some(horizontal) = args.direction.opposite().to_horizontal_facing()
-            && is_side_connected_prop(wire, horizontal)
+            && is_connected_towards(args.world, wire, args.position, horizontal)
         {
             return wire.power;
         }
@@ -272,34 +275,361 @@ impl BlockBehaviour for RedstoneWireBlock {
 }
 
 // ---------------------------------------------------------------------------
-// Evaluator Logic (matching DefaultRedstoneWireEvaluator)
+// Evaluator Logic (O(N) bucket-queue wave evaluator with Vanilla parity)
 // ---------------------------------------------------------------------------
 
+struct WireEvalScratch {
+    /// Wires visited during a wave: `pos -> (original_props, new_power)`
+    wires: FxHashMap<BlockPos, (RedstoneWireProperties, u8)>,
+    /// Stable insertion order so writes & neighbor updates are deterministic
+    order: Vec<BlockPos>,
+    /// 16 power-level buckets for O(N) decreasing-power propagation
+    buckets: [Vec<BlockPos>; 16],
+    /// BFS queue for falling-edge discovery: `(pos, old_power)`
+    bfs: VecDeque<(BlockPos, u8)>,
+    /// Deduplicated neighbor notification targets
+    notify_seen: FxHashSet<BlockPos>,
+    notify_order: Vec<BlockPos>,
+}
+
+impl WireEvalScratch {
+    fn new() -> Self {
+        Self {
+            wires: FxHashMap::default(),
+            order: Vec::new(),
+            buckets: std::array::from_fn(|_| Vec::new()),
+            bfs: VecDeque::new(),
+            notify_seen: FxHashSet::default(),
+            notify_order: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.wires.clear();
+        self.order.clear();
+        for b in &mut self.buckets {
+            b.clear();
+        }
+        self.bfs.clear();
+        self.notify_seen.clear();
+        self.notify_order.clear();
+    }
+}
+
+thread_local! {
+    static WIRE_SCRATCH: RefCell<Option<WireEvalScratch>> = const { RefCell::new(None) };
+}
+
+fn take_scratch() -> WireEvalScratch {
+    WIRE_SCRATCH
+        .with(|cell| cell.borrow_mut().take())
+        .unwrap_or_else(WireEvalScratch::new)
+}
+
+fn return_scratch(mut scratch: WireEvalScratch) {
+    scratch.clear();
+    if scratch.order.capacity() > 4096 {
+        scratch.order.shrink_to(4096);
+    }
+    if scratch.notify_order.capacity() > 4096 {
+        scratch.notify_order.shrink_to(4096);
+    }
+    WIRE_SCRATCH.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(scratch);
+        }
+    });
+}
+
+/// Calls `f(dst_pos, dst_wire_props)` for every neighboring `REDSTONE_WIRE` `dst`
+/// that can receive wire signal FROM `src` (exact inverse of `get_incoming_wire_signal`).
+fn for_each_outgoing_wire_neighbor(
+    world: &World,
+    src: &BlockPos,
+    mut f: impl FnMut(BlockPos, RedstoneWireProperties),
+) {
+    let is_up_solid = world.get_block_state(&src.up()).is_solid_block();
+    let is_down_solid = world.get_block_state(&src.down()).is_solid_block();
+
+    for direction in BlockDirection::horizontal() {
+        let neighbor_pos = src.offset(direction.to_offset());
+        let (neighbor_block, neighbor_state) = world.get_block_and_state(&neighbor_pos);
+
+        // Same level
+        if neighbor_block == &Block::REDSTONE_WIRE {
+            f(
+                neighbor_pos,
+                RedstoneWireProperties::from_state_id(neighbor_state.id),
+            );
+        }
+
+        // Going UP: dst = neighbor.up(); dst receives from src iff !is_solid(src.up()).
+        // A redstone wire cannot sit on air or on another redstone wire, so skip those reads.
+        if !is_up_solid && !neighbor_state.is_air() && neighbor_block != &Block::REDSTONE_WIRE {
+            let up_pos = neighbor_pos.up();
+            let (up_block, up_state) = world.get_block_and_state(&up_pos);
+            if up_block == &Block::REDSTONE_WIRE {
+                f(up_pos, RedstoneWireProperties::from_state_id(up_state.id));
+            }
+        }
+
+        // Going DOWN: dst = neighbor.down(); dst receives from src iff !is_solid(neighbor) && is_solid(src.down())
+        if is_down_solid && !neighbor_state.is_solid_block() {
+            let down_pos = neighbor_pos.down();
+            let (down_block, down_state) = world.get_block_and_state(&down_pos);
+            if down_block == &Block::REDSTONE_WIRE {
+                f(
+                    down_pos,
+                    RedstoneWireProperties::from_state_id(down_state.id),
+                );
+            }
+        }
+    }
+}
+
+/// Computes `max(block_signal, incoming_wire_signal)` in a single pass over `pos`'s neighbors,
+/// optionally excluding wires in `excluded` from incoming wire signal.
+fn get_combined_signal(
+    world: &World,
+    pos: &BlockPos,
+    excluded: Option<&FxHashMap<BlockPos, (RedstoneWireProperties, u8)>>,
+) -> u8 {
+    if WIRE_POWER_HOOK.get().is_some_and(|hook| hook(world, pos)) {
+        return 15;
+    }
+
+    let up_pos = pos.up();
+    let (up_block, up_state) = world.get_block_and_state(&up_pos);
+    let is_up_conductor = up_state.is_solid_block();
+    let mut max_block_signal =
+        get_redstone_power_no_dust_from_wire(up_block, up_state, world, up_pos, BlockDirection::Up);
+    if max_block_signal == 15 {
+        return 15;
+    }
+
+    let down_pos = pos.down();
+    let (down_block, down_state) = world.get_block_and_state(&down_pos);
+    let down_signal = get_redstone_power_no_dust_from_wire(
+        down_block,
+        down_state,
+        world,
+        down_pos,
+        BlockDirection::Down,
+    );
+    if down_signal == 15 {
+        return 15;
+    }
+    max_block_signal = max_block_signal.max(down_signal);
+
+    let mut max_wire_signal = 0u8;
+    for direction in BlockDirection::horizontal() {
+        let neighbor_pos = pos.offset(direction.to_offset());
+        let (neighbor_block, neighbor_state) = world.get_block_and_state(&neighbor_pos);
+
+        if neighbor_block == &Block::REDSTONE_WIRE {
+            if !excluded.is_some_and(|map| map.contains_key(&neighbor_pos)) {
+                let wire = RedstoneWireProperties::from_state_id(neighbor_state.id);
+                max_wire_signal = max_wire_signal.max(wire.power);
+            }
+            if max_block_signal < 14 && max_wire_signal < 15 {
+                let neighbor_down_pos = neighbor_pos.down();
+                if !excluded.is_some_and(|map| map.contains_key(&neighbor_down_pos)) {
+                    let (down_block, down_state) = world.get_block_and_state(&neighbor_down_pos);
+                    if down_block == &Block::REDSTONE_WIRE {
+                        let wire = RedstoneWireProperties::from_state_id(down_state.id);
+                        max_wire_signal = max_wire_signal.max(wire.power);
+                    }
+                }
+            }
+        } else {
+            let signal = get_redstone_power_no_dust_from_wire(
+                neighbor_block,
+                neighbor_state,
+                world,
+                neighbor_pos,
+                direction.to_block_direction(),
+            );
+            if signal == 15 {
+                return 15;
+            }
+            max_block_signal = max_block_signal.max(signal);
+
+            if max_block_signal < 14 && max_wire_signal < 15 {
+                if !is_up_conductor && neighbor_state.is_solid_block() {
+                    let neighbor_up_pos = neighbor_pos.up();
+                    if !excluded.is_some_and(|map| map.contains_key(&neighbor_up_pos)) {
+                        let (up_block, up_state) = world.get_block_and_state(&neighbor_up_pos);
+                        if up_block == &Block::REDSTONE_WIRE {
+                            let wire = RedstoneWireProperties::from_state_id(up_state.id);
+                            max_wire_signal = max_wire_signal.max(wire.power);
+                        }
+                    }
+                } else if !neighbor_state.is_solid_block() {
+                    let neighbor_down_pos = neighbor_pos.down();
+                    if !excluded.is_some_and(|map| map.contains_key(&neighbor_down_pos)) {
+                        let (down_block, down_state) =
+                            world.get_block_and_state(&neighbor_down_pos);
+                        if down_block == &Block::REDSTONE_WIRE {
+                            let wire = RedstoneWireProperties::from_state_id(down_state.id);
+                            max_wire_signal = max_wire_signal.max(wire.power);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    max_block_signal.max(max_wire_signal.saturating_sub(1))
+}
+
+#[expect(clippy::too_many_lines)]
 pub fn update_power_strength(world: &Arc<World>, pos: &BlockPos) {
     let (block, state) = world.get_block_and_state(pos);
     if block != &Block::REDSTONE_WIRE {
         return;
     }
 
-    let mut wire = RedstoneWireProperties::from_state_id(state.id);
+    let start_wire = RedstoneWireProperties::from_state_id(state.id);
     let target_strength = calculate_target_strength(world, pos);
+    if start_wire.power == target_strength {
+        return;
+    }
 
-    if wire.power != target_strength {
-        wire.power = target_strength;
-        let new_state_id = wire.to_state_id(&Block::REDSTONE_WIRE);
+    let mut scratch = take_scratch();
 
-        world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_LISTENERS);
+    if target_strength > start_wire.power {
+        // Rising edge: power can only increase along outgoing wire edges.
+        scratch.wires.insert(*pos, (start_wire, target_strength));
+        scratch.order.push(*pos);
+        scratch.buckets[usize::from(target_strength)].push(*pos);
 
-        let mut to_update = Vec::with_capacity(7);
-        to_update.push(*pos);
-        for direction in BlockDirection::all() {
-            to_update.push(pos.offset(direction.to_offset()));
+        for power in (2..=15usize).rev() {
+            let mut idx = 0;
+            while idx < scratch.buckets[power].len() {
+                let cur_pos = scratch.buckets[power][idx];
+                idx += 1;
+                let Some(&(_, cur_p)) = scratch.wires.get(&cur_pos) else {
+                    continue;
+                };
+                if usize::from(cur_p) != power {
+                    continue;
+                }
+                let next_p = cur_p - 1;
+                for_each_outgoing_wire_neighbor(world, &cur_pos, |dst_pos, dst_wire| {
+                    let existing = scratch
+                        .wires
+                        .get(&dst_pos)
+                        .map_or(dst_wire.power, |&(_, p)| p);
+                    if next_p > existing {
+                        if let Some(entry) = scratch.wires.get_mut(&dst_pos) {
+                            entry.1 = next_p;
+                        } else {
+                            scratch.wires.insert(dst_pos, (dst_wire, next_p));
+                            scratch.order.push(dst_pos);
+                        }
+                        scratch.buckets[usize::from(next_p)].push(dst_pos);
+                    }
+                });
+            }
+        }
+    } else {
+        // Falling edge: Phase 1 collects every wire whose power could have depended on `pos`.
+        scratch.wires.insert(*pos, (start_wire, 0));
+        scratch.order.push(*pos);
+        scratch.bfs.push_back((*pos, start_wire.power));
+
+        while let Some((cur_pos, old_p)) = scratch.bfs.pop_front() {
+            if old_p <= 1 {
+                continue;
+            }
+            for_each_outgoing_wire_neighbor(world, &cur_pos, |dst_pos, dst_wire| {
+                if dst_wire.power > 0
+                    && dst_wire.power < old_p
+                    && !scratch.wires.contains_key(&dst_pos)
+                {
+                    scratch.wires.insert(dst_pos, (dst_wire, 0));
+                    scratch.order.push(dst_pos);
+                    scratch.bfs.push_back((dst_pos, dst_wire.power));
+                }
+            });
         }
 
-        for block_pos in to_update {
-            update_neighbors_at(world, &block_pos, &Block::REDSTONE_WIRE);
+        // Phase 2: seed every visited wire with external block sources and unvisited wire neighbors.
+        for i in 0..scratch.order.len() {
+            let cur_pos = scratch.order[i];
+            let seed = get_combined_signal(world, &cur_pos, Some(&scratch.wires));
+            if seed > 0 {
+                if let Some(entry) = scratch.wires.get_mut(&cur_pos) {
+                    entry.1 = seed;
+                }
+                scratch.buckets[usize::from(seed)].push(cur_pos);
+            }
+        }
+
+        // Re-propagate max power strictly within the visited subgraph.
+        for power in (2..=15usize).rev() {
+            let mut idx = 0;
+            while idx < scratch.buckets[power].len() {
+                let cur_pos = scratch.buckets[power][idx];
+                idx += 1;
+                let Some(&(_, cur_p)) = scratch.wires.get(&cur_pos) else {
+                    continue;
+                };
+                if usize::from(cur_p) != power {
+                    continue;
+                }
+                let next_p = cur_p - 1;
+                for_each_outgoing_wire_neighbor(world, &cur_pos, |dst_pos, _| {
+                    if let Some(entry) = scratch.wires.get_mut(&dst_pos)
+                        && next_p > entry.1
+                    {
+                        entry.1 = next_p;
+                        scratch.buckets[usize::from(next_p)].push(dst_pos);
+                    }
+                });
+            }
         }
     }
+
+    // Phase 3: write each changed wire state ONCE, and collect deduplicated non-wave neighbor updates.
+    for i in 0..scratch.order.len() {
+        let cur_pos = scratch.order[i];
+        let Some(&(mut wire, new_power)) = scratch.wires.get(&cur_pos) else {
+            continue;
+        };
+        if wire.power == new_power {
+            continue;
+        }
+        wire.power = new_power;
+        let new_state_id = wire.to_state_id(&Block::REDSTONE_WIRE);
+        world.set_block_state(&cur_pos, new_state_id, BlockFlags::NOTIFY_LISTENERS);
+
+        for center_offset in [
+            None,
+            Some(BlockDirection::Down),
+            Some(BlockDirection::Up),
+            Some(BlockDirection::North),
+            Some(BlockDirection::South),
+            Some(BlockDirection::West),
+            Some(BlockDirection::East),
+        ] {
+            let center = center_offset.map_or(cur_pos, |dir| cur_pos.offset(dir.to_offset()));
+            for dir in BlockDirection::update_order() {
+                let target = center.offset(dir.to_offset());
+                if !scratch.wires.contains_key(&target) && scratch.notify_seen.insert(target) {
+                    scratch.notify_order.push(target);
+                }
+            }
+        }
+    }
+
+    // Move notification targets out and return scratch to TLS before running callbacks,
+    // so any nested redstone update reuses TLS cleanly without aliasing.
+    let targets = std::mem::take(&mut scratch.notify_order);
+    return_scratch(scratch);
+
+    world.update_neighbors_batch(&targets, &Block::REDSTONE_WIRE);
 }
 
 pub type WirePowerHook = fn(&World, &BlockPos) -> bool;
@@ -310,67 +640,7 @@ pub fn install_wire_power_hook(hook: WirePowerHook) -> bool {
 }
 
 fn calculate_target_strength(world: &World, pos: &BlockPos) -> u8 {
-    if WIRE_POWER_HOOK.get().is_some_and(|hook| hook(world, pos)) {
-        return 15;
-    }
-    let block_signal = get_block_signal(world, pos);
-    if block_signal == 15 {
-        return 15;
-    }
-    let wire_signal = get_incoming_wire_signal(world, pos);
-    block_signal.max(wire_signal)
-}
-
-fn get_block_signal(world: &World, pos: &BlockPos) -> u8 {
-    let mut max_signal = 0;
-    for side in BlockDirection::all() {
-        let neighbor_pos = pos.offset(side.to_offset());
-        let (neighbor_block, neighbor_state) = world.get_block_and_state(&neighbor_pos);
-        let signal =
-            get_redstone_power_no_dust(neighbor_block, neighbor_state, world, neighbor_pos, side);
-        if signal == 15 {
-            return 15;
-        }
-        max_signal = max_signal.max(signal);
-    }
-    max_signal
-}
-
-fn get_incoming_wire_signal(world: &World, pos: &BlockPos) -> u8 {
-    let mut max_wire_signal = 0;
-    let up_pos = pos.up();
-    let is_up_conductor = world.get_block_state(&up_pos).is_solid_block();
-
-    for direction in BlockDirection::horizontal() {
-        let neighbor_pos = pos.offset(direction.to_offset());
-        let (neighbor_block, neighbor_state) = world.get_block_and_state(&neighbor_pos);
-
-        // Same level
-        if neighbor_block == &Block::REDSTONE_WIRE {
-            let wire = RedstoneWireProperties::from_state_id(neighbor_state.id);
-            max_wire_signal = max_wire_signal.max(wire.power);
-        }
-
-        // Wire UP: if pos.up() is not a solid conductor, and neighbor is a solid conductor
-        if !is_up_conductor && neighbor_state.is_solid_block() {
-            let neighbor_up_pos = neighbor_pos.up();
-            let (up_block, up_state) = world.get_block_and_state(&neighbor_up_pos);
-            if up_block == &Block::REDSTONE_WIRE {
-                let wire = RedstoneWireProperties::from_state_id(up_state.id);
-                max_wire_signal = max_wire_signal.max(wire.power);
-            }
-        } else if !neighbor_state.is_solid_block() {
-            // Wire DOWN: if neighbor is not a solid conductor
-            let neighbor_down_pos = neighbor_pos.down();
-            let (down_block, down_state) = world.get_block_and_state(&neighbor_down_pos);
-            if down_block == &Block::REDSTONE_WIRE {
-                let wire = RedstoneWireProperties::from_state_id(down_state.id);
-                max_wire_signal = max_wire_signal.max(wire.power);
-            }
-        }
-    }
-
-    max_wire_signal.saturating_sub(1)
+    get_combined_signal(world, pos, None)
 }
 
 pub fn update_neighbors_at(world: &Arc<World>, pos: &BlockPos, source_block: &Block) {
@@ -466,6 +736,51 @@ fn get_missing_connections(
     state
 }
 
+/// Short-circuiting equivalent of `is_side_connected_prop(get_connection_state(world, state, pos), target)`.
+fn is_connected_towards(
+    world: &World,
+    state: RedstoneWireProperties,
+    pos: &BlockPos,
+    target: HorizontalFacing,
+) -> bool {
+    let can_connect_up = !world.get_block_state(&pos.up()).is_solid_block();
+    if get_connecting_side(world, pos, target.to_block_direction(), can_connect_up).is_connected() {
+        return true;
+    }
+    // `get_connection_state` only forces `target` to `Side` when both perpendicular sides are unconnected.
+    if get_connecting_side(
+        world,
+        pos,
+        target.rotate_clockwise().to_block_direction(),
+        can_connect_up,
+    )
+    .is_connected()
+    {
+        return false;
+    }
+    if get_connecting_side(
+        world,
+        pos,
+        target.rotate_counter_clockwise().to_block_direction(),
+        can_connect_up,
+    )
+    .is_connected()
+    {
+        return false;
+    }
+    if !is_dot(state) {
+        return true;
+    }
+    // A dot only expands into a line if its opposite side connects; otherwise all 4 are empty and it stays a dot.
+    get_connecting_side(
+        world,
+        pos,
+        target.opposite().to_block_direction(),
+        can_connect_up,
+    )
+    .is_connected()
+}
+
 fn get_connecting_side(
     world: &World,
     pos: &BlockPos,
@@ -475,11 +790,11 @@ fn get_connecting_side(
     let relative_pos = pos.offset(direction.to_offset());
     let (relative_block, relative_state) = world.get_block_and_state(&relative_pos);
 
-    if can_connect_up {
-        let is_placeable_above =
-            is_trapdoor(relative_block) || can_survive_on(relative_block, relative_state);
+    if can_connect_up
+        && (is_trapdoor(relative_block) || can_survive_on(relative_block, relative_state))
+    {
         let (above_block, above_state) = world.get_block_and_state(&relative_pos.up());
-        if is_placeable_above && should_connect_to(world, above_block, above_state, None) {
+        if should_connect_to(world, above_block, above_state, None) {
             if relative_state.is_side_solid(direction.opposite()) {
                 return WireConnection::Up;
             }
@@ -487,15 +802,17 @@ fn get_connecting_side(
         }
     }
 
-    let connects_to_relative =
-        should_connect_to(world, relative_block, relative_state, Some(direction));
+    if should_connect_to(world, relative_block, relative_state, Some(direction)) {
+        return WireConnection::Side;
+    }
+    if relative_state.is_solid_block() {
+        return WireConnection::None;
+    }
     let (below_block, below_state) = world.get_block_and_state(&relative_pos.down());
-    let connects_to_below = should_connect_to(world, below_block, below_state, None);
-
-    if !connects_to_relative && (relative_state.is_solid_block() || !connects_to_below) {
-        WireConnection::None
-    } else {
+    if should_connect_to(world, below_block, below_state, None) {
         WireConnection::Side
+    } else {
+        WireConnection::None
     }
 }
 
@@ -683,5 +1000,126 @@ impl CardinalWireConnectionExt for WestRedstone {
             Self::Up => WireConnection::Up,
             Self::None => WireConnection::None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
+
+    fn wire_power(world: &World, pos: BlockPos) -> u8 {
+        let state = world.get_block_state(&pos);
+        assert_eq!(Block::from_state_id(state.id), &Block::REDSTONE_WIRE);
+        RedstoneWireProperties::from_state_id(state.id).power
+    }
+
+    #[tokio::test]
+    async fn wave_evaluator_handles_rising_falling_alternate_source_and_glass_diode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for cx in 0..=2 {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(cx, 0), ChunkData::empty_sync(cx, 0));
+        }
+
+        // Stone floor and 16-block wire line at x = 1..=16, y = 65, z = 4.
+        for x in 0..=18 {
+            world.set_block_state(
+                &BlockPos::new(x, 64, 4),
+                Block::STONE.default_state.id,
+                BlockFlags::FORCE_STATE,
+            );
+        }
+        for x in 1..=16 {
+            world.set_block_state(
+                &BlockPos::new(x, 65, 4),
+                make_cross(0).to_state_id(&Block::REDSTONE_WIRE),
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+
+        // Rising edge from west end (x = 0).
+        world.set_block_state(
+            &BlockPos::new(0, 65, 4),
+            Block::REDSTONE_BLOCK.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for x in 1..=15 {
+            assert_eq!(wire_power(&world, BlockPos::new(x, 65, 4)), (16 - x) as u8);
+        }
+        assert_eq!(wire_power(&world, BlockPos::new(16, 65, 4)), 0);
+
+        // Add second source at east end (x = 17), then remove west source: falling edge must
+        // re-propagate cleanly from the east source.
+        world.set_block_state(
+            &BlockPos::new(17, 65, 4),
+            Block::REDSTONE_BLOCK.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &BlockPos::new(0, 65, 4),
+            Block::AIR.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        assert_eq!(wire_power(&world, BlockPos::new(16, 65, 4)), 15);
+        assert_eq!(wire_power(&world, BlockPos::new(10, 65, 4)), 9);
+        assert_eq!(wire_power(&world, BlockPos::new(2, 65, 4)), 1);
+        assert_eq!(wire_power(&world, BlockPos::new(1, 65, 4)), 0);
+
+        // Remove east source: entire line drops to 0.
+        world.set_block_state(
+            &BlockPos::new(17, 65, 4),
+            Block::AIR.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for x in 1..=16 {
+            assert_eq!(wire_power(&world, BlockPos::new(x, 65, 4)), 0);
+        }
+
+        // Glass diode check: wire climbs UP onto glass (x=4, y=66) from x=3, y=65,
+        // but wire on top of glass does NOT propagate DOWN to x=5, y=65.
+        world.set_block_state(
+            &BlockPos::new(4, 65, 8),
+            Block::GLASS.default_state.id,
+            BlockFlags::FORCE_STATE,
+        );
+        for x in 2..=6 {
+            world.set_block_state(
+                &BlockPos::new(x, 64, 8),
+                Block::STONE.default_state.id,
+                BlockFlags::FORCE_STATE,
+            );
+        }
+        world.set_block_state(
+            &BlockPos::new(3, 65, 8),
+            make_cross(0).to_state_id(&Block::REDSTONE_WIRE),
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &BlockPos::new(4, 66, 8),
+            make_cross(0).to_state_id(&Block::REDSTONE_WIRE),
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &BlockPos::new(5, 65, 8),
+            make_cross(0).to_state_id(&Block::REDSTONE_WIRE),
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &BlockPos::new(2, 65, 8),
+            Block::REDSTONE_BLOCK.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        assert_eq!(wire_power(&world, BlockPos::new(3, 65, 8)), 15);
+        assert_eq!(wire_power(&world, BlockPos::new(4, 66, 8)), 14);
+        assert_eq!(wire_power(&world, BlockPos::new(5, 65, 8)), 0);
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }

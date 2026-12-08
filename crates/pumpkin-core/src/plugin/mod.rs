@@ -10,7 +10,7 @@ use std::{
     pin::{Pin, pin},
     sync::{
         Arc, Mutex as SyncMutex, PoisonError, RwLock as SyncRwLock,
-        atomic::{AtomicBool, AtomicU64},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::ThreadId,
     time::Duration,
@@ -539,6 +539,12 @@ pub struct PluginId {
     manager: u64,
 }
 
+pub(crate) const EVENT_FLAG_BLOCK_PHYSICS: u32 = 1 << 0;
+pub(crate) const EVENT_FLAG_PISTON_EXTEND: u32 = 1 << 1;
+pub(crate) const EVENT_FLAG_PISTON_RETRACT: u32 = 1 << 2;
+pub(crate) const EVENT_FLAG_GENERIC_GAME_EVENT: u32 = 1 << 3;
+pub(crate) const EVENT_FLAG_ANY: u32 = 1 << 31;
+
 /// Core plugin management system
 #[repr(C)]
 pub struct PluginManager {
@@ -564,6 +570,8 @@ pub struct PluginManager {
     main_thread_id: ThreadId,
     /// Tells this manager's plugins from same-named ones of another manager
     id: u64,
+    /// Fast summary bitmask of registered hot-path event listeners.
+    pub(crate) event_flags: Arc<AtomicU32>,
 }
 
 /// Represents a successfully loaded plugin
@@ -642,7 +650,37 @@ impl PluginManager {
             hot_reload_enabled: AtomicBool::new(false),
             main_thread_id: std::thread::current().id(),
             id: NEXT_MANAGER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            event_flags: Arc::new(AtomicU32::new(0)),
         }
+    }
+
+    fn refresh_event_flags(&self) {
+        let snapshot = self.handlers.load();
+        let mut flags = 0u32;
+        if !snapshot.is_empty() {
+            flags |= EVENT_FLAG_ANY;
+            let has = |name: &str| snapshot.get(name).is_some_and(|h| !h.is_empty());
+            if has(
+                <api::events::block::block_physics::BlockPhysicsEvent as Payload>::get_name_static(
+                ),
+            ) {
+                flags |= EVENT_FLAG_BLOCK_PHYSICS;
+            }
+            if has(<api::events::block::block_piston::BlockPistonExtendEvent as Payload>::get_name_static())
+            {
+                flags |= EVENT_FLAG_PISTON_EXTEND;
+            }
+            if has(<api::events::block::block_piston::BlockPistonRetractEvent as Payload>::get_name_static())
+            {
+                flags |= EVENT_FLAG_PISTON_RETRACT;
+            }
+            if has(
+                <api::events::world::generic_game::GenericGameEvent as Payload>::get_name_static(),
+            ) {
+                flags |= EVENT_FLAG_GENERIC_GAME_EVENT;
+            }
+        }
+        self.event_flags.store(flags, Ordering::Release);
     }
 
     /// Add a new plugin loader implementation
@@ -2121,6 +2159,7 @@ impl PluginManager {
             });
             Arc::new(new_handlers)
         });
+        self.refresh_event_flags();
         removed
     }
 
@@ -2245,6 +2284,7 @@ impl PluginManager {
                 .push(handler.clone());
             Arc::new(new_handlers)
         });
+        self.refresh_event_flags();
     }
 
     #[must_use]
@@ -2312,6 +2352,9 @@ impl PluginManager {
 
     /// Returns the event after blocking handlers and notifications have finished.
     pub async fn fire<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
+        if self.event_flags.load(Ordering::Relaxed) == 0 {
+            return event;
+        }
         let snapshot = self.handlers.load();
         let Some(handlers) = snapshot
             .get(E::get_name_static())
@@ -2328,6 +2371,9 @@ impl PluginManager {
         reason = "The pinned future stores the event before returning."
     )]
     pub fn fire_blocking<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
+        if self.event_flags.load(Ordering::Relaxed) == 0 {
+            return event;
+        }
         let snapshot = self.handlers.load();
         let Some(handlers) = snapshot
             .get(E::get_name_static())

@@ -28,6 +28,23 @@ impl Drop for SerialBlockEntityScope {
     }
 }
 
+thread_local! {
+    static ACTIVE_BLOCK_MUTATION: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+pub(super) struct BlockMutationGuard<'a>(#[allow(dead_code)] Option<RwLockReadGuard<'a, ()>>);
+
+pub(super) struct BlockMutationBatchGuard<'a> {
+    _lock: Option<RwLockReadGuard<'a, ()>>,
+    prev: (usize, u32),
+}
+
+impl Drop for BlockMutationBatchGuard<'_> {
+    fn drop(&mut self) {
+        ACTIVE_BLOCK_MUTATION.with(|slot| slot.set(self.prev));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockCellSnapshot {
     pub state: BlockStateId,
@@ -283,10 +300,38 @@ impl World {
         true
     }
 
-    pub(super) fn block_mutation(&self) -> RwLockReadGuard<'_, ()> {
-        self.block_checkpoint_gate
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(super) fn block_mutation(&self) -> BlockMutationGuard<'_> {
+        let world_ptr = std::ptr::from_ref(self) as usize;
+        let already_held = ACTIVE_BLOCK_MUTATION.with(|slot| {
+            let (ptr, depth) = slot.get();
+            depth > 0 && ptr == world_ptr
+        });
+        if already_held {
+            BlockMutationGuard(None)
+        } else {
+            BlockMutationGuard(Some(
+                self.block_checkpoint_gate
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ))
+        }
+    }
+
+    pub(super) fn enter_block_mutation_batch(&self) -> BlockMutationBatchGuard<'_> {
+        let world_ptr = std::ptr::from_ref(self) as usize;
+        let prev = ACTIVE_BLOCK_MUTATION.with(std::cell::Cell::get);
+        let lock = if prev.1 > 0 && prev.0 == world_ptr {
+            ACTIVE_BLOCK_MUTATION.with(|slot| slot.set((world_ptr, prev.1 + 1)));
+            None
+        } else {
+            let guard = self
+                .block_checkpoint_gate
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ACTIVE_BLOCK_MUTATION.with(|slot| slot.set((world_ptr, 1)));
+            Some(guard)
+        };
+        BlockMutationBatchGuard { _lock: lock, prev }
     }
 
     /// Pin the active chunk and exclude block mutations, lazy entity

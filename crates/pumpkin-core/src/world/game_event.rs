@@ -73,6 +73,12 @@ impl World {
         if let Some(observer) = OBSERVER.get() {
             observer(self, event, position, context);
         }
+        if !self
+            .has_game_event_listeners
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         let radius = event.notification_radius();
         let center = BlockPos::floored_v(position);
         let (section_min, section_max) = notified_sections(center, radius);
