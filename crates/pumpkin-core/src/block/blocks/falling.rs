@@ -1,3 +1,4 @@
+use crate::block::environmental_support::{EnvironmentalSupport, override_result};
 use crate::{
     block::{
         BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnPlaceArgs,
@@ -53,6 +54,11 @@ impl FallingBlock {
 
     #[must_use]
     pub fn touches_liquid(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+        override_result(EnvironmentalSupport::ConcreteHardening, world, pos)
+            .unwrap_or_else(|| Self::has_liquid_neighbor(world, pos))
+    }
+
+    fn has_liquid_neighbor(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
         let current = world.get_block_state(pos);
         for dir in BlockDirection::all() {
             if dir == BlockDirection::Down && !Self::can_solidify(current) {
@@ -68,7 +74,9 @@ impl FallingBlock {
 
     #[must_use]
     pub fn should_solidify(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-        Self::can_solidify(world.get_block_state(pos)) || Self::touches_liquid(world, pos)
+        override_result(EnvironmentalSupport::ConcreteHardening, world, pos).unwrap_or_else(|| {
+            Self::can_solidify(world.get_block_state(pos)) || Self::has_liquid_neighbor(world, pos)
+        })
     }
 
     /// Vanilla `ConcretePowderBlock.concrete`: the block a powder hardens into.

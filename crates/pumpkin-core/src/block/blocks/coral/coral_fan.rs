@@ -1,3 +1,4 @@
+use crate::block::environmental_support::{EnvironmentalSupport, override_result};
 use crate::{
     block::{
         BlockBehaviour, BlockIsReplacing, BlockMetadata, CanPlaceAtArgs,
@@ -5,6 +6,7 @@ use crate::{
         blocks::coral::{is_dead_coral, scan_for_water, try_schedule_die_tick},
     },
     entity::EntityBase,
+    world::World,
 };
 use pumpkin_data::{
     Block, BlockDirection, BlockId, BlockStateId, FacingExt, HorizontalFacingExt,
@@ -100,7 +102,7 @@ impl BlockBehaviour for CoralFanBlock {
 
     fn placed(&self, args: PlacedArgs<'_>) {
         if !is_waterlogged(args.block, args.state_id)
-            && !scan_for_water(args.world, args.position)
+            && !has_moisture(args.block, args.world, args.position)
             && !is_dead_coral(args.block)
         {
             try_schedule_die_tick(args.block, args.world, args.position);
@@ -110,7 +112,7 @@ impl BlockBehaviour for CoralFanBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         let current_state = args.world.get_block_state(args.position);
         if !is_waterlogged(args.block, current_state.id)
-            && !scan_for_water(args.world, args.position)
+            && !has_moisture(args.block, args.world, args.position)
             && !is_dead_coral(args.block)
         {
             let Some(dead_block) = get_dead_type(args.block.id) else {
@@ -173,13 +175,24 @@ impl BlockBehaviour for CoralFanBlock {
                 TickPriority::Normal,
             );
         }
-        if !is_dead_coral(args.block) && !waterlogged && !scan_for_water(args.world, args.position)
+        if !is_dead_coral(args.block)
+            && !waterlogged
+            && !has_moisture(args.block, args.world, args.position)
         {
             try_schedule_die_tick(args.block, args.world, args.position);
         }
 
         args.state_id
     }
+}
+
+fn has_moisture(block: &Block, world: &World, pos: &BlockPos) -> bool {
+    if !is_wall_fan(block)
+        && let Some(moist) = override_result(EnvironmentalSupport::FloorCoralMoisture, world, pos)
+    {
+        return moist;
+    }
+    scan_for_water(world, pos)
 }
 
 fn is_waterlogged(block: &Block, state_id: BlockStateId) -> bool {
