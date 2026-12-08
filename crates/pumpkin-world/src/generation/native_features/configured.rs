@@ -1,7 +1,10 @@
 //! Native feature types reached through datapack placement modifiers.
 use std::{collections::BTreeMap, sync::OnceLock};
 
-use pumpkin_data::{BlockDirection, BlockStateId, fluid::Fluid};
+use pumpkin_data::{
+    BlockDirection, BlockStateId,
+    fluid::{Fluid, FluidState},
+};
 use pumpkin_util::{
     math::vector3::Vector3,
     random::{RandomGenerator, RandomImpl},
@@ -117,7 +120,14 @@ impl Placement<'_> {
 
     #[must_use]
     pub fn has_water(&self, pos: Vector3<i32>) -> bool {
-        self.read(pos).is_some() && self.cache.get_fluid_and_fluid_state(&pos).0 == &Fluid::WATER
+        self.fluid_at(pos)
+            .is_some_and(|(fluid, _)| fluid == &Fluid::WATER)
+    }
+
+    /// Read the exact fluid state of a bounded, available generation block.
+    #[must_use]
+    pub fn fluid_at(&self, pos: Vector3<i32>) -> Option<(&'static Fluid, FluidState)> {
+        self.read(pos).map(Fluid::fluid_state_of)
     }
 
     #[must_use]

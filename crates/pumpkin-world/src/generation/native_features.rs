@@ -4,7 +4,12 @@ pub mod configured;
 
 use std::sync::OnceLock;
 
-use pumpkin_data::{BlockStateId, chunk::Biome};
+use pumpkin_data::{
+    BlockStateId,
+    chunk::Biome,
+    structure_registry,
+    tag::{RegistryKey, get_tag_ids},
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -50,6 +55,7 @@ pub struct Feature {
     pub order: i32,
     pub radius: u16,
     pub dimensions: Vec<String>,
+    /// Alternative biome IDs or datapack tag references.
     pub biomes: Vec<String>,
     /// Sample the anchor's column at the top of the dimension instead of its Y.
     pub column_biome: bool,
@@ -90,6 +96,7 @@ fn ordered_steps(mut features: Vec<Feature>) -> Result<[Vec<Feature>; STEPS], &'
 /// chunks in the 3x3 neighborhood; writes are clipped to the fresh center.
 pub struct Region<'a> {
     cache: &'a mut dyn GenerationCache,
+    noise_biome: &'a mut dyn FnMut(Vector3<i32>) -> &'static Biome,
     anchor: Vector3<i32>,
     radius: u16,
     center_x: i32,
@@ -145,6 +152,21 @@ impl Region<'_> {
     pub fn biome_at(&self, pos: Vector3<i32>) -> Option<&'static Biome> {
         self.read(pos)?;
         Some(self.cache.get_biome_for_terrain_gen(pos.x, pos.y, pos.z))
+    }
+
+    /// Sample the generator's undecorated biome without loading a chunk.
+    #[must_use]
+    pub fn noise_biome_at(&mut self, pos: Vector3<i32>) -> Option<&'static Biome> {
+        let center = self.cache.get_center_chunk();
+        let bottom = i32::from(center.bottom_y());
+        let top = bottom + i32::from(center.height());
+        if !(bottom..top).contains(&pos.y)
+            || !intersects_chunk(pos.x, self.center_x, self.radius)
+            || !intersects_chunk(pos.z, self.center_z, self.radius)
+        {
+            return None;
+        }
+        Some((self.noise_biome)(pos))
     }
 
     /// Exact state comparison, including native runtime IDs. Native content
@@ -228,6 +250,20 @@ fn matches_id(ids: &[String], actual: &str) -> bool {
             .any(|id| id.strip_prefix("minecraft:").unwrap_or(id) == actual)
 }
 
+fn matches_biome(selectors: &[String], biome: &Biome) -> bool {
+    selectors.is_empty()
+        || selectors.iter().any(|selector| {
+            selector.strip_prefix('#').map_or_else(
+                || matches_id(std::slice::from_ref(selector), biome.registry_id),
+                |tag| {
+                    structure_registry::biome_tag(tag)
+                        .or_else(|| get_tag_ids(RegistryKey::WorldgenBiome, tag))
+                        .is_some_and(|ids| ids.contains(&u16::from(biome.id)))
+                },
+            )
+        })
+}
+
 pub(crate) fn run_step(
     cache: &mut impl GenerationCache,
     generator: &VanillaGenerator,
@@ -253,6 +289,11 @@ fn run_features(
     let top_y = bottom_y + i32::from(chunk.height());
     let world_seed = generator.random_config.seed;
     let mut biome_sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+    let mut sample_biome = |pos: Vector3<i32>| {
+        generator
+            .biome_supplier
+            .biome(pos.x >> 2, pos.y >> 2, pos.z >> 2, &mut biome_sampler)
+    };
     let mut heights = None;
     for feature in features {
         if !matches_id(&feature.dimensions, generator.dimension.minecraft_name)
@@ -261,7 +302,7 @@ fn run_features(
                     u8::try_from(id)
                         .ok()
                         .and_then(Biome::from_id)
-                        .is_some_and(|biome| matches_id(&feature.biomes, biome.registry_id))
+                        .is_some_and(|biome| matches_biome(&feature.biomes, biome))
                 }))
         {
             continue;
@@ -297,13 +338,8 @@ fn run_features(
                         } else {
                             anchor.y
                         };
-                        let biome = generator.biome_supplier.biome(
-                            anchor.x >> 2,
-                            y >> 2,
-                            anchor.z >> 2,
-                            &mut biome_sampler,
-                        );
-                        if !matches_id(&feature.biomes, biome.registry_id) {
+                        let biome = sample_biome(Vector3::new(anchor.x, y, anchor.z));
+                        if !matches_biome(&feature.biomes, biome) {
                             continue;
                         }
                     }
@@ -317,6 +353,7 @@ fn run_features(
                     }
                     let mut region = Region {
                         cache,
+                        noise_biome: &mut sample_biome,
                         anchor,
                         radius: feature.radius,
                         center_x: cx,
@@ -385,7 +422,14 @@ mod tests {
                 placement.source.seed,
             ));
             let start = placement.chunk_x << 4;
-            assert!(region.read(Vector3::new(start + 48, 10, 8)).is_none());
+            let distant = Vector3::new(start + 48, 10, 8);
+            assert!(region.read(distant).is_none());
+            assert_eq!(region.noise_biome_at(distant), Some(&Biome::PLAINS));
+            assert!(
+                region
+                    .noise_biome_at(Vector3::new(start + 16 + i32::from(region.radius), 10, 8))
+                    .is_none()
+            );
             assert!(
                 region
                     .read(Vector3::new(start, placement.source.top_y, 8))
@@ -528,6 +572,17 @@ mod tests {
             feature_seed(12345, "test:first", 0, 0),
             feature_seed(12346, "test:first", 0, 0)
         );
+    }
+
+    #[test]
+    fn biome_filters_match_tag_members_and_reject_unknown_tags() {
+        let forest = vec!["#minecraft:is_forest".to_owned()];
+        assert!(matches_biome(&forest, &Biome::FOREST));
+        assert!(!matches_biome(&forest, &Biome::DESERT));
+        assert!(!matches_biome(
+            &["#test:missing".to_owned()],
+            &Biome::FOREST
+        ));
     }
 
     #[test]
