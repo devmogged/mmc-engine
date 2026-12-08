@@ -501,7 +501,7 @@ impl EntityReach {
 pub fn links_of_simple(entity: &dyn EntityBase) -> Vec<i32> {
     let base = entity.get_entity();
     let mut links: Vec<i32> = Vec::new();
-    if base.has_passengers() {
+    {
         let passengers = base
             .passengers
             .lock()
@@ -523,15 +523,19 @@ pub fn links_of_simple(entity: &dyn EntityBase) -> Vec<i32> {
 #[must_use]
 pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     let base = entity.get_entity();
-    let mut links: Vec<i32> = if base.has_passengers() {
-        base.passengers
+    let mut links: Vec<i32> = {
+        let passengers = base
+            .passengers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|passenger| passenger.get_entity().entity_id)
-            .collect()
-    } else {
-        Vec::new()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if passengers.is_empty() {
+            Vec::new()
+        } else {
+            passengers
+                .iter()
+                .map(|passenger| passenger.get_entity().entity_id)
+                .collect()
+        }
     };
     links.extend(
         base.get_vehicle()
