@@ -29,6 +29,8 @@ mod worldgen_surface;
 mod worldgen_terrain_feature;
 mod worldgen_tree;
 
+pub use worldgen_placement::install_placement_filters;
+
 use generator::VanillaGenerator;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::{

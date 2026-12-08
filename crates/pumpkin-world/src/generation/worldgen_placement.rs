@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use pumpkin_data::{
     Block, BlockDirection, BlockState,
@@ -296,9 +296,24 @@ fn environment_scan(value: &Value, tags: &BlockTags) -> Result<PlacementModifier
     ))
 }
 
+static PLACEMENT_FILTERS: OnceLock<BTreeMap<String, bool>> = OnceLock::new();
+
+/// Install named placement filters before loading any worlds or datapacks.
+pub fn install_placement_filters(filters: BTreeMap<String, bool>) -> Result<(), &'static str> {
+    PLACEMENT_FILTERS
+        .set(filters)
+        .map_err(|_| "placement filters already installed")
+}
+
 /// Parses modifiers in the order retained by the placed-feature codec.
 pub(super) fn modifier(value: &Value, tags: &BlockTags) -> Result<PlacementModifier, String> {
     let kind = codec_kind(value)?;
+    if let Some(allowed) = PLACEMENT_FILTERS
+        .get()
+        .and_then(|filters| filters.get(kind))
+    {
+        return Ok(PlacementModifier::FixedFilter(*allowed));
+    }
     Ok(match kind {
         "biome" => PlacementModifier::Biome(BiomePlacementModifier),
         "in_square" => PlacementModifier::InSquare(SquarePlacementModifier),
@@ -389,4 +404,37 @@ pub(super) fn modifier(value: &Value, tags: &BlockTags) -> Result<PlacementModif
         }),
         _ => return Err(format!("unsupported placement modifier {kind}")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BlockTags, PlacementModifier, install_placement_filters, modifier};
+    use serde_json::json;
+
+    #[test]
+    fn registered_filters_decode_without_changing_builtin_or_unknown_modifiers()
+    -> Result<(), String> {
+        install_placement_filters(
+            [
+                ("test:allow_placement".to_owned(), true),
+                ("test:deny_placement".to_owned(), false),
+            ]
+            .into(),
+        )?;
+        let tags = BlockTags::new();
+        assert!(matches!(
+            modifier(&json!({"type": "test:allow_placement"}), &tags)?,
+            PlacementModifier::FixedFilter(true)
+        ));
+        assert!(matches!(
+            modifier(&json!({"type": "test:deny_placement"}), &tags)?,
+            PlacementModifier::FixedFilter(false)
+        ));
+        assert!(matches!(
+            modifier(&json!({"type": "minecraft:in_square"}), &tags)?,
+            PlacementModifier::InSquare(_)
+        ));
+        assert!(modifier(&json!({"type": "test:missing_placement"}), &tags).is_err());
+        Ok(())
+    }
 }
