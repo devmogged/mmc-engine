@@ -2023,6 +2023,10 @@ pub struct Entity {
     pub touching_water: AtomicBool,
     /// Indicates the fluid height
     pub water_height: AtomicCell<f64>,
+    /// Smallest fall-distance modifier among fluids intersecting the entity.
+    pub fluid_fall_distance_modifier: AtomicCell<f32>,
+    /// Whether any registered native fluid intersects the entity.
+    pub touching_native_fluid: AtomicBool,
     /// Indicates whether the entity is touching lava
     pub touching_lava: AtomicBool,
     /// Indicates the fluid height
@@ -2349,6 +2353,8 @@ impl Entity {
             on_ground: AtomicBool::new(false),
             touching_water: AtomicBool::new(false),
             water_height: AtomicCell::new(0.0),
+            fluid_fall_distance_modifier: AtomicCell::new(1.0),
+            touching_native_fluid: AtomicBool::new(false),
             touching_lava: AtomicBool::new(false),
             lava_height: AtomicCell::new(0.0),
             horizontal_collision: AtomicBool::new(false),
@@ -3755,6 +3761,9 @@ impl Entity {
         // The maximum fluid height found
 
         let mut fluid_height: [f64; 2] = [0.0, 0.0];
+        let mut fall_distance_modifier = 1.0_f32;
+        let mut reset_fall_distance = false;
+        let mut touching_native_fluid = false;
 
         let entity_box = self.bounding_box.load();
         let bounding_box = entity_box.expand(-0.001, -0.001, -0.001);
@@ -3779,12 +3788,28 @@ impl Entity {
                         if surface_y >= bounding_box.min.y {
                             let marginal_height = surface_y - entity_box.min.y;
                             let i = usize::from(fluid.matches_type(&Fluid::LAVA));
+                            let physics = if fluid.id >= Fluid::VANILLA_COUNT {
+                                pumpkin_data::content::fluid_family(fluid.id)
+                                    .map(|family| family.physics)
+                            } else {
+                                None
+                            };
+                            touching_native_fluid |= physics.is_some();
+                            let can_swim = physics.is_none_or(|physics| physics.can_swim);
+                            let can_push = physics.is_none_or(|physics| physics.can_push_entity);
+                            if let Some(physics) = physics {
+                                fall_distance_modifier =
+                                    fall_distance_modifier.min(physics.fall_distance_modifier);
+                                reset_fall_distance |= physics.fall_distance_modifier == 0.0;
+                            }
+                            reset_fall_distance |= fluid.matches_type(&Fluid::WATER);
 
-                            fluid_height[i] = fluid_height[i].max(marginal_height);
+                            if can_swim {
+                                fluid_height[i] = fluid_height[i].max(marginal_height);
+                                in_fluid[i] = true;
+                            }
 
-                            in_fluid[i] = true;
-
-                            if !is_pushed {
+                            if !is_pushed || !can_push {
                                 fluids.insert(fluid.to_flowing().id, fluid.to_flowing());
 
                                 continue;
@@ -3792,8 +3817,13 @@ impl Entity {
 
                             let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
 
-                            if fluid_height[i] < 0.4 {
-                                fluid_velo = fluid_velo * fluid_height[i];
+                            let height = if can_swim {
+                                fluid_height[i]
+                            } else {
+                                marginal_height
+                            };
+                            if height < 0.4 {
+                                fluid_velo = fluid_velo * height;
                             }
 
                             fluid_push[i] += fluid_velo;
@@ -3817,9 +3847,10 @@ impl Entity {
 
         let in_water = in_fluid[0];
 
-        if in_water {
+        if reset_fall_distance {
             self.fall_distance.store(0.0);
-
+        }
+        if in_water {
             if !self.touching_water.load(Ordering::SeqCst)
                 && !self.first_tick.load(Ordering::Relaxed)
             {
@@ -3828,6 +3859,10 @@ impl Entity {
         }
 
         self.water_height.store(water_height);
+        self.fluid_fall_distance_modifier
+            .store(fall_distance_modifier);
+        self.touching_native_fluid
+            .store(touching_native_fluid, Ordering::Relaxed);
 
         self.touching_water.store(in_water, Ordering::SeqCst);
 
@@ -4861,6 +4896,23 @@ impl Entity {
     #[must_use]
     pub fn is_submerged_in_water(&self) -> bool {
         self.is_submerged_in(&Fluid::WATER)
+    }
+
+    #[must_use]
+    pub fn is_submerged_in_drowning_fluid(&self) -> bool {
+        let pos = self.pos.load();
+        let eye_y = pos.y + self.get_eye_height();
+        let eye_pos = BlockPos::floored(pos.x, eye_y, pos.z);
+        let world = self.world.load();
+        let (fluid, state) = world.get_fluid_and_fluid_state(&eye_pos);
+        let can_drown = fluid.matches_type(&Fluid::WATER)
+            || (fluid.id >= Fluid::VANILLA_COUNT
+                && pumpkin_data::content::fluid_family(fluid.id)
+                    .is_some_and(|family| family.physics.can_drown));
+        can_drown
+            && eye_y
+                <= f64::from(eye_pos.0.y)
+                    + f64::from(world.get_fluid_height(&eye_pos, fluid, &state))
     }
 
     #[must_use]
@@ -6544,14 +6596,17 @@ impl Entity {
 
     /// Vanilla `Entity.checkFallDamage`.
     pub fn check_fall_damage(&self, caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
-        if !self.is_in_water() && y_motion < 0.0 {
+        if (!self.is_in_water() || self.touching_native_fluid.load(Ordering::Relaxed))
+            && y_motion < 0.0
+        {
             self.fall_distance
                 .store(self.fall_distance.load() - f64::from(y_motion as f32));
         }
         if !on_ground {
             return;
         }
-        let fall_distance = self.fall_distance.swap(0.0);
+        let fall_distance =
+            self.fall_distance.swap(0.0) * f64::from(self.fluid_fall_distance_modifier.load());
         if fall_distance > 0.0 {
             let world = self.world.load_full();
             let position = self.get_pos_with_y_offset(0.2).0;

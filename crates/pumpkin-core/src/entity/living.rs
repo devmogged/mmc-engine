@@ -4300,13 +4300,14 @@ impl LivingEntity {
         let water_breathing = self.has_effect(&StatusEffect::WATER_BREATHING)
             || self.has_effect(&StatusEffect::CONDUIT_POWER);
         let nautilus_breathing = self.has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS);
-        if entity.is_submerged_in_water()
+        let submerged_in_drowning_fluid = entity.is_submerged_in_drowning_fluid();
+        let in_water_bubble_column = entity.is_submerged_in_water()
             && entity
                 .world
                 .load()
                 .get_block(&entity.get_eye_pos().to_block_pos())
-                != &Block::BUBBLE_COLUMN
-        {
+                == &Block::BUBBLE_COLUMN;
+        if submerged_in_drowning_fluid && !in_water_bubble_column {
             if !caller.can_breathe_underwater() && !water_breathing && !nautilus_breathing {
                 entity.set_air_supply(caller.mob_decrease_air_supply(current));
                 if self.should_take_drowning_damage() {

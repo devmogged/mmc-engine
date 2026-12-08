@@ -14,10 +14,33 @@ pub struct FluidDefinition {
     pub bucket: String,
     pub flow: FluidFlow,
     pub source_conversion: bool,
+    pub physics: FluidPhysics,
+    pub experience_vaporize_on_placement: bool,
 }
 
 /// Largest registered slope-search distance. The pathfinder bounds its scratch space.
 pub const MAX_REGISTERED_SLOPE_DISTANCE: u8 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FluidPhysics {
+    pub light_level: u8,
+    pub fall_distance_modifier: f32,
+    pub can_push_entity: bool,
+    pub can_swim: bool,
+    pub can_drown: bool,
+}
+
+impl Default for FluidPhysics {
+    fn default() -> Self {
+        Self {
+            light_level: 0,
+            fall_distance_modifier: 1.0,
+            can_push_entity: true,
+            can_swim: true,
+            can_drown: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct FluidFamily {
@@ -25,6 +48,8 @@ pub struct FluidFamily {
     pub flowing: &'static Fluid,
     pub bucket: &'static Item,
     pub source_conversion: bool,
+    pub physics: FluidPhysics,
+    pub experience_vaporize_on_placement: bool,
 }
 
 #[derive(Default)]
@@ -59,6 +84,9 @@ impl Registry {
             || def.flow.tick_delay == 0
             || !(1..=8).contains(&def.flow.drop_off)
             || def.flow.slope_find_distance > MAX_REGISTERED_SLOPE_DISTANCE
+            || def.physics.light_level > 15
+            || !def.physics.fall_distance_modifier.is_finite()
+            || def.physics.fall_distance_modifier < 0.0
         {
             return Err(invalid("invalid or duplicate registered fluid definition"));
         }
@@ -131,6 +159,8 @@ impl Registry {
             flowing,
             bucket,
             source_conversion: def.source_conversion,
+            physics: def.physics,
+            experience_vaporize_on_placement: def.experience_vaporize_on_placement,
         };
         for fluid in [source, flowing] {
             self.fluids.names.insert(fluid.name, fluid);
@@ -255,6 +285,14 @@ mod tests {
                 slope_find_distance: 6,
             },
             source_conversion: true,
+            physics: FluidPhysics {
+                light_level: 15,
+                fall_distance_modifier: 0.0,
+                can_push_entity: false,
+                can_swim: false,
+                can_drown: false,
+            },
+            experience_vaporize_on_placement: true,
         }];
         let open = |fluids: &[FluidDefinition]| {
             Registry::open_with_fluids(&path, &blocks, &items, fluids, |_, _| None, |_| None)
@@ -268,6 +306,12 @@ mod tests {
         assert_eq!(family.source.id, source.id);
         assert!(family.source_conversion);
         assert_eq!(family.bucket.registry_key, "test:bucket");
+        assert_eq!(family.physics.light_level, 15);
+        assert_eq!(family.physics.fall_distance_modifier, 0.0);
+        assert!(!family.physics.can_push_entity);
+        assert!(!family.physics.can_swim);
+        assert!(!family.physics.can_drown);
+        assert!(family.experience_vaporize_on_placement);
 
         let block = first
             .block("test:liquid")

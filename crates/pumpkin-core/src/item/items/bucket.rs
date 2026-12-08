@@ -56,6 +56,77 @@ pub trait CustomFishBuckets: Send + Sync {
 
 static CUSTOM_FISH_BUCKETS: OnceLock<Box<dyn CustomFishBuckets>> = OnceLock::new();
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeFluidPlacementSource {
+    PlayerBucket,
+    Dispenser,
+    Api,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeFluidPlacementAction {
+    Place,
+    Handled,
+    Refuse,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeFluidPlacementPlan {
+    pub action: NativeFluidPlacementAction,
+    pub accepted: u32,
+    pub experience: u32,
+    pub sound: Option<String>,
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+impl NativeFluidPlacementPlan {
+    fn place() -> Self {
+        Self {
+            action: NativeFluidPlacementAction::Place,
+            accepted: 0,
+            experience: 0,
+            sound: None,
+            volume: 0.0,
+            pitch: 0.0,
+        }
+    }
+
+    fn refuse() -> Self {
+        Self {
+            action: NativeFluidPlacementAction::Refuse,
+            ..Self::place()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeFluidPlacementStatus {
+    Placed,
+    Handled,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeFluidPlacementOutcome {
+    pub status: NativeFluidPlacementStatus,
+    pub amount: u32,
+}
+
+pub type NativeFluidPlacementHook = fn(
+    &'static Fluid,
+    BlockPos,
+    u32,
+    NativeFluidPlacementSource,
+    Option<&Player>,
+) -> NativeFluidPlacementPlan;
+
+static NATIVE_FLUID_PLACEMENT_HOOK: OnceLock<NativeFluidPlacementHook> = OnceLock::new();
+
+pub fn install_native_fluid_placement_hook(hook: NativeFluidPlacementHook) -> bool {
+    NATIVE_FLUID_PLACEMENT_HOOK.set(hook).is_ok()
+}
+
 pub fn install_custom_fish_buckets(buckets: Box<dyn CustomFishBuckets>) -> bool {
     CUSTOM_FISH_BUCKETS.set(buckets).is_ok()
 }
@@ -429,11 +500,139 @@ fn can_be_replaced_by_fluid(block: &Block, state: &BlockState) -> bool {
         && (state.replaceable() || !state.is_solid())
 }
 
+#[derive(Clone, Copy)]
+struct BucketPlacement {
+    pos: BlockPos,
+    handled: bool,
+    fluid_event_emitted: bool,
+}
+
+/// Simulate or commit one exact native-fluid placement. A handled placement consumes
+/// the offered amount and applies its effects without creating a source block.
+pub fn place_native_fluid(
+    world: &Arc<World>,
+    fluid: &'static Fluid,
+    pos: BlockPos,
+    amount: u32,
+    source: NativeFluidPlacementSource,
+    player: Option<&Player>,
+    simulate: bool,
+) -> NativeFluidPlacementOutcome {
+    let refused = NativeFluidPlacementOutcome {
+        status: NativeFluidPlacementStatus::Refused,
+        amount: 0,
+    };
+    if fluid.id < Fluid::VANILLA_COUNT || amount == 0 {
+        return refused;
+    }
+
+    let Some(target_state_id) = world.get_block_state_id_if_loaded(&pos) else {
+        return refused;
+    };
+    let (target_block, target_state) = world.get_block_and_state(&pos);
+    if target_state.id != target_state_id {
+        return refused;
+    }
+    if (!target_state.is_air()
+        && !target_state.is_liquid()
+        && !can_be_replaced_by_fluid(target_block, target_state))
+        || (target_state.is_liquid() && !fluid.matches_type(Fluid::of_block_state(target_state.id)))
+    {
+        return refused;
+    }
+
+    let plan = NATIVE_FLUID_PLACEMENT_HOOK
+        .get()
+        .map_or_else(NativeFluidPlacementPlan::place, |hook| {
+            hook(fluid, pos, amount, source, player)
+        });
+    if !plan.volume.is_finite()
+        || !plan.pitch.is_finite()
+        || (plan.sound.is_some() && (plan.volume < 0.0 || plan.pitch <= 0.0))
+    {
+        return refused;
+    }
+    if world.get_block_state_id_if_loaded(&pos) != Some(target_state.id) {
+        return refused;
+    }
+
+    match plan.action {
+        NativeFluidPlacementAction::Refuse => refused,
+        NativeFluidPlacementAction::Handled
+            if plan.accepted == amount && !target_state.is_liquid() =>
+        {
+            if !simulate {
+                if world.get_block_state_id_if_loaded(&pos) != Some(target_state.id) {
+                    return refused;
+                }
+                let position = pos.to_centered_f64();
+                if plan.experience > 0 {
+                    crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                        world,
+                        position,
+                        plan.experience,
+                    );
+                }
+                if let Some(sound) = &plan.sound {
+                    world.play_custom_sound(
+                        sound,
+                        SoundCategory::Blocks,
+                        &position,
+                        plan.volume,
+                        plan.pitch,
+                    );
+                }
+            }
+            NativeFluidPlacementOutcome {
+                status: NativeFluidPlacementStatus::Handled,
+                amount,
+            }
+        }
+        NativeFluidPlacementAction::Place
+            if amount == 1000
+                && plan.accepted == 0
+                && plan.experience == 0
+                && plan.sound.is_none() =>
+        {
+            if !simulate {
+                let expected = if !target_state.is_air() && !target_state.is_liquid() {
+                    if world
+                        .break_block_if_state(&pos, target_state.id, BlockFlags::NOTIFY_ALL)
+                        .is_none()
+                    {
+                        return refused;
+                    }
+                    BlockStateId::AIR
+                } else {
+                    target_state.id
+                };
+                if world
+                    .set_block_state_if(
+                        &pos,
+                        fluid.default_state().block_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                        |current| current == expected,
+                    )
+                    .is_none()
+                {
+                    return refused;
+                }
+                world.emit_game_event(GameEvent::FluidPlace.name(), pos.to_f64());
+            }
+            NativeFluidPlacementOutcome {
+                status: NativeFluidPlacementStatus::Placed,
+                amount,
+            }
+        }
+        _ => refused,
+    }
+}
+
 fn try_place_powder_snow(
     world: &Arc<World>,
     pos: BlockPos,
     direction: BlockDirection,
-) -> Option<BlockPos> {
+) -> Option<BucketPlacement> {
     let state = world.get_block_state(&pos);
     let target_pos = if state.replaceable() {
         pos
@@ -458,7 +657,11 @@ fn try_place_powder_snow(
         &target_pos.to_f64(),
     );
     world.emit_game_event(GameEvent::FluidPlace.name(), target_pos.to_f64());
-    Some(target_pos)
+    Some(BucketPlacement {
+        pos: target_pos,
+        handled: false,
+        fluid_event_emitted: true,
+    })
 }
 
 fn can_waterlog(block: &Block, state: &BlockState) -> bool {
@@ -495,9 +698,14 @@ fn try_place_liquid(
     direction: BlockDirection,
     is_sneaking: bool,
     player: Option<&Player>,
-) -> Option<BlockPos> {
+    source: NativeFluidPlacementSource,
+) -> Option<BucketPlacement> {
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
-        return Some(pos.offset(direction.to_offset()));
+        return Some(BucketPlacement {
+            pos: pos.offset(direction.to_offset()),
+            handled: false,
+            fluid_event_emitted: false,
+        });
     }
     if item.id == Item::POWDER_SNOW_BUCKET.id {
         return try_place_powder_snow(world, pos, direction);
@@ -550,7 +758,11 @@ fn try_place_liquid(
 
     if bucket_evaporates(item, world, &place_pos) {
         play_bucket_evaporation(world, &place_pos.to_f64());
-        return Some(place_pos);
+        return Some(BucketPlacement {
+            pos: place_pos,
+            handled: true,
+            fluid_event_emitted: false,
+        });
     }
 
     if can_waterlog_target {
@@ -590,25 +802,28 @@ fn try_place_liquid(
         };
         world.set_block_state(&place_pos, state_id, BlockFlags::NOTIFY_ALL);
         world.schedule_fluid_tick(&Fluid::WATER, place_pos, 5, TickPriority::Normal);
-        return Some(place_pos);
+        return Some(BucketPlacement {
+            pos: place_pos,
+            handled: false,
+            fluid_event_emitted: false,
+        });
     }
 
     if fluid.id >= Fluid::VANILLA_COUNT {
-        if target_state.is_liquid() && !fluid.matches_type(Fluid::of_block_state(target_state.id)) {
-            return None;
-        }
-        let next = fluid.default_state().block_state_id;
-        let expected = if !target_state.is_air() && !target_state.is_liquid() {
-            world.break_block_if_state(&place_pos, target_state.id, BlockFlags::NOTIFY_ALL)?;
-            BlockStateId::AIR
-        } else {
-            target_state.id
+        let outcome = place_native_fluid(world, fluid, place_pos, 1000, source, player, false);
+        return match outcome.status {
+            NativeFluidPlacementStatus::Placed => Some(BucketPlacement {
+                pos: place_pos,
+                handled: false,
+                fluid_event_emitted: true,
+            }),
+            NativeFluidPlacementStatus::Handled => Some(BucketPlacement {
+                pos: place_pos,
+                handled: true,
+                fluid_event_emitted: false,
+            }),
+            NativeFluidPlacementStatus::Refused => None,
         };
-        return world
-            .set_block_state_if(&place_pos, next, BlockFlags::NOTIFY_ALL, |current| {
-                current == expected
-            })
-            .map(|_| place_pos);
     }
 
     if !target_state.is_air() && !target_state.is_liquid() {
@@ -623,20 +838,25 @@ fn try_place_liquid(
         },
         BlockFlags::NOTIFY_ALL,
     );
-    Some(place_pos)
+    Some(BucketPlacement {
+        pos: place_pos,
+        handled: false,
+        fluid_event_emitted: false,
+    })
 }
 
 fn finish_empty_filled_bucket(
     world: &Arc<World>,
     bucket_stack: &ItemStack,
-    place_pos: BlockPos,
+    placement: BucketPlacement,
     player: Option<&Player>,
 ) {
+    let place_pos = placement.pos;
     let item = bucket_stack.item;
     let vanilla_mob = get_mob_for_bucket(item);
     let custom_fish = is_custom_fish_bucket(item);
     let has_mob = custom_fish || vanilla_mob.is_some();
-    let evaporated = bucket_evaporates(item, world, &place_pos);
+    let evaporated = placement.handled || bucket_evaporates(item, world, &place_pos);
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
         world.play_sound(
             get_empty_sound(item),
@@ -651,7 +871,9 @@ fn finish_empty_filled_bucket(
         };
 
         world.play_sound(get_empty_sound(item), sound_category, &place_pos.to_f64());
-        world.emit_game_event(GameEvent::FluidPlace.name(), place_pos.to_f64());
+        if !placement.fluid_event_emitted {
+            world.emit_game_event(GameEvent::FluidPlace.name(), place_pos.to_f64());
+        }
     } else if has_mob && evaporated {
         world.play_sound(
             get_empty_sound(item),
@@ -714,6 +936,7 @@ pub(crate) fn dispense_filled_bucket_at(
         direction,
         false,
         None,
+        NativeFluidPlacementSource::Dispenser,
     ) else {
         return false;
     };
@@ -848,9 +1071,15 @@ impl ItemBehaviour for FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
-        let Some(place_pos) =
-            try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))
-        else {
+        let Some(place_pos) = try_place_liquid(
+            &world,
+            item,
+            pos,
+            direction,
+            is_sneaking,
+            Some(player),
+            NativeFluidPlacementSource::PlayerBucket,
+        ) else {
             return;
         };
 
