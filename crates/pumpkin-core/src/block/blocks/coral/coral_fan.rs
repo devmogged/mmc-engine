@@ -51,11 +51,10 @@ pub type CoralFanLikeProperties = MangroveRootsLikeProperties;
 
 impl BlockBehaviour for CoralFanBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        if args.direction == BlockDirection::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if support_block.is_side_solid(BlockDirection::Up) {
-                return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
-            }
+        if args.direction == BlockDirection::Down
+            && can_place_floor_fan(args.block, args.world, args.position)
+        {
+            return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
         }
         let mut directions = args.player.get_entity().get_entity_facing_order();
 
@@ -70,11 +69,10 @@ impl BlockBehaviour for CoralFanBlock {
                 directions.copy_within(0..i, 1);
                 directions[0] = face;
             }
-        } else if directions[0] == Facing::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if support_block.is_side_solid(BlockDirection::Up) {
-                return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
-            }
+        } else if directions[0] == Facing::Down
+            && can_place_floor_fan(args.block, args.world, args.position)
+        {
+            return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
         }
 
         for dir in directions {
@@ -93,8 +91,7 @@ impl BlockBehaviour for CoralFanBlock {
             }
         }
 
-        let support_block = args.world.get_block_state(&args.position.down());
-        if support_block.is_side_solid(BlockDirection::Up) {
+        if can_place_floor_fan(args.block, args.world, args.position) {
             return get_default_coral_fan_state_id(args.block, args.replacing.water_source());
         }
         BlockStateId::AIR
@@ -136,9 +133,15 @@ impl BlockBehaviour for CoralFanBlock {
     }
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        let support_block = args.block_accessor.get_block_state(&args.position.down());
-        if support_block.is_side_solid(BlockDirection::Up) && !is_wall_fan(args.block) {
-            return true;
+        if !is_wall_fan(args.block) {
+            if let Some(survives) =
+                floor_fan_survival(args.block, args.block_accessor, args.position)
+            {
+                return survives;
+            }
+            if floor_fan_support_is_solid(args.block_accessor, args.position) {
+                return true;
+            }
         }
         for dir in BlockDirection::horizontal() {
             if can_place_at(args.block_accessor, args.position, dir) {
@@ -159,11 +162,10 @@ impl BlockBehaviour for CoralFanBlock {
             {
                 return BlockStateId::AIR;
             }
-        } else if args.direction == BlockDirection::Down {
-            let support_block = args.world.get_block_state(&args.position.down());
-            if !support_block.is_side_solid(BlockDirection::Up) {
-                return BlockStateId::AIR;
-            }
+        } else if args.direction == BlockDirection::Down
+            && !can_place_floor_fan(args.block, args.world, args.position)
+        {
+            return BlockStateId::AIR;
         }
 
         let waterlogged = is_waterlogged(args.block, args.state_id);
@@ -184,6 +186,23 @@ impl BlockBehaviour for CoralFanBlock {
 
         args.state_id
     }
+}
+
+fn floor_fan_survival(block: &Block, world: &dyn BlockAccessor, pos: &BlockPos) -> Option<bool> {
+    if is_dead_coral(block) {
+        return None;
+    }
+    override_result(EnvironmentalSupport::FloorCoralSurvival, world, pos)
+}
+
+fn floor_fan_support_is_solid(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+    world
+        .get_block_state(&pos.down())
+        .is_side_solid(BlockDirection::Up)
+}
+
+fn can_place_floor_fan(block: &Block, world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+    floor_fan_survival(block, world, pos).unwrap_or_else(|| floor_fan_support_is_solid(world, pos))
 }
 
 fn has_moisture(block: &Block, world: &World, pos: &BlockPos) -> bool {

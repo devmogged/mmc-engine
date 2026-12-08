@@ -10,6 +10,7 @@ use pumpkin_world::world::BlockAccessor;
 pub enum EnvironmentalSupport {
     ConcreteHardening,
     FloorCoralMoisture,
+    FloorCoralSurvival,
 }
 
 pub type EnvironmentalSupportPolicy = fn(EnvironmentalSupport, &'static Block) -> Option<bool>;
