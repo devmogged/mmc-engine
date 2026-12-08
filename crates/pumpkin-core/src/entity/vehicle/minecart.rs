@@ -10,8 +10,8 @@ mod rideable;
 mod spawner;
 mod tnt;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
@@ -55,6 +55,23 @@ const LOWERED_PASSENGER_ATTACHMENT: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
 const IN_WATER_GRAVITY: f64 = 0.005;
 const DEFAULT_DISPLAY_OFFSET: i32 = 6;
 const HOPPER_DISPLAY_OFFSET: i32 = 1;
+
+/// Behavior supplied by a host for additional variants of existing minecart entities.
+pub struct NativeMinecartHooks {
+    /// Return true if this variant handled the activator rail.
+    pub activate: fn(&AbstractMinecart, bool) -> bool,
+    /// An explicit zero overrides container minecart output.
+    pub detector_output: fn(&AbstractMinecart) -> Option<u8>,
+    /// Replace the vehicle's item and optionally return a second stack.
+    pub drop_items: fn(&AbstractMinecart, &DamageType, &mut ItemStack) -> Option<ItemStack>,
+}
+
+static NATIVE_MINECART_HOOKS: OnceLock<NativeMinecartHooks> = OnceLock::new();
+
+/// Install the host's native minecart behavior once during startup.
+pub fn install_native_minecart_hooks(hooks: NativeMinecartHooks) -> bool {
+    NATIVE_MINECART_HOOKS.set(hooks).is_ok()
+}
 
 /// Every `AbstractMinecart` subclass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -408,6 +425,12 @@ impl AbstractMinecart {
 
     /// Vanilla `activateMinecart`: the cart is on an activator rail.
     fn activate(&self, powered: bool) {
+        if NATIVE_MINECART_HOOKS
+            .get()
+            .is_some_and(|hooks| (hooks.activate)(self, powered))
+        {
+            return;
+        }
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::Rideable(_) if powered => {
@@ -423,6 +446,11 @@ impl AbstractMinecart {
             MinecartKind::Hopper(minecart) => minecart.set_enabled(!powered),
             _ => {}
         }
+    }
+
+    /// Return the detector rail signal supplied by an additional minecart variant.
+    pub(crate) fn native_detector_output(&self) -> Option<u8> {
+        (NATIVE_MINECART_HOOKS.get()?.detector_output)(self)
     }
 
     /// Subclass `tick` after `super.tick()`.
@@ -572,13 +600,21 @@ impl AbstractMinecart {
             return;
         }
         let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
+        let extra = NATIVE_MINECART_HOOKS
+            .get()
+            .and_then(|hooks| (hooks.drop_items)(self, damage_type, &mut stack));
         if let Some(custom_name) = entity.custom_name.load().as_ref() {
             stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
                 name: custom_name.clone(),
             });
         }
         // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
-        entity.world.load().spawn_item_at(entity.pos.load(), stack);
+        let world = entity.world.load();
+        let position = entity.pos.load();
+        world.spawn_item_at(position, stack);
+        if let Some(extra) = extra {
+            world.spawn_item_at(position, extra);
+        }
     }
 }
 
