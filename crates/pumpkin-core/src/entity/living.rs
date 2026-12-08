@@ -144,8 +144,16 @@ pub struct DeathDropOptions {
     pub no_gravity: bool,
     pub glowing: bool,
     pub unlimited_lifetime: bool,
+    pub extended_lifetime: bool,
     pub pickup_delay: u8,
     pub experience_override: Option<u16>,
+}
+
+/// Presentation applied to native item stacks published immediately during a mob's death.
+#[derive(Clone, Copy, Default)]
+pub struct ImmediateDeathDropOptions {
+    pub glowing: bool,
+    pub extended_lifetime: bool,
 }
 
 struct DelayedDeathLoot {
@@ -161,6 +169,7 @@ impl DelayedDeathLoot {
         tag.put_bool("NoGravity", self.options.no_gravity);
         tag.put_bool("Glowing", self.options.glowing);
         tag.put_bool("UnlimitedLifetime", self.options.unlimited_lifetime);
+        tag.put_bool("ExtendedLifetime", self.options.extended_lifetime);
         tag.put_short("PickupDelay", i16::from(self.options.pickup_delay));
         tag.put_short("Duration", i16::from(duration));
         tag.put_long("Experience", i64::from(self.experience));
@@ -181,6 +190,7 @@ impl DelayedDeathLoot {
                 no_gravity: tag.get_bool("NoGravity").unwrap_or_default(),
                 glowing: tag.get_bool("Glowing").unwrap_or_default(),
                 unlimited_lifetime: tag.get_bool("UnlimitedLifetime").unwrap_or_default(),
+                extended_lifetime: tag.get_bool("ExtendedLifetime").unwrap_or_default(),
                 experience_override: None,
                 pickup_delay: tag
                     .get_short("PickupDelay")
@@ -242,6 +252,7 @@ pub struct LivingEntity {
     pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
     pub death_time: AtomicU8,
     delayed_death_loot: std::sync::Mutex<Option<DelayedDeathLoot>>,
+    immediate_death_drop_options: std::sync::Mutex<Option<ImmediateDeathDropOptions>>,
     /// Number of ticks before a dead non-player entity is removed.
     pub death_animation_ticks: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
@@ -651,6 +662,7 @@ impl LivingEntity {
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             delayed_death_loot: std::sync::Mutex::new(None),
+            immediate_death_drop_options: std::sync::Mutex::new(None),
             death_animation_ticks: AtomicU8::new(20),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -3227,7 +3239,11 @@ impl LivingEntity {
             .delayed_death_loot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if loot.is_some() {
+        let immediate = self
+            .immediate_death_drop_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loot.is_some() || immediate.is_some() {
             return false;
         }
         *loot = Some(DelayedDeathLoot {
@@ -3236,6 +3252,27 @@ impl LivingEntity {
             experience: 0,
             position: None,
         });
+        true
+    }
+
+    /// Customize native table/equipment item entities without delaying their publication or XP.
+    /// This is accepted once, during the initial death callback, and conflicts with deferred loot.
+    pub fn set_immediate_death_drop_options(&self, options: ImmediateDeathDropOptions) -> bool {
+        if self.health.load() > 0.0 || self.death_time.load(Relaxed) != 0 {
+            return false;
+        }
+        let delayed = self
+            .delayed_death_loot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut immediate = self
+            .immediate_death_drop_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if delayed.is_some() || immediate.is_some() {
+            return false;
+        }
+        *immediate = Some(options);
         true
     }
 
@@ -3395,6 +3432,11 @@ impl LivingEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
+            let immediate = self
+                .immediate_death_drop_options
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             let drop_is_delayed = delayed.is_some();
             let experience_override = delayed
                 .as_ref()
@@ -3402,6 +3444,8 @@ impl LivingEntity {
             let mut drop_stack = |stack| {
                 if let Some(delayed) = &mut delayed {
                     delayed.items.push(stack);
+                } else if let Some(options) = immediate {
+                    world.drop_stack_with_options(&self.entity.block_pos.load(), stack, options);
                 } else {
                     world.drop_stack(&self.entity.block_pos.load(), stack);
                 }
@@ -4390,6 +4434,10 @@ impl LivingEntity {
         self.death_time.store(0, Relaxed);
         self.death_animation_ticks.store(20, Relaxed);
         self.delayed_death_loot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.immediate_death_drop_options
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
@@ -6661,7 +6709,8 @@ mod tests {
             options: DeathDropOptions {
                 no_gravity: true,
                 glowing: true,
-                unlimited_lifetime: true,
+                unlimited_lifetime: false,
+                extended_lifetime: true,
                 pickup_delay: 10,
                 experience_override: None,
             },
@@ -6676,6 +6725,7 @@ mod tests {
         assert_eq!(restored.items[0].item_count, 3);
         assert_eq!(restored.experience, 19);
         assert_eq!(encoded.get_short("Duration"), Some(80));
+        assert!(restored.options.extended_lifetime);
     }
 
     use super::*;
