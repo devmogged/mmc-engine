@@ -48,6 +48,8 @@ pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
 pub mod game_event;
+mod hand_drop;
+pub use hand_drop::HandDrop;
 pub mod generation_cache;
 pub mod loaded_volume;
 pub mod loot;
@@ -8114,6 +8116,14 @@ impl World {
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
+        self.spawn_entity_when(entity, || true)
+    }
+
+    fn spawn_entity_when(
+        self: &Arc<Self>,
+        entity: Arc<dyn EntityBase>,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
             entity.get_entity().entity_type.id.to_string(),
@@ -8138,7 +8148,7 @@ impl World {
         }
 
         entity.init_data_tracker();
-        self.add_entity_silent(entity)
+        self.add_entity_when(entity, commit)
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -8179,8 +8189,12 @@ impl World {
         self.spawn_entity(entity)
     }
 
-    #[expect(clippy::needless_pass_by_value)]
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
+        self.add_entity_when(entity, || true)
+    }
+
+    #[expect(clippy::needless_pass_by_value)]
+    fn add_entity_when(&self, entity: Arc<dyn EntityBase>, commit: impl FnOnce() -> bool) -> bool {
         let base_entity = entity.get_entity();
         crate::entity::private_container::prepare(entity.as_ref(), false);
 
@@ -8189,7 +8203,7 @@ impl World {
         // serialized at once (which would double it on the next reload).
         if !self
             .entity_index
-            .add_entity_if_uuid_absent(&self.entities, &entity)
+            .add_entity_when(&self.entities, &entity, commit)
         {
             return false;
         }
