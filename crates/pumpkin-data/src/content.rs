@@ -291,6 +291,23 @@ struct IdMap {
     fluids: HashMap<String, u16>,
 }
 
+/// Persistent registry ids read from disk, separate from [`Registry::open_with_saved_ids`] so
+/// the read can overlap other startup work.
+pub struct SavedIds(IdMap);
+
+impl SavedIds {
+    /// Reads the saved ids, or starts empty when the file does not exist yet.
+    pub fn read(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Self)
+                .map_err(io::Error::other),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self(IdMap::default())),
+            Err(err) => Err(err),
+        }
+    }
+}
+
 /// Saved ids are written in name order so the file only changes when ids are added.
 fn sorted<S: serde::Serializer, T: Serialize>(
     ids: &HashMap<String, T>,
@@ -456,11 +473,27 @@ impl Registry {
         comparator_output: impl Fn(&str, usize) -> Option<u8>,
         physics: impl Fn(&str) -> Option<BlockPhysics>,
     ) -> io::Result<Self> {
-        let mut ids: IdMap = match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => IdMap::default(),
-            Err(err) => return Err(err),
-        };
+        Self::open_with_saved_ids(
+            path,
+            SavedIds::read(path)?,
+            definitions,
+            item_definitions,
+            fluid_definitions,
+            comparator_output,
+            physics,
+        )
+    }
+
+    /// Like [`Registry::open_with_fluids`], with the ids at `path` already read.
+    pub fn open_with_saved_ids(
+        path: &Path,
+        SavedIds(mut ids): SavedIds,
+        definitions: &[BlockDefinition],
+        item_definitions: &[ItemDefinition],
+        fluid_definitions: &[FluidDefinition],
+        comparator_output: impl Fn(&str, usize) -> Option<u8>,
+        physics: impl Fn(&str) -> Option<BlockPhysics>,
+    ) -> io::Result<Self> {
         let saved_ids = ids.len();
         let state_count = definitions.iter().map(|block| block.states.len()).sum();
         let mut registry = Self {
