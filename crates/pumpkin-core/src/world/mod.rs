@@ -8252,7 +8252,6 @@ impl World {
     }
 
     /// Publish an intact mount tree at the server tick boundary, keeping its IDs and seats.
-    #[expect(clippy::too_many_lines)]
     pub(crate) fn transfer_entity_tree(
         self: &Arc<Self>,
         expected: &DimensionTransferTree,
@@ -8405,6 +8404,10 @@ impl World {
         true
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep departure, movement and arrival publication in order"
+    )]
     fn publish_dimension_transfer_tree(
         self: &Arc<Self>,
         transfer: DimensionTransferTree,

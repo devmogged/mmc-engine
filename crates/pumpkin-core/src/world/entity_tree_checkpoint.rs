@@ -62,7 +62,7 @@ pub struct EntityTreeSlot<'a, 'g> {
     pub(super) saved: Option<SyncEntityChunk>,
 }
 
-impl<'a, 'g> EntityTreeSlot<'a, 'g> {
+impl EntityTreeSlot<'_, '_> {
     /// Use the previous durable source record if the root has moved since its last save.
     pub async fn persisted_source(&self) -> Result<Self, String> {
         let level = &self.world.level;
@@ -130,14 +130,15 @@ impl<'a, 'g> EntityTreeSlot<'a, 'g> {
             .clone()
             .or_else(|| self.world.level.get_entity_chunk_sync(&self.pos))
             .ok_or_else(|| "missing entity tree checkpoint chunk".to_owned())?;
-        {
+        let replacement = {
             let mut records = chunk
                 .data
                 .lock()
                 .map_err(|_| "poisoned entity chunk".to_owned())?;
-            replace_root_record(&mut records, self.id, before, after)?;
-            chunk.mark_dirty(true);
-        }
+            replace_root_record(&mut records, self.id, before, after)
+        };
+        replacement?;
+        chunk.mark_dirty(true);
         self.world
             .level
             .write_entity_chunk_durable(self.gate, self.pos, chunk.clone())
