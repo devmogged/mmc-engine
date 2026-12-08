@@ -3,8 +3,8 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CLightUpdate, LightData};
 use pumpkin_protocol::ser::WritingError;
 use pumpkin_util::version::JavaMinecraftVersion;
-use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::format::LightContainer;
+use pumpkin_world::chunk::{ChunkData, ChunkLight, LightUpdateSections};
 
 pub trait ChunkLightExt {
     fn from_chunk(chunk: &ChunkData, version: JavaMinecraftVersion) -> Result<Self, WritingError>
@@ -21,6 +21,52 @@ impl ChunkLightExt for CLightUpdate {
             light_data,
         })
     }
+}
+
+/// Build a live light update, omitting untouched sections (which clients must retain).
+#[must_use]
+pub fn changed_light_data(light: &ChunkLight, changed: &LightUpdateSections) -> LightData {
+    let (sky_light_mask, empty_sky_light_mask, sky_light_arrays) =
+        changed_arrays(&light.sky_light, &changed.sky);
+    let (block_light_mask, empty_block_light_mask, block_light_arrays) =
+        changed_arrays(&light.block_light, &changed.block);
+    LightData {
+        trust_edges: true,
+        sky_light_mask,
+        block_light_mask,
+        empty_sky_light_mask,
+        empty_block_light_mask,
+        sky_light_arrays,
+        block_light_arrays,
+    }
+}
+
+fn changed_arrays(sections: &[LightContainer], changed: &[u64]) -> (BitSet, BitSet, Vec<Vec<u8>>) {
+    let mut present = BitSet::default();
+    let mut empty = BitSet::default();
+    let mut arrays = Vec::new();
+    for (index, section) in sections.iter().enumerate() {
+        if changed
+            .get(index / 64)
+            .is_none_or(|word| word & (1 << (index % 64)) == 0)
+        {
+            continue;
+        }
+        // The wire includes an extra section below the world.
+        let bit = index + 1;
+        match section {
+            LightContainer::Empty(0) => empty.set_bit(bit, true),
+            LightContainer::Empty(value) => {
+                present.set_bit(bit, true);
+                arrays.push(vec![*value << 4 | *value; LightContainer::ARRAY_SIZE]);
+            }
+            LightContainer::Full(data) => {
+                present.set_bit(bit, true);
+                arrays.push(data.to_vec());
+            }
+        }
+    }
+    (present, empty, arrays)
 }
 
 #[expect(clippy::too_many_lines)]
@@ -211,5 +257,52 @@ pub fn light_data_from_chunk(
             sky_light_arrays,
             block_light_arrays,
         })
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    fn live_updates_retain_untouched_sections_and_clear_dark_sections() {
+        let light = ChunkLight {
+            sky_light: vec![LightContainer::new_filled(15); 3].into_boxed_slice(),
+            block_light: vec![
+                LightContainer::new_filled(9),
+                LightContainer::new_empty(0),
+                LightContainer::new_empty(7),
+            ]
+            .into_boxed_slice(),
+            pending_updates: LightUpdateSections::default(),
+        };
+        let data = changed_light_data(
+            &light,
+            &LightUpdateSections {
+                sky: vec![],
+                block: vec![0b110],
+            },
+        );
+        assert_eq!(data.sky_light_mask.as_u64(), 0);
+        assert_eq!(data.empty_sky_light_mask.as_u64(), 0);
+        assert!(data.sky_light_arrays.is_empty());
+        assert_eq!(data.block_light_mask.as_u64(), 0b1000);
+        assert_eq!(data.empty_block_light_mask.as_u64(), 0b100);
+        assert_eq!(
+            data.block_light_arrays,
+            vec![vec![0x77; LightContainer::ARRAY_SIZE]]
+        );
+    }
+
+    #[test]
+    fn live_updates_encode_sections_above_the_first_mask_word() {
+        let mut sections = vec![LightContainer::new_empty(0); 66];
+        sections[65] = LightContainer::new_filled(12);
+        let (present, empty, arrays) = changed_arrays(&sections, &[0, 0b11]);
+        assert!(empty.get_bit(65));
+        assert!(present.get_bit(66));
+        assert!(!present.get_bit(65));
+        assert!(!empty.get_bit(66));
+        assert_eq!(arrays, vec![vec![0xcc; LightContainer::ARRAY_SIZE]]);
     }
 }

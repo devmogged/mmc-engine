@@ -28,7 +28,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 
 use super::{
-    ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections,
+    ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections, LightUpdateSections,
     palette::{BiomePalette, BlockPalette, saved_block_state},
     post_processing::PostProcessing,
 };
@@ -516,6 +516,7 @@ fn decode_sections(
     let light_engine = ChunkLight {
         block_light: block_lights.into_boxed_slice(),
         sky_light: sky_lights.into_boxed_slice(),
+        pending_updates: LightUpdateSections::default(),
     };
 
     // Assemble the ChunkSections
@@ -1314,6 +1315,7 @@ impl ChunkData {
         let light_engine = ChunkLight {
             block_light: block_lights.into_boxed_slice(),
             sky_light: sky_lights.into_boxed_slice(),
+            pending_updates: LightUpdateSections::default(),
         };
 
         if buf.remaining() < 4 {

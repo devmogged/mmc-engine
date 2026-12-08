@@ -298,6 +298,38 @@ impl ChunkSections {
 pub struct ChunkLight {
     pub sky_light: Box<[LightContainer]>,
     pub block_light: Box<[LightContainer]>,
+    /// Runtime changes awaiting publication, separate from the chunk's save flag.
+    pub pending_updates: LightUpdateSections,
+}
+
+#[derive(Default, Clone)]
+pub struct LightUpdateSections {
+    pub sky: Vec<u64>,
+    pub block: Vec<u64>,
+}
+
+impl LightUpdateSections {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.sky.is_empty() && self.block.is_empty()
+    }
+
+    /// Returns true when the chunk must be added to the publication queue.
+    pub(crate) fn record(&mut self, section: usize, sky: bool) -> bool {
+        let first = self.is_empty();
+        let mask = if sky { &mut self.sky } else { &mut self.block };
+        let word = section / 64;
+        if mask.len() <= word {
+            mask.resize(word + 1, 0);
+        }
+        mask[word] |= 1 << (section % 64);
+        first
+    }
+
+    pub fn clear(&mut self) {
+        self.sky.clear();
+        self.block.clear();
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

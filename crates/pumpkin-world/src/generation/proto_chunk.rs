@@ -38,7 +38,7 @@ use super::{
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
 use crate::chunk::palette::BlockPalette;
-use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkLight};
+use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkLight, LightUpdateSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::noise::aquifer_sampler::{FluidLevel, FluidLevelSamplerImpl};
@@ -434,6 +434,7 @@ impl ProtoChunk {
                 block_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
                     .collect(),
+                pending_updates: LightUpdateSections::default(),
             },
             blending_data: None,
             pending_block_entities: Vec::new(),
