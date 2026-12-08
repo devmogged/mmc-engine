@@ -576,7 +576,7 @@ pub fn block_item_placed_hook() -> Option<BlockItemPlacedHook> {
 }
 
 pub type PlayerBlockPlacementCommittedHook =
-    fn(&Arc<World>, &Arc<Player>, Hand, BlockPos, BlockStateId);
+    fn(&Arc<World>, &Arc<Player>, pumpkin_util::Hand, BlockPos, BlockStateId);
 static PLAYER_BLOCK_PLACEMENT_COMMITTED: std::sync::OnceLock<PlayerBlockPlacementCommittedHook> =
     std::sync::OnceLock::new();
 
