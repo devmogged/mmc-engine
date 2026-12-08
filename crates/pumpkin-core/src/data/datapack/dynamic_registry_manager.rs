@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{
-    RwLock,
+    Arc, RwLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -108,9 +108,9 @@ impl DynamicRegistry {
 /// Provides fast bidirectional lookup between resource IDs and raw network IDs.
 #[derive(Debug)]
 pub struct DynamicRegistryManager {
-    registries: RwLock<HashMap<String, DynamicRegistry>>,
+    registries: RwLock<HashMap<String, Arc<DynamicRegistry>>>,
     synced_order: RwLock<Vec<String>>,
-    base_registries: HashMap<String, DynamicRegistry>,
+    base_registries: HashMap<String, Arc<DynamicRegistry>>,
     base_synced_order: Vec<String>,
     freeze_worldgen_registries: AtomicBool,
 }
@@ -134,7 +134,7 @@ impl DynamicRegistryManager {
             } else {
                 format!("minecraft:{}", reg.registry_id)
             };
-            let dyn_reg = DynamicRegistry::new(reg_id.clone(), reg.registry_entries);
+            let dyn_reg = Arc::new(DynamicRegistry::new(reg_id.clone(), reg.registry_entries));
             registries.insert(reg_id.clone(), dyn_reg);
             synced_order.push(reg_id);
         }
@@ -202,7 +202,7 @@ impl DynamicRegistryManager {
                     &existing.entries,
                     custom_entries,
                 );
-                *existing = DynamicRegistry::new(reg_id.clone(), merged);
+                *existing = Arc::new(DynamicRegistry::new(reg_id.clone(), merged));
             } else {
                 let mut entries: Vec<RegistryEntryData> = custom_entries
                     .values()
@@ -212,7 +212,7 @@ impl DynamicRegistryManager {
                     })
                     .collect();
                 entries.sort_by(|a, b| a.entry_id.cmp(&b.entry_id));
-                let dyn_reg = DynamicRegistry::new(reg_id.clone(), entries);
+                let dyn_reg = Arc::new(DynamicRegistry::new(reg_id.clone(), entries));
                 reg_guard.insert(reg_id.clone(), dyn_reg);
                 order_guard.push(reg_id);
             }
@@ -227,7 +227,7 @@ impl DynamicRegistryManager {
         Self::publish_jukebox_songs(&reg_guard);
     }
 
-    fn publish_jukebox_songs(registries: &HashMap<String, DynamicRegistry>) {
+    fn publish_jukebox_songs(registries: &HashMap<String, Arc<DynamicRegistry>>) {
         let songs = registries
             .get("minecraft:jukebox_song")
             .into_iter()
@@ -253,16 +253,19 @@ impl DynamicRegistryManager {
     }
 
     fn find_registry<'a>(
-        reg_guard: &'a HashMap<String, DynamicRegistry>,
+        reg_guard: &'a HashMap<String, Arc<DynamicRegistry>>,
         registry_id: &str,
     ) -> Option<&'a DynamicRegistry> {
         if let Some(reg) = reg_guard.get(registry_id) {
-            return Some(reg);
+            return Some(reg.as_ref());
         }
-        registry_id.strip_prefix("minecraft:").map_or_else(
-            || reg_guard.get(&format!("minecraft:{registry_id}")),
-            |stripped| reg_guard.get(stripped),
-        )
+        registry_id
+            .strip_prefix("minecraft:")
+            .map_or_else(
+                || reg_guard.get(&format!("minecraft:{registry_id}")),
+                |stripped| reg_guard.get(stripped),
+            )
+            .map(Arc::as_ref)
     }
 
     #[must_use]

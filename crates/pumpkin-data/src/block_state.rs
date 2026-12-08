@@ -333,12 +333,12 @@ impl BlockState {
             .and_then(|entry| {
                 if let Some(selection) = &entry.outline_shape {
                     Some(if outline {
-                        selection.as_slice()
+                        selection.as_ref()
                     } else {
-                        entry.shape.as_slice()
+                        entry.shape.as_ref()
                     })
                 } else {
-                    (!entry.shape.is_empty()).then_some(entry.shape.as_slice())
+                    (!entry.shape.is_empty()).then_some(entry.shape.as_ref())
                 }
             });
         #[cfg(not(feature = "item"))]
