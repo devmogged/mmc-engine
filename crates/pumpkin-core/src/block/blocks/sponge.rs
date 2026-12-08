@@ -1,7 +1,7 @@
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::vector3::Vector3;
 use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::block::{BlockBehaviour, OnNeighborUpdateArgs, PlacedArgs};
 use pumpkin_data::particle::Particle;
@@ -13,8 +13,29 @@ use pumpkin_world::world::BlockFlags;
 #[pumpkin_block("minecraft:sponge")]
 pub struct SpongeBlock;
 
+#[derive(Clone, Copy)]
+pub struct SpongeAbsorptionLimits {
+    pub distance: u8,
+    pub blocks: u16,
+}
+
+const VANILLA_LIMITS: SpongeAbsorptionLimits = SpongeAbsorptionLimits {
+    distance: 6,
+    blocks: 64,
+};
+static ABSORPTION_LIMITS: OnceLock<fn() -> Option<SpongeAbsorptionLimits>> = OnceLock::new();
+
+/// Install the optional native sponge limits before the server starts.
+pub fn install_sponge_absorption_limits(limits: fn() -> Option<SpongeAbsorptionLimits>) {
+    let _ = ABSORPTION_LIMITS.set(limits);
+}
+
 impl SpongeBlock {
     pub fn absorb_water(world: &Arc<crate::world::World>, position: &BlockPos) -> bool {
+        let limits = ABSORPTION_LIMITS
+            .get()
+            .and_then(|limits| limits())
+            .unwrap_or(VANILLA_LIMITS);
         let mut water_blocks = Vec::new();
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
@@ -46,8 +67,9 @@ impl SpongeBlock {
                     + (next_pos.0.y - position.0.y).abs()
                     + (next_pos.0.z - position.0.z).abs();
 
-                // Vanilla SpongeBlock: MAX_DEPTH = 6, MAX_COUNT = 64
-                if taxicab_dist > 6 || water_blocks.len() >= 64 {
+                if taxicab_dist > i32::from(limits.distance)
+                    || water_blocks.len() >= usize::from(limits.blocks)
+                {
                     continue;
                 }
 

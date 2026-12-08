@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 pub mod blocks;
 pub mod entities;
+pub mod environmental_support;
 pub mod fluid;
 pub mod registry;
 pub mod viewer;
