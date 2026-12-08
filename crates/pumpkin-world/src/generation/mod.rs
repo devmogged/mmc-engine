@@ -29,6 +29,7 @@ mod worldgen_surface;
 mod worldgen_terrain_feature;
 mod worldgen_tree;
 
+pub use worldgen_feature::configured_feature_by_name;
 pub use worldgen_placement::install_placement_filters;
 
 use generator::VanillaGenerator;

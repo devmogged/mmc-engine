@@ -3,19 +3,22 @@ use std::sync::Arc;
 use pumpkin_data::{
     Block, BlockState, BlockStateId,
     biome::Biome,
+    block_properties::blocks_movement,
     fluid::{Fluid, FluidState},
+    placed_feature::PlacedFeature,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     HeightMap,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+    random::RandomGenerator,
 };
 use pumpkin_world::{
     ProtoChunk,
     chunk::ChunkHeightmapType,
     generation::{
-        blender::blending_data::BlendingData, height_limit::HeightLimitView,
-        proto_chunk::GenerationCache,
+        blender::blending_data::BlendingData, configured_feature_by_name,
+        height_limit::HeightLimitView, proto_chunk::GenerationCache,
     },
     tick::ScheduledTick,
     world::{BlockAccessor, BlockFlags},
@@ -34,6 +37,38 @@ pub struct WorldGenerationCache {
 }
 
 impl WorldGenerationCache {
+    /// Place a named configured feature with the caller's random stream.
+    pub fn place_configured_feature(
+        world: &Arc<World>,
+        name: &str,
+        pos: BlockPos,
+        random: &mut RandomGenerator,
+    ) -> bool {
+        let portal = world.level.world_portal.load_full();
+        let (Some(feature), Some(portal)) = (configured_feature_by_name(name), portal.as_ref())
+        else {
+            return false;
+        };
+        if !world.is_loaded(&pos) {
+            return false;
+        }
+        let mut cache = Self::new(world.clone(), &pos);
+        let (bottom_y, height) = (cache.bottom_y(), cache.height());
+        if !feature.generate(
+            &mut cache,
+            &**portal,
+            bottom_y,
+            height,
+            PlacedFeature::Runtime("moddedmc:live_configured_feature"),
+            random,
+            pos,
+        ) {
+            return false;
+        }
+        cache.apply();
+        true
+    }
+
     #[must_use]
     pub fn new(world: Arc<World>, pos: &BlockPos) -> Self {
         let generator = world.level.world_gen.load();
@@ -150,6 +185,50 @@ impl GenerationCache for WorldGenerationCache {
 
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
         self.read(&BlockPos(*pos))
+    }
+
+    fn native_feature_state(&self, pos: &Vector3<i32>) -> Option<BlockStateId> {
+        let pos = BlockPos(*pos);
+        self.overlay
+            .get(&pos)
+            .copied()
+            .or_else(|| self.world.get_block_state_id_if_loaded(&pos))
+    }
+
+    fn native_feature_replace(
+        &mut self,
+        pos: &Vector3<i32>,
+        current: BlockStateId,
+        next: BlockStateId,
+    ) -> bool {
+        let next_state = next.to_state();
+        if current == next
+            || [current, next].into_iter().any(|id| {
+                id.to_state().has_block_entity()
+                    && pumpkin_data::content::state(id.as_u32())
+                        .and_then(|entry| entry.entity)
+                        .is_none()
+            })
+        {
+            return false;
+        }
+        self.set_block_state(pos, next_state);
+        true
+    }
+
+    fn native_feature_ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
+        let bottom = i32::from(self.bottom_y());
+        self.native_feature_state(&Vector3::new(x, bottom, z))?;
+        let top = bottom + i32::from(self.height());
+        Some(
+            (bottom..top)
+                .rev()
+                .find(|&y| {
+                    self.native_feature_state(&Vector3::new(x, y, z))
+                        .is_some_and(|id| blocks_movement(id.to_state(), id.to_block_id()))
+                })
+                .map_or(bottom, |y| y + 1),
+        )
     }
 
     fn schedule_block_tick(&mut self, tick: ScheduledTick<&'static Block>) {

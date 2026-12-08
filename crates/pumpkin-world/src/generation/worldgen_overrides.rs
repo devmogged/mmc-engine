@@ -129,6 +129,10 @@ impl WorldgenOverrides {
 
     /// Keeps the resolved block tag membership used to compile generation rules.
     pub fn set_block_tags(&mut self, tags: BTreeMap<String, Vec<u16>>) {
+        use super::feature::features::tree::trunk::{
+            PRESERVED_TREE_SOIL_TAG, install_preserved_soils,
+        };
+
         self.block_tags = tags
             .into_iter()
             .map(|(name, ids)| {
@@ -138,6 +142,11 @@ impl WorldgenOverrides {
                 (name, tag)
             })
             .collect();
+        if let Some(&(_, ids, _)) = self.block_tags.get(PRESERVED_TREE_SOIL_TAG)
+            && !ids.is_empty()
+        {
+            install_preserved_soils(ids);
+        }
     }
 
     /// Installs biome definitions at the same IDs as the server's synced registry.

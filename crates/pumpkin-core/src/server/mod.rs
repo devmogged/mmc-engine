@@ -27,6 +27,7 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
+use pumpkin_world::generation::feature::features::tree::trunk::PRESERVED_TREE_SOIL_TAG;
 use pumpkin_world::generation::generator::GeneratorInit;
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::{generation::worldgen_overrides::WorldgenOverrides, level::Level};
@@ -378,8 +379,15 @@ impl Server {
             WorldgenOverrides::from_packs(packs.iter().map(|pack| pack.root_path.as_path()));
         let biomes = datapack_manager.get_dynamic_registry_entries("minecraft:worldgen/biome");
         worldgen.set_biome_tags(datapack_manager.worldgen_biome_tags(&biomes));
-        if worldgen.has_biome_generation_overrides() {
+        let has_biome_overrides = worldgen.has_biome_generation_overrides();
+        if has_biome_overrides
+            || datapack_manager
+                .get_tag("block", PRESERVED_TREE_SOIL_TAG)
+                .is_some()
+        {
             worldgen.set_block_tags(datapack_manager.worldgen_block_tags());
+        }
+        if has_biome_overrides {
             worldgen
                 .install_biomes(&biomes)
                 .map_err(WorldInfoError::DeserializationError)?;
