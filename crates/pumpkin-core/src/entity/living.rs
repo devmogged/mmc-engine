@@ -30,6 +30,7 @@ use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attrib
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{
     CombatRules, CombatTracker, FallLocation, death_name, knockback_after_resistance,
+    living_knockback_strength,
 };
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
@@ -5516,7 +5517,7 @@ impl LivingEntity {
         }
         let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
         self.entity.apply_knockback(
-            knockback_after_resistance(strength, resistance),
+            knockback_after_resistance(living_knockback_strength(caller, strength), resistance),
             x,
             z,
             source.map(EntityBase::get_entity),
