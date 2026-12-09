@@ -55,6 +55,7 @@ slotmap.workspace = true
 
 [dev-dependencies]
 criterion = { workspace = true, features = ["html_reports", "async_tokio"] }
+futures = { workspace = true, features = ["async-await"] }
 
 [[bench]]
 name = "chunk"
