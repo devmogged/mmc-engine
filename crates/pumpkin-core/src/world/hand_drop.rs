@@ -25,7 +25,8 @@ pub struct HandDrop<'a> {
 
 impl World {
     /// Publish one hand debit and one item entity, or leave the source untouched.
-    pub fn drop_living_hand(self: &Arc<Self>, owner: &dyn EntityBase, drop: HandDrop<'_>) -> bool {
+    #[expect(clippy::too_many_lines)]
+    pub fn drop_living_hand(self: &Arc<Self>, owner: &dyn EntityBase, drop: &HandDrop<'_>) -> bool {
         let entity = owner.get_entity();
         let Some(living) = owner.get_living_entity() else {
             return false;
