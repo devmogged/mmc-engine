@@ -169,6 +169,9 @@ impl JavaClient {
                     .is_some_and(|behaviour| behaviour.allows_sneak_use(block))
             },
         ) else {
+            if pre_result.consumes_action() {
+                self.pre_use_gesture.finish_action();
+            }
             if pre_result.consumes_action() || !item.are_equal(&before) {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
             }
@@ -196,6 +199,7 @@ impl JavaClient {
                 server,
             );
             if result.consumes_action() {
+                self.pre_use_gesture.finish_action();
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
                 if !matches!(result, BlockActionResult::ConsumeWithHandCommit) {
                     if block.id.as_u16() >= pumpkin_data::BlockId::COUNT
@@ -294,13 +298,16 @@ impl JavaClient {
             if pumpkin_data::content::item(before.item.id)
                 .is_some_and(|entry| entry.block.is_some())
                 && let Some(equippable) = before.get_data_component::<EquippableImpl>()
-                && self.pre_use_gesture.finish_placement()
+                && self.pre_use_gesture.finish_action()
                 && let Some(slot) = inventory.equipment_slot_index(equippable.slot)
             {
                 player.sync_hand_slot(slot, inventory.get_stack(slot));
             }
         }
 
+        if item_result.consumes_action() {
+            self.pre_use_gesture.finish_action();
+        }
         if item_result.consumes_action() || !item.are_equal(&before) {
             trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
         }
