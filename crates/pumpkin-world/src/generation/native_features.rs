@@ -598,8 +598,8 @@ mod tests {
             ));
             assert!(region.replace_with_block_entity(pos, stone, chest, payload.clone()));
             assert!(!region.replace_with_block_entity(pos, stone, spawner, payload.clone()));
-            assert!(!region.replace_with_block_entity(pos, chest, spawner, payload));
-        }
+            assert!(!region.replace_with_block_entity(pos, chest, spawner, payload))
+        };
         assert_eq!(chunk.get_block_state(&pos), Block::CHEST.default_state.id);
         assert_eq!(chunk.pending_block_entities.len(), 1);
         let saved = &chunk.pending_block_entities[0];
