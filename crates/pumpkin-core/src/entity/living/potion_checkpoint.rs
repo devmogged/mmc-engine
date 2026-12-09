@@ -231,6 +231,7 @@ impl LivingEntity {
                         .unwrap_or_else(PoisonError::into_inner)
                         .keys()
                         .copied()
+                        .filter(|effect| crate::entity::effect::is_consumable_curable(effect))
                         .collect();
                     for effect in effects {
                         plan.remove(effect);

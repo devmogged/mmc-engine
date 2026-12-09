@@ -41,6 +41,29 @@ static CUSTOM_EFFECTS: OnceLock<RwLock<BTreeMap<&'static str, &'static StatusEff
 type CustomEffectTick = fn(&dyn EntityBase, &Effect) -> bool;
 static CUSTOM_EFFECT_TICK: OnceLock<CustomEffectTick> = OnceLock::new();
 static ALWAYS_EAT_EFFECTS: OnceLock<RwLock<Vec<&'static StatusEffect>>> = OnceLock::new();
+static CURE_IMMUNE_EFFECTS: OnceLock<RwLock<Vec<&'static StatusEffect>>> = OnceLock::new();
+
+/// Exclude a custom effect from ordinary consumable clear-all cures, such as milk.
+/// Explicit removal, expiration and death protection remain unaffected.
+pub fn enable_consumable_cure_immunity(effect: &'static StatusEffect) {
+    if is_custom_effect(effect) {
+        CURE_IMMUNE_EFFECTS
+            .get_or_init(RwLock::default)
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(effect);
+    }
+}
+
+#[must_use]
+pub(crate) fn is_consumable_curable(effect: &StatusEffect) -> bool {
+    !CURE_IMMUNE_EFFECTS.get().is_some_and(|effects| {
+        effects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&effect)
+    })
+}
 
 /// Let active instances of a registered custom effect satisfy the food-use check.
 pub fn enable_full_hunger_food_use(effect: &'static StatusEffect) {
@@ -467,6 +490,27 @@ mod tests {
             Some(&super::StatusEffect::SLOWNESS)
         );
         assert!(resolve(Identifier::from_static("missing", "slowness")).is_none());
+    }
+
+    #[test]
+    fn consumable_cure_immunity_is_opt_in_and_custom_only() {
+        use super::*;
+        let immune = register_custom_effect(StatusEffect {
+            minecraft_name: "fixture:cure_immune",
+            ..StatusEffect::SLOWNESS.clone()
+        })
+        .unwrap();
+        let ordinary = register_custom_effect(StatusEffect {
+            minecraft_name: "fixture:cure_ordinary",
+            ..StatusEffect::SLOWNESS.clone()
+        })
+        .unwrap();
+        assert!(is_consumable_curable(immune));
+        enable_consumable_cure_immunity(immune);
+        enable_consumable_cure_immunity(&StatusEffect::SLOWNESS);
+        assert!(!is_consumable_curable(immune));
+        assert!(is_consumable_curable(ordinary));
+        assert!(is_consumable_curable(&StatusEffect::SLOWNESS));
     }
 
     #[test]

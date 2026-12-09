@@ -1787,13 +1787,20 @@ impl LivingEntity {
     }
 
     pub fn reset_effects_and_attributes(&self) {
+        self.clear_effects_matching(|_| true);
+    }
+
+    fn clear_effects_matching(&self, predicate: impl Fn(&StatusEffect) -> bool) {
         // Clear active effects and reset modified attributes
         let effects_to_remove: Vec<_> = {
             let lock = self
                 .active_effects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.keys().copied().collect()
+            lock.keys()
+                .copied()
+                .filter(|effect| predicate(effect))
+                .collect()
         };
 
         for effect_type in effects_to_remove {
@@ -3987,7 +3994,7 @@ impl LivingEntity {
                 self.set_health(1.0);
             }
 
-            self.apply_consume_effects_slice(caller, &death_protection.death_effects);
+            self.apply_consume_effects_slice(caller, &death_protection.death_effects, false);
             self.entity.world.load().send_entity_status(
                 &self.entity,
                 EntityStatus::ProtectedFromDeath,
@@ -6197,11 +6204,16 @@ impl LivingEntity {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
-        self.apply_consume_effects_slice(caller, &consumable.effects);
+        self.apply_consume_effects_slice(caller, &consumable.effects, true);
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
-    fn apply_consume_effects_slice(&self, caller: &dyn EntityBase, effects: &[ConsumeEffect]) {
+    fn apply_consume_effects_slice(
+        &self,
+        caller: &dyn EntityBase,
+        effects: &[ConsumeEffect],
+        consumable: bool,
+    ) {
         for consume_effect in effects {
             match consume_effect {
                 ConsumeEffect::ApplyEffects((effects, probability)) => {
@@ -6231,7 +6243,11 @@ impl LivingEntity {
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    self.reset_effects_and_attributes();
+                    if consumable {
+                        self.clear_effects_matching(crate::entity::effect::is_consumable_curable);
+                    } else {
+                        self.reset_effects_and_attributes();
+                    }
                 }
                 ConsumeEffect::RemoveEffects(idset) => match idset {
                     pumpkin_data::data_component_impl::IDSet::IDs(ids) => {
