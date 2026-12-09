@@ -330,6 +330,33 @@ impl CrafterScreenHandler {
         self.property_delegate.get_property(Self::DATA_TRIGGERED) == 1
     }
 
+    /// Resolve the definition currently represented by this menu's preview.
+    #[must_use]
+    pub fn selected_recipe_id(&self) -> Option<String> {
+        let preferred = self
+            .selected_recipe
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let grid = CraftingInventory::new(3, 3);
+        for slot in 0..Self::SLOT_COUNT {
+            grid.set_stack(slot, self.container.get_stack(slot));
+        }
+        let mut selected = None;
+        for_each_matching_crafting_recipe(&grid, self.recipe_provider.as_deref(), |recipe, _| {
+            let id = crafting_recipe_identity(recipe);
+            if preferred
+                .as_ref()
+                .is_none_or(|preferred| id.as_ref() == Some(preferred))
+            {
+                selected = id;
+                return false;
+            }
+            true
+        });
+        selected
+    }
+
     /// Synchronize an explicitly selected machine recipe in the real Crafter
     /// preview. Unlike the vanilla default first-match preview, this uses a
     /// selected definition that must still match the current ingredient grid.
