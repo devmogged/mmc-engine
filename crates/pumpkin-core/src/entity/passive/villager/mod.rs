@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock, Weak};
 use uuid::Uuid;
 
-use pumpkin_data::Enchantment;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
@@ -11,6 +10,7 @@ use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{Enchantment as EnchantmentTag, RegistryKey, Tag, Taggable};
 use pumpkin_data::tag_overlay;
 use pumpkin_data::tracked_data;
+use pumpkin_data::{Block, Enchantment};
 use pumpkin_inventory::SimpleInventory;
 use pumpkin_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
 use pumpkin_inventory::screen_handler::{
@@ -54,6 +54,24 @@ pub use data::{
 };
 pub use gossip::GossipContainer;
 pub use reputation::ReputationEventType;
+
+/// Native farmland plus the effective modded farmland tag. Resolve the tag
+/// once per scan, rather than locking the datapack overlay for every block.
+pub(crate) struct VillagerFarmland {
+    tagged: Vec<u16>,
+}
+
+impl VillagerFarmland {
+    pub(crate) fn load() -> Self {
+        Self {
+            tagged: tag_overlay::block_tag_ids("neoforge:villager_farmlands").unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn contains(&self, block: &Block) -> bool {
+        block == &Block::FARMLAND || self.tagged.contains(&block.id.as_u16())
+    }
+}
 
 type WorkObserver = fn(&dyn EntityBase, bool);
 static WORK_OBSERVER: std::sync::OnceLock<WorkObserver> = std::sync::OnceLock::new();

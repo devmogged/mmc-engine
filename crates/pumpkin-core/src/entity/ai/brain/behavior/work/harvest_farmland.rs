@@ -14,7 +14,7 @@ use super::super::super::memory::walk_target::WalkTarget;
 use super::super::super::memory::{MemoryModuleId, MemoryStatus, types};
 use super::super::timed::Behavior;
 use crate::entity::EntityBase;
-use crate::entity::passive::villager::{VillagerEntity, VillagerProfession};
+use crate::entity::passive::villager::{VillagerEntity, VillagerFarmland, VillagerProfession};
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
@@ -85,12 +85,13 @@ impl Behavior for HarvestFarmland {
         }
 
         let center = tick.mob.get_entity().block_pos.load();
+        let farmland = VillagerFarmland::load();
         self.valid_farmland_around_villager.clear();
         for x in -1..=1 {
             for y in -1..=1 {
                 for z in -1..=1 {
                     let pos = center.add(x, y, z);
-                    if valid_pos(pos, tick.world) {
+                    if valid_pos(pos, tick.world, &farmland) {
                         self.valid_farmland_around_villager.push(pos);
                     }
                 }
@@ -144,7 +145,9 @@ impl Behavior for HarvestFarmland {
                         emit_crop_event(&world, farmland_pos, mob, GameEvent::BlockDestroy);
                     }
                 });
-            } else if state.is_air() && block_below == &Block::FARMLAND && villager.has_farm_seeds()
+            } else if state.is_air()
+                && VillagerFarmland::load().contains(block_below)
+                && villager.has_farm_seeds()
             {
                 tick.defer(move |mob| {
                     if let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() {
@@ -207,7 +210,7 @@ fn plant_seed(world: &Arc<World>, pos: BlockPos, villager: &VillagerEntity) {
         return;
     };
 
-    if world.get_block(&pos.down()) != &Block::FARMLAND
+    if !VillagerFarmland::load().contains(world.get_block(&pos.down()))
         || !crate::block::registry::entity_block_placement_allowed(
             world,
             Some(villager),
@@ -279,9 +282,9 @@ fn max_age(block: &Block) -> Option<u8> {
         .max()
 }
 
-fn valid_pos(block_pos: BlockPos, world: &World) -> bool {
+fn valid_pos(block_pos: BlockPos, world: &World, farmland: &VillagerFarmland) -> bool {
     let (block, state) = world.get_block_and_state(&block_pos);
     let block_below = world.get_block(&block_pos.down());
     (is_crop_block(block) && is_max_age(block, state.id))
-        || (state.is_air() && block_below == &Block::FARMLAND)
+        || (state.is_air() && farmland.contains(block_below))
 }

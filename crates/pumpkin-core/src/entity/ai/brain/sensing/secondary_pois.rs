@@ -1,6 +1,6 @@
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{Block, dimension::Dimension};
 
-use crate::entity::passive::villager::VillagerEntity;
+use crate::entity::passive::villager::{VillagerEntity, VillagerFarmland, VillagerProfession};
 
 use super::super::BrainTick;
 use super::super::memory::{GlobalPos, MemoryModuleId, types};
@@ -25,6 +25,13 @@ impl Sensor for SecondaryPoiSensor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .profession_enum();
         let secondary_poi = profession.secondary_poi();
+        let farmland = (profession == VillagerProfession::Farmer).then(VillagerFarmland::load);
+        let matches_secondary = |block: &Block| {
+            secondary_poi.contains(&block)
+                || farmland
+                    .as_ref()
+                    .is_some_and(|farmland| farmland.contains(block))
+        };
         if secondary_poi.is_empty() {
             tick.state.erase(types::SECONDARY_JOB_SITE.id());
             return;
@@ -61,7 +68,7 @@ impl Sensor for SecondaryPoiSensor {
                                 if blocks.get(idx).is_some_and(|palette| {
                                     palette.contains_matching(|state| {
                                         let block = pumpkin_data::Block::from_state_id(state);
-                                        secondary_poi.contains(&block)
+                                        matches_secondary(block)
                                     })
                                 }) {
                                     return true;
@@ -87,7 +94,7 @@ impl Sensor for SecondaryPoiSensor {
                 for z in -4..=4 {
                     let pos = center.add(x, y, z);
                     let block = tick.world.get_block(&pos);
-                    if secondary_poi.contains(&block) {
+                    if matches_secondary(block) {
                         job_sites.push(GlobalPos::new(dimension, pos));
                     }
                 }
