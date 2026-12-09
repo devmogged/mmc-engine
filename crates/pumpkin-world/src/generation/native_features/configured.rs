@@ -10,7 +10,7 @@ use pumpkin_util::{
     random::{RandomGenerator, RandomImpl},
 };
 
-use crate::{chunk_system::StagedChunkEnum, generation::proto_chunk::GenerationCache};
+use crate::generation::proto_chunk::GenerationCache;
 
 const MAX_CONFIGURATION_BYTES: usize = 64 * 1024;
 
@@ -135,9 +135,7 @@ impl Placement<'_> {
         if !self.within_radius(x, z) {
             return None;
         }
-        let chunk = self.cache.get_chunk(x >> 4, z >> 4)?;
-        (chunk.stage >= StagedChunkEnum::Carvers)
-            .then(|| chunk.ocean_floor_wg_height_exclusive(x, z))
+        self.cache.native_feature_ocean_floor_height(x, z)
     }
 
     pub fn replace(&mut self, pos: Vector3<i32>, expected: u32, new: u32) -> bool {
@@ -147,11 +145,7 @@ impl Placement<'_> {
         ) else {
             return false;
         };
-        let Some(chunk) = self.cache.get_chunk_mut(pos.x >> 4, pos.z >> 4) else {
-            return false;
-        };
-        chunk.stage == StagedChunkEnum::Carvers
-            && super::replace_native_state(chunk, &pos, current, next)
+        self.cache.native_feature_replace(&pos, current, next)
     }
 
     pub fn next_int(&mut self, exclusive: i32) -> Option<i32> {

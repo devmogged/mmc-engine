@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use fancy::FancyTrunkPlacer;
 use pumpkin_data::BlockState;
 use pumpkin_util::{
@@ -28,6 +30,14 @@ pub mod poplar;
 pub mod straight;
 pub mod upwards_branching;
 
+/// Block tag for soil retained under generated and player-grown tree trunks.
+pub const PRESERVED_TREE_SOIL_TAG: &str = "moddedmc:preserves_tree_soil";
+static PRESERVED_SOILS: OnceLock<&'static [u16]> = OnceLock::new();
+
+pub(crate) fn install_preserved_soils(ids: &'static [u16]) {
+    let _ = PRESERVED_SOILS.set(ids);
+}
+
 pub struct TrunkPlacer {
     pub base_height: u8,
     pub height_rand_a: u8,
@@ -49,6 +59,15 @@ impl TrunkPlacer {
         pos: &BlockPos,
         below_trunk_provider: &BlockStateProvider,
     ) -> bool {
+        if PRESERVED_SOILS.get().is_some_and(|ids| {
+            ids.contains(
+                &GenerationCache::get_block_state(chunk, &pos.0)
+                    .to_block_id()
+                    .as_u16(),
+            )
+        }) {
+            return false;
+        }
         below_trunk_provider
             .get_optional(block_registry, chunk, random, *pos)
             .is_some_and(|state| {

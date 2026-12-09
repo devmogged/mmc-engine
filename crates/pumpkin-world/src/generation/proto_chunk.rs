@@ -84,6 +84,25 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
             && (bottom..bottom + i32::from(chunk.height())).contains(&pos.y))
         .then(|| chunk.get_block_state(pos))
     }
+    /// Replace a validated state through the current decoration or live placement cache.
+    fn native_feature_replace(
+        &mut self,
+        pos: &Vector3<i32>,
+        current: BlockStateId,
+        next: BlockStateId,
+    ) -> bool {
+        self.get_chunk_mut(pos.x >> 4, pos.z >> 4)
+            .is_some_and(|chunk| {
+                chunk.stage == StagedChunkEnum::Carvers
+                    && super::native_features::replace_native_state(chunk, pos, current, next)
+            })
+    }
+
+    fn native_feature_ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
+        let chunk = self.get_chunk(x >> 4, z >> 4)?;
+        (chunk.stage >= StagedChunkEnum::Carvers)
+            .then(|| chunk.ocean_floor_wg_height_exclusive(x, z))
+    }
     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);

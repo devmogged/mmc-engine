@@ -21,7 +21,9 @@ use super::{
         WeightedBlockStateProvider,
     },
     feature::{
-        configured_features::{ConfiguredFeature, VANILLA_BLOCK_STATE_PROVIDERS_JSON},
+        configured_features::{
+            CONFIGURED_FEATURES, ConfiguredFeature, VANILLA_BLOCK_STATE_PROVIDERS_JSON,
+        },
         features::{
             bamboo::BambooFeature,
             block_column::{BlockColumnFeature, Layer},
@@ -50,6 +52,7 @@ pub(super) struct RuntimeFeatures {
     names: BTreeMap<String, PlacedId>,
     placed: BTreeMap<PlacedId, Option<Arc<PlacedFeature>>>,
     configured: BTreeMap<ConfiguredId, Option<Arc<ConfiguredFeature>>>,
+    custom_configured: BTreeMap<String, Arc<ConfiguredFeature>>,
 }
 
 static RUNTIME_FEATURES: OnceLock<RuntimeFeatures> = OnceLock::new();
@@ -68,13 +71,28 @@ impl RuntimeFeatures {
     }
 
     pub fn install(self) -> Result<(), String> {
-        if self.placed.is_empty() && self.configured.is_empty() {
+        if self.placed.is_empty() && self.configured.is_empty() && self.custom_configured.is_empty()
+        {
             return Ok(());
         }
         RUNTIME_FEATURES
             .set(self)
             .map_err(|_| "could not install placed features".to_owned())
     }
+}
+
+/// Resolve a configured feature by registry name, including datapack overrides.
+#[must_use]
+pub fn configured_feature_by_name(name: &str) -> Option<&'static ConfiguredFeature> {
+    if let Some(id) = ConfiguredId::from_name(name) {
+        return RuntimeFeatures::configured(id)
+            .map_or_else(|| CONFIGURED_FEATURES.get(&id), Option::as_deref);
+    }
+    RUNTIME_FEATURES
+        .get()?
+        .custom_configured
+        .get(resource_id(name).as_ref())
+        .map(Arc::as_ref)
 }
 
 pub(super) struct FeatureFiles<'a> {
@@ -93,16 +111,14 @@ impl FeatureFiles<'_> {
         for key in self.placed.keys() {
             let _ = loader.placed_holder(&Value::String(key.clone()));
         }
-        let mut result = RuntimeFeatures {
-            configured: loader
-                .configured
-                .into_iter()
-                .filter_map(|(name, feature)| {
-                    ConfiguredId::from_name(&name).map(|id| (id, feature))
-                })
-                .collect(),
-            ..RuntimeFeatures::default()
-        };
+        let mut result = RuntimeFeatures::default();
+        for (name, feature) in loader.configured {
+            if let Some(id) = ConfiguredId::from_name(&name) {
+                result.configured.insert(id, feature);
+            } else if let Some(feature) = feature {
+                result.custom_configured.insert(name, feature);
+            }
+        }
         for (name, feature) in loader.placed {
             let id = PlacedId::from_name(&name)
                 .unwrap_or_else(|| PlacedId::Runtime(Box::leak(name.clone().into_boxed_str())));

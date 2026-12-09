@@ -8,7 +8,7 @@ use pumpkin_util::{
     random::{RandomGenerator, RandomImpl},
 };
 use pumpkin_world::{
-    generation::feature::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature},
+    generation::{configured_feature_by_name, feature::configured_features::ConfiguredFeature},
     world::BlockFlags,
 };
 
@@ -207,25 +207,13 @@ impl TreeGrower {
         pos: BlockPos,
         random: &mut RandomGenerator,
     ) -> bool {
-        let Some(ConfiguredFeature::Tree(tree)) = CONFIGURED_FEATURES.get(&key) else {
-            return false;
-        };
-        let portal = world.level.world_portal.load_full();
-        let Some(portal) = portal.as_ref() else {
-            return false;
-        };
-        let mut cache = WorldGenerationCache::new(world.clone(), &pos);
-        if !tree.generate(&**portal, &mut cache, random, pos) {
-            return false;
-        }
-        cache.apply();
-        true
+        WorldGenerationCache::place_configured_feature(world, key.to_name(), pos, random)
     }
 
     #[must_use]
     pub fn min_height(&self) -> i32 {
         self.shortest
-            .and_then(|key| match CONFIGURED_FEATURES.get(&key) {
+            .and_then(|key| match configured_feature_by_name(key.to_name()) {
                 Some(ConfiguredFeature::Tree(tree)) => {
                     Some(i32::from(tree.trunk_placer.base_height))
                 }
