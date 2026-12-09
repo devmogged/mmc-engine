@@ -1597,10 +1597,7 @@ impl ResultSlot {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|choice| choice.recipe_id.clone());
-        match selected {
-            Some(id) => id,
-            None => self.recipe_at(0).and_then(|(id, _)| id),
-        }
+        selected.or_else(|| self.recipe_at(0).and_then(|(id, _)| id))
     }
 
     fn recipe_at(&self, ordinal: usize) -> Option<(Option<String>, RecipeResult)> {
