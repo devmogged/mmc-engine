@@ -579,27 +579,25 @@ mod tests {
         payload.put_string("id", "wrong:entity".into());
         payload.put_int("x", 99);
         payload.put_string("LootTable", "minecraft:chests/nether_bridge".into());
-        {
-            let mut region = Region {
-                cache: &mut chunk,
-                noise_biome: &mut noise_biome,
-                anchor: pos,
-                radius: 4,
-                center_x: 0,
-                center_z: 0,
-            };
-            assert!(!region.replace_with_block_entity(pos, stone, stone, payload.clone()));
-            assert!(!region.replace_with_block_entity(pos, u32::MAX, chest, payload.clone()));
-            assert!(!region.replace_with_block_entity(
-                Vector3::new(16, 10, 8),
-                stone,
-                chest,
-                payload.clone()
-            ));
-            assert!(region.replace_with_block_entity(pos, stone, chest, payload.clone()));
-            assert!(!region.replace_with_block_entity(pos, stone, spawner, payload.clone()));
-            assert!(!region.replace_with_block_entity(pos, chest, spawner, payload))
+        let mut region = Region {
+            cache: &mut chunk,
+            noise_biome: &mut noise_biome,
+            anchor: pos,
+            radius: 4,
+            center_x: 0,
+            center_z: 0,
         };
+        assert!(!region.replace_with_block_entity(pos, stone, stone, payload.clone()));
+        assert!(!region.replace_with_block_entity(pos, u32::MAX, chest, payload.clone()));
+        assert!(!region.replace_with_block_entity(
+            Vector3::new(16, 10, 8),
+            stone,
+            chest,
+            payload.clone()
+        ));
+        assert!(region.replace_with_block_entity(pos, stone, chest, payload.clone()));
+        assert!(!region.replace_with_block_entity(pos, stone, spawner, payload.clone()));
+        assert!(!region.replace_with_block_entity(pos, chest, spawner, payload));
         assert_eq!(chunk.get_block_state(&pos), Block::CHEST.default_state.id);
         assert_eq!(chunk.pending_block_entities.len(), 1);
         let saved = &chunk.pending_block_entities[0];
