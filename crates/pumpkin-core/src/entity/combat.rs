@@ -199,7 +199,7 @@ pub fn install_living_knockback_strength_hook(hook: LivingKnockbackStrengthHook)
     LIVING_KNOCKBACK_STRENGTH_HOOK.set(hook).is_ok()
 }
 
-pub(crate) fn living_knockback_strength(victim: &dyn EntityBase, strength: f64) -> f64 {
+pub fn living_knockback_strength(victim: &dyn EntityBase, strength: f64) -> f64 {
     if let Some(hook) = LIVING_KNOCKBACK_STRENGTH_HOOK.get()
         && victim.get_living_entity().is_some()
     {
