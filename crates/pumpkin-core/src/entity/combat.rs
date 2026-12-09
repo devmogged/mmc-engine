@@ -189,6 +189,28 @@ pub fn knockback_after_resistance(strength: f64, resistance: f64) -> f64 {
     strength * (1.0 - resistance)
 }
 
+type LivingKnockbackStrengthHook = fn(&dyn EntityBase, f64) -> f64;
+static LIVING_KNOCKBACK_STRENGTH_HOOK: std::sync::OnceLock<LivingKnockbackStrengthHook> =
+    std::sync::OnceLock::new();
+
+/// Install a native living knockback policy, evaluated before ordinary resistance.
+/// The victim's combat attribution has already been updated by the accepted hit.
+pub fn install_living_knockback_strength_hook(hook: LivingKnockbackStrengthHook) -> bool {
+    LIVING_KNOCKBACK_STRENGTH_HOOK.set(hook).is_ok()
+}
+
+pub fn living_knockback_strength(victim: &dyn EntityBase, strength: f64) -> f64 {
+    if let Some(hook) = LIVING_KNOCKBACK_STRENGTH_HOOK.get()
+        && victim.get_living_entity().is_some()
+    {
+        let modified = hook(victim, strength);
+        if modified.is_finite() {
+            return modified;
+        }
+    }
+    strength
+}
+
 pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f64, damage: f32) {
     let resistance = victim.get_living_entity().map_or(0.0, |living| {
         living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
@@ -203,7 +225,10 @@ pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f6
         });
         if !handled {
             victim.get_entity().apply_knockback(
-                knockback_after_resistance(strength * 0.5, resistance),
+                knockback_after_resistance(
+                    living_knockback_strength(victim, strength * 0.5),
+                    resistance,
+                ),
                 x,
                 z,
                 Some(attacker),
@@ -237,7 +262,7 @@ pub fn cause_extra_knockback(
         .is_some_and(|mob| mob.mob_knockback(strength, x, z, Some(attacker), damage, false));
     if !handled {
         victim.get_entity().apply_knockback(
-            knockback_after_resistance(strength, resistance),
+            knockback_after_resistance(living_knockback_strength(victim, strength), resistance),
             x,
             z,
             Some(attacker),

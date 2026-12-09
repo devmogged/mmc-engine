@@ -122,6 +122,7 @@ pub use lightning::LightningBoltEntity;
 pub(crate) mod combat;
 pub use combat::cause_extra_knockback;
 pub use combat::install_death_name_hook;
+pub use combat::install_living_knockback_strength_hook;
 pub mod predicate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
