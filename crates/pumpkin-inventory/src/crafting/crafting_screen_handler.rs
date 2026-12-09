@@ -1586,6 +1586,23 @@ impl ResultSlot {
             .collect()
     }
 
+    /// Identity of the live result slot's selected recipe, including the default.
+    pub(crate) fn selected_recipe_id(&self) -> Option<String> {
+        if self.current_result().is_empty() {
+            return None;
+        }
+        let selected = self
+            .selection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|choice| choice.recipe_id.clone());
+        match selected {
+            Some(id) => id,
+            None => self.recipe_at(0).and_then(|(id, _)| id),
+        }
+    }
+
     fn recipe_at(&self, ordinal: usize) -> Option<(Option<String>, RecipeResult)> {
         let mut current = 0;
         let mut selected = None;
@@ -2036,6 +2053,11 @@ impl CraftingTableScreenHandler {
         self.result_slot
             .as_ref()
             .map_or_else(Vec::new, |slot| slot.grid_snapshot())
+    }
+
+    #[must_use]
+    pub fn selected_recipe_id(&self) -> Option<String> {
+        self.result_slot.as_ref()?.selected_recipe_id()
     }
 
     pub fn select_crafting_recipe(&self, ordinal: usize) -> bool {

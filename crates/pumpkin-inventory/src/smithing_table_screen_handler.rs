@@ -444,6 +444,25 @@ impl SmithingTableScreenHandler {
         )
     }
 
+    fn resolved_choice(&self, inputs: &[ItemStack; 3]) -> Option<SmithingChoice> {
+        let provider = self.recipe_provider.as_deref();
+        let preferred = if recipe_result_cycling_enabled() {
+            self.owner
+                .smithing_recipe_preference()
+                .and_then(|preferred| {
+                    matching_smithing(inputs.each_ref(), provider, |id| id == preferred, 1).pop()
+                })
+        } else {
+            None
+        };
+        preferred.or_else(|| matching_smithing(inputs.each_ref(), provider, |_| true, 1).pop())
+    }
+
+    #[must_use]
+    pub fn selected_recipe_id(&self) -> Option<String> {
+        self.resolved_choice(&self.inputs()).map(|choice| choice.id)
+    }
+
     pub fn select_recipe(&self, ordinal: usize) -> bool {
         if ordinal >= 64 {
             return false;
@@ -479,20 +498,7 @@ impl SmithingTableScreenHandler {
     pub fn update_output(&self) {
         let inputs = self.inputs();
         let present = inputs.iter().all(|stack| !stack.is_empty());
-        let provider = self.recipe_provider.as_deref();
-        let preferred = if present && recipe_result_cycling_enabled() {
-            self.owner
-                .smithing_recipe_preference()
-                .and_then(|preferred| {
-                    matching_smithing(inputs.each_ref(), provider, |id| id == preferred, 1)
-                        .pop()
-                        .map(|choice| choice.result)
-                })
-        } else {
-            None
-        };
-        let [template, base, addition] = inputs.each_ref();
-        let result = preferred.or_else(|| smithing_result(template, base, addition, provider));
+        let result = self.resolved_choice(&inputs).map(|choice| choice.result);
         self.has_recipe_error
             .store(i32::from(present && result.is_none()), Ordering::Relaxed);
         self.output_inventory
