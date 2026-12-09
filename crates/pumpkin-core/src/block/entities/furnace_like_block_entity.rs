@@ -73,6 +73,7 @@ pub trait CookingBlockEntityBase:
     fn can_accept_recipe_output(&self, recipe: Option<&CookingRecipe>, max_count: u8) -> bool;
     fn craft_recipe(&self, recipe: &CookingRecipe, input: &ItemStack, revision: u64) -> bool;
     fn select_cooking_recipe(&self, server: &crate::server::Server, ordinal: usize) -> bool;
+    fn selected_cooking_recipe_id(&self, server: &crate::server::Server) -> Option<String>;
 }
 
 #[macro_export]
@@ -223,6 +224,24 @@ macro_rules! impl_cooking_block_entity_base {
                 }
                 items[0].decrement(1);
                 true
+            }
+
+            fn selected_cooking_recipe_id(
+                &self,
+                server: &$crate::server::Server,
+            ) -> Option<String> {
+                let input = self.get_input_item();
+                let preferred = self
+                    .cooking_preference
+                    .recipe
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let manager = &server.recipe_manager;
+                preferred
+                    .as_deref()
+                    .and_then(|id| manager.preferred_cooking(input.item, &$recipe_kind, id))
+                    .or_else(|| manager.cooking_choices(input.item, &$recipe_kind, 1).pop())
+                    .map(|choice| choice.id.into_owned())
             }
 
             fn select_cooking_recipe(
