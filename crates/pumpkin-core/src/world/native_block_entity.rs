@@ -1,7 +1,10 @@
 //! Guarded metadata and sign updates on the live block entity. The pending
 //! chunk record and live entity map use the same lock order as entity CAS.
 use super::{World, block_entity_nbt};
-use crate::block::entities::{BlockEntity, sign::SignEntityRef};
+use crate::block::entities::{
+    BlockEntity, mob_spawner::MobSpawnerBlockEntity, sign::SignEntityRef,
+};
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::{BlockStateId, block_properties::BLOCK_ENTITY_TYPES};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
@@ -142,6 +145,44 @@ impl World {
                 self.metadata_value(pos, namespace, key),
             ))
         })
+    }
+
+    /// Read the target of a loaded ordinary spawner.
+    pub fn native_spawner_target(&self, pos: &BlockPos) -> Option<String> {
+        self.get_block_entity(pos)?;
+        self.with_live_block_entity(pos, false, |entity, _, _| {
+            entity
+                .as_any()
+                .downcast_ref::<MobSpawnerBlockEntity>()?
+                .target_id()
+        })
+    }
+
+    /// Compare the current target and persist the changed spawner through the
+    /// same guarded live/pending block entity path used by other native edits.
+    pub fn compare_native_spawner_target(
+        &self,
+        pos: &BlockPos,
+        expected: &str,
+        replacement: &'static EntityType,
+        custom_kind: Option<&str>,
+    ) -> bool {
+        if self.get_block_entity(pos).is_none() {
+            return false;
+        }
+        let Some(entity) = self.with_live_block_entity(pos, true, |entity, _, saved| {
+            let spawner = entity.as_any().downcast_ref::<MobSpawnerBlockEntity>()?;
+            if !spawner.compare_spawn_target(expected, replacement, custom_kind) {
+                return None;
+            }
+            *saved = block_entity_nbt(entity.as_ref());
+            self.copy_block_entity_metadata(pos, saved);
+            Some(entity.clone())
+        }) else {
+            return false;
+        };
+        self.update_block_entity(&entity);
+        true
     }
 
     fn metadata_value(&self, pos: &BlockPos, namespace: &str, key: &str) -> Option<NbtTag> {

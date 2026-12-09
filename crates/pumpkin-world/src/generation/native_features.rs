@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use pumpkin_data::{
     BlockStateId,
+    block_properties::BLOCK_ENTITY_TYPES,
     chunk::Biome,
     structure_registry,
     tag::{RegistryKey, get_tag_ids},
@@ -169,27 +170,86 @@ impl Region<'_> {
         Some((self.noise_biome)(pos))
     }
 
-    /// Exact state comparison, including native runtime IDs. Native content
-    /// entities are initialized with default NBT; vanilla entities are protected.
-    pub fn replace(&mut self, pos: Vector3<i32>, expected: u32, next: u32) -> bool {
+    fn checked_replacement(
+        &self,
+        pos: Vector3<i32>,
+        expected: u32,
+        next: u32,
+    ) -> Option<(BlockStateId, BlockStateId)> {
         if pos.x >> 4 != self.center_x
             || pos.z >> 4 != self.center_z
             || pos.x.abs_diff(self.anchor.x) > u32::from(self.radius)
             || pos.z.abs_diff(self.anchor.z) > u32::from(self.radius)
             || self.cache.get_center_chunk().stage != StagedChunkEnum::Carvers
         {
-            return false;
+            return None;
         }
         let (Some(old), Some(new)) = (
             BlockStateId::from_runtime_id(expected),
             BlockStateId::from_runtime_id(next),
         ) else {
-            return false;
+            return None;
         };
         if self.read(pos) != Some(old) {
+            return None;
+        }
+        Some((old, new))
+    }
+
+    /// Exact state comparison, including native runtime IDs. Native content
+    /// entities are initialized with default NBT; vanilla entities are protected.
+    pub fn replace(&mut self, pos: Vector3<i32>, expected: u32, next: u32) -> bool {
+        let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
+            return false;
+        };
+        replace_native_state(self.cache.get_center_chunk_mut(), &pos, old, new)
+    }
+
+    /// Initialize a new block entity in the fresh center chunk. The state
+    /// supplies its entity type and the position supplies its coordinates.
+    /// Neither an existing entity nor a pending entity record may be replaced.
+    pub fn replace_with_block_entity(
+        &mut self,
+        pos: Vector3<i32>,
+        expected: u32,
+        next: u32,
+        mut payload: NbtCompound,
+    ) -> bool {
+        let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
+            return false;
+        };
+        if old.to_state().has_block_entity()
+            || pumpkin_data::content::state(old.as_u32())
+                .is_some_and(|entry| entry.entity.is_some())
+        {
             return false;
         }
-        replace_native_state(self.cache.get_center_chunk_mut(), &pos, old, new)
+        let id = pumpkin_data::content::state(new.as_u32()).map_or_else(
+            || {
+                BLOCK_ENTITY_TYPES
+                    .get(new.to_state().block_entity_type as usize)
+                    .map(|name| format!("minecraft:{name}"))
+            },
+            |entry| entry.entity.map(str::to_owned),
+        );
+        let Some(id) = id else {
+            return false;
+        };
+        let chunk = self.cache.get_center_chunk_mut();
+        if chunk.pending_block_entities.iter().any(|nbt| {
+            nbt.get_int("x") == Some(pos.x)
+                && nbt.get_int("y") == Some(pos.y)
+                && nbt.get_int("z") == Some(pos.z)
+        }) {
+            return false;
+        }
+        payload.put_string("id", id);
+        payload.put_int("x", pos.x);
+        payload.put_int("y", pos.y);
+        payload.put_int("z", pos.z);
+        chunk.set_generation_block_state(&pos, new.to_state());
+        chunk.add_block_entity(payload);
+        true
     }
 }
 
@@ -504,6 +564,53 @@ mod tests {
         chunk.snapshot_wg_heightmaps();
         chunk.stage = StagedChunkEnum::Carvers;
         chunk
+    }
+
+    #[test]
+    fn generated_block_entity_initialization_is_clipped_and_preserves_records() {
+        let world = world();
+        let mut chunk = chunk(&world, 0);
+        let mut noise_biome = |_: Vector3<i32>| &Biome::PLAINS;
+        let pos = Vector3::new(2, 10, 8);
+        let stone = Block::STONE.default_state.id.as_u32();
+        let chest = Block::CHEST.default_state.id.as_u32();
+        let spawner = Block::SPAWNER.default_state.id.as_u32();
+        let mut payload = NbtCompound::new();
+        payload.put_string("id", "wrong:entity".into());
+        payload.put_int("x", 99);
+        payload.put_string("LootTable", "minecraft:chests/nether_bridge".into());
+        {
+            let mut region = Region {
+                cache: &mut chunk,
+                noise_biome: &mut noise_biome,
+                anchor: pos,
+                radius: 4,
+                center_x: 0,
+                center_z: 0,
+            };
+            assert!(!region.replace_with_block_entity(pos, stone, stone, payload.clone()));
+            assert!(!region.replace_with_block_entity(pos, u32::MAX, chest, payload.clone()));
+            assert!(!region.replace_with_block_entity(
+                Vector3::new(16, 10, 8),
+                stone,
+                chest,
+                payload.clone()
+            ));
+            assert!(region.replace_with_block_entity(pos, stone, chest, payload.clone()));
+            assert!(!region.replace_with_block_entity(pos, stone, spawner, payload.clone()));
+            assert!(!region.replace_with_block_entity(pos, chest, spawner, payload));
+        }
+        assert_eq!(chunk.get_block_state(&pos), Block::CHEST.default_state.id);
+        assert_eq!(chunk.pending_block_entities.len(), 1);
+        let saved = &chunk.pending_block_entities[0];
+        assert_eq!(saved.get_string("id"), Some("minecraft:chest"));
+        assert_eq!(saved.get_int("x"), Some(pos.x));
+        assert_eq!(saved.get_int("y"), Some(pos.y));
+        assert_eq!(saved.get_int("z"), Some(pos.z));
+        assert_eq!(
+            saved.get_string("LootTable"),
+            Some("minecraft:chests/nether_bridge")
+        );
     }
 
     #[test]

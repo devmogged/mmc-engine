@@ -327,6 +327,47 @@ impl MobSpawnerBlockEntity {
         self.set_spawn_target(entity_type, None);
     }
 
+    /// The registered custom kind takes precedence over its protocol carrier.
+    #[must_use]
+    pub fn target_id(&self) -> Option<String> {
+        let target = self
+            .spawn_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        target.0.map(|kind| {
+            target
+                .1
+                .clone()
+                .unwrap_or_else(|| format!("minecraft:{}", kind.resource_name))
+        })
+    }
+
+    /// Compare and change the exact target under the same lock, retaining all
+    /// other spawn parameters and distinguishing custom kinds sharing a carrier.
+    pub(crate) fn compare_spawn_target(
+        &self,
+        expected: &str,
+        entity_type: &'static EntityType,
+        kind: Option<&str>,
+    ) -> bool {
+        let mut target = self
+            .spawn_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(current) = target.0 else {
+            return false;
+        };
+        let matches = target.1.as_deref().map_or_else(
+            || expected.strip_prefix("minecraft:") == Some(current.resource_name),
+            |current| expected == current,
+        );
+        if !matches {
+            return false;
+        }
+        *target = (Some(entity_type), kind.map(ToString::to_string));
+        true
+    }
+
     pub(crate) fn set_spawn_target(&self, entity_type: &'static EntityType, kind: Option<&str>) {
         *self
             .spawn_target
@@ -412,6 +453,31 @@ impl BlockEntity for MobSpawnerBlockEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compared_spawn_target_preserves_parameters_and_exact_kind() {
+        let pos = BlockPos::new(0, 64, 0);
+        let spawner = MobSpawnerBlockEntity::new(pos, Some(&EntityType::PIG));
+        spawner.delay.store(71, Ordering::Relaxed);
+        assert_eq!(spawner.target_id().as_deref(), Some("minecraft:pig"));
+        assert!(spawner.compare_spawn_target(
+            "minecraft:pig",
+            &EntityType::PIG,
+            Some("fixture:alpha")
+        ));
+        assert!(!spawner.compare_spawn_target("minecraft:pig", &EntityType::COW, None));
+        assert!(!spawner.compare_spawn_target("fixture:beta", &EntityType::COW, None));
+        assert_eq!(spawner.target_id().as_deref(), Some("fixture:alpha"));
+        assert!(spawner.compare_spawn_target("fixture:alpha", &EntityType::BLAZE, None));
+        let mut nbt = NbtCompound::new();
+        spawner.write_spawner_nbt(&mut nbt);
+        let restored = MobSpawnerBlockEntity::from_nbt(&nbt, pos);
+        assert_eq!(restored.target_id().as_deref(), Some("minecraft:blaze"));
+        assert_eq!(restored.delay.load(Ordering::Relaxed), 71);
+        assert_eq!(restored.spawn_count, spawner.spawn_count);
+        let empty = MobSpawnerBlockEntity::new(pos, None);
+        assert!(!empty.compare_spawn_target("minecraft:pig", &EntityType::BLAZE, None));
+    }
 
     #[test]
     fn custom_spawn_target_survives_reload_and_vanilla_egg_clears_it() {
