@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex, PoisonError, RwLock, Weak,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 use arc_swap::ArcSwapOption;
@@ -24,6 +24,86 @@ const CELL_SIZE: f64 = 4.0;
 // This limits index allocation, not entity size or query coverage.
 const MAX_ENTITY_CELLS: u64 = 64;
 const STORE_COMPACT_MIN_SLOTS: usize = 256;
+
+/// Per-slot lock-free seqlock storage for a `BoundingBox`, avoiding `crossbeam::AtomicCell`'s
+/// 64-slot global spinlock table when many threads query and update bounds concurrently.
+struct AtomicBounds {
+    seq: AtomicU32,
+    min_x: AtomicU64,
+    min_y: AtomicU64,
+    min_z: AtomicU64,
+    max_x: AtomicU64,
+    max_y: AtomicU64,
+    max_z: AtomicU64,
+}
+
+impl AtomicBounds {
+    #[inline]
+    fn new(b: BoundingBox) -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            min_x: AtomicU64::new(b.min.x.to_bits()),
+            min_y: AtomicU64::new(b.min.y.to_bits()),
+            min_z: AtomicU64::new(b.min.z.to_bits()),
+            max_x: AtomicU64::new(b.max.x.to_bits()),
+            max_y: AtomicU64::new(b.max.y.to_bits()),
+            max_z: AtomicU64::new(b.max.z.to_bits()),
+        }
+    }
+
+    #[inline]
+    fn store(&self, b: BoundingBox) {
+        let mut s = self.seq.load(Ordering::Relaxed);
+        loop {
+            let odd = (s & !1).wrapping_add(1);
+            match self
+                .seq
+                .compare_exchange_weak(s & !1, odd, Ordering::Acquire, Ordering::Relaxed)
+            {
+                Ok(_) => {
+                    self.min_x.store(b.min.x.to_bits(), Ordering::Relaxed);
+                    self.min_y.store(b.min.y.to_bits(), Ordering::Relaxed);
+                    self.min_z.store(b.min.z.to_bits(), Ordering::Relaxed);
+                    self.max_x.store(b.max.x.to_bits(), Ordering::Relaxed);
+                    self.max_y.store(b.max.y.to_bits(), Ordering::Relaxed);
+                    self.max_z.store(b.max.z.to_bits(), Ordering::Relaxed);
+                    self.seq.store(odd.wrapping_add(1), Ordering::Release);
+                    return;
+                }
+                Err(cur) => {
+                    s = cur;
+                    std::hint::spin_loop();
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn intersects(&self, area: &BoundingBox) -> bool {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let min_x = f64::from_bits(self.min_x.load(Ordering::Relaxed));
+            let max_x = f64::from_bits(self.max_x.load(Ordering::Relaxed));
+            let min_y = f64::from_bits(self.min_y.load(Ordering::Relaxed));
+            let max_y = f64::from_bits(self.max_y.load(Ordering::Relaxed));
+            let min_z = f64::from_bits(self.min_z.load(Ordering::Relaxed));
+            let max_z = f64::from_bits(self.max_z.load(Ordering::Relaxed));
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return area.min.x < max_x
+                    && area.max.x > min_x
+                    && area.min.y < max_y
+                    && area.max.y > min_y
+                    && area.min.z < max_z
+                    && area.max.z > min_z;
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 struct EntityStoreInner {
@@ -422,7 +502,7 @@ struct Index {
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<AtomicBounds>,
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in slot order.
     listeners: Vec<usize>,
@@ -468,7 +548,7 @@ impl Index {
             self.listeners.push(slot);
         }
         let bounds = entity.bounding_box.load();
-        self.bounds.push(AtomicCell::new(bounds));
+        self.bounds.push(AtomicBounds::new(bounds));
         let range = Self::entity_range(&bounds);
         self.ranges.push(range);
         self.entries.push(Some(Arc::downgrade(registered)));
@@ -568,8 +648,9 @@ impl Index {
         self.insert(slot, next);
     }
 
+    #[inline]
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
-        area.intersects(&self.bounds[slot].load())
+        self.bounds[slot].intersects(area)
     }
 
     fn has_any(&self, area: &BoundingBox) -> bool {
@@ -608,13 +689,13 @@ impl Index {
         false
     }
 
-    /// Slots in registry order whose type passes `matches` and whose cells touch `area`.
+    /// Slots in registry order whose type passes `matches` and whose bounds intersect `area`.
     fn candidates(
         &self,
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<usize> {
-        let matches = |slot: &usize| matches(self.types[*slot]);
+        let matches = |slot: &usize| matches(self.types[*slot]) && self.intersects(*slot, area);
         let Some(range) = CellRange::of(area) else {
             return (0..self.entries.len())
                 .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
@@ -653,7 +734,7 @@ struct PlayerIndex {
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<AtomicBounds>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
 }
@@ -675,7 +756,7 @@ impl PlayerIndex {
             self.slots.insert(entity.entity_id, slot);
             self.uuids.entry(player.gameprofile.id).or_insert(slot);
             let bounds = entity.bounding_box.load();
-            self.bounds.push(AtomicCell::new(bounds));
+            self.bounds.push(AtomicBounds::new(bounds));
             let range = Index::entity_range(&bounds);
             self.ranges.push(range);
             self.insert(slot, range);
@@ -721,8 +802,9 @@ impl PlayerIndex {
         self.insert(slot, next);
     }
 
+    #[inline]
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
-        area.intersects(&self.bounds[slot].load())
+        self.bounds[slot].intersects(area)
     }
 
     fn candidates(&self, area: &BoundingBox) -> Vec<usize> {
@@ -915,7 +997,6 @@ impl EntityIndex {
             let slots = index.candidates(&area, matches);
             slots
                 .into_iter()
-                .filter(|&slot| index.intersects(slot, &area))
                 .filter_map(|slot| index.get(slot))
                 .collect::<Vec<_>>()
         });
