@@ -4496,6 +4496,10 @@ impl World {
             .map(|(shapes, _)| shapes)
     }
 
+    #[expect(
+        clippy::type_complexity,
+        reason = "outer Option signals unloaded chunk; inner Option signals multi-chunk or overflow fallback"
+    )]
     pub(crate) fn scan_single_chunk_blocks<const N: usize>(
         &self,
         min: BlockPos,
