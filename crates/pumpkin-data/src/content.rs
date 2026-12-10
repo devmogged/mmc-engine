@@ -1136,7 +1136,17 @@ impl Registry {
         self.names.shrink_to_fit();
         self.items.shrink_to_fit();
         self.item_names.shrink_to_fit();
+        self.entity_names.shrink_to_fit();
+        self.copper.shrink_to_fit();
+        self.pots_by_item.shrink_to_fit();
+        self.plants_by_pot.shrink_to_fit();
+        self.state_map_colors.shrink_to_fit();
+        self.stripped_blocks.shrink_to_fit();
+        self.client_climbable.shrink_to_fit();
         self.replacements.shrink_to_fit();
+        self.fire.shrink_to_fit();
+        self.mining_materials.shrink_to_fit();
+        self.crafting_remainders.shrink_to_fit();
         CONTENT
             .set(self)
             .map_err(|_| invalid("custom content already installed"))

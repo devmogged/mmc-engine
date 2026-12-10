@@ -225,9 +225,11 @@ impl RecipeManager {
 
     pub fn set_datapack_recipes(
         &self,
-        new_recipes: Vec<DynamicRecipe>,
-        blocked: HashSet<&'static str>,
+        mut new_recipes: Vec<DynamicRecipe>,
+        mut blocked: HashSet<&'static str>,
     ) {
+        new_recipes.shrink_to_fit();
+        blocked.shrink_to_fit();
         let mut recipes = self
             .dynamic_recipes
             .write()
