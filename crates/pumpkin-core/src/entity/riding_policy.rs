@@ -31,7 +31,10 @@ impl Entity {
         }) {
             return false;
         }
-        let mut seats = self
+        let Some(cold) = self.cold() else {
+            return false;
+        };
+        let mut seats = cold
             .stable_seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -70,7 +73,10 @@ pub(super) fn position_yaw(vehicle: &Entity, passenger: &dyn EntityBase) {
     let id = entity.entity_id;
     let yaw = vehicle.yaw.load();
     let (policy, delta) = {
-        let mut seats = vehicle
+        let Some(cold) = vehicle.cold() else {
+            return;
+        };
+        let mut seats = cold
             .stable_seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner);

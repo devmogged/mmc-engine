@@ -31,7 +31,7 @@ fn get_recipe_id(recipe: &DynamicRecipe) -> String {
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped { result, .. }
                 | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. }
                 | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Dye { result, .. },
-            ) => result.item_id.clone(),
+            ) => result.item_id.to_string(),
             _ => String::new(),
         },
         str::to_string,
@@ -48,8 +48,8 @@ impl SuggestionProvider for RecipeSuggestionProvider {
     ) -> SuggestionProviderResult {
         if let Some(server) = &context.source.server {
             let recipes = server.recipe_manager.get_dynamic_recipes_internal();
-            for recipe in recipes {
-                let id = get_recipe_id(&recipe);
+            for recipe in recipes.iter() {
+                let id = get_recipe_id(recipe);
                 builder = builder.suggest(id);
             }
         }
@@ -77,17 +77,20 @@ impl CommandExecutor for RecipeGiveExecutor {
         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
 
         let is_all = recipe_str == "*";
-        let matching_recipes = if is_all {
+        let matching_recipes: std::sync::Arc<[DynamicRecipe]> = if is_all {
             all_recipes
         } else {
-            all_recipes
-                .iter()
-                .filter(|r| {
-                    let id = get_recipe_id(r);
-                    id == recipe_str || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str
-                })
-                .cloned()
-                .collect::<Vec<_>>()
+            std::sync::Arc::from(
+                all_recipes
+                    .iter()
+                    .filter(|r| {
+                        let id = get_recipe_id(r);
+                        id == recipe_str
+                            || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
         };
 
         if !is_all && matching_recipes.is_empty() {

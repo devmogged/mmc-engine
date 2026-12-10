@@ -1,13 +1,32 @@
-use pumpkin_data::recipes::RecipeCategoryTypes;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pumpkin_data::item::Item;
+use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_data::tag::Taggable;
+
+static RECIPE_STR_INTERNER: OnceLock<Mutex<HashSet<Arc<str>>>> = OnceLock::new();
+
+/// Interns a recipe string into a shared `Arc<str>`.
+#[must_use]
+pub fn intern_recipe_str(s: &str) -> Arc<str> {
+    let interner = RECIPE_STR_INTERNER.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = interner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = guard.get(s) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(s);
+    guard.insert(Arc::clone(&arc));
+    arc
+}
 
 #[derive(Clone, Debug)]
 pub enum OwnedRecipeIngredient {
-    Simple(String),
-    Tagged(String),
-    OneOf(Vec<String>),
+    Simple(Arc<str>),
+    Tagged(Arc<str>),
+    OneOf(Vec<Arc<str>>),
 }
 
 impl OwnedRecipeIngredient {
@@ -23,7 +42,7 @@ impl OwnedRecipeIngredient {
 
 #[derive(Clone, Debug)]
 pub struct OwnedRecipeResult {
-    pub item_id: String,
+    pub item_id: Arc<str>,
     pub count: u8,
     // TODO: Add components/enchantments if needed for the display result
 }
@@ -31,32 +50,32 @@ pub struct OwnedRecipeResult {
 #[derive(Clone, Debug)]
 pub enum OwnedCraftingRecipe {
     Native {
-        recipe_id: String,
-        serializer: String,
+        recipe_id: Arc<str>,
+        serializer: Arc<str>,
     },
     Dye {
-        recipe_id: Option<String>,
+        recipe_id: Option<Arc<str>>,
         category: RecipeCategoryTypes,
-        group: Option<String>,
+        group: Option<Arc<str>>,
         target: OwnedRecipeIngredient,
         dye: OwnedRecipeIngredient,
         result: OwnedRecipeResult,
     },
     Shaped {
-        recipe_id: Option<String>,
-        exclusions: Vec<String>,
+        recipe_id: Option<Arc<str>>,
+        exclusions: Vec<Arc<str>>,
         category: RecipeCategoryTypes,
-        group: Option<String>,
+        group: Option<Arc<str>>,
         show_notification: bool,
         key: Vec<(char, OwnedRecipeIngredient)>,
-        pattern: Vec<String>,
+        pattern: Vec<Arc<str>>,
         result: OwnedRecipeResult,
     },
     Shapeless {
-        recipe_id: Option<String>,
-        exclusions: Vec<String>,
+        recipe_id: Option<Arc<str>>,
+        exclusions: Vec<Arc<str>>,
         category: RecipeCategoryTypes,
-        group: Option<String>,
+        group: Option<Arc<str>>,
         ingredients: Vec<OwnedRecipeIngredient>,
         result: OwnedRecipeResult,
     },
@@ -64,7 +83,7 @@ pub enum OwnedCraftingRecipe {
 
 impl OwnedCraftingRecipe {
     #[must_use]
-    pub fn exclusions(&self) -> &[String] {
+    pub fn exclusions(&self) -> &[Arc<str>] {
         match self {
             Self::Shaped { exclusions, .. } | Self::Shapeless { exclusions, .. } => exclusions,
             Self::Dye { .. } | Self::Native { .. } => &[],
@@ -74,9 +93,9 @@ impl OwnedCraftingRecipe {
 
 #[derive(Clone, Debug)]
 pub struct OwnedCookingRecipe {
-    pub recipe_id: String,
+    pub recipe_id: Arc<str>,
     pub category: RecipeCategoryTypes,
-    pub group: Option<String>,
+    pub group: Option<Arc<str>>,
     pub ingredient: OwnedRecipeIngredient,
     pub cooking_time: i32,
     pub experience: f32,
@@ -93,25 +112,25 @@ pub enum OwnedCookingRecipeType {
 
 #[derive(Clone, Debug)]
 pub struct OwnedBrewingRecipe {
-    pub recipe_id: String,
-    pub input_item: String,
-    pub input_potion: Option<String>,
-    pub reagent: String,
-    pub output_item: String,
-    pub output_potion: Option<String>,
+    pub recipe_id: Arc<str>,
+    pub input_item: Arc<str>,
+    pub input_potion: Option<Arc<str>>,
+    pub reagent: Arc<str>,
+    pub output_item: Arc<str>,
+    pub output_potion: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug)]
 pub struct OwnedStonecutterRecipe {
-    pub recipe_id: String,
-    pub group: Option<String>,
+    pub recipe_id: Arc<str>,
+    pub group: Option<Arc<str>>,
     pub ingredient: OwnedRecipeIngredient,
     pub result: OwnedRecipeResult,
 }
 
 #[derive(Clone, Debug)]
 pub struct OwnedSmithingTransformRecipe {
-    pub recipe_id: String,
+    pub recipe_id: Arc<str>,
     pub template: OwnedRecipeIngredient,
     pub base: OwnedRecipeIngredient,
     pub addition: OwnedRecipeIngredient,
@@ -120,16 +139,16 @@ pub struct OwnedSmithingTransformRecipe {
 
 #[derive(Clone, Debug)]
 pub struct OwnedSmithingTrimRecipe {
-    pub recipe_id: String,
+    pub recipe_id: Arc<str>,
     pub template: OwnedRecipeIngredient,
     pub base: OwnedRecipeIngredient,
     pub addition: OwnedRecipeIngredient,
-    pub pattern: String,
+    pub pattern: Arc<str>,
 }
 
 #[derive(Clone, Debug)]
 pub struct OwnedSpecialCraftingRecipe {
-    pub recipe_id: String,
+    pub recipe_id: Arc<str>,
     pub category: RecipeCategoryTypes,
 }
 
