@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex, PoisonError, RwLock, Weak,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence},
 };
 
 use arc_swap::ArcSwapOption;

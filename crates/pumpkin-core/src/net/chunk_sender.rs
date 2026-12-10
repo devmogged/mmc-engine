@@ -116,12 +116,12 @@ struct AwaitingDelivery {
     earlier: Vec<u64>,
 }
 
-#[derive(Debug)]
 thread_local! {
     static CHUNK_ENCODE_BUF: std::cell::RefCell<Vec<u8>> =
         std::cell::RefCell::new(Vec::with_capacity(32 * 1024));
 }
 
+#[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
     pub(crate) waiting_for_world_change: bool,
