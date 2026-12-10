@@ -1326,6 +1326,24 @@ impl<'a> Explosion<'a> {
                     }
                     let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
 
+                    if super::has_non_player_break_hook(state.id) {
+                        let outcome =
+                            super::dispatch_non_player_break(&super::NonPlayerBreakRequest {
+                                world,
+                                position: *pos,
+                                state: state.id,
+                                drop_items: pumpkin_block
+                                    .is_none_or(|s| s.should_drop_items_on_explosion()),
+                                explosion: true,
+                                loot: base_params.clone(),
+                            });
+                        if outcome != super::NonPlayerBreakOutcome::Pass
+                            || world.get_block_state_id_if_loaded(pos) != Some(state.id)
+                        {
+                            continue;
+                        }
+                    }
+
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
                     if pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
                         let params = LootContextParameters {
