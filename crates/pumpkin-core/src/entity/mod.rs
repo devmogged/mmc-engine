@@ -1997,6 +1997,8 @@ struct EntityCold {
     leash_release_cancelled: AtomicBool,
     crystal_sound_intensity: AtomicCell<f32>,
     last_crystal_sound_play_tick: AtomicI32,
+    damage_immunities: std::sync::Mutex<Vec<DamageType>>,
+    portal_manager: std::sync::Mutex<Option<Box<PortalProcessor>>>,
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
@@ -2090,7 +2092,6 @@ pub struct Entity {
     /// Whether this entity is invulnerable to all damage
     pub invulnerable: AtomicBool,
     /// List of damage types this entity is immune to
-    pub damage_immunities: std::sync::Mutex<Vec<DamageType>>,
     // Whether the entity is immune to fire (to disable visual fire and fire damage)
     pub fire_immune: AtomicBool,
     pub fire_ticks: AtomicI32,
@@ -2128,7 +2129,6 @@ pub struct Entity {
 
     pub portal_cooldown: AtomicU32,
 
-    pub portal_manager: std::sync::Mutex<Option<Box<PortalProcessor>>>,
     pub(crate) has_portal_manager: AtomicBool,
     /// Custom name for the entity
     pub custom_name: ArcSwap<Option<TextComponent>>,
@@ -2432,7 +2432,6 @@ impl Entity {
             pass_through_block: AtomicCell::new(None),
             scale: AtomicCell::new(1.0),
             invulnerable: AtomicBool::new(false),
-            damage_immunities: std::sync::Mutex::new(Vec::new()),
             data: AtomicI32::new(0),
             flags: std::sync::atomic::AtomicI8::new(0),
             bedrock_flags: std::sync::atomic::AtomicI64::new(0),
@@ -2459,7 +2458,6 @@ impl Entity {
             current_biome: AtomicCell::new(current_biome),
             last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
-            portal_manager: std::sync::Mutex::new(None),
             has_portal_manager: AtomicBool::new(false),
             custom_name: ArcSwap::new(empty_custom_name()),
             custom_name_visible: AtomicBool::new(false),
@@ -2975,15 +2973,21 @@ impl Entity {
         }
     }
 
-    pub(crate) fn reset_portal_cooldown(&self) {
-        self.portal_cooldown
-            .store(self.default_portal_cooldown(), Relaxed);
-        if self.has_portal_manager.swap(false, Ordering::Release) {
-            *self
+    pub(crate) fn clear_portal_manager(&self) {
+        if self.has_portal_manager.swap(false, Ordering::Release)
+            && let Some(cold) = self.cold()
+        {
+            *cold
                 .portal_manager
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
+    }
+
+    pub(crate) fn reset_portal_cooldown(&self) {
+        self.portal_cooldown
+            .store(self.default_portal_cooldown(), Relaxed);
+        self.clear_portal_manager();
     }
 
     #[must_use]
@@ -4450,7 +4454,10 @@ impl Entity {
         if !self.has_portal_manager.load(Ordering::Acquire) {
             return;
         }
-        let Ok(mut manager_guard) = self.portal_manager.try_lock() else {
+        let Some(cold) = self.cold() else {
+            return;
+        };
+        let Ok(mut manager_guard) = cold.portal_manager.try_lock() else {
             return;
         };
         let mut should_remove = false;
@@ -4598,6 +4605,7 @@ impl Entity {
         }
 
         let mut manager = self
+            .cold_or_init()
             .portal_manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5591,24 +5599,30 @@ impl Entity {
                     .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE))
             // Plugin immunities, which never block damage that bypasses invulnerability.
             || (!bypasses
-                && self
-                    .damage_immunities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .contains(damage_type))
+                && self.cold().is_some_and(|cold| {
+                    cold.damage_immunities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains(damage_type)
+                }))
     }
 
     /// Sets if the entity is invulnerable to a specific damage type
     pub fn set_damage_immunity(&self, damage_type: DamageType, immune: bool) {
-        let mut immunities = self
-            .damage_immunities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if immune {
+            let mut immunities = self
+                .cold_or_init()
+                .damage_immunities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !immunities.contains(&damage_type) {
                 immunities.push(damage_type);
             }
-        } else {
+        } else if let Some(cold) = self.cold() {
+            let mut immunities = cold
+                .damage_immunities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // retain is cleaner than finding index and removing
             immunities.retain(|dt| dt != &damage_type);
         }
