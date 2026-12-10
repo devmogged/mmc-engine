@@ -400,10 +400,11 @@ impl LivingEntity {
             self.last_damage_taken.store(hit.event.damage);
             self.hurt_cooldown
                 .store(prepared.shadow.hurt_cooldown.load(Relaxed), Relaxed);
-            *self
-                .last_damage_type
+            self.cold
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(DamageType::MAGIC);
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(Box::default)
+                .last_damage_type = Some(DamageType::MAGIC);
             self.last_damage_attacker.store(0, Relaxed);
             self.last_damage_stamp
                 .store(self.entity.world.load().get_world_age(), Relaxed);

@@ -225,6 +225,14 @@ struct LastHurtByMob {
 ///
 /// This struct encapsulates the core properties and behaviors of living entities, including players, mobs, and other creatures.
 #[repr(C)]
+#[derive(Default)]
+pub(super) struct ColdLivingState {
+    delayed_death_loot: Option<DelayedDeathLoot>,
+    immediate_death_drop_options: Option<ImmediateDeathDropOptions>,
+    pub(super) last_damage_type: Option<DamageType>,
+    equipment_attribute_modifier_ids: FxHashMap<EquipmentSlot, Vec<(u8, String)>>,
+}
+
 pub struct LivingEntity {
     /// The underlying entity object, providing basic entity information and functionality.
     pub entity: Entity,
@@ -252,8 +260,9 @@ pub struct LivingEntity {
     pub active_hand: std::sync::Mutex<Option<Hand>>,
     pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
     pub death_time: AtomicU8,
-    delayed_death_loot: std::sync::Mutex<Option<DelayedDeathLoot>>,
-    immediate_death_drop_options: std::sync::Mutex<Option<ImmediateDeathDropOptions>>,
+    /// Cold per-mob state (delayed death loot, last damage type, equipment attribute modifier ids)
+    /// allocated lazily on first write to keep `LivingEntity` compact.
+    pub(super) cold: std::sync::Mutex<Option<Box<ColdLivingState>>>,
     /// Number of ticks before a dead non-player entity is removed.
     pub death_animation_ticks: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
@@ -281,7 +290,6 @@ pub struct LivingEntity {
     last_hurt_by_mob: AtomicCell<Option<LastHurtByMob>>,
     last_hurt_by_mob_timestamp: AtomicI32,
     last_hurt_mob: AtomicCell<Option<(i32, i64)>>,
-    last_damage_type: std::sync::Mutex<Option<DamageType>>,
     /// Entity id of the last damage source's causing entity, 0 when it had none.
     last_damage_attacker: AtomicI32,
     last_damage_stamp: std::sync::atomic::AtomicI64,
@@ -316,9 +324,6 @@ pub struct LivingEntity {
 
     /// The attributes of the entity
     pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
-    /// Modifier ids applied from the current item in each equipment slot.
-    /// Used to remove them on unequip without the previous stack.
-    equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
 }
 
 #[derive(Clone)]
@@ -662,8 +667,7 @@ impl LivingEntity {
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
-            delayed_death_loot: std::sync::Mutex::new(None),
-            immediate_death_drop_options: std::sync::Mutex::new(None),
+            cold: std::sync::Mutex::new(None),
             death_animation_ticks: AtomicU8::new(20),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -687,7 +691,6 @@ impl LivingEntity {
             last_hurt_by_mob: AtomicCell::new(None),
             last_hurt_by_mob_timestamp: AtomicI32::new(0),
             last_hurt_mob: AtomicCell::new(None),
-            last_damage_type: std::sync::Mutex::new(None),
             last_damage_attacker: AtomicI32::new(0),
             last_damage_stamp: std::sync::atomic::AtomicI64::new(0),
             last_attacking_id: AtomicI32::new(0),
@@ -705,7 +708,6 @@ impl LivingEntity {
             auto_spin_attack_ticks: AtomicI32::new(0),
             auto_spin_attack_dmg: AtomicCell::new(0.0),
             auto_spin_attack_item_stack: std::sync::Mutex::new(None),
-            equipment_attribute_modifier_ids: std::sync::Mutex::new(FxHashMap::default()),
         }
     }
 
@@ -1056,11 +1058,13 @@ impl LivingEntity {
         touched: &mut Vec<Attributes>,
     ) {
         let previous = {
-            let mut map = self
-                .equipment_attribute_modifier_ids
+            let mut cold = self
+                .cold
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.remove(slot).unwrap_or_default()
+            cold.as_mut()
+                .and_then(|state| state.equipment_attribute_modifier_ids.remove(slot))
+                .unwrap_or_default()
         };
         for (attr_id, modifier_id) in previous {
             if let Some(attr) = attributes_by_id(attr_id) {
@@ -1098,11 +1102,13 @@ impl LivingEntity {
         }
 
         if !applied.is_empty() {
-            let mut map = self
-                .equipment_attribute_modifier_ids
+            let mut cold = self
+                .cold
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.insert(slot.clone(), applied);
+            cold.get_or_insert_with(Box::default)
+                .equipment_attribute_modifier_ids
+                .insert(slot.clone(), applied);
         }
     }
 
@@ -3246,18 +3252,15 @@ impl LivingEntity {
         if self.health.load() > 0.0 || self.death_time.load(Relaxed) != 0 {
             return false;
         }
-        let mut loot = self
-            .delayed_death_loot
+        let mut cold = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let immediate = self
-            .immediate_death_drop_options
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if loot.is_some() || immediate.is_some() {
+        let state = cold.get_or_insert_with(Box::default);
+        if state.delayed_death_loot.is_some() || state.immediate_death_drop_options.is_some() {
             return false;
         }
-        *loot = Some(DelayedDeathLoot {
+        state.delayed_death_loot = Some(DelayedDeathLoot {
             options,
             items: Vec::new(),
             experience: 0,
@@ -3272,31 +3275,32 @@ impl LivingEntity {
         if self.health.load() > 0.0 || self.death_time.load(Relaxed) != 0 {
             return false;
         }
-        let delayed = self
-            .delayed_death_loot
+        let mut cold = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut immediate = self
-            .immediate_death_drop_options
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if delayed.is_some() || immediate.is_some() {
+        let state = cold.get_or_insert_with(Box::default);
+        if state.delayed_death_loot.is_some() || state.immediate_death_drop_options.is_some() {
             return false;
         }
-        *immediate = Some(options);
+        state.immediate_death_drop_options = Some(options);
         true
     }
 
     /// Set the publication position from the final death tick when items are pending.
     pub fn move_delayed_death_items(&self, position: Vector3<f64>) -> bool {
-        let mut loot = self
-            .delayed_death_loot
+        let mut cold = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.death_time.load(Relaxed) < self.death_animation_ticks.load(Relaxed) {
             return false;
         }
-        let Some(loot) = loot.as_mut().filter(|loot| !loot.items.is_empty()) else {
+        let Some(loot) = cold
+            .as_mut()
+            .and_then(|state| state.delayed_death_loot.as_mut())
+            .filter(|loot| !loot.items.is_empty())
+        else {
             return false;
         };
         loot.position = Some(position);
@@ -3305,10 +3309,11 @@ impl LivingEntity {
 
     fn publish_delayed_death_loot(&self) {
         let Some(loot) = self
-            .delayed_death_loot
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .as_mut()
+            .and_then(|state| state.delayed_death_loot.take())
         else {
             return;
         };
@@ -3443,16 +3448,18 @@ impl LivingEntity {
                 mob.pre_drop_death_loot();
             }
 
-            let mut delayed = self
-                .delayed_death_loot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            let immediate = self
-                .immediate_death_drop_options
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            let (mut delayed, immediate) = {
+                let mut cold = self
+                    .cold
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cold.as_mut().map_or((None, None), |state| {
+                    (
+                        state.delayed_death_loot.take(),
+                        state.immediate_death_drop_options.take(),
+                    )
+                })
+            };
             let drop_is_delayed = delayed.is_some();
             let experience_override = delayed
                 .as_ref()
@@ -3502,10 +3509,11 @@ impl LivingEntity {
             }
             if let Some(mut delayed) = delayed {
                 delayed.experience = delayed_experience;
-                *self
-                    .delayed_death_loot
+                self.cold
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(delayed);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_insert_with(Box::default)
+                    .delayed_death_loot = Some(delayed);
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
@@ -4344,14 +4352,17 @@ impl LivingEntity {
     /// entity (0 when none), forgotten after 40 ticks.
     pub fn get_last_damage_source(&self) -> Option<(DamageType, i32)> {
         let stamp = self.last_damage_stamp.load(Ordering::Relaxed);
-        let mut last = self
-            .last_damage_type
+        let mut cold = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = cold.as_mut()?;
         if self.entity.world.load().get_world_age() - stamp > 40 {
-            *last = None;
+            state.last_damage_type = None;
         }
-        last.map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))
+        state
+            .last_damage_type
+            .map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))
     }
 
     #[must_use]
@@ -4440,14 +4451,15 @@ impl LivingEntity {
         self.reset_current_impulse_context();
         self.death_time.store(0, Relaxed);
         self.death_animation_ticks.store(20, Relaxed);
-        self.delayed_death_loot
+        if let Some(state) = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        self.immediate_death_drop_options
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .as_mut()
+        {
+            state.delayed_death_loot = None;
+            state.immediate_death_drop_options = None;
+        }
         self.entity.extinguish();
         self.entity.fire_ticks.store(0, Relaxed);
 
@@ -4513,10 +4525,11 @@ impl LivingEntity {
         nbt.put_short("DeathTime", i16::from(self.death_time.load(Relaxed)));
         if self.health.load() <= 0.0
             && let Some(loot) = self
-                .delayed_death_loot
+                .cold
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
+                .and_then(|state| state.delayed_death_loot.as_ref())
         {
             nbt.put_compound(
                 "moddedmc:delayed_death_loot",
@@ -4712,10 +4725,11 @@ impl LivingEntity {
                 loot.options.glowing = true;
                 loot.options.unlimited_lifetime = true;
             }
-            *self
-                .delayed_death_loot
+            self.cold
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loot);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(Box::default)
+                .delayed_death_loot = Some(loot);
         }
         self.entity
             .fall_flying
@@ -5188,10 +5202,11 @@ impl LivingEntity {
         self.last_damage_taken.store(amount);
 
         // Record the source once the hit is confirmed.
-        *self
-            .last_damage_type
+        self.cold
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(damage_type);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(Box::default)
+            .last_damage_type = Some(damage_type);
         self.last_damage_attacker.store(
             cause
                 .or(source)
