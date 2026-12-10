@@ -496,13 +496,11 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                             // Nibble order in `Packed4` matches Minecraft's 4-bit LE `i64` layout
                             // verbatim (16 entries per 8 bytes).
                             nibbles
-                                .chunks_exact(8)
-                                .map(|chunk| {
-                                    i64::from_le_bytes([
-                                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5],
-                                        chunk[6], chunk[7],
-                                    ])
-                                })
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .copied()
+                                .map(i64::from_le_bytes)
                                 .collect()
                         } else {
                             let bpi = blocks_per_i64 as usize;
@@ -562,7 +560,13 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             if bits_per_key == 4 && Self::VOLUME.is_multiple_of(16) {
                 let pal_len = palette.len();
                 let words = Self::VOLUME / 16;
-                for (w, dst) in nibbles.chunks_exact_mut(8).take(words).enumerate() {
+                for (w, dst) in nibbles
+                    .as_chunks_mut::<8>()
+                    .0
+                    .iter_mut()
+                    .take(words)
+                    .enumerate()
+                {
                     let bytes = packed_data.get(w).copied().unwrap_or(0).to_le_bytes();
                     for (slot, &b) in dst.iter_mut().zip(&bytes) {
                         let lo = usize::from(b & 0x0F);
