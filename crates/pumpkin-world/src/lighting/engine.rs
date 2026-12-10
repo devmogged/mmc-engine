@@ -32,6 +32,10 @@ pub trait LightProvider {
         level: u8,
     );
     fn propagate_level(current_level: u8, opacity: u8, dir: BlockDirection) -> u8;
+    #[inline]
+    fn max_possible_neighbor(current_level: u8, _dir: BlockDirection) -> u8 {
+        current_level - 1
+    }
 }
 
 pub struct BlockLightProvider;
@@ -121,6 +125,14 @@ impl LightProvider for SkyLightProvider {
         }
 
         current_level.saturating_sub(opacity.max(1))
+    }
+    #[inline]
+    fn max_possible_neighbor(current_level: u8, dir: BlockDirection) -> u8 {
+        if current_level == 15 && dir == BlockDirection::Down {
+            15
+        } else {
+            current_level - 1
+        }
     }
 }
 
@@ -342,11 +354,7 @@ impl<P: LightProvider> LightPropagator<P> {
                 let section_idx = ((ny - min_y) >> 4) as usize;
                 let local_y = (ny & 15) as usize;
 
-                let max_possible = if current_light == 15 && dir == BlockDirection::Down {
-                    15
-                } else {
-                    current_light - 1
-                };
+                let max_possible = P::max_possible_neighbor(current_light, dir);
 
                 let (opacity, neighbor_light) = match &cache.chunks[chunk_idx] {
                     Chunk::Proto(c) => {
