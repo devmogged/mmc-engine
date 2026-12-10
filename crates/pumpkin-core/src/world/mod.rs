@@ -4496,20 +4496,20 @@ impl World {
             .map(|(shapes, _)| shapes)
     }
 
-    fn collect_block_collisions(
+    fn visit_block_collisions(
         &self,
         bounding_box: BoundingBox,
         entity: &dyn EntityBase,
         require_loaded: bool,
         ignore: impl Fn(&Block) -> bool,
-    ) -> Option<BlockCollisionResult> {
-        let mut collisions = Vec::new();
-        let mut positions = Vec::new();
-
+        mut on_shape: impl FnMut(BoundingBox) -> std::ops::ControlFlow<()>,
+        mut on_pos: impl FnMut(BlockPos),
+    ) -> Option<()> {
         let (vanilla, search) = Self::block_collision_search_boxes(&bounding_box);
         let expanded = search != vanilla;
         let pos_iter = BlockPos::iterate(BlockPos(search.min), BlockPos(search.max));
         let ignored = entity.ignored_block_collisions();
+        let pass_through = entity.get_entity().pass_through_block.load();
 
         for pos in pos_iter {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
@@ -4535,11 +4535,11 @@ impl World {
             if ignore(block) {
                 continue;
             }
-            let mut collided = false;
-            if entity.get_entity().pass_through_block.load() == Some(block.id.as_u16()) {
+            if pass_through == Some(block.id.as_u16()) {
                 continue;
             }
 
+            let mut collided = false;
             if block == &Block::POWDER_SNOW {
                 if let Some(shape) =
                     crate::block::blocks::powder_snow::collision_shape_for_entity(entity, &pos)
@@ -4547,7 +4547,9 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
-                        collisions.push(shape);
+                        if on_shape(shape).is_break() {
+                            return Some(());
+                        }
                     }
                 }
             } else if block == &Block::LAVA
@@ -4560,7 +4562,9 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
-                        collisions.push(shape);
+                        if on_shape(shape).is_break() {
+                            return Some(());
+                        }
                     }
                 }
             } else if let Some(shapes) = (!state.id.is_vanilla())
@@ -4572,7 +4576,9 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
-                        collisions.push(shape);
+                        if on_shape(shape).is_break() {
+                            return Some(());
+                        }
                     }
                 }
             } else if (!state.id.is_vanilla() || !state.collision_shapes.is_empty())
@@ -4598,17 +4604,62 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
-                        collisions.push(shape);
+                        if on_shape(shape).is_break() {
+                            return Some(());
+                        }
                     }
                 }
             }
 
             if collided {
-                positions.push((collisions.len(), pos));
+                on_pos(pos);
             }
         }
 
+        Some(())
+    }
+
+    fn collect_block_collisions(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+        require_loaded: bool,
+        ignore: impl Fn(&Block) -> bool,
+    ) -> Option<BlockCollisionResult> {
+        let mut collisions = Vec::new();
+        let mut positions = Vec::new();
+        self.visit_block_collisions(
+            bounding_box,
+            entity,
+            require_loaded,
+            ignore,
+            |shape| {
+                collisions.push(shape);
+                std::ops::ControlFlow::Continue(())
+            },
+            |pos| positions.push((collisions.len(), pos)),
+        )?;
         Some((collisions, positions))
+    }
+
+    fn has_block_collision_for_entity(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+    ) -> bool {
+        let mut found = false;
+        let _ = self.visit_block_collisions(
+            bounding_box,
+            entity,
+            false,
+            |_| false,
+            |_| {
+                found = true;
+                std::ops::ControlFlow::Break(())
+            },
+            |_| {},
+        );
+        found
     }
 
     fn liquid_collision_shape_for_entity(
@@ -4695,7 +4746,7 @@ impl World {
         entity: &dyn EntityBase,
     ) -> bool {
         if ENTITY_COLLISION_SHAPE.get().is_some() {
-            self.get_block_collisions(bounding_box, entity).0.is_empty()
+            !self.has_block_collision_for_entity(bounding_box, entity)
         } else {
             self.is_space_empty(bounding_box)
         }
@@ -4744,7 +4795,7 @@ impl World {
 
     pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
         (if source.get_entity().native_dimensions.load().is_some() {
-            self.get_block_collisions(bounding_box, source).0.is_empty()
+            !self.has_block_collision_for_entity(bounding_box, source)
         } else {
             self.is_space_empty(bounding_box)
         }) && self.no_entity_collision(Some(source), bounding_box)
