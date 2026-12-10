@@ -160,9 +160,7 @@ impl SeenBy {
     fn insert(&mut self, uuid: Uuid, player: Arc<Player>) -> Option<Arc<Player>> {
         match self {
             Self::Empty => {
-                let mut entries = Vec::with_capacity(1);
-                entries.push((uuid, player));
-                *self = Self::Small(entries);
+                *self = Self::Small(vec![(uuid, player)]);
                 None
             }
             Self::Small(entries) => {
@@ -1688,7 +1686,7 @@ impl TrackedEntity {
 
 pub struct EntityTracker {
     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
-    entities_snapshot: ArcSwap<Vec<Arc<TrackedEntity>>>,
+    entities_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
     snapshot_dirty: AtomicBool,
     snapshot_rebuild_lock: Mutex<()>,
 }
@@ -1704,20 +1702,20 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::new(),
-            entities_snapshot: ArcSwap::from_pointee(Vec::new()),
+            entities_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
             snapshot_dirty: AtomicBool::new(false),
             snapshot_rebuild_lock: Mutex::new(()),
         }
     }
 
-    fn snapshot(&self) -> arc_swap::Guard<Arc<Vec<Arc<TrackedEntity>>>> {
+    fn snapshot(&self) -> arc_swap::Guard<Arc<Box<[Arc<TrackedEntity>]>>> {
         if self.snapshot_dirty.load(Ordering::Acquire) {
             let _guard = self
                 .snapshot_rebuild_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if self.snapshot_dirty.swap(false, Ordering::AcqRel) {
-                let list: Vec<Arc<TrackedEntity>> = self
+                let list: Box<[Arc<TrackedEntity>]> = self
                     .entity_map
                     .iter()
                     .map(|entry| entry.value().clone())
