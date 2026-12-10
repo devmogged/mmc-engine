@@ -77,7 +77,7 @@ pub fn get_stonecutter_recipes(
                 && r.ingredient.match_item(item)
             {
                 results.push(StonecutterRecipeChoice {
-                    result_id: r.result.item_id,
+                    result_id: r.result.item_id.to_string(),
                     count: r.result.count,
                     components: &[],
                 });

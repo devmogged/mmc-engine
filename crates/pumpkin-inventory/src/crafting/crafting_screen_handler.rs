@@ -1190,7 +1190,7 @@ fn recipe_matches(
                 }
             }
             matched.then_some(RecipeResult::simple(
-                result.item_id.clone(),
+                result.item_id.to_string(),
                 result.count,
                 &[],
             ))
@@ -1264,7 +1264,7 @@ fn recipe_matches(
                 return None;
             }
             Some(RecipeResult::simple(
-                result.item_id.clone(),
+                result.item_id.to_string(),
                 result.count,
                 &[],
             ))
@@ -1354,9 +1354,9 @@ pub fn crafting_recipe_identity(definition: GenericRecipe<'_>) -> Option<String>
             OwnedCraftingRecipe::Shaped { recipe_id, .. }
             | OwnedCraftingRecipe::Shapeless { recipe_id, .. }
             | OwnedCraftingRecipe::Dye { recipe_id, .. },
-        ) => recipe_id.clone(),
+        ) => recipe_id.as_deref().map(str::to_owned),
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Native { recipe_id, .. }) => {
-            Some(recipe_id.clone())
+            Some(recipe_id.to_string())
         }
     }
 }
