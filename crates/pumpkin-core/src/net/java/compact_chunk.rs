@@ -25,7 +25,7 @@ use pumpkin_util::{
     version::JavaMinecraftVersion,
 };
 use pumpkin_world::chunk::{ChunkData, format::LightContainer, palette::NetworkPalette};
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::FxHashMap;
 
 use super::{
     chunk_data::{util::write_compound_nbt, v1_18::block_entity_client_nbt},
@@ -194,11 +194,15 @@ fn unpack_longs_i64(longs: &[i64], count: usize, bits: u8) -> Vec<u16> {
     out
 }
 
-fn deduplicate_palette(palette: &[u16], vals: &mut [u16]) -> Vec<u16> {
+fn deduplicate_palette(
+    palette: &[u16],
+    vals: &mut [u16],
+    seen: &mut FxHashMap<u16, u16>,
+    remap: &mut Vec<u16>,
+) -> Vec<u16> {
     let mut unique: Vec<u16> = Vec::with_capacity(palette.len());
-    let mut seen: FxHashMap<u16, u16> =
-        FxHashMap::with_capacity_and_hasher(palette.len(), FxBuildHasher);
-    let mut remap = Vec::with_capacity(palette.len());
+    seen.clear();
+    remap.clear();
     let mut changed = false;
     for (old_idx, &state_id) in palette.iter().enumerate() {
         let new_idx = *seen.entry(state_id).or_insert_with(|| {
@@ -227,8 +231,10 @@ fn encode_block_section(
     palette_len: usize,
     rc: &mut RangeEncoder,
     literal_escapes: &mut Vec<u8>,
+    mtf: &mut Vec<u16>,
 ) {
-    let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+    mtf.clear();
+    mtf.extend(0..palette_len as u16);
     let mut is_lit = [0u8; 4096];
     let mut run = 0u32;
     let mut prev_rank_nz = 0usize;
@@ -625,6 +631,9 @@ pub fn encode_compact_chunk_batch_payload(
 
     let mut chunk_headers = Vec::with_capacity(chunks.len() * 512);
     let mut all_decoded: Vec<Vec<SectionBlocks>> = Vec::with_capacity(chunks.len());
+    let mut dedup_seen: FxHashMap<u16, u16> = FxHashMap::default();
+    let mut dedup_remap: Vec<u16> = Vec::new();
+    let mut mtf_scratch: Vec<u16> = Vec::new();
 
     // Pass 1: block & biome headers + block entities + range-coded block sections (blocks first).
     for chunk in chunks {
@@ -679,7 +688,12 @@ pub fn encode_compact_chunk_batch_payload(
                             4096,
                             block_net.bits_per_entry,
                         );
-                        let unique = deduplicate_palette(&palette, &mut vals);
+                        let unique = deduplicate_palette(
+                            &palette,
+                            &mut vals,
+                            &mut dedup_seen,
+                            &mut dedup_remap,
+                        );
                         if unique.len() == 1 {
                             let d = intern(unique[0]);
                             chunk_headers.write_u8(0)?;
@@ -699,10 +713,12 @@ pub fn encode_compact_chunk_batch_payload(
                                 unique.len(),
                                 &mut rc,
                                 &mut literal_escapes,
+                                &mut mtf_scratch,
                             );
-                            let world_ids: Vec<u16> =
-                                vals.iter().map(|&idx| unique[usize::from(idx)]).collect();
-                            sec_blocks.push(SectionBlocks::Dense(world_ids));
+                            for slot in &mut vals {
+                                *slot = unique[usize::from(*slot)];
+                            }
+                            sec_blocks.push(SectionBlocks::Dense(vals));
                         }
                     }
                     NetworkPalette::Indirect(palette) => {
@@ -716,16 +732,15 @@ pub fn encode_compact_chunk_batch_payload(
                         for packed in &block_net.packed_data {
                             chunk_headers.write_i64_be(*packed)?;
                         }
-                        let vals = unpack_longs_i64(
+                        let mut vals = unpack_longs_i64(
                             &block_net.packed_data,
                             4096,
                             block_net.bits_per_entry,
                         );
-                        let world_ids: Vec<u16> = vals
-                            .iter()
-                            .map(|&idx| palette.get(usize::from(idx)).copied().unwrap_or(0))
-                            .collect();
-                        sec_blocks.push(SectionBlocks::Dense(world_ids));
+                        for slot in &mut vals {
+                            *slot = palette.get(usize::from(*slot)).copied().unwrap_or(0);
+                        }
+                        sec_blocks.push(SectionBlocks::Dense(vals));
                     }
                     NetworkPalette::Direct => {
                         chunk_headers.write_u8(2)?;
@@ -1035,7 +1050,8 @@ mod tests {
 
         let mut rc = RangeEncoder::new();
         let mut esc = Vec::new();
-        encode_block_section(&vals, 19, &mut rc, &mut esc);
+        let mut mtf = Vec::new();
+        encode_block_section(&vals, 19, &mut rc, &mut esc, &mut mtf);
         encode_light_nibbles(&sky_nibs, true, &mut rc);
         encode_light_nibbles(&blk_nibs, false, &mut rc);
         let bytes = rc.finish();
@@ -1230,7 +1246,9 @@ mod tests {
     #[test]
     fn deduplicate_palette_collapses_identical_carriers() {
         let mut vals = vec![0, 1, 2, 1, 0];
-        let unique = deduplicate_palette(&[10, 10, 20], &mut vals);
+        let mut seen = FxHashMap::default();
+        let mut remap = Vec::new();
+        let unique = deduplicate_palette(&[10, 10, 20], &mut vals, &mut seen, &mut remap);
         assert_eq!(unique, vec![10, 20]);
         assert_eq!(vals, vec![0, 0, 1, 0, 0]);
     }

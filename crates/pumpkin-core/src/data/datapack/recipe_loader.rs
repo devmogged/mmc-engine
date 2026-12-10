@@ -1,14 +1,16 @@
 use pumpkin_data::recipes::RecipeCategoryTypes;
+use std::sync::Arc;
+
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
     OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
-    OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe, OwnedStonecutterRecipe,
+    OwnedSmithingTrimRecipe, OwnedSpecialCraftingRecipe, OwnedStonecutterRecipe, intern_recipe_str,
 };
 use serde_json::Value;
 
 pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<DynamicRecipe> {
     let value: Value = serde_json::from_str(json_str).ok()?;
-    let recipe_id = format!("{namespace}:{name}");
+    let recipe_id = intern_recipe_str(&format!("{namespace}:{name}"));
     let raw_type = value.get("type")?.as_str()?;
     let recipe_type = raw_type.strip_prefix("minecraft:").unwrap_or(raw_type);
 
@@ -50,14 +52,14 @@ pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<Dynam
         {
             Some(DynamicRecipe::Crafting(OwnedCraftingRecipe::Native {
                 recipe_id,
-                serializer: serializer.to_owned(),
+                serializer: intern_recipe_str(serializer),
             }))
         }
         _ => None,
     }
 }
 
-fn parse_exclusion(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+fn parse_exclusion(recipe_id: Arc<str>, value: &Value) -> Option<OwnedCraftingRecipe> {
     let exclusions = value
         .get("exclusions")?
         .as_array()?
@@ -90,11 +92,11 @@ fn parse_exclusion(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
     Some(recipe)
 }
 
-fn normalize_id(id: &str) -> String {
+fn normalize_id(id: &str) -> Arc<str> {
     if id.contains(':') {
-        id.to_string()
+        intern_recipe_str(id)
     } else {
-        format!("minecraft:{id}")
+        intern_recipe_str(&format!("minecraft:{id}"))
     }
 }
 
@@ -176,7 +178,7 @@ const MAX_SIZE: usize = 3;
 
 /// Vanilla `ShapedRecipePattern.shrink`. Returns `None` for patterns vanilla rejects: more than
 /// three rows or columns, rows of different widths, or no ingredients.
-fn shrink(pattern: &[&str]) -> Option<Vec<String>> {
+fn shrink(pattern: &[&str]) -> Option<Vec<Arc<str>>> {
     if pattern.len() > MAX_SIZE {
         return None;
     }
@@ -200,12 +202,15 @@ fn shrink(pattern: &[&str]) -> Option<Vec<String>> {
     Some(
         rows[top..=bottom]
             .iter()
-            .map(|row| row[left..=right].iter().collect())
+            .map(|row| {
+                let s: String = row[left..=right].iter().collect();
+                intern_recipe_str(&s)
+            })
             .collect(),
     )
 }
 
-fn parse_shaped(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+fn parse_shaped(recipe_id: Arc<str>, value: &Value) -> Option<OwnedCraftingRecipe> {
     let pattern = value
         .get("pattern")?
         .as_array()?
@@ -227,7 +232,7 @@ fn parse_shaped(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe>
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
     let show_notification = value
         .get("show_notification")
         .and_then(Value::as_bool)
@@ -245,7 +250,7 @@ fn parse_shaped(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe>
     })
 }
 
-fn parse_shapeless(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+fn parse_shapeless(recipe_id: Arc<str>, value: &Value) -> Option<OwnedCraftingRecipe> {
     let ingredients_arr = value.get("ingredients")?.as_array()?;
     let mut ingredients = Vec::new();
     for ing_val in ingredients_arr {
@@ -257,7 +262,7 @@ fn parse_shapeless(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
 
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),
@@ -270,7 +275,7 @@ fn parse_shapeless(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
 }
 
 fn parse_cooking(
-    recipe_id: String,
+    recipe_id: Arc<str>,
     value: &Value,
     default_cooking_time: i32,
 ) -> Option<OwnedCookingRecipe> {
@@ -280,7 +285,7 @@ fn parse_cooking(
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
     let cooking_time = value
         .get("cookingtime")
         .and_then(Value::as_i64)
@@ -301,7 +306,7 @@ fn parse_cooking(
     })
 }
 
-fn parse_brewing(recipe_id: String, value: &Value) -> Option<OwnedBrewingRecipe> {
+fn parse_brewing(recipe_id: Arc<str>, value: &Value) -> Option<OwnedBrewingRecipe> {
     let input = value.get("input")?;
     let input_item = normalize_id(input.get("item")?.as_str()?);
     let input_potion = input
@@ -331,16 +336,16 @@ fn parse_brewing(recipe_id: String, value: &Value) -> Option<OwnedBrewingRecipe>
     })
 }
 
-fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+fn parse_transmute(recipe_id: Arc<str>, value: &Value) -> Option<OwnedCraftingRecipe> {
     let category = parse_category(value.get("category"));
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
     let input = parse_ingredient(value.get("input")?)?;
     let material = parse_ingredient(value.get("material")?)?;
     let result = parse_result(value.get("result")?).unwrap_or(OwnedRecipeResult {
-        item_id: "minecraft:filled_map".to_string(),
+        item_id: intern_recipe_str("minecraft:filled_map"),
         count: 1,
     });
     Some(OwnedCraftingRecipe::Shapeless {
@@ -353,12 +358,12 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
     })
 }
 
-fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+fn parse_dye(recipe_id: Arc<str>, value: &Value) -> Option<OwnedCraftingRecipe> {
     let category = parse_category(value.get("category"));
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
     let target = parse_ingredient(value.get("target")?)?;
     let dye = parse_ingredient(value.get("dye")?)?;
     let result = parse_result(value.get("result")?)?;
@@ -372,12 +377,12 @@ fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
     })
 }
 
-fn parse_decorated_pot(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+fn parse_decorated_pot(recipe_id: Arc<str>, value: &Value) -> Option<OwnedCraftingRecipe> {
     let category = parse_category(value.get("category"));
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
     let back = parse_ingredient(value.get("back")?)?;
     let left = parse_ingredient(value.get("left")?)?;
     let right = parse_ingredient(value.get("right")?)?;
@@ -390,17 +395,21 @@ fn parse_decorated_pot(recipe_id: String, value: &Value) -> Option<OwnedCrafting
         group,
         show_notification: true,
         key: vec![('B', back), ('L', left), ('R', right), ('F', front)],
-        pattern: vec![" B ".to_string(), "L R".to_string(), " F ".to_string()],
+        pattern: vec![
+            intern_recipe_str(" B "),
+            intern_recipe_str("L R"),
+            intern_recipe_str(" F "),
+        ],
         result,
     })
 }
 
-fn parse_imbue(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+fn parse_imbue(recipe_id: Arc<str>, value: &Value) -> Option<OwnedCraftingRecipe> {
     let category = parse_category(value.get("category"));
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
     let material = parse_ingredient(value.get("material")?)?;
     let source = parse_ingredient(value.get("source")?)?;
     let result = parse_result(value.get("result")?)?;
@@ -411,16 +420,20 @@ fn parse_imbue(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> 
         group,
         show_notification: true,
         key: vec![('#', material), ('X', source)],
-        pattern: vec!["###".to_string(), "#X#".to_string(), "###".to_string()],
+        pattern: vec![
+            intern_recipe_str("###"),
+            intern_recipe_str("#X#"),
+            intern_recipe_str("###"),
+        ],
         result,
     })
 }
 
-fn parse_stonecutting(recipe_id: String, value: &Value) -> Option<OwnedStonecutterRecipe> {
+fn parse_stonecutting(recipe_id: Arc<str>, value: &Value) -> Option<OwnedStonecutterRecipe> {
     let group = value
         .get("group")
         .and_then(Value::as_str)
-        .map(ToString::to_string);
+        .map(intern_recipe_str);
     let ingredient = parse_ingredient(value.get("ingredient")?)?;
     let result = parse_result(value.get("result")?)?;
     Some(OwnedStonecutterRecipe {
@@ -432,7 +445,7 @@ fn parse_stonecutting(recipe_id: String, value: &Value) -> Option<OwnedStonecutt
 }
 
 fn parse_smithing_transform(
-    recipe_id: String,
+    recipe_id: Arc<str>,
     value: &Value,
 ) -> Option<OwnedSmithingTransformRecipe> {
     let template = parse_ingredient(value.get("template")?)?;
@@ -448,17 +461,17 @@ fn parse_smithing_transform(
     })
 }
 
-fn parse_smithing_trim(recipe_id: String, value: &Value) -> Option<OwnedSmithingTrimRecipe> {
+fn parse_smithing_trim(recipe_id: Arc<str>, value: &Value) -> Option<OwnedSmithingTrimRecipe> {
     let template = parse_ingredient(value.get("template")?)?;
     let base = parse_ingredient(value.get("base")?)?;
     let addition = parse_ingredient(value.get("addition")?)?;
-    let pattern = value.get("pattern")?.as_str()?.to_string();
+    let pattern = value.get("pattern")?.as_str()?;
     Some(OwnedSmithingTrimRecipe {
         recipe_id,
         template,
         base,
         addition,
-        pattern: normalize_id(&pattern),
+        pattern: normalize_id(pattern),
     })
 }
 
@@ -480,7 +493,7 @@ mod tests {
         assert!(matches!(
             recipe,
             DynamicRecipe::Crafting(OwnedCraftingRecipe::Native { serializer, .. })
-                if serializer == "test:special"
+                if serializer.as_ref() == "test:special"
         ));
     }
 
@@ -510,8 +523,11 @@ mod tests {
         })) = parsed
         {
             assert_eq!(recipe_id.as_deref(), Some("test:diamond_sword"));
-            assert_eq!(result.item_id, "minecraft:diamond_sword");
-            assert_eq!(pattern, ["X", "X", "#"]);
+            assert_eq!(result.item_id.as_ref(), "minecraft:diamond_sword");
+            assert_eq!(
+                pattern.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+                ["X", "X", "#"]
+            );
         } else {
             panic!("Expected shaped recipe");
         }
@@ -521,17 +537,13 @@ mod tests {
     fn shaped_pattern_is_shrunk_like_vanilla() {
         assert_eq!(
             shrink(&[" # ", " I "]),
-            Some(vec!["#".to_string(), "I".to_string()])
+            Some(vec![Arc::from("#"), Arc::from("I")])
         );
         assert_eq!(
             shrink(&["###", "   ", "###"]),
-            Some(vec![
-                "###".to_string(),
-                "   ".to_string(),
-                "###".to_string()
-            ])
+            Some(vec![Arc::from("###"), Arc::from("   "), Arc::from("###")])
         );
-        assert_eq!(shrink(&["   ", "  #"]), Some(vec!["#".to_string()]));
+        assert_eq!(shrink(&["   ", "  #"]), Some(vec![Arc::from("#")]));
         assert_eq!(shrink(&["##", "#"]), None);
         assert_eq!(shrink(&["   "]), None);
         assert_eq!(shrink(&["  # "]), None);
@@ -553,10 +565,12 @@ mod tests {
             panic!("expected dynamic dye");
         };
         assert!(
-            matches!(target, OwnedRecipeIngredient::Simple(ref id) if id == "minecraft:leather_helmet")
+            matches!(target, OwnedRecipeIngredient::Simple(ref id) if id.as_ref() == "minecraft:leather_helmet")
         );
-        assert!(matches!(dye, OwnedRecipeIngredient::Tagged(ref id) if id == "minecraft:dyes"));
-        assert_eq!(result.item_id, "minecraft:leather_helmet");
+        assert!(
+            matches!(dye, OwnedRecipeIngredient::Tagged(ref id) if id.as_ref() == "minecraft:dyes")
+        );
+        assert_eq!(result.item_id.as_ref(), "minecraft:leather_helmet");
     }
 
     #[test]
@@ -583,7 +597,7 @@ mod tests {
                 recipe_id.as_deref(),
                 Some("minecraft:oak_planks_from_oak_log")
             );
-            assert_eq!(result.item_id, "minecraft:oak_planks");
+            assert_eq!(result.item_id.as_ref(), "minecraft:oak_planks");
             assert_eq!(result.count, 4);
             assert_eq!(ingredients.len(), 1);
         } else {
@@ -607,10 +621,10 @@ mod tests {
         assert!(parsed.is_some());
         if let Some(DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(cooking))) = parsed {
             assert_eq!(
-                cooking.recipe_id,
+                cooking.recipe_id.as_ref(),
                 "minecraft:iron_ingot_from_smelting_raw_iron"
             );
-            assert_eq!(cooking.result.item_id, "minecraft:iron_ingot");
+            assert_eq!(cooking.result.item_id.as_ref(), "minecraft:iron_ingot");
             assert_eq!(cooking.cooking_time, 200);
         } else {
             panic!("Expected smelting recipe");
@@ -644,13 +658,13 @@ mod tests {
         assert!(parsed.is_some());
         if let Some(DynamicRecipe::Brewing(brewing)) = parsed {
             assert_eq!(
-                brewing.recipe_id,
+                brewing.recipe_id.as_ref(),
                 "minecraft:brewing/potion_water_nether_wart"
             );
-            assert_eq!(brewing.input_item, "minecraft:potion");
+            assert_eq!(brewing.input_item.as_ref(), "minecraft:potion");
             assert_eq!(brewing.input_potion.as_deref(), Some("minecraft:water"));
-            assert_eq!(brewing.reagent, "minecraft:nether_wart");
-            assert_eq!(brewing.output_item, "minecraft:potion");
+            assert_eq!(brewing.reagent.as_ref(), "minecraft:nether_wart");
+            assert_eq!(brewing.output_item.as_ref(), "minecraft:potion");
             assert_eq!(brewing.output_potion.as_deref(), Some("minecraft:awkward"));
         } else {
             panic!("Expected brewing recipe");

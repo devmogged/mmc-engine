@@ -66,7 +66,7 @@ pub fn cooking_recipe(
 }
 
 pub struct RecipeManager {
-    dynamic_recipes: RwLock<Vec<DynamicRecipe>>,
+    dynamic_recipes: RwLock<Option<Arc<[DynamicRecipe]>>>,
     blocked_vanilla_recipes: RwLock<Option<Arc<HashSet<&'static str>>>>,
     revision: AtomicU64,
 }
@@ -81,7 +81,7 @@ impl RecipeManager {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            dynamic_recipes: RwLock::new(Vec::new()),
+            dynamic_recipes: RwLock::new(None),
             blocked_vanilla_recipes: RwLock::new(None),
             revision: AtomicU64::new(1),
         }
@@ -123,10 +123,13 @@ impl RecipeManager {
         if *item == Item::AIR {
             return None;
         }
-        let dynamic = self
+        let dynamic_guard = self
             .dynamic_recipes
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dynamic = dynamic_guard
+            .as_deref()
+            .unwrap_or(&[])
             .iter()
             .filter_map(cooking_definition)
             .filter_map(|(candidate_kind, recipe)| {
@@ -139,13 +142,14 @@ impl RecipeManager {
                 }
                 let result = Item::from_registry_key(&recipe.result.item_id)?;
                 Some(CookingRecipe {
-                    id: Cow::Owned(recipe.recipe_id.clone()),
+                    id: Cow::Owned(recipe.recipe_id.to_string()),
                     result,
                     count: recipe.result.count,
                     ticks: recipe.cooking_time,
                 })
             })
             .find(&mut accept);
+        drop(dynamic_guard);
         dynamic.or_else(|| {
             let blocked = self.blocked_vanilla_recipes();
             RECIPES_COOKING
@@ -184,9 +188,11 @@ impl RecipeManager {
         self.dynamic_recipes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .unwrap_or(&[])
             .iter()
             .filter_map(cooking_definition)
-            .find(|(_, recipe)| recipe.recipe_id == id)
+            .find(|(_, recipe)| recipe.recipe_id.as_ref() == id)
             .map(|(_, recipe)| recipe.experience)
             .or_else(|| {
                 if self
@@ -201,12 +207,19 @@ impl RecipeManager {
             })
     }
 
+    fn empty_dynamic_recipes() -> Arc<[DynamicRecipe]> {
+        static EMPTY: std::sync::OnceLock<Arc<[DynamicRecipe]>> = std::sync::OnceLock::new();
+        Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+    }
+
     pub fn add_recipe(&self, recipe: DynamicRecipe) {
         let mut recipes = self
             .dynamic_recipes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        recipes.push(recipe);
+        let mut next = recipes.as_deref().map_or_else(Vec::new, ToOwned::to_owned);
+        next.push(recipe);
+        *recipes = Some(Arc::from(next));
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -215,7 +228,9 @@ impl RecipeManager {
             .dynamic_recipes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        recipes.extend(new_recipes);
+        let mut next = recipes.as_deref().map_or_else(Vec::new, ToOwned::to_owned);
+        next.extend(new_recipes);
+        *recipes = (!next.is_empty()).then(|| Arc::from(next));
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -226,13 +241,14 @@ impl RecipeManager {
     pub fn set_datapack_recipes(
         &self,
         new_recipes: Vec<DynamicRecipe>,
-        blocked: HashSet<&'static str>,
+        mut blocked: HashSet<&'static str>,
     ) {
+        blocked.shrink_to_fit();
         let mut recipes = self
             .dynamic_recipes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *recipes = new_recipes;
+        *recipes = (!new_recipes.is_empty()).then(|| Arc::from(new_recipes));
         *self
             .blocked_vanilla_recipes
             .write()
@@ -253,11 +269,12 @@ impl RecipeManager {
             .clone()
     }
 
-    pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {
+    pub fn get_dynamic_recipes_internal(&self) -> Arc<[DynamicRecipe]> {
         self.dynamic_recipes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+            .unwrap_or_else(Self::empty_dynamic_recipes)
     }
 }
 
@@ -266,11 +283,8 @@ impl RecipeProvider for RecipeManager {
         self.blocked_vanilla_recipes()
     }
 
-    fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-        self.dynamic_recipes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+    fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+        self.get_dynamic_recipes_internal()
     }
 
     fn recipe_revision(&self) -> Option<u64> {

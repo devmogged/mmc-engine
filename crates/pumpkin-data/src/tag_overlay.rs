@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::tag::{RegistryKey, get_tag_ids};
 
-type Memberships = HashMap<(RegistryKey, u16), Box<[Box<str>]>>;
+type Memberships = HashMap<(RegistryKey, u16), Box<[u32]>>;
 type BlockTags = HashMap<String, Vec<u16>>;
 
 struct Overlay {
+    tag_to_id: HashMap<Box<str>, u32>,
     memberships: Memberships,
     block_tags: BlockTags,
-    removed: HashMap<(RegistryKey, u16), Vec<String>>,
+    removed: Memberships,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -166,25 +167,52 @@ pub fn set(memberships: HashMap<(RegistryKey, u16), Vec<String>>, block_tags: Bl
     set_with_removals(memberships, block_tags, HashMap::new());
 }
 
+fn intern_tag(tag_to_id: &mut HashMap<Box<str>, u32>, tag: String) -> u32 {
+    if let Some(&id) = tag_to_id.get(tag.as_str()) {
+        return id;
+    }
+    let id = tag_to_id.len() as u32;
+    tag_to_id.insert(tag.into_boxed_str(), id);
+    id
+}
+
 /// Publishes additions and removals against the generated memberships together.
 pub fn set_with_removals(
     memberships: HashMap<(RegistryKey, u16), Vec<String>>,
     block_tags: BlockTags,
     removed: HashMap<(RegistryKey, u16), Vec<String>>,
 ) {
+    let mut tag_to_id: HashMap<Box<str>, u32> = HashMap::new();
     let memberships: Memberships = memberships
         .into_iter()
         .map(|(entry, tags)| {
-            (
-                entry,
-                tags.into_iter().map(String::into_boxed_str).collect(),
-            )
+            let mut ids: Vec<u32> = tags
+                .into_iter()
+                .map(|tag| intern_tag(&mut tag_to_id, tag))
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            (entry, ids.into_boxed_slice())
         })
         .collect();
+    let removed: Memberships = removed
+        .into_iter()
+        .map(|(entry, tags)| {
+            let mut ids: Vec<u32> = tags
+                .into_iter()
+                .map(|tag| intern_tag(&mut tag_to_id, tag))
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            (entry, ids.into_boxed_slice())
+        })
+        .collect();
+    tag_to_id.shrink_to_fit();
     let active = !memberships.is_empty() || !removed.is_empty();
     *EXTRA
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Overlay {
+        tag_to_id,
         memberships,
         block_tags,
         removed,
@@ -202,8 +230,14 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .and_then(|overlay| overlay.removed.get(&(key, id)))
-        .is_some_and(|tags| tags.iter().any(|t| t == tag))
+        .and_then(|overlay| {
+            let tag_id = *overlay.tag_to_id.get(tag)?;
+            overlay
+                .removed
+                .get(&(key, id))
+                .map(|tags| tags.binary_search(&tag_id).is_ok())
+        })
+        .unwrap_or(false)
 }
 
 /// Whether a datapack added entry `id` of `key` to `tag` (`namespace:path`).
@@ -216,8 +250,14 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .and_then(|overlay| overlay.memberships.get(&(key, id)))
-        .is_some_and(|tags| tags.iter().any(|t| **t == *tag))
+        .and_then(|overlay| {
+            let tag_id = *overlay.tag_to_id.get(tag)?;
+            overlay
+                .memberships
+                .get(&(key, id))
+                .map(|tags| tags.binary_search(&tag_id).is_ok())
+        })
+        .unwrap_or(false)
 }
 
 /// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
@@ -230,15 +270,18 @@ pub fn members(key: RegistryKey, tag: &str) -> Vec<u16> {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .map(|overlay| {
-            overlay
-                .memberships
-                .iter()
-                .filter(|((entry_key, _), tags)| {
-                    *entry_key == key && tags.iter().any(|t| **t == *tag)
-                })
-                .map(|((_, id), _)| *id)
-                .collect()
+        .and_then(|overlay| {
+            let tag_id = *overlay.tag_to_id.get(tag)?;
+            Some(
+                overlay
+                    .memberships
+                    .iter()
+                    .filter(|((entry_key, _), tags)| {
+                        *entry_key == key && tags.binary_search(&tag_id).is_ok()
+                    })
+                    .map(|((_, id), _)| *id)
+                    .collect(),
+            )
         })
         .unwrap_or_default();
     ids.sort_unstable();

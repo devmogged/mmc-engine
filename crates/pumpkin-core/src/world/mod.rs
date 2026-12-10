@@ -8881,22 +8881,20 @@ impl World {
         }
         // Share swap_leash's lock through the removal claim. The condition can
         // scan other leashes, and cleanup can reenter entity code.
-        let leash = base_entity
-            .leashed_to
-            .try_lock()
-            .unwrap_or_else(|error| match error {
+        let leash = base_entity.cold_leashed_to().map(|leashed_to| {
+            leashed_to.try_lock().unwrap_or_else(|error| match error {
                 std::sync::TryLockError::Poisoned(error) => error.into_inner(),
                 std::sync::TryLockError::WouldBlock => {
                     #[cfg(test)]
                     if let Some(contended) = DISCARD_LEASH_CONTENTION.take() {
                         let _ = contended.send(());
                     }
-                    base_entity
-                        .leashed_to
+                    leashed_to
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                 }
-            });
+            })
+        });
         if base_entity
             .removal_reason
             .compare_exchange(None, Some(RemovalReason::Discarded))
