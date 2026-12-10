@@ -4497,6 +4497,81 @@ impl World {
     }
 
     #[expect(
+        clippy::type_complexity,
+        reason = "outer Option signals unloaded chunk; inner Option signals multi-chunk or overflow fallback"
+    )]
+    pub(crate) fn scan_single_chunk_blocks<const N: usize>(
+        &self,
+        min: BlockPos,
+        max: BlockPos,
+        require_loaded: bool,
+        skip: impl Fn(BlockStateId) -> bool,
+    ) -> Option<Option<([(BlockPos, BlockStateId); N], usize)>> {
+        if min.0.x > max.0.x || min.0.y > max.0.y || min.0.z > max.0.z {
+            return Some(Some(([(BlockPos::ZERO, BlockStateId::default()); N], 0)));
+        }
+        let min_cx = min.0.x >> 4;
+        let max_cx = max.0.x >> 4;
+        let min_cz = min.0.z >> 4;
+        let max_cz = max.0.z >> 4;
+        if min_cx != max_cx || min_cz != max_cz {
+            return Some(None);
+        }
+
+        let chunk_coord = Vector2::new(min_cx, min_cz);
+        let min_rx = (min.0.x & 15) as usize;
+        let max_rx = (max.0.x & 15) as usize;
+        let min_rz = (min.0.z & 15) as usize;
+        let max_rz = (max.0.z & 15) as usize;
+        let mut out = [(BlockPos::ZERO, BlockStateId::default()); N];
+        let mut count = 0usize;
+        let mut overflow = false;
+
+        let loaded = self.with_cached_chunk(&chunk_coord, |chunk| {
+            let base_x = chunk_coord.x << 4;
+            let base_z = chunk_coord.y << 4;
+            chunk.section.visit_blocks_in_chunk_bounds(
+                (min_rx, min.0.y, min_rz),
+                (max_rx, max.0.y, max_rz),
+                &skip,
+                |rx, y, rz, state_id| {
+                    if skip(state_id) {
+                        return std::ops::ControlFlow::Continue(());
+                    }
+                    if count < N {
+                        out[count] = (
+                            BlockPos::new(
+                                base_x + i32::try_from(rx).unwrap_or(0),
+                                y,
+                                base_z + i32::try_from(rz).unwrap_or(0),
+                            ),
+                            state_id,
+                        );
+                        count += 1;
+                        std::ops::ControlFlow::Continue(())
+                    } else {
+                        overflow = true;
+                        std::ops::ControlFlow::Break(())
+                    }
+                },
+            );
+        });
+
+        if loaded.is_none() {
+            return if require_loaded {
+                None
+            } else {
+                Some(Some((out, 0)))
+            };
+        }
+        if overflow {
+            Some(None)
+        } else {
+            Some(Some((out, count)))
+        }
+    }
+
+    #[expect(
         clippy::too_many_lines,
         reason = "shared collision visitor across collect and short-circuiting emptiness checks"
     )]
@@ -4511,11 +4586,104 @@ impl World {
     ) -> Option<()> {
         let (vanilla, search) = Self::block_collision_search_boxes(&bounding_box);
         let expanded = search != vanilla;
-        let pos_iter = BlockPos::iterate(BlockPos(search.min), BlockPos(search.max));
         let ignored = entity.ignored_block_collisions();
         let pass_through = entity.get_entity().pass_through_block.load();
         let mut shape_count = 0usize;
 
+        if let Some((blocks, count)) = self.scan_single_chunk_blocks::<32>(
+            BlockPos(search.min),
+            BlockPos(search.max),
+            require_loaded,
+            |state_id| {
+                state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
+            },
+        )? {
+            for &(pos, state_id) in &blocks[..count] {
+                if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
+                    continue;
+                }
+                if !self.is_in_build_limit(pos) {
+                    continue;
+                }
+                if expanded && state_id.is_vanilla() && !vanilla.contains_pos(&pos.0) {
+                    continue;
+                }
+
+                let block = Block::from_state_id(state_id);
+                if ignore(block) {
+                    continue;
+                }
+                if pass_through == Some(block.id.as_u16()) {
+                    continue;
+                }
+
+                let mut collided = false;
+                if block == &Block::POWDER_SNOW {
+                    if let Some(shape) =
+                        crate::block::blocks::powder_snow::collision_shape_for_entity(entity, &pos)
+                    {
+                        let shape = shape.at_pos(pos);
+                        if shape.intersects(&bounding_box) {
+                            collided = true;
+                            shape_count += 1;
+                            if on_shape(shape).is_break() {
+                                return Some(());
+                            }
+                        }
+                    }
+                } else if block == &Block::LAVA
+                    || block == &Block::WATER
+                    || pumpkin_data::content::fluid_at_state(state_id).is_some()
+                {
+                    if let Some(shape) =
+                        Self::liquid_collision_shape_for_entity(entity, self, &pos, state_id)
+                    {
+                        let shape = shape.at_pos(pos);
+                        if shape.intersects(&bounding_box) {
+                            collided = true;
+                            shape_count += 1;
+                            if on_shape(shape).is_break() {
+                                return Some(());
+                            }
+                        }
+                    }
+                } else if let Some(shapes) = (!state_id.is_vanilla())
+                    .then(|| ENTITY_COLLISION_SHAPE.get())
+                    .flatten()
+                    .and_then(|hook| hook(self, pos, state_id, entity))
+                {
+                    for shape in shapes {
+                        let shape = shape.at_pos(pos);
+                        if shape.intersects(&bounding_box) {
+                            collided = true;
+                            shape_count += 1;
+                            if on_shape(shape).is_break() {
+                                return Some(());
+                            }
+                        }
+                    }
+                } else {
+                    let state = BlockState::from_id(state_id);
+                    for shape in state.get_block_collision_shapes() {
+                        let shape = shape.at_pos(pos);
+                        if shape.intersects(&bounding_box) {
+                            collided = true;
+                            shape_count += 1;
+                            if on_shape(shape).is_break() {
+                                return Some(());
+                            }
+                        }
+                    }
+                }
+
+                if collided {
+                    on_pos(shape_count - 1, pos);
+                }
+            }
+            return Some(());
+        }
+
+        let pos_iter = BlockPos::iterate(BlockPos(search.min), BlockPos(search.max));
         for pos in pos_iter {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                 continue;
