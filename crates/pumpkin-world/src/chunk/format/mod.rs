@@ -1783,6 +1783,20 @@ impl LightContainer {
         matches!(self, Self::Empty(_))
     }
 
+    /// Returns `true` if every nibble in this section is zero.
+    #[inline]
+    #[must_use]
+    pub fn is_all_zero(&self) -> bool {
+        match self {
+            Self::Empty(0) => true,
+            Self::Empty(_) => false,
+            Self::Full(data) => {
+                std::ptr::eq(data.as_ptr(), UNIFORM_LIGHT_BYTES[0].as_ptr())
+                    || data.iter().all(|&b| b == 0)
+            }
+        }
+    }
+
     #[inline]
     const fn index(x: usize, y: usize, z: usize) -> usize {
         y * 16 * 16 + z * 16 + x

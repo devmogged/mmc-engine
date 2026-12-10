@@ -515,7 +515,12 @@ impl ChunkSender {
 
                 Some(EncodedChunk {
                     position: pos,
-                    payload: Bytes::from(chunk_buf),
+                    payload: {
+                        if chunk_buf.len() * 2 < chunk_buf.capacity() {
+                            chunk_buf.shrink_to_fit();
+                        }
+                        Bytes::from(chunk_buf)
+                    },
                     logical_shapes: logical_shapes.into(),
                     chunk_ref: Arc::downgrade(chunk),
                 })
@@ -570,7 +575,12 @@ impl ChunkSender {
                 chunk_buf.shrink_to_fit();
                 let encoded = EncodedChunk {
                     position: pos,
-                    payload: Bytes::from(chunk_buf),
+                    payload: {
+                        if chunk_buf.len() * 2 < chunk_buf.capacity() {
+                            chunk_buf.shrink_to_fit();
+                        }
+                        Bytes::from(chunk_buf)
+                    },
                     logical_shapes: logical_shapes.into(),
                     chunk_ref: Arc::downgrade(chunk),
                 };

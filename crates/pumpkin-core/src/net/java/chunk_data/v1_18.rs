@@ -3,7 +3,6 @@ use super::util::write_compound_nbt;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::codec::bit_set::BitSet;
 use pumpkin_protocol::codec::item_stack_seralizer::item_client_nbt;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::ser::NetworkWriteExt;
@@ -85,7 +84,7 @@ pub(crate) fn write_chunk_data_with_shapes(
     drop(heightmaps);
 
     {
-        let mut blocks_and_biomes_buf = Vec::new();
+        let mut blocks_and_biomes_buf = Vec::with_capacity(16 * 1024);
         let block_sections = chunk
             .section
             .block_sections
@@ -255,13 +254,15 @@ pub(crate) fn write_chunk_data_with_shapes(
         for section_index in 0..num_sections {
             let bit_index = section_index + 1; // Offset by 1 for the below-world section
 
-            if let LightContainer::Full(_) = &light_engine.sky_light[section_index] {
+            let sky = &light_engine.sky_light[section_index];
+            if matches!(sky, LightContainer::Full(_)) && !sky.is_all_zero() {
                 sky_light_mask |= 1 << bit_index;
             } else {
                 sky_light_empty_mask |= 1 << bit_index;
             }
 
-            if let LightContainer::Full(_) = &light_engine.block_light[section_index] {
+            let block = &light_engine.block_light[section_index];
+            if matches!(block, LightContainer::Full(_)) && !block.is_all_zero() {
                 block_light_mask |= 1 << bit_index;
             } else {
                 block_light_empty_mask |= 1 << bit_index;
@@ -277,32 +278,35 @@ pub(crate) fn write_chunk_data_with_shapes(
             write.write_bool(true)?;
         }
 
-        // Write Sky Light Mask
-        BitSet(Box::new([sky_light_mask as i64])).encode_with_version(&mut write, &version)?;
-        // Write Block Light Mask
-        BitSet(Box::new([block_light_mask as i64])).encode_with_version(&mut write, &version)?;
-        // Write Empty Sky Light Mask
-        BitSet(Box::new([sky_light_empty_mask as i64]))
-            .encode_with_version(&mut write, &version)?;
-        // Write Empty Block Light Mask
-        BitSet(Box::new([block_light_empty_mask as i64]))
-            .encode_with_version(&mut write, &version)?;
+        for mask in [
+            sky_light_mask,
+            block_light_mask,
+            sky_light_empty_mask,
+            block_light_empty_mask,
+        ] {
+            write.write_var_int(&VarInt(1))?;
+            write.write_i64_be(mask as i64)?;
+        }
 
         let light_data_size: VarInt = VarInt(LightContainer::ARRAY_SIZE as i32);
 
-        // Write Sky Light arrays
+        // Write Sky Light arrays (only non-zero Full sections marked in sky_light_mask)
         write.write_var_int(&VarInt(sky_light_mask.count_ones() as i32))?;
         for section_index in 0..num_sections {
-            if let LightContainer::Full(data) = &light_engine.sky_light[section_index] {
+            if (sky_light_mask & (1 << (section_index + 1))) != 0
+                && let LightContainer::Full(data) = &light_engine.sky_light[section_index]
+            {
                 write.write_var_int(&light_data_size)?;
                 write.write_slice(data.as_ref())?;
             }
         }
 
-        // Write Block Light arrays
+        // Write Block Light arrays (only non-zero Full sections marked in block_light_mask)
         write.write_var_int(&VarInt(block_light_mask.count_ones() as i32))?;
         for section_index in 0..num_sections {
-            if let LightContainer::Full(data) = &light_engine.block_light[section_index] {
+            if (block_light_mask & (1 << (section_index + 1))) != 0
+                && let LightContainer::Full(data) = &light_engine.block_light[section_index]
+            {
                 write.write_var_int(&light_data_size)?;
                 write.write_slice(data.as_ref())?;
             }
