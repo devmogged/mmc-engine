@@ -376,7 +376,12 @@ impl TrackedEntity {
                 let pos = entity.pos.load();
                 let sync = self.pick_move(entity, pos, tick, rot_changed);
                 if needs_sync || self.track_deltas || entity.is_fall_flying() {
-                    self.send_motion(entity, world, needs_sync || entity.is_fall_flying());
+                    self.send_motion(
+                        entity,
+                        world,
+                        needs_sync || entity.is_fall_flying(),
+                        entity.is_fall_flying(),
+                    );
                 }
                 let mut sent_pos = pos;
                 if let Some(sync) = sync {
@@ -403,7 +408,7 @@ impl TrackedEntity {
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
         // (`hurtMarked`) sends motion to tracking players (and self, for players).
         if entity.sync_velocity.swap(false, Ordering::SeqCst) {
-            self.send_motion(entity, world, true);
+            self.send_motion(entity, world, true, true);
         }
 
         // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
@@ -532,26 +537,42 @@ impl TrackedEntity {
         entity.last_sent_pos.store(pos);
     }
 
-    fn send_motion(&self, entity: &Entity, world: &World, force_all: bool) {
+    fn send_motion(&self, entity: &Entity, world: &World, force_all: bool, hurt_or_forced: bool) {
         let velocity = entity.velocity.load();
         if entity.velocity_changed_since_sent() {
             entity.last_sent_velocity.store(velocity);
+            if self.viewer_count.load(Relaxed) == 0 {
+                return;
+            }
+            // Grounded mobs and resting item/XP drops oscillate resting gravity/drag on ground
+            // while their client position is driven by MoveEntityPos; skip redundant motion
+            // packets for compact-animation viewers unless velocity was explicitly forced.
+            let on_ground = entity.on_ground.load(Relaxed);
+            let grounded_resting_mob = !force_all
+                && entity.entity_type.mob
+                && on_ground
+                && velocity.x.abs() < 0.08
+                && velocity.z.abs() < 0.08
+                && velocity.y <= 0.0
+                && velocity.y >= -0.1;
+            let grounded_resting_drop = !hurt_or_forced
+                && (entity.entity_type == &EntityType::ITEM
+                    || entity.entity_type == &EntityType::EXPERIENCE_ORB)
+                && on_ground
+                && velocity.x.abs() < 0.01
+                && velocity.z.abs() < 0.01
+                && velocity.y <= 0.0
+                && velocity.y >= -0.2;
+            let grounded_resting = grounded_resting_mob || grounded_resting_drop;
+            if grounded_resting && self.all_viewers_have_flag(COMPACT_ENTITY_ANIMATION_FLAG) {
+                return;
+            }
             let je_packet = CEntityVelocity::new(VarInt(self.entity_id), velocity);
             let be_packet = CSetActorMotion {
                 target_runtime_id: VarULong(self.entity_id as u64),
                 motion: velocity.to_f32_lossy(),
                 tick: VarULong(0),
             };
-            // Grounded mobs oscillate resting gravity/drag every update interval while
-            // their client position is driven by MoveEntityPos; skip redundant motion
-            // packets for compact-animation viewers unless velocity was explicitly forced.
-            let grounded_resting = !force_all
-                && entity.entity_type.mob
-                && entity.on_ground.load(Relaxed)
-                && velocity.x.abs() < 0.08
-                && velocity.z.abs() < 0.08
-                && velocity.y <= 0.0
-                && velocity.y >= -0.1;
             if grounded_resting {
                 self.send_to_tracking_players_filtered_editioned(
                     &je_packet,
