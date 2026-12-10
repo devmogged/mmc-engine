@@ -33,6 +33,7 @@ pub trait LightProvider {
     );
     fn propagate_level(current_level: u8, opacity: u8, dir: BlockDirection) -> u8;
     #[inline]
+    #[must_use]
     fn max_possible_neighbor(current_level: u8, _dir: BlockDirection) -> u8 {
         current_level - 1
     }
