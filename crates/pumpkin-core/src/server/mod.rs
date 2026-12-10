@@ -560,36 +560,42 @@ impl Server {
             });
         }
 
-        let mut worlds_vec = Vec::new();
-        for dim in &server.dimensions {
-            info!(
-                "Loading {}",
-                TextComponent::text(dim.minecraft_name.to_string())
-                    .color_named(NamedColor::DarkGreen)
-                    .to_pretty_console()
-            );
-            let config = Arc::new(server.advanced_config.world.clone());
-            let dim = server
-                .datapack_manager
-                .with_dimension_type_attributes(dim.clone());
-            let level = Level::from_root_folder_with_overrides(
-                &config,
-                world_path.clone(),
-                seed,
-                dim.clone(),
-                Some(&worldgen),
-            );
-            let world = World::load_before_activation(
-                level.clone(),
-                server.level_info.clone(),
-                dim,
-                block_registry.clone(),
-                Arc::downgrade(&server),
-            );
-            let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-            level.world_portal.store(Arc::new(Some(portal)));
-            worlds_vec.push(world);
-        }
+        let config = Arc::new(server.advanced_config.world.clone());
+        let worlds_vec: Vec<Arc<World>> = server.simulation_pool.install(|| {
+            server
+                .dimensions
+                .par_iter()
+                .map(|dim| {
+                    let _rt_guard = server.runtime.enter();
+                    info!(
+                        "Loading {}",
+                        TextComponent::text(dim.minecraft_name.to_string())
+                            .color_named(NamedColor::DarkGreen)
+                            .to_pretty_console()
+                    );
+                    let dim = server
+                        .datapack_manager
+                        .with_dimension_type_attributes(dim.clone());
+                    let level = Level::from_root_folder_with_overrides(
+                        &config,
+                        world_path.clone(),
+                        seed,
+                        dim.clone(),
+                        Some(&worldgen),
+                    );
+                    let world = World::load_before_activation(
+                        level.clone(),
+                        server.level_info.clone(),
+                        dim,
+                        block_registry.clone(),
+                        Arc::downgrade(&server),
+                    );
+                    let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
+                    level.world_portal.store(Arc::new(Some(portal)));
+                    world
+                })
+                .collect()
+        });
 
         // Recovery needs the world registry, but must precede both persisted
         // force tickets and plugin callbacks that can load or mutate chunks.
