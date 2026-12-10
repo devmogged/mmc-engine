@@ -2544,7 +2544,7 @@ mod tests {
                     .enumerate()
                     .map(|(index, id)| {
                         DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
-                            recipe_id: Some(format!("test:conflict_{index}")),
+                            recipe_id: Some(format!("test:conflict_{index}").into()),
                             exclusions: Vec::new(),
                             category: RecipeCategoryTypes::Misc,
                             group: None,
@@ -2570,7 +2570,7 @@ mod tests {
                     recipe_id, ..
                 }) = recipe
                 {
-                    matches.push((recipe_id.clone(), result.item_id));
+                    matches.push((recipe_id.as_deref().map(str::to_owned), result.item_id));
                 }
                 true
             });
@@ -2620,7 +2620,7 @@ mod tests {
                     .enumerate()
                     .map(|(ordinal, id)| {
                         DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
-                            recipe_id: Some(format!("test:choice_{ordinal}")),
+                            recipe_id: Some(format!("test:choice_{ordinal}").into()),
                             exclusions: Vec::new(),
                             category: RecipeCategoryTypes::Misc,
                             group: None,
@@ -2637,7 +2637,7 @@ mod tests {
                 if self.0.load(Ordering::Relaxed) {
                     recipes.reverse();
                 }
-                recipes
+                recipes.into()
             }
         }
         let inventory = Arc::new(PlayerInventory::new(
@@ -2761,7 +2761,7 @@ mod tests {
                     .enumerate()
                     .map(|(ordinal, id)| {
                         DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
-                            recipe_id: Some(format!("test:reload_{ordinal}")),
+                            recipe_id: Some(format!("test:reload_{ordinal}").into()),
                             exclusions: Vec::new(),
                             category: RecipeCategoryTypes::Misc,
                             group: None,
