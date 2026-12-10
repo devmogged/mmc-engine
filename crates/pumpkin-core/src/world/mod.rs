@@ -4496,6 +4496,10 @@ impl World {
             .map(|(shapes, _)| shapes)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shared collision visitor across collect and short-circuiting emptiness checks"
+    )]
     fn visit_block_collisions(
         &self,
         bounding_box: BoundingBox,
