@@ -13,7 +13,12 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::format::LightContainer;
 use pumpkin_world::chunk::palette::NetworkPalette;
+use std::cell::RefCell;
 use std::io::Write;
+
+thread_local! {
+    static BLOCKS_AND_BIOMES_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
 pub fn write_chunk_data(
@@ -84,130 +89,145 @@ pub(crate) fn write_chunk_data_with_shapes(
     }
     drop(heightmaps);
 
-    {
-        let mut blocks_and_biomes_buf = Vec::new();
-        let block_sections = chunk
-            .section
-            .block_sections
-            .read()
-            .map_err(|_| WritingError::Message("block_sections read lock poisoned".into()))?;
-        let biome_sections = chunk
-            .section
-            .biome_sections
-            .read()
-            .map_err(|_| WritingError::Message("biome_sections read lock poisoned".into()))?;
+    BLOCKS_AND_BIOMES_SCRATCH.with_borrow_mut(
+        |blocks_and_biomes_buf| -> Result<(), WritingError> {
+            blocks_and_biomes_buf.clear();
+            let block_sections =
+                chunk.section.block_sections.read().map_err(|_| {
+                    WritingError::Message("block_sections read lock poisoned".into())
+                })?;
+            let biome_sections =
+                chunk.section.biome_sections.read().map_err(|_| {
+                    WritingError::Message("biome_sections read lock poisoned".into())
+                })?;
 
-        let mut zero_bytes_count = 0;
+            let mut zero_bytes_count = 0;
 
-        for (section_index, (block_palette, biome_palette)) in
-            block_sections.iter().zip(biome_sections.iter()).enumerate()
-        {
-            if let Some(sidecar) = shapes.as_deref_mut()
-                && let Some(snapshot) = logical_shapes::snapshot(
-                    pumpkin_util::math::vector3::Vector3::new(
-                        chunk.x,
-                        chunk.section.min_y.div_euclid(16) + section_index as i32,
-                        chunk.z,
-                    ),
-                    block_palette,
-                )
+            for (section_index, (block_palette, biome_palette)) in
+                block_sections.iter().zip(biome_sections.iter()).enumerate()
             {
-                sidecar.push(snapshot);
-            }
-            let non_empty_block_count = block_palette.non_air_block_count() as i16;
-            blocks_and_biomes_buf.write_i16_be(non_empty_block_count)?;
-            if version >= JavaMinecraftVersion::V_26_1 {
-                // New in 26.1, fluid count
-                let liquid_count = block_palette.liquid_block_count() as i16;
-                blocks_and_biomes_buf.write_i16_be(liquid_count)?;
-            }
-
-            let block_network = block_palette.convert_network();
-            blocks_and_biomes_buf.write_u8(block_network.bits_per_entry)?;
-
-            match block_network.palette {
-                NetworkPalette::Single(registry_id) => {
-                    blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
+                if let Some(sidecar) = shapes.as_deref_mut()
+                    && let Some(snapshot) = logical_shapes::snapshot(
+                        pumpkin_util::math::vector3::Vector3::new(
+                            chunk.x,
+                            chunk.section.min_y.div_euclid(16) + section_index as i32,
+                            chunk.z,
+                        ),
+                        block_palette,
+                    )
+                {
+                    sidecar.push(snapshot);
                 }
-                NetworkPalette::Indirect(palette) => {
-                    blocks_and_biomes_buf.write_var_int(&palette.len().try_into().map_err(
-                        |_| {
-                            WritingError::Message(format!(
-                                "{} is not representable as a VarInt!",
-                                palette.len()
-                            ))
-                        },
-                    )?)?;
-                    for registry_id in palette {
+                let non_empty_block_count = block_palette.non_air_block_count() as i16;
+                blocks_and_biomes_buf.write_i16_be(non_empty_block_count)?;
+                if version >= JavaMinecraftVersion::V_26_1 {
+                    // New in 26.1, fluid count
+                    let liquid_count = block_palette.liquid_block_count() as i16;
+                    blocks_and_biomes_buf.write_i16_be(liquid_count)?;
+                }
+
+                let block_network = block_palette.convert_network();
+                blocks_and_biomes_buf.write_u8(block_network.bits_per_entry)?;
+
+                match block_network.palette {
+                    NetworkPalette::Single(registry_id) => {
                         blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
                     }
+                    NetworkPalette::Indirect(palette) => {
+                        blocks_and_biomes_buf.write_var_int(&palette.len().try_into().map_err(
+                            |_| {
+                                WritingError::Message(format!(
+                                    "{} is not representable as a VarInt!",
+                                    palette.len()
+                                ))
+                            },
+                        )?)?;
+                        for registry_id in palette {
+                            blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
+                        }
+                    }
+                    NetworkPalette::Direct => {}
                 }
-                NetworkPalette::Direct => {}
-            }
 
-            if version <= JavaMinecraftVersion::V_1_21_4 {
-                blocks_and_biomes_buf.write_list(&block_network.packed_data, |buf, &packed| {
-                    buf.write_i64_be(packed)
-                })?;
-            } else {
-                for packed in &block_network.packed_data {
-                    blocks_and_biomes_buf.write_i64_be(*packed)?;
-                }
-            }
-
-            let biome_network = biome_palette.convert_network();
-            blocks_and_biomes_buf.write_u8(biome_network.bits_per_entry)?;
-
-            match biome_network.palette {
-                NetworkPalette::Single(registry_id) => {
-                    blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
-                }
-                NetworkPalette::Indirect(palette) => {
-                    blocks_and_biomes_buf.write_var_int(&palette.len().try_into().map_err(
-                        |_| {
+                if version <= JavaMinecraftVersion::V_1_21_4 {
+                    blocks_and_biomes_buf.write_var_int(
+                        &block_network.packed_data.len().try_into().map_err(|_| {
                             WritingError::Message(format!(
                                 "{} is not representable as a VarInt!",
-                                palette.len()
+                                block_network.packed_data.len()
                             ))
-                        },
-                    )?)?;
-                    for registry_id in palette {
+                        })?,
+                    )?;
+                }
+                blocks_and_biomes_buf.reserve(block_network.packed_data.len() * 8);
+                for &packed in &block_network.packed_data {
+                    blocks_and_biomes_buf.extend_from_slice(&packed.to_be_bytes());
+                }
+
+                let biome_network = biome_palette.convert_network();
+                blocks_and_biomes_buf.write_u8(biome_network.bits_per_entry)?;
+
+                match biome_network.palette {
+                    NetworkPalette::Single(registry_id) => {
                         blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
                     }
+                    NetworkPalette::Indirect(palette) => {
+                        blocks_and_biomes_buf.write_var_int(&palette.len().try_into().map_err(
+                            |_| {
+                                WritingError::Message(format!(
+                                    "{} is not representable as a VarInt!",
+                                    palette.len()
+                                ))
+                            },
+                        )?)?;
+                        for registry_id in palette {
+                            blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
+                        }
+                    }
+                    NetworkPalette::Direct => {}
                 }
-                NetworkPalette::Direct => {}
-            }
 
-            if version <= JavaMinecraftVersion::V_1_21_4 {
-                blocks_and_biomes_buf.write_list(&biome_network.packed_data, |buf, &packed| {
-                    buf.write_i64_be(packed)
-                })?;
-            } else {
-                for packed in &biome_network.packed_data {
-                    blocks_and_biomes_buf.write_i64_be(*packed)?;
+                if version <= JavaMinecraftVersion::V_1_21_4 {
+                    blocks_and_biomes_buf.write_var_int(
+                        &biome_network.packed_data.len().try_into().map_err(|_| {
+                            WritingError::Message(format!(
+                                "{} is not representable as a VarInt!",
+                                biome_network.packed_data.len()
+                            ))
+                        })?,
+                    )?;
+                }
+                blocks_and_biomes_buf.reserve(biome_network.packed_data.len() * 8);
+                for &packed in &biome_network.packed_data {
+                    blocks_and_biomes_buf.extend_from_slice(&packed.to_be_bytes());
+                }
+
+                if version == JavaMinecraftVersion::V_1_21_5 {
+                    let block_storage_len = block_network.packed_data.len() as i32;
+                    let biome_storage_len = biome_network.packed_data.len() as i32;
+                    zero_bytes_count += VarInt(block_storage_len).written_size()
+                        + VarInt(biome_storage_len).written_size();
                 }
             }
 
-            if version == JavaMinecraftVersion::V_1_21_5 {
-                let block_storage_len = block_network.packed_data.len() as i32;
-                let biome_storage_len = biome_network.packed_data.len() as i32;
-                zero_bytes_count += VarInt(block_storage_len).written_size()
-                    + VarInt(biome_storage_len).written_size();
+            if version == JavaMinecraftVersion::V_1_21_5 && zero_bytes_count > 0 {
+                blocks_and_biomes_buf.resize(blocks_and_biomes_buf.len() + zero_bytes_count, 0);
             }
-        }
 
-        if version == JavaMinecraftVersion::V_1_21_5 && zero_bytes_count > 0 {
-            blocks_and_biomes_buf.resize(blocks_and_biomes_buf.len() + zero_bytes_count, 0);
-        }
-
-        write.write_var_int(&blocks_and_biomes_buf.len().try_into().map_err(|_| {
-            WritingError::Message(format!(
-                "{} is not representable as a VarInt!",
-                blocks_and_biomes_buf.len()
-            ))
-        })?)?;
-        write.write_slice(&blocks_and_biomes_buf)?;
-    };
+            write.write_var_int(&blocks_and_biomes_buf.len().try_into().map_err(|_| {
+                WritingError::Message(format!(
+                    "{} is not representable as a VarInt!",
+                    blocks_and_biomes_buf.len()
+                ))
+            })?)?;
+            write.write_slice(blocks_and_biomes_buf)?;
+            if blocks_and_biomes_buf.capacity() > 512 * 1024 {
+                blocks_and_biomes_buf.clear();
+                blocks_and_biomes_buf.shrink_to(64 * 1024);
+            }
+            Ok(())
+        },
+    )?;
 
     let block_entities = chunk
         .pending_block_entities
