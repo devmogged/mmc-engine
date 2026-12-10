@@ -119,7 +119,7 @@ impl OutgoingPacket {
 
 /// A single oversized packet is framed alone.
 fn take_frame_batch(packets: &mut VecDeque<FramePacket>) -> Vec<FramePacket> {
-    let mut batch = Vec::new();
+    let mut batch = Vec::with_capacity(packets.len().min(64));
     let mut data_len = 0usize;
 
     while let Some(packet) = packets.pop_front() {
@@ -140,7 +140,8 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     mut writer: TCPNetworkEncoder<W>,
     batch: &[FramePacket],
 ) -> (TCPNetworkEncoder<W>, Vec<u8>, Option<PacketEncodeError>) {
-    let mut frame = Vec::new();
+    let estimated_len: usize = batch.iter().map(|packet| packet.data.len() + 6).sum();
+    let mut frame = Vec::with_capacity(estimated_len);
     let frame_err = writer
         .frame_packet_slice(batch.iter().map(|packet| &packet.data), &mut frame)
         .err();
