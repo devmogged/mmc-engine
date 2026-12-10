@@ -543,6 +543,29 @@ pub struct NativePlacementHand<'a> {
     pub slot: usize,
     pub expected: &'a ItemStack,
     pub committed: &'a mut Option<ItemStack>,
+    /// A durable custom pair owns the final hand and entity images.
+    pub journaled: &'a mut bool,
+}
+
+/// An opted-in custom pair may settle the admitted placement itself.
+pub enum NativePairPlacementResult {
+    Pass,
+    Denied,
+    Committed(ItemStack),
+}
+
+pub type NativePairPlacementHook = fn(
+    &World,
+    &Player,
+    [(BlockPos, BlockStateId, BlockStateId); 2],
+    usize,
+    &ItemStack,
+) -> NativePairPlacementResult;
+static NATIVE_PAIR_PLACEMENT: std::sync::OnceLock<NativePairPlacementHook> =
+    std::sync::OnceLock::new();
+
+pub fn install_native_pair_placement(hook: NativePairPlacementHook) -> bool {
+    NATIVE_PAIR_PLACEMENT.set(hook).is_ok()
 }
 
 /// Observes a player placement once the block and its block entity exist, before
@@ -816,9 +839,19 @@ impl BlockRegistry {
     /// The lifecycle gate pins the world's entity membership during this operation.
     pub fn with_unobstructed_placement<T>(
         world: &World,
-        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        entity_gate: &tokio::sync::MutexGuard<'_, ()>,
         position: BlockPos,
         state: BlockStateId,
+        place: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        Self::with_unobstructed_placements(world, entity_gate, &[(position, state)], place)
+    }
+
+    /// Hold one set of entity checkpoints for all cells of an admitted plan.
+    pub fn with_unobstructed_placements<T>(
+        world: &World,
+        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        cells: &[(BlockPos, BlockStateId)],
         place: impl FnOnce() -> Option<T>,
     ) -> Option<T> {
         let players = world.players.load();
@@ -828,11 +861,15 @@ impl BlockRegistry {
             .map(|player| player.as_ref() as &dyn EntityBase)
             .chain(entities.iter().map(AsRef::as_ref))
             .filter(|entity| Self::entity_type_blocks_placement(*entity));
-        let shapes: Vec<_> = state
-            .to_state()
-            .get_block_collision_shapes_at(&position)
-            .map(|shape| shape.at_pos(position))
-            .collect();
+        let mut shapes = Vec::new();
+        for &(position, state) in cells {
+            shapes.extend(
+                state
+                    .to_state()
+                    .get_block_collision_shapes_at(&position)
+                    .map(|shape| shape.at_pos(position)),
+            );
+        }
         let mut guards = Vec::new();
         for entity in candidates {
             let base = entity.get_entity();
@@ -1676,7 +1713,7 @@ impl BlockRegistry {
             }
         }
 
-        let journaled = commit.is_some();
+        let mut journaled = commit.is_some();
         if let Some((complex, commit)) = commit {
             if portable.is_some()
                 || world.get_block_state_id_if_loaded(&final_block_pos) != Some(before)
@@ -1716,9 +1753,36 @@ impl BlockRegistry {
                         .any(|shape| {
                             Self::has_blocking_entity_in_box(&world, &shape.at_pos(position))
                         })
-            }) || !world.place_native_pair(player, cells, hand)
-            {
+            }) {
                 return Ok(None);
+            }
+            let mut admitted = cells;
+            admitted[0].1 = before;
+            let decision = NATIVE_PAIR_PLACEMENT
+                .get()
+                .map_or(NativePairPlacementResult::Pass, |hook| {
+                    hook(&world, player, admitted, hand.slot, hand.expected)
+                });
+            match decision {
+                NativePairPlacementResult::Pass => {
+                    if !world.place_native_pair(player, cells, hand) {
+                        return Ok(None);
+                    }
+                }
+                NativePairPlacementResult::Denied => {
+                    if let Ok(packet_hand) = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
+                    {
+                        for (position, _, _) in cells {
+                            resync_denied_block_action(&world, player, position, packet_hand);
+                        }
+                    }
+                    return Ok(None);
+                }
+                NativePairPlacementResult::Committed(remaining) => {
+                    *hand.committed = Some(remaining);
+                    *hand.journaled = true;
+                    journaled = true;
+                }
             }
         } else if let (Some(stack), Some(expected)) = (portable, portable_expected) {
             let Some(saved) =

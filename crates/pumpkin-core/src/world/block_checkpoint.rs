@@ -227,6 +227,7 @@ impl World {
             slot,
             expected,
             committed,
+            ..
         } = hand;
         let Some(gate) = self.try_entity_checkpoint() else {
             return false;

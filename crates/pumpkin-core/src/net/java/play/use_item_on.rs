@@ -25,6 +25,7 @@ impl JavaClient {
 
         let mut placed_position = None;
         let mut pair_hand_after = None;
+        let mut pair_journaled = false;
 
         if !player.can_interact_with_block_at(&position, 1.0) {
             // TODO: maybe log?
@@ -246,6 +247,7 @@ impl JavaClient {
                     slot: slot_index,
                     expected: &before,
                     committed: &mut pair_hand_after,
+                    journaled: &mut pair_journaled,
                 };
                 placed_position = Self::run_is_block_place(
                     player,
@@ -264,7 +266,7 @@ impl JavaClient {
             let hook = crate::block::registry::block_item_placed_hook();
             if let Some(remaining) = &pair_hand_after {
                 item = remaining.clone();
-                if let Some(hook) = hook {
+                if !pair_journaled && let Some(hook) = hook {
                     hook(
                         &world,
                         player,
@@ -309,7 +311,7 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        if !matches!(item_result, BlockActionResult::ConsumeWithHandCommit) {
+        if !pair_journaled && !matches!(item_result, BlockActionResult::ConsumeWithHandCommit) {
             sync_used_hand_item(
                 player,
                 hand,
