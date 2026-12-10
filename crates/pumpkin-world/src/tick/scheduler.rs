@@ -60,6 +60,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             if inner.queued_ticks.len() == res.len() {
                 inner.queued_ticks.clear();
                 self.has_any.store(false, Ordering::Release);
+                *inner_guard = None;
             } else {
                 for next_tick in &res {
                     inner
@@ -68,6 +69,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
                 }
                 if inner.queued_ticks.is_empty() {
                     self.has_any.store(false, Ordering::Release);
+                    *inner_guard = None;
                 } else if res.len() > 4 {
                     // Active repeating chunks (e.g. clocks) refill this slot shortly;
                     // pre-reserve to avoid repeated doubling reallocations.
