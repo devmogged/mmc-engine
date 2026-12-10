@@ -302,6 +302,17 @@ pub struct ChunkLight {
     pub pending_updates: LightUpdateSections,
 }
 
+impl ChunkLight {
+    pub fn compact(&mut self) {
+        for section in &mut self.sky_light {
+            section.compact();
+        }
+        for section in &mut self.block_light {
+            section.compact();
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct LightUpdateSections {
     pub sky: Vec<u64>,

@@ -859,6 +859,7 @@ impl LightEngine {
             }
         }
         self.block_light.propagate_light(cache);
+        cache.get_center_chunk_mut().light.compact();
 
         self.block_light.clear();
         self.sky_light.clear();
@@ -897,19 +898,27 @@ impl LightEngine {
     }
 
     pub fn run_light_updates(&mut self, cache: &mut Cache) {
+        let mut updated = false;
         if !self.block_light.decrease_queue.is_empty() {
             self.block_light.process_decrease_queue(cache);
+            updated = true;
         }
         if !self.block_light.queue.is_empty() {
             self.block_light.propagate(cache);
             self.block_light.visited.clear();
+            updated = true;
         }
         if !self.sky_light.decrease_queue.is_empty() {
             self.sky_light.process_decrease_queue(cache);
+            updated = true;
         }
         if !self.sky_light.queue.is_empty() {
             self.sky_light.propagate(cache);
             self.sky_light.visited.clear();
+            updated = true;
+        }
+        if updated {
+            cache.get_center_chunk_mut().light.compact();
         }
     }
 
