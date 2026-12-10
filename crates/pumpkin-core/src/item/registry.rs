@@ -98,6 +98,15 @@ pub fn install_pre_use_ray_hook(hook: PreUseRayHook) -> bool {
     PRE_USE_RAY.set(hook).is_ok()
 }
 
+/// Opt-in interception of a vanilla item's ordinary use, after block interaction
+/// and before its native item behaviour or component preparation.
+pub type VanillaItemUseHook = fn(&Player, Hand, &ItemStack, f32, f32) -> bool;
+static VANILLA_ITEM_USE: std::sync::OnceLock<VanillaItemUseHook> = std::sync::OnceLock::new();
+
+pub fn install_vanilla_item_use_hook(hook: VanillaItemUseHook) -> bool {
+    VANILLA_ITEM_USE.set(hook).is_ok()
+}
+
 pub(crate) fn pre_use_ray(
     player: &Player,
     hand: Hand,
@@ -255,6 +264,18 @@ impl ItemRegistry {
             .unwrap_or_else(|| item.registry_key.to_string());
 
         if player.is_on_cooldown(&cooldown_group) {
+            return;
+        }
+
+        if item.id < Item::VANILLA_COUNT
+            && !stack.is_empty()
+            && VANILLA_ITEM_USE.get().is_some_and(|hook| {
+                !player.is_spectator()
+                    && player.living_entity.is_alive()
+                    && hook(player, hand, stack, yaw, pitch)
+            })
+        {
+            player.resync_predicted_hand(hand);
             return;
         }
 

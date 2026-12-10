@@ -205,9 +205,9 @@ fn matching_smithing(
     if input.iter().any(|stack| stack.is_empty()) {
         return Vec::new();
     }
-    let dynamic = provider.map_or_else(Vec::new, RecipeProvider::get_dynamic_recipes);
+    let dynamic = provider.map(RecipeProvider::get_dynamic_recipes);
     let blocked = provider.and_then(RecipeProvider::blocked_vanilla_recipes);
-    smithing_definitions(&dynamic)
+    smithing_definitions(dynamic.as_deref().unwrap_or(&[]))
         .filter_map(|definition| {
             if !definition
                 .ingredients()

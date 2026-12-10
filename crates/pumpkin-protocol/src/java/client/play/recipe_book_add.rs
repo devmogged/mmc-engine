@@ -972,7 +972,7 @@ fn write_dynamic_crafting_entry(
             ..
         } => {
             let height = pattern.len() as i32;
-            let width = pattern.first().map_or(0, String::len) as i32;
+            let width = pattern.first().map_or(0, |row| row.len()) as i32;
 
             write.write_var_int(&VarInt(display_id))?;
             write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPED))?;
@@ -1117,13 +1117,13 @@ mod tests {
     fn recipe_reward_only_sends_requested_display_with_original_id() {
         let dynamic = |id: &str| {
             DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
-                recipe_id: Some(id.to_owned()),
+                recipe_id: Some(id.into()),
                 exclusions: Vec::new(),
                 category: RecipeCategoryTypes::Misc,
                 group: None,
-                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_owned())],
+                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".into())],
                 result: OwnedRecipeResult {
-                    item_id: "minecraft:torch".to_owned(),
+                    item_id: "minecraft:torch".into(),
                     count: 1,
                 },
             })
@@ -1159,9 +1159,9 @@ mod tests {
             bytes
         };
         for unknown in [
-            OwnedRecipeIngredient::Tagged("c:ingots/not_a_real_tag".to_owned()),
-            OwnedRecipeIngredient::Simple("minecraft:air".to_owned()),
-            OwnedRecipeIngredient::Simple("mod:not_an_item".to_owned()),
+            OwnedRecipeIngredient::Tagged("c:ingots/not_a_real_tag".into()),
+            OwnedRecipeIngredient::Simple("minecraft:air".into()),
+            OwnedRecipeIngredient::Simple("mod:not_an_item".into()),
         ] {
             assert_eq!(requirements(unknown), [0], "requirements must be absent");
         }
@@ -1169,9 +1169,9 @@ mod tests {
         expected
             .write_var_int(&VarInt(i32::from(Item::STICK.id)))
             .unwrap();
-        let stick = OwnedRecipeIngredient::Simple("minecraft:stick".to_owned());
+        let stick = OwnedRecipeIngredient::Simple("minecraft:stick".into());
         assert_eq!(requirements(stick), expected);
-        let planks = requirements(OwnedRecipeIngredient::Tagged("minecraft:planks".to_owned()));
+        let planks = requirements(OwnedRecipeIngredient::Tagged("minecraft:planks".into()));
         assert!(planks.len() > 3 && planks[..2] == [1, 1]);
     }
 

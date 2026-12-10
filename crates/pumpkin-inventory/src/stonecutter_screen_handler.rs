@@ -72,12 +72,12 @@ pub fn get_stonecutter_recipes(
         }
     }
     if let Some(provider) = provider {
-        for dynamic in provider.get_dynamic_recipes() {
+        for dynamic in provider.get_dynamic_recipes().iter() {
             if let DynamicRecipe::Stonecutting(r) = dynamic
                 && r.ingredient.match_item(item)
             {
                 results.push(StonecutterRecipeChoice {
-                    result_id: r.result.item_id,
+                    result_id: r.result.item_id.to_string(),
                     count: r.result.count,
                     components: &[],
                 });
