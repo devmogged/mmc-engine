@@ -3809,7 +3809,7 @@ impl Entity {
 
         let world = self.world.load();
 
-        let mut process_fluid_block = |pos: BlockPos, state_id: BlockStateId| {
+        let mut process_fluid_block = |pos: BlockPos, state_id| {
             let (fluid, state) = Fluid::fluid_state_of(state_id);
             if fluid.id == Fluid::EMPTY.id {
                 return;
@@ -3862,7 +3862,7 @@ impl Entity {
             }
         };
 
-        if let Some(Ok((fluid_blocks, fluid_count))) =
+        if let Some(Some((fluid_blocks, fluid_count))) =
             world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
                 state_id.is_vanilla() && !state_id.to_state().is_liquid()
             })

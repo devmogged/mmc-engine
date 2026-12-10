@@ -607,7 +607,7 @@ impl ChunkSections {
         &self,
         min: (usize, i32, usize),
         max: (usize, i32, usize),
-        mut skip_homogeneous: impl FnMut(BlockStateId) -> bool,
+        skip_homogeneous: impl Fn(BlockStateId) -> bool,
         mut on_block: impl FnMut(usize, i32, usize, BlockStateId) -> std::ops::ControlFlow<()>,
     ) {
         let (min_rx, min_y, min_rz) = min;

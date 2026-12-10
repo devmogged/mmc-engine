@@ -4501,7 +4501,7 @@ impl World {
         min: BlockPos,
         max: BlockPos,
         require_loaded: bool,
-        mut skip: impl FnMut(BlockStateId) -> bool,
+        skip: impl Fn(BlockStateId) -> bool,
     ) -> Option<Option<([(BlockPos, BlockStateId); N], usize)>> {
         if min.0.x > max.0.x || min.0.y > max.0.y || min.0.z > max.0.z {
             return Some(Some(([(BlockPos::ZERO, BlockStateId::default()); N], 0)));
@@ -4529,7 +4529,7 @@ impl World {
             chunk.section.visit_blocks_in_chunk_bounds(
                 (min_rx, min.0.y, min_rz),
                 (max_rx, max.0.y, max_rz),
-                &mut skip,
+                &skip,
                 |rx, y, rz, state_id| {
                     if skip(state_id) {
                         return std::ops::ControlFlow::Continue(());
