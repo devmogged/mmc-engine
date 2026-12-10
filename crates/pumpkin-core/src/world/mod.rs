@@ -876,6 +876,7 @@ pub struct NonPlayerBreakRequest<'a> {
 impl NonPlayerBreakRequest<'_> {
     /// Roll native loot for an exact loaded member of the same structure,
     /// using the original destruction context, without spawning anything.
+    #[must_use]
     pub fn collect_drops_at(
         &self,
         pos: BlockPos,
@@ -9983,6 +9984,46 @@ impl World {
         items
     }
 
+    /// None leaves the ordinary natural-break path responsible for removal.
+    fn scoped_natural_break(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        state: BlockStateId,
+        tool: Option<&ItemStack>,
+        drop_items: bool,
+        trigger_effect: bool,
+    ) -> Option<bool> {
+        let (_, fluid) = self.get_fluid_and_fluid_state(position);
+        match dispatch_non_player_break(&NonPlayerBreakRequest {
+            world: self,
+            position: *position,
+            state,
+            drop_items,
+            explosion: false,
+            loot: loot::LootContextParameters {
+                world: Some(self),
+                tool: tool.cloned().filter(|item| !item.is_empty()),
+                ..Default::default()
+            },
+        }) {
+            NonPlayerBreakOutcome::Broken => {
+                if trigger_effect {
+                    self.broadcast_destroy_block_particles(
+                        position,
+                        state,
+                        fluid.block_state_id,
+                        None,
+                    );
+                }
+                Some(true)
+            }
+            NonPlayerBreakOutcome::Denied => Some(false),
+            NonPlayerBreakOutcome::Pass => {
+                (self.get_block_state_id_if_loaded(position) != Some(state)).then_some(false)
+            }
+        }
+    }
+
     pub fn break_block_naturally(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -10010,38 +10051,16 @@ impl World {
                 .as_ref()
                 .is_none_or(|stack| stack.is_correct_for_drops(broken_block));
 
-        if has_non_player_break_hook(broken_block_state.id) {
-            let (_, fluid) = self.get_fluid_and_fluid_state(position);
-            match dispatch_non_player_break(&NonPlayerBreakRequest {
-                world: self,
-                position: *position,
-                state: broken_block_state.id,
-                drop_items: !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest,
-                explosion: false,
-                loot: loot::LootContextParameters {
-                    world: Some(self),
-                    tool: tool.clone().filter(|item| !item.is_empty()),
-                    ..Default::default()
-                },
-            }) {
-                NonPlayerBreakOutcome::Broken => {
-                    if trigger_effect {
-                        self.broadcast_destroy_block_particles(
-                            position,
-                            broken_block_state.id,
-                            fluid.block_state_id,
-                            None,
-                        );
-                    }
-                    return true;
-                }
-                NonPlayerBreakOutcome::Denied => return false,
-                NonPlayerBreakOutcome::Pass => {
-                    if self.get_block_state_id_if_loaded(position) != Some(broken_block_state.id) {
-                        return false;
-                    }
-                }
-            }
+        if has_non_player_break_hook(broken_block_state.id)
+            && let Some(result) = self.scoped_natural_break(
+                position,
+                broken_block_state.id,
+                tool.as_ref(),
+                !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest,
+                trigger_effect,
+            )
+        {
+            return result;
         }
 
         if !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest {
