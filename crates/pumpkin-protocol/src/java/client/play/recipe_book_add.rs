@@ -972,7 +972,7 @@ fn write_dynamic_crafting_entry(
             ..
         } => {
             let height = pattern.len() as i32;
-            let width = pattern.first().map_or(0, String::len) as i32;
+            let width = pattern.first().map_or(0, |row| row.len()) as i32;
 
             write.write_var_int(&VarInt(display_id))?;
             write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPED))?;

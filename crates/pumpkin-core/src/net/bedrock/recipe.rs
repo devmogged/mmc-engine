@@ -214,7 +214,7 @@ fn append_dynamic_crafting_recipe(
             let Ok(height) = i32::try_from(pattern.len()) else {
                 return;
             };
-            let Ok(width) = i32::try_from(pattern.iter().map(String::len).max().unwrap_or(0))
+            let Ok(width) = i32::try_from(pattern.iter().map(|row| row.len()).max().unwrap_or(0))
             else {
                 return;
             };
