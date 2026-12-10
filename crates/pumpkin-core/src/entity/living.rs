@@ -26,7 +26,9 @@ use crate::entity::NBTStorage;
 use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
-use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
+use crate::entity::attributes::{
+    AttributeInstance, LazyAttributeMap, apply_attributes, pack_attributes,
+};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{
     CombatRules, CombatTracker, FallLocation, death_name, knockback_after_resistance,
@@ -69,7 +71,6 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
-use std::sync::RwLock;
 
 mod potion_checkpoint;
 pub use potion_checkpoint::{ConsumptionFeedback, PreparedConsumption};
@@ -315,7 +316,7 @@ pub struct LivingEntity {
     pub auto_spin_attack_item_stack: std::sync::Mutex<Option<(ItemStack, Option<EquipmentSlot>)>>,
 
     /// The attributes of the entity
-    pub attributes: RwLock<FxHashMap<u8, AttributeInstance>>,
+    pub attributes: LazyAttributeMap,
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
     equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
@@ -637,20 +638,15 @@ impl LivingEntity {
         };
         let mut max_health: f32 = 20.0; // Overridden by attribute base below
         Self {
-            // Populate local attribute instances from the default registry and get initial vars
+            // Lazily materialize attribute instances only on first write; read defaults directly.
             attributes: {
-                let mut m = FxHashMap::with_capacity_and_hasher(
-                    entity.entity_type.attributes.len(),
-                    rustc_hash::FxBuildHasher,
-                );
-
                 for (attr, base) in entity.entity_type.attributes {
                     if attr.id == Attributes::MAX_HEALTH.id {
                         max_health = *base as f32;
+                        break;
                     }
-                    m.insert(attr.id, AttributeInstance::new(*base));
                 }
-                std::sync::RwLock::new(m)
+                LazyAttributeMap::new(entity.entity_type.attributes)
             },
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
@@ -1603,8 +1599,8 @@ impl LivingEntity {
                 .attributes
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(instance) = map.get_mut(&attribute.id) else {
-                return false;
+            let Some(instance) = map.get_override_mut(&attribute.id) else {
+                return map.contains_key(&attribute.id);
             };
             if instance.modifiers.iter().any(|modifier| modifier.id == id) {
                 instance.remove_modifier(id);
@@ -1624,13 +1620,10 @@ impl LivingEntity {
 
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
     fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
-        let updated: Vec<u8> = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter_mut()
-            .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
-            .collect();
+        let updated = self.attributes.drain_updated();
+        if updated.is_empty() {
+            return;
+        }
         if let Some(mob) = caller.get_mob() {
             for attribute in updated {
                 mob.get_mob_entity().on_attribute_updated(attribute);
@@ -1677,34 +1670,12 @@ impl LivingEntity {
     /// Returns the computed value for `attribute` using the local instance, falling back
     /// to `attribute.default_value` if no local instance exists.
     pub fn get_attribute_value(&self, attribute: &Attributes) -> f64 {
-        let map = self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.get(&attribute.id)
-            .map_or(attribute.default_value, |instance| {
-                instance.sanitized_value(attribute)
-            })
+        self.attributes.get_value(attribute)
     }
 
     /// Returns the base attribute value for `attribute` for this entity's type.
     pub fn get_attribute_base(&self, attribute: &Attributes) -> f64 {
-        // Check the local base value first (could be modified)
-        let map = self
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(instance) = map.get(&attribute.id) {
-            return instance.base_value;
-        }
-
-        // Fall back to registry base value if no local instance exists
-        self.entity
-            .entity_type
-            .attributes
-            .iter()
-            .find(|a| a.0.id == attribute.id)
-            .map_or(attribute.default_value, |a| a.1)
+        self.attributes.get_base(attribute)
     }
 
     /// Undead: healing hurts them, harming heals them.

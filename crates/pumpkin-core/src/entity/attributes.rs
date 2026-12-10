@@ -4,9 +4,9 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use rustc_hash::FxHashMap;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
+use std::collections::hash_map::Entry;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[derive(Clone, Debug, Copy, PartialEq, Eq)]
 #[repr(i8)]
@@ -228,18 +228,292 @@ impl AttributeInstance {
     }
 }
 
+/// Per-living-entity attribute map that lazily materializes `AttributeInstance` entries
+/// from the entity type's static default table on first write.
+///
+/// Unmodified attributes incur zero heap allocation and lock-free reads.
+#[derive(Debug)]
+pub struct LazyAttributeMap {
+    defaults: &'static [(Attributes, f64)],
+    overrides: RwLock<FxHashMap<u8, AttributeInstance>>,
+    has_overrides: AtomicBool,
+    maybe_updated: AtomicBool,
+    removed_defaults: AtomicU64,
+}
+
+impl LazyAttributeMap {
+    #[must_use]
+    pub fn new(defaults: &'static [(Attributes, f64)]) -> Self {
+        Self {
+            defaults,
+            overrides: RwLock::new(FxHashMap::default()),
+            has_overrides: AtomicBool::new(false),
+            maybe_updated: AtomicBool::new(false),
+            removed_defaults: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn is_removed(&self, id: u8) -> bool {
+        id < 64 && (self.removed_defaults.load(Ordering::Relaxed) & (1u64 << id)) != 0
+    }
+
+    #[inline]
+    fn mark_removed(&self, id: u8) {
+        if id < 64 {
+            self.removed_defaults
+                .fetch_or(1u64 << id, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    fn clear_removed(&self, id: u8) {
+        if id < 64 {
+            self.removed_defaults
+                .fetch_and(!(1u64 << id), Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub fn default_base(&self, id: u8) -> Option<f64> {
+        if self.is_removed(id) {
+            return None;
+        }
+        self.defaults
+            .iter()
+            .find(|(attr, _)| attr.id == id)
+            .map(|(_, base)| *base)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get_value(&self, attribute: &Attributes) -> f64 {
+        if self.has_overrides.load(Ordering::Acquire) {
+            let guard = self
+                .overrides
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(instance) = guard.get(&attribute.id) {
+                return instance.sanitized_value(attribute);
+            }
+        }
+        self.default_base(attribute.id)
+            .map_or(attribute.default_value, |base| {
+                base.clamp(attribute.min_value, attribute.max_value)
+            })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get_base(&self, attribute: &Attributes) -> f64 {
+        if self.has_overrides.load(Ordering::Acquire) {
+            let guard = self
+                .overrides
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(instance) = guard.get(&attribute.id) {
+                return instance.base_value;
+            }
+        }
+        self.default_base(attribute.id)
+            .unwrap_or(attribute.default_value)
+    }
+
+    /// Drains all attribute IDs whose `updated` flag was set since the last call.
+    /// Fast-paths with a single relaxed atomic load when no write has occurred.
+    #[must_use]
+    pub fn drain_updated(&self) -> Vec<u8> {
+        if !self.maybe_updated.load(Ordering::Relaxed)
+            || !self.maybe_updated.swap(false, Ordering::AcqRel)
+        {
+            return Vec::new();
+        }
+        let mut guard = self
+            .overrides
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard
+            .iter_mut()
+            .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
+            .collect()
+    }
+
+    pub fn read(
+        &self,
+    ) -> Result<LazyAttributeReadGuard<'_>, PoisonError<LazyAttributeReadGuard<'_>>> {
+        match self.overrides.read() {
+            Ok(guard) => Ok(LazyAttributeReadGuard { map: self, guard }),
+            Err(err) => Err(PoisonError::new(LazyAttributeReadGuard {
+                map: self,
+                guard: err.into_inner(),
+            })),
+        }
+    }
+
+    pub fn write(
+        &self,
+    ) -> Result<LazyAttributeWriteGuard<'_>, PoisonError<LazyAttributeWriteGuard<'_>>> {
+        match self.overrides.write() {
+            Ok(guard) => Ok(LazyAttributeWriteGuard { map: self, guard }),
+            Err(err) => Err(PoisonError::new(LazyAttributeWriteGuard {
+                map: self,
+                guard: err.into_inner(),
+            })),
+        }
+    }
+
+    pub fn read_ignore_poison(&self) -> LazyAttributeReadGuard<'_> {
+        self.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn write_ignore_poison(&self) -> LazyAttributeWriteGuard<'_> {
+        self.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn clone_overrides(&self) -> FxHashMap<u8, AttributeInstance> {
+        if !self.has_overrides.load(Ordering::Acquire) {
+            return FxHashMap::default();
+        }
+        self.overrides
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(&key, attribute)| {
+                let mut copy = AttributeInstance::new(attribute.base_value);
+                copy.modifiers.clone_from(&attribute.modifiers);
+                copy.permanent_modifiers
+                    .clone_from(&attribute.permanent_modifiers);
+                (key, copy)
+            })
+            .collect()
+    }
+
+    pub fn replace_overrides(&self, map: FxHashMap<u8, AttributeInstance>) {
+        let non_empty = !map.is_empty();
+        *self
+            .overrides
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = map;
+        self.has_overrides.store(non_empty, Ordering::Release);
+        if non_empty {
+            self.maybe_updated.store(true, Ordering::Release);
+        }
+    }
+
+    #[must_use]
+    pub fn into_overrides(self) -> FxHashMap<u8, AttributeInstance> {
+        self.overrides
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub struct LazyAttributeReadGuard<'a> {
+    map: &'a LazyAttributeMap,
+    guard: RwLockReadGuard<'a, FxHashMap<u8, AttributeInstance>>,
+}
+
+impl LazyAttributeReadGuard<'_> {
+    #[inline]
+    #[must_use]
+    pub fn contains_key(&self, id: &u8) -> bool {
+        self.guard.contains_key(id) || self.map.default_base(*id).is_some()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get(&self, id: &u8) -> Option<&AttributeInstance> {
+        self.guard.get(id)
+    }
+}
+
+pub struct LazyAttributeWriteGuard<'a> {
+    map: &'a LazyAttributeMap,
+    guard: RwLockWriteGuard<'a, FxHashMap<u8, AttributeInstance>>,
+}
+
+impl LazyAttributeWriteGuard<'_> {
+    #[inline]
+    #[must_use]
+    pub fn contains_key(&self, id: &u8) -> bool {
+        self.guard.contains_key(id) || self.map.default_base(*id).is_some()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get(&self, id: &u8) -> Option<&AttributeInstance> {
+        self.guard.get(id)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get_override_mut(&mut self, id: &u8) -> Option<&mut AttributeInstance> {
+        self.guard.get_mut(id)
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, id: &u8) -> Option<&mut AttributeInstance> {
+        if !self.guard.contains_key(id) {
+            let base = self.map.default_base(*id)?;
+            self.guard.insert(*id, AttributeInstance::new(base));
+            self.map.has_overrides.store(true, Ordering::Release);
+        }
+        self.guard.get_mut(id)
+    }
+
+    #[inline]
+    pub fn insert(&mut self, id: u8, instance: AttributeInstance) -> Option<AttributeInstance> {
+        self.map.clear_removed(id);
+        let prev = self.guard.insert(id, instance);
+        self.map.has_overrides.store(true, Ordering::Release);
+        prev
+    }
+
+    #[inline]
+    pub fn entry(&mut self, id: u8) -> Entry<'_, u8, AttributeInstance> {
+        self.map.clear_removed(id);
+        self.guard.entry(id)
+    }
+
+    #[inline]
+    pub fn remove(&mut self, id: &u8) -> Option<AttributeInstance> {
+        self.map.mark_removed(*id);
+        self.guard.remove(id)
+    }
+}
+
+impl Drop for LazyAttributeWriteGuard<'_> {
+    fn drop(&mut self) {
+        let non_empty = !self.guard.is_empty();
+        self.map.has_overrides.store(non_empty, Ordering::Release);
+        if non_empty {
+            self.map.maybe_updated.store(true, Ordering::Release);
+        }
+    }
+}
+
 #[must_use]
 pub fn pack_attributes(living: &LivingEntity) -> Vec<NbtTag> {
     let attributes = living
         .attributes
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut packed: Vec<(u8, NbtCompound)> = attributes
-        .iter()
-        .filter_map(|(id, instance)| {
-            attributes_by_id(*id).map(|attribute| (*id, instance.pack(attribute)))
-        })
-        .collect();
+    let mut packed: Vec<(u8, NbtCompound)> =
+        Vec::with_capacity(attributes.map.defaults.len() + attributes.guard.len());
+    for (id, instance) in &*attributes.guard {
+        if let Some(attribute) = attributes_by_id(*id) {
+            packed.push((*id, instance.pack(attribute)));
+        }
+    }
+    for (attr, base) in attributes.map.defaults {
+        if !attributes.guard.contains_key(&attr.id) && !attributes.map.is_removed(attr.id) {
+            let mut tag = NbtCompound::new();
+            tag.put_string("id", format!("minecraft:{}", attr.name));
+            tag.put_double("base", *base);
+            packed.push((attr.id, tag));
+        }
+    }
     packed.sort_unstable_by_key(|(id, _)| *id);
     packed
         .into_iter()
@@ -264,6 +538,22 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
         }) else {
             continue;
         };
+        if let Some(instance) = attributes.get_override_mut(&attribute.id) {
+            instance.apply(packed);
+            continue;
+        }
+        let Some(default_base) = attributes.map.default_base(attribute.id) else {
+            continue;
+        };
+        let has_modifiers = packed
+            .get_list("modifiers")
+            .is_some_and(|list| !list.is_empty());
+        let base_matches = packed
+            .get_double("base")
+            .is_none_or(|b| b.to_bits() == default_base.to_bits());
+        if !has_modifiers && base_matches {
+            continue;
+        }
         if let Some(instance) = attributes.get_mut(&attribute.id) {
             instance.apply(packed);
         }
@@ -278,32 +568,48 @@ pub(crate) fn java_attribute_snapshot(
         .attributes
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    java_attribute_properties(&attributes)
+    java_attribute_properties_with_defaults(&attributes.guard, attributes.map)
 }
 
+#[cfg(test)]
 fn java_attribute_properties(
     attributes: &FxHashMap<u8, AttributeInstance>,
+) -> Vec<pumpkin_protocol::java::client::play::Property> {
+    let empty = LazyAttributeMap::new(&[]);
+    java_attribute_properties_with_defaults(attributes, &empty)
+}
+
+fn java_attribute_properties_with_defaults(
+    overrides: &FxHashMap<u8, AttributeInstance>,
+    map: &LazyAttributeMap,
 ) -> Vec<pumpkin_protocol::java::client::play::Property> {
     use pumpkin_protocol::java::client::play::{AttributeModifier, Property};
     Attributes::ALL
         .iter()
         .filter(|attribute| attribute.client_syncable)
         .filter_map(|attribute| {
-            let instance = attributes.get(&attribute.id)?;
+            if let Some(instance) = overrides.get(&attribute.id) {
+                return Some(Property::new(
+                    i32::from(attribute.id).into(),
+                    instance.base_value,
+                    instance
+                        .modifiers
+                        .iter()
+                        .map(|modifier| {
+                            AttributeModifier::new(
+                                modifier.id.clone(),
+                                modifier.amount,
+                                modifier.operation as i8,
+                            )
+                        })
+                        .collect(),
+                ));
+            }
+            let base = map.default_base(attribute.id)?;
             Some(Property::new(
                 i32::from(attribute.id).into(),
-                instance.base_value,
-                instance
-                    .modifiers
-                    .iter()
-                    .map(|modifier| {
-                        AttributeModifier::new(
-                            modifier.id.clone(),
-                            modifier.amount,
-                            modifier.operation as i8,
-                        )
-                    })
-                    .collect(),
+                base,
+                Vec::new(),
             ))
         })
         .collect()

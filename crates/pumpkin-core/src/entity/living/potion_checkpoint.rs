@@ -3,7 +3,6 @@ use super::{LivingEntity, consume_effect_probability_applies};
 use crate::{
     entity::{
         Entity, EntityBase,
-        attributes::AttributeInstance,
         hunger::HungerManager,
         player::{Player, statistics::StatisticCategory},
     },
@@ -521,22 +520,9 @@ impl LivingEntity {
             .hidden_effects
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = hidden_effects;
-        *shadow
+        shadow
             .attributes
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = self
-            .attributes
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|(&key, attribute)| {
-                let mut copy = AttributeInstance::new(attribute.base_value);
-                copy.modifiers.clone_from(&attribute.modifiers);
-                copy.permanent_modifiers
-                    .clone_from(&attribute.permanent_modifiers);
-                (key, copy)
-            })
-            .collect();
+            .replace_overrides(self.attributes.clone_overrides());
         shadow
     }
 
@@ -661,10 +647,7 @@ impl LivingEntity {
             .attributes
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut projected = shadow
-            .attributes
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut projected = shadow.attributes.into_overrides();
         for attribute in &attributes {
             if let Some(after) = projected.remove(&attribute.id) {
                 current.insert(attribute.id, after);

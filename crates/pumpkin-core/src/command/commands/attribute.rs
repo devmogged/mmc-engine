@@ -362,17 +362,16 @@ impl CommandExecutor for ModifierGetExecutor {
                 .attributes
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let inst = map.get(&attribute.id).ok_or_else(|| {
-                NO_ATTRIBUTE_ERROR.create_without_context(
+            if !map.contains_key(&attribute.id) {
+                return Err(NO_ATTRIBUTE_ERROR.create_without_context(
                     target.get_name(),
                     TextComponent::translate(attribute_translation_key(&attribute), []),
-                )
-            })?;
+                ));
+            }
 
-            let modifier = inst
-                .modifiers
-                .iter()
-                .find(|m| m.id == modifier_id)
+            let modifier = map
+                .get(&attribute.id)
+                .and_then(|inst| inst.modifiers.iter().find(|m| m.id == modifier_id))
                 .ok_or_else(|| {
                     NO_MODIFIER_ERROR.create_without_context(
                         TextComponent::translate(attribute_translation_key(&attribute), []),
