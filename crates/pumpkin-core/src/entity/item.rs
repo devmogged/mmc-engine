@@ -917,32 +917,44 @@ impl EntityBase for ItemEntity {
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = &self.entity;
+        let mut known_non_empty = false;
         if let Some(hook) = self.item_tick.load()
             && hook.applies(entity.pos.load().y)
             && !entity.is_removed()
         {
-            let matches_stack = {
+            let (is_empty, matches_stack) = {
                 let stack = self
                     .item_stack
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                !stack.is_empty() && stack.item.id == hook.item_id
+                (
+                    stack.is_empty(),
+                    !stack.is_empty() && stack.item.id == hook.item_id,
+                )
             };
+            if is_empty {
+                let _mutation = entity.checkpoint_mutation();
+                entity.remove();
+                return;
+            }
             if matches_stack {
                 // Callbacks can acquire their own checkpoint and inventory locks.
                 (hook.run)(hook.item_id, self);
                 if entity.is_removed() {
                     return;
                 }
+            } else {
+                known_non_empty = true;
             }
         }
 
         let _mutation = entity.checkpoint_mutation();
-        if self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        if !known_non_empty
+            && self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
         {
             entity.remove();
             return;
