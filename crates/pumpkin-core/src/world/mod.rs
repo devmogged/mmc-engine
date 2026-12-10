@@ -4503,13 +4503,14 @@ impl World {
         require_loaded: bool,
         ignore: impl Fn(&Block) -> bool,
         mut on_shape: impl FnMut(BoundingBox) -> std::ops::ControlFlow<()>,
-        mut on_pos: impl FnMut(BlockPos),
+        mut on_pos: impl FnMut(usize, BlockPos),
     ) -> Option<()> {
         let (vanilla, search) = Self::block_collision_search_boxes(&bounding_box);
         let expanded = search != vanilla;
         let pos_iter = BlockPos::iterate(BlockPos(search.min), BlockPos(search.max));
         let ignored = entity.ignored_block_collisions();
         let pass_through = entity.get_entity().pass_through_block.load();
+        let mut shape_count = 0usize;
 
         for pos in pos_iter {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
@@ -4547,6 +4548,7 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
+                        shape_count += 1;
                         if on_shape(shape).is_break() {
                             return Some(());
                         }
@@ -4562,6 +4564,7 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
+                        shape_count += 1;
                         if on_shape(shape).is_break() {
                             return Some(());
                         }
@@ -4576,6 +4579,7 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
+                        shape_count += 1;
                         if on_shape(shape).is_break() {
                             return Some(());
                         }
@@ -4604,6 +4608,7 @@ impl World {
                     let shape = shape.at_pos(pos);
                     if shape.intersects(&bounding_box) {
                         collided = true;
+                        shape_count += 1;
                         if on_shape(shape).is_break() {
                             return Some(());
                         }
@@ -4612,7 +4617,7 @@ impl World {
             }
 
             if collided {
-                on_pos(pos);
+                on_pos(shape_count, pos);
             }
         }
 
@@ -4637,7 +4642,7 @@ impl World {
                 collisions.push(shape);
                 std::ops::ControlFlow::Continue(())
             },
-            |pos| positions.push((collisions.len(), pos)),
+            |count, pos| positions.push((count, pos)),
         )?;
         Some((collisions, positions))
     }
@@ -4657,7 +4662,7 @@ impl World {
                 found = true;
                 std::ops::ControlFlow::Break(())
             },
-            |_| {},
+            |_, _| {},
         );
         found
     }
