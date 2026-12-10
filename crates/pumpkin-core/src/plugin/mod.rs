@@ -543,7 +543,17 @@ pub(crate) const EVENT_FLAG_BLOCK_PHYSICS: u32 = 1 << 0;
 pub(crate) const EVENT_FLAG_PISTON_EXTEND: u32 = 1 << 1;
 pub(crate) const EVENT_FLAG_PISTON_RETRACT: u32 = 1 << 2;
 pub(crate) const EVENT_FLAG_GENERIC_GAME_EVENT: u32 = 1 << 3;
+pub(crate) const EVENT_FLAG_PACKET_SENT: u32 = 1 << 4;
 pub(crate) const EVENT_FLAG_ANY: u32 = 1 << 31;
+
+static PACKET_SENT_HANDLER_MANAGERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[inline]
+#[must_use]
+pub(crate) fn has_any_packet_sent_handlers() -> bool {
+    PACKET_SENT_HANDLER_MANAGERS.load(Ordering::Relaxed) != 0
+}
 
 /// Core plugin management system
 #[repr(C)]
@@ -679,8 +689,18 @@ impl PluginManager {
             ) {
                 flags |= EVENT_FLAG_GENERIC_GAME_EVENT;
             }
+            if has(<api::events::server::packet::PacketSentEvent as Payload>::get_name_static()) {
+                flags |= EVENT_FLAG_PACKET_SENT;
+            }
         }
-        self.event_flags.store(flags, Ordering::Release);
+        let prev = self.event_flags.swap(flags, Ordering::AcqRel);
+        let had = prev & EVENT_FLAG_PACKET_SENT != 0;
+        let has_now = flags & EVENT_FLAG_PACKET_SENT != 0;
+        if !had && has_now {
+            PACKET_SENT_HANDLER_MANAGERS.fetch_add(1, Ordering::Release);
+        } else if had && !has_now {
+            PACKET_SENT_HANDLER_MANAGERS.fetch_sub(1, Ordering::Release);
+        }
     }
 
     /// Add a new plugin loader implementation
@@ -2433,3 +2453,11 @@ impl PluginManager {
 
 #[cfg(test)]
 mod tests;
+
+impl Drop for PluginManager {
+    fn drop(&mut self) {
+        if self.event_flags.swap(0, Ordering::AcqRel) & EVENT_FLAG_PACKET_SENT != 0 {
+            PACKET_SENT_HANDLER_MANAGERS.fetch_sub(1, Ordering::Release);
+        }
+    }
+}

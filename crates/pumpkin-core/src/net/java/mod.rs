@@ -694,7 +694,9 @@ impl JavaClient {
     fn translate_outgoing(&self, packet_data: Bytes, observe: bool) -> (Option<Bytes>, Vec<Bytes>) {
         let current_version = self.version.load() == CURRENT_MC_VERSION;
         if current_version
-            && (!observe || !matches!(self.connection_state.load(), ConnectionState::Play))
+            && (!observe
+                || !crate::plugin::has_any_packet_sent_handlers()
+                || !matches!(self.connection_state.load(), ConnectionState::Play))
         {
             return (Some(packet_data), Vec::new());
         }
