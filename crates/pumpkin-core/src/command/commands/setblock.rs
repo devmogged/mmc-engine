@@ -50,7 +50,14 @@ impl CommandExecutor for SetBlockExecutor {
         }
 
         let place_needed = if mode == Mode::Destroy {
-            world.break_block(&pos, None, BlockFlags::NOTIFY_ALL);
+            let state = world.get_block_state_id(&pos);
+            if world
+                .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
+                .is_none()
+                && crate::world::has_non_player_break_hook(state)
+            {
+                return Err(ERROR_FAILED.create_without_context());
+            }
             !block_input.block.is_air() || !world.get_block_state(&pos).is_air()
         } else {
             true

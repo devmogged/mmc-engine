@@ -366,7 +366,13 @@ pub trait FlowingFluid: Send + Sync {
             // Replace non-fluid blocks
             if fluid.id < Fluid::VANILLA_COUNT {
                 if world.get_block(pos).id != Block::AIR.id {
-                    world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
+                    if world
+                        .break_block(pos, None, BlockFlags::NOTIFY_ALL)
+                        .is_none()
+                        && crate::world::has_non_player_break_hook(expected)
+                    {
+                        return;
+                    }
                 }
             } else if !expected.to_state().is_air() {
                 if world

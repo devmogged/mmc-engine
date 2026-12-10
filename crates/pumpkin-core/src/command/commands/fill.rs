@@ -129,6 +129,12 @@ fn fill_blocks(
                     && world
                         .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
                         .is_some();
+                if mode == FillMode::Destroy
+                    && !affected
+                    && crate::world::has_non_player_break_hook(old_state_id)
+                {
+                    continue;
+                }
 
                 let is_edge = x == min_x
                     || x == max_x

@@ -862,6 +862,77 @@ pub fn install_player_break_hook(filter: PlayerBreakFilter, hook: PlayerBreakHoo
     PLAYER_BREAK_HOOK.set((filter, hook)).is_ok()
 }
 
+/// An opt-in custom block destruction decision. Unlike protected cells, this
+/// does not reserve ordinary state writes or placement for journal operations.
+pub struct NonPlayerBreakRequest<'a> {
+    pub world: &'a Arc<World>,
+    pub position: BlockPos,
+    pub state: BlockStateId,
+    pub drop_items: bool,
+    pub explosion: bool,
+    pub loot: loot::LootContextParameters<'a>,
+}
+
+impl NonPlayerBreakRequest<'_> {
+    /// Roll native loot for an exact loaded member of the same structure,
+    /// using the original destruction context, without spawning anything.
+    pub fn collect_drops_at(
+        &self,
+        pos: BlockPos,
+        expected: BlockStateId,
+    ) -> Option<Vec<ItemStack>> {
+        if self.world.get_block_state_id_if_loaded(&pos) != Some(expected) {
+            return None;
+        }
+        if !self.drop_items {
+            return Some(Vec::new());
+        }
+        let params = loot::LootContextParameters {
+            block_state: Some(BlockState::from_id(expected)),
+            position: Some(if self.explosion {
+                pos.to_centered_f64()
+            } else {
+                pos.to_f64()
+            }),
+            ..self.loot.clone()
+        };
+        Some(crate::block::collect_loot(
+            self.world,
+            Block::from_state_id(expected),
+            &pos,
+            &params,
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NonPlayerBreakOutcome {
+    Pass,
+    Broken,
+    Denied,
+}
+
+type NonPlayerBreakHook = fn(&NonPlayerBreakRequest<'_>) -> NonPlayerBreakOutcome;
+static NON_PLAYER_BREAK_HOOK: std::sync::OnceLock<(PlayerBreakFilter, NonPlayerBreakHook)> =
+    std::sync::OnceLock::new();
+
+pub fn install_non_player_break_hook(filter: PlayerBreakFilter, hook: NonPlayerBreakHook) -> bool {
+    NON_PLAYER_BREAK_HOOK.set((filter, hook)).is_ok()
+}
+
+pub fn has_non_player_break_hook(state: BlockStateId) -> bool {
+    !state.is_vanilla()
+        && NON_PLAYER_BREAK_HOOK
+            .get()
+            .is_some_and(|(filter, _)| filter(state))
+}
+
+fn dispatch_non_player_break(request: &NonPlayerBreakRequest<'_>) -> NonPlayerBreakOutcome {
+    NON_PLAYER_BREAK_HOOK
+        .get()
+        .map_or(NonPlayerBreakOutcome::Pass, |(_, hook)| hook(request))
+}
+
 type ProtectedBreakWithContext =
     fn(&World, BlockPos, BlockStateId, Option<&Arc<Player>>, bool) -> bool;
 static PROTECTED_BREAK_CONTEXT: std::sync::OnceLock<ProtectedBreakWithContext> =
@@ -9623,6 +9694,40 @@ impl World {
             return handled.then_some(broken_block_state.id);
         }
 
+        if cause.is_none() && has_non_player_break_hook(broken_block_state.id) {
+            let (_, fluid) = self.get_fluid_and_fluid_state(position);
+            drop(mutation);
+            match dispatch_non_player_break(&NonPlayerBreakRequest {
+                world: self,
+                position: *position,
+                state: broken_block_state.id,
+                drop_items: event.drop,
+                explosion: false,
+                loot: loot::LootContextParameters {
+                    world: Some(self),
+                    killed_by_player: Some(false),
+                    ..Default::default()
+                },
+            }) {
+                NonPlayerBreakOutcome::Broken => {
+                    self.broadcast_destroy_block_particles(
+                        position,
+                        broken_block_state.id,
+                        fluid.block_state_id,
+                        None,
+                    );
+                    return Some(broken_block_state.id);
+                }
+                NonPlayerBreakOutcome::Denied => return None,
+                NonPlayerBreakOutcome::Pass => {
+                    mutation = self.block_mutation();
+                    if self.get_block_state_id_if_loaded(position) != Some(broken_block_state.id) {
+                        return None;
+                    }
+                }
+            }
+        }
+
         if event.drop {
             flags.remove(BlockFlags::SKIP_DROPS);
         } else {
@@ -9904,6 +10009,40 @@ impl World {
             || tool
                 .as_ref()
                 .is_none_or(|stack| stack.is_correct_for_drops(broken_block));
+
+        if has_non_player_break_hook(broken_block_state.id) {
+            let (_, fluid) = self.get_fluid_and_fluid_state(position);
+            match dispatch_non_player_break(&NonPlayerBreakRequest {
+                world: self,
+                position: *position,
+                state: broken_block_state.id,
+                drop_items: !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest,
+                explosion: false,
+                loot: loot::LootContextParameters {
+                    world: Some(self),
+                    tool: tool.clone().filter(|item| !item.is_empty()),
+                    ..Default::default()
+                },
+            }) {
+                NonPlayerBreakOutcome::Broken => {
+                    if trigger_effect {
+                        self.broadcast_destroy_block_particles(
+                            position,
+                            broken_block_state.id,
+                            fluid.block_state_id,
+                            None,
+                        );
+                    }
+                    return true;
+                }
+                NonPlayerBreakOutcome::Denied => return false,
+                NonPlayerBreakOutcome::Pass => {
+                    if self.get_block_state_id_if_loaded(position) != Some(broken_block_state.id) {
+                        return false;
+                    }
+                }
+            }
+        }
 
         if !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest {
             let params = crate::world::loot::LootContextParameters {
