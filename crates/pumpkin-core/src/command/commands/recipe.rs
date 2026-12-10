@@ -49,7 +49,7 @@ impl SuggestionProvider for RecipeSuggestionProvider {
         if let Some(server) = &context.source.server {
             let recipes = server.recipe_manager.get_dynamic_recipes_internal();
             for recipe in recipes.iter() {
-                let id = get_recipe_id(&recipe);
+                let id = get_recipe_id(recipe);
                 builder = builder.suggest(id);
             }
         }

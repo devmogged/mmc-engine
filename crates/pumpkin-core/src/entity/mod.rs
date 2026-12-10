@@ -1983,17 +1983,17 @@ struct MultipartFrame {
 
 /// Cold optional entity state allocated lazily on first use.
 #[derive(Default)]
-pub(super) struct EntityCold {
+struct EntityCold {
     previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
     combat_random: std::sync::Mutex<Option<LegacyRand>>,
     custom_seats: std::sync::Mutex<Vec<Option<[f64; 3]>>>,
     custom_rider_offset: AtomicCell<Option<(i32, [f64; 3])>>,
-    pub(super) stable_seats: std::sync::Mutex<Option<StableSeats>>,
+    stable_seats: std::sync::Mutex<Option<StableSeats>>,
     custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
     ground_side_dismount: AtomicBool,
     leashed_to: std::sync::Mutex<Option<LeashLink>>,
     delayed_leash: std::sync::Mutex<Option<DelayedLeash>>,
-    pub(super) leash_angular_momentum: AtomicCell<f64>,
+    leash_angular_momentum: AtomicCell<f64>,
     leash_release_cancelled: AtomicBool,
     crystal_sound_intensity: AtomicCell<f32>,
     last_crystal_sound_play_tick: AtomicI32,
@@ -2272,12 +2272,12 @@ pub(crate) const NON_PLAYER_PORTAL_COOLDOWN: u32 = 300;
 
 impl Entity {
     #[inline]
-    pub(super) fn cold(&self) -> Option<&EntityCold> {
+    fn cold(&self) -> Option<&EntityCold> {
         self.cold.get().map(Box::as_ref)
     }
 
     #[inline]
-    pub(super) fn cold_or_init(&self) -> &EntityCold {
+    fn cold_or_init(&self) -> &EntityCold {
         self.cold.get_or_init(|| Box::new(EntityCold::default()))
     }
 
