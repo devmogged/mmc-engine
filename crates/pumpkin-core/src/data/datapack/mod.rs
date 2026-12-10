@@ -422,6 +422,15 @@ impl DatapackManager {
         if registered > 0 {
             tracing::info!("Added {registered} datapack advancements to the advancement tree");
         }
+        for def in all_advancements.values_mut() {
+            def.json = String::new();
+            def.criteria.shrink_to_fit();
+        }
+        all_advancements.shrink_to_fit();
+        all_predicates.shrink_to_fit();
+        all_item_modifiers.shrink_to_fit();
+        all_slot_sources.shrink_to_fit();
+        all_tags.shrink_to_fit();
         *self
             .advancements
             .write()
