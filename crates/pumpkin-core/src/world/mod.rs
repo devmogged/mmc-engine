@@ -6435,6 +6435,7 @@ impl World {
             .living_entity
             .send_current_equipment_attribute_modifiers(Some(player.inventory.held_item()));
         player.send_interaction_range_attributes();
+        player.send_owner_attribute_snapshot();
 
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes

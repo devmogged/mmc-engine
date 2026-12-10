@@ -4675,8 +4675,13 @@ impl LivingEntity {
         self.hurt_cooldown
             .store(nbt.get_int("invulnerable_time").unwrap_or(0), Relaxed);
 
-        self.absorption
-            .store(nbt.get_numeric_float("AbsorptionAmount").unwrap_or(0.0));
+        let absorption = nbt.get_numeric_float("AbsorptionAmount").unwrap_or(0.0);
+        self.absorption.store(absorption);
+        // Vanilla loads through `setAbsorptionAmount`, which also syncs the player's yellow hearts.
+        if self.entity.entity_type == &EntityType::PLAYER {
+            self.entity
+                .set_synced_data(tracked_data::player::DATA_PLAYER_ABSORPTION_ID, absorption);
+        }
 
         if let Some(packed) = nbt.get_list("attributes") {
             apply_attributes(self, packed);

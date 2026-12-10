@@ -6052,6 +6052,26 @@ impl Player {
         }
     }
 
+    /// Vanilla sends the attributes loaded from the save to their owner and `resetSentInfo`
+    /// forces the next health update, so health isn't clamped to the default maximum.
+    pub(crate) fn send_owner_attribute_snapshot(&self) {
+        if let ClientPlatform::Java(client) = self.client.as_ref() {
+            let attributes =
+                crate::entity::attributes::java_attribute_snapshot(&self.living_entity);
+            if !attributes.is_empty()
+                && let Ok(data) = client.serialize_packet(
+                    &pumpkin_protocol::java::client::play::CUpdateAttributes::new(
+                        self.entity_id().into(),
+                        attributes,
+                    ),
+                )
+            {
+                client.try_enqueue_packet(data);
+            }
+        }
+        self.last_sent_health.store(i32::MIN, Ordering::Relaxed);
+    }
+
     pub(crate) fn send_interaction_range_attributes(&self) {
         crate::entity::attributes::send_attribute_updates_for_living(
             &self.living_entity,
