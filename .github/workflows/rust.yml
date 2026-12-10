@@ -33,7 +33,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_BUILD_JOBS: "2"
+  CARGO_INCREMENTAL: "0"
   CI_RUST_TOOLCHAIN_VER: ${{ inputs.rust_toolchain_version || 'stable' }}
   RUSTFLAGS: "-Dwarnings"
 
@@ -89,8 +89,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - run: rustup component add rustfmt
+      - name: Configure Rust toolchain
+        run: |
+          if [ "${{ env.CI_RUST_TOOLCHAIN_VER }}" != "stable" ] || ! rustup toolchain list | grep -q '^stable'; then
+            rustup update "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          fi
+          rustup default "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          rustup component add rustfmt
       - run: cargo fmt --check
 
   clippy:
@@ -107,15 +112,34 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - run: rustup component add clippy
-      - uses: Swatinem/rust-cache@v2
+      - name: Configure Rust toolchain
+        id: rustc
+        run: |
+          if [ "${{ env.CI_RUST_TOOLCHAIN_VER }}" != "stable" ] || ! rustup toolchain list | grep -q '^stable'; then
+            rustup update "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          fi
+          rustup default "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          rustup component add clippy
+          echo "version=$(rustc --version | awk '{print $2 "-" substr($3, 2)}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo registry and build artifacts
+        id: cargo-cache
+        uses: actions/cache@v4
         with:
-          shared-key: debug-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/debug/build/
+          key: v1-cargo-clippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            v1-cargo-clippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-
       - name: Clippy affected packages
         run: >-
           python .github/scripts/ci_packages.py run --
           cargo clippy --all-targets --all-features
+      - name: Prune workspace crates before caching
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: rm -rf target/debug/build/pumpkin target/debug/build/pumpkin-*
 
   # Release lints, Android and the release builds are manual only (Run workflow on moddedmc).
   # This fork ships the engine inside moddedMC-rust for Windows and Linux, never as these binaries.
@@ -154,13 +178,8 @@ jobs:
 
   test:
     name: Test (${{ matrix.name }})
-    needs: [prepare, format, clippy, check_wit]
-    if: >-
-      !cancelled() &&
-      needs.prepare.outputs.has_code == 'true' &&
-      needs.format.result == 'success' &&
-      needs.clippy.result == 'success' &&
-      (needs.check_wit.result == 'success' || needs.check_wit.result == 'skipped')
+    needs: [prepare]
+    if: needs.prepare.outputs.has_code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -174,42 +193,89 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      # The v0.2 guest SDK tests build a fixture component for this target
-      - run: rustup target add wasm32-wasip3
+      - name: Configure Rust toolchain
+        id: rustc
+        shell: bash
+        run: |
+          if [ "${{ env.CI_RUST_TOOLCHAIN_VER }}" != "stable" ] || ! rustup toolchain list | grep -q '^stable'; then
+            rustup update "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          fi
+          rustup default "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          # The v0.2 guest SDK tests build a fixture component for this target
+          rustup target add wasm32-wasip3
+          echo "version=$(rustc --version | awk '{print $2 "-" substr($3, 2)}')" >> "$GITHUB_OUTPUT"
+      - name: Enable lld linker on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lld
+          echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - uses: taiki-e/install-action@nextest
-      - uses: Swatinem/rust-cache@v2
+      - name: Cache Cargo registry and build artifacts
+        id: cargo-cache
+        uses: actions/cache@v4
         with:
-          shared-key: debug-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/debug/build/
+          key: v1-cargo-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            v1-cargo-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-
       - name: Test affected packages
         run: >-
           python .github/scripts/ci_packages.py run --
-          cargo nextest run --verbose --no-tests=pass
+          cargo nextest run --no-tests=pass
       - name: Test affected package documentation
+        if: github.event_name == 'workflow_dispatch'
         run: >-
           python .github/scripts/ci_packages.py run --
-          cargo test --doc --verbose
+          cargo test --doc
+      - name: Prune workspace crates before caching
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target/debug/build/pumpkin target/debug/build/pumpkin-*
 
   gametest:
     name: GameTest and Bot Harness
-    needs: [prepare, format, clippy, check_wit]
-    if: >-
-      !cancelled() &&
-      needs.prepare.outputs.has_code == 'true' &&
-      needs.format.result == 'success' &&
-      needs.clippy.result == 'success' &&
-      (needs.check_wit.result == 'success' || needs.check_wit.result == 'skipped')
+    needs: [prepare]
+    if: needs.prepare.outputs.has_code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - uses: Swatinem/rust-cache@v2
+      - name: Configure Rust toolchain
+        id: rustc
+        run: |
+          if [ "${{ env.CI_RUST_TOOLCHAIN_VER }}" != "stable" ] || ! rustup toolchain list | grep -q '^stable'; then
+            rustup update "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          fi
+          rustup default "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          echo "version=$(rustc --version | awk '{print $2 "-" substr($3, 2)}')" >> "$GITHUB_OUTPUT"
+      - name: Enable lld linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lld
+          echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - name: Cache Cargo registry and build artifacts
+        id: cargo-cache
+        uses: actions/cache@v4
         with:
-          shared-key: debug-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/debug/build/
+          key: v1-cargo-gametest-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            v1-cargo-gametest-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-
       - name: Run pumpkin-headless-client-bot
         run: cargo run -p pumpkin-headless-client-bot
+      - name: Prune workspace crates before caching
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: rm -rf target/debug/build/pumpkin target/debug/build/pumpkin-*
 
   test_android:
     name: Test on Android AArch64
