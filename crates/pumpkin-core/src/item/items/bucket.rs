@@ -741,7 +741,7 @@ fn try_place_liquid(
     if fluid.id >= Fluid::VANILLA_COUNT
         && let Some(player) = player
         && let Some(server) = world.server.upgrade()
-        && let Some(player) = player.event_player()
+        && let Some(player) = player.event_player(world)
     {
         let event = crate::plugin::api::events::player::player_bucket::PlayerBucketEmptyEvent::new(
             player,
@@ -954,7 +954,7 @@ pub(crate) fn dispense_filled_bucket_at(
 
 fn allow_bucket_fill(world: &World, player: &Player, pos: BlockPos, item: &Item) -> bool {
     if let Some(server) = world.server.upgrade()
-        && let Some(player) = player.event_player()
+        && let Some(player) = player.event_player(world)
     {
         let event = crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
             player,
@@ -1093,7 +1093,7 @@ impl ItemBehaviour for FilledBucketItem {
 
         if fluid_in_bucket(item).is_none()
             && let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = player.event_player()
+            && let Some(player_arc) = player.event_player(&world)
         {
             let event =
                 crate::plugin::api::events::player::player_bucket::PlayerBucketEmptyEvent::new(

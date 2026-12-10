@@ -22,15 +22,9 @@ impl JavaClient {
         }
         self.update_sequence(use_item.sequence.0);
 
-        let rotation = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
-            (use_item.yaw, use_item.pitch)
-        } else {
-            player.rotation()
-        };
         Self::use_item(
             player,
             hand,
-            rotation,
             (use_item.yaw, use_item.pitch),
             server,
             Some(self),
@@ -40,7 +34,6 @@ impl JavaClient {
     pub(crate) fn use_item(
         player: &Arc<Player>,
         hand: Hand,
-        (use_yaw, use_pitch): (f32, f32),
         (ray_yaw, ray_pitch): (f32, f32),
         server: &Arc<Server>,
         client: Option<&Self>,
@@ -88,6 +81,12 @@ impl JavaClient {
             )
         };
         let (item_for_use, stack_for_use) = (item_in_hand.item, item_in_hand.clone());
+        let (use_yaw, use_pitch) =
+            if client.is_none_or(|client| client.version.load() >= JavaMinecraftVersion::V_1_21) {
+                (ray_yaw, ray_pitch)
+            } else {
+                player.rotation()
+            };
         if !Self::should_continue_use_after_fish_event(server, player, hand, item_for_use) {
             return BlockActionResult::Fail;
         }

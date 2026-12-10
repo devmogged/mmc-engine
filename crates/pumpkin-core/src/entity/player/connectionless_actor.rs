@@ -212,8 +212,7 @@ impl ConnectionlessActor {
         }
         if let Some(server) = self.player.world().server.upgrade() {
             let rotation = self.player.rotation();
-            let result =
-                JavaClient::use_item(&self.player, Hand::Right, rotation, rotation, &server, None);
+            let result = JavaClient::use_item(&self.player, Hand::Right, rotation, &server, None);
             self.player.living_entity.clear_active_hand();
             result
         } else {

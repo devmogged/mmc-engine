@@ -1028,12 +1028,18 @@ impl Player {
 
     /// A short-lived placement context, never admitted to the world or player list.
     pub(crate) fn placement_actor(world: &Arc<World>) -> Self {
-        Self::connectionless_actor(world, Uuid::new_v4(), "[Automation]".into())
+        Self::unadmitted_player(world, Uuid::new_v4(), "[Automation]".into())
     }
 
     /// A survival action context with no connection, chunk tickets or world admission.
     /// The caller owns its identity and inventory; it must never be added as a player.
     pub fn connectionless_actor(world: &Arc<World>, id: Uuid, name: String) -> Self {
+        let mut player = Self::unadmitted_player(world, id, name);
+        player.connectionless_actor = true;
+        player
+    }
+
+    fn unadmitted_player(world: &Arc<World>, id: Uuid, name: String) -> Self {
         Self::new_inner(
             Arc::new(ClientPlatform::simulated_player(false)),
             GameProfile {
@@ -1057,11 +1063,11 @@ impl Player {
     }
 
     /// Obtain the native event source without admitting machinery to the player list.
-    pub(crate) fn event_player(&self) -> Option<Arc<Self>> {
+    pub(crate) fn event_player(&self, world: &World) -> Option<Arc<Self>> {
         if self.is_connectionless_actor() {
             self.connectionless_self.get().and_then(Weak::upgrade)
         } else {
-            self.world().get_player_by_uuid(self.gameprofile.id)
+            world.get_player_by_uuid(self.gameprofile.id)
         }
     }
 
@@ -1175,7 +1181,7 @@ impl Player {
             )),
             gameprofile,
             client,
-            connectionless_actor: !listen_chunks,
+            connectionless_actor: false,
             connectionless_self: OnceLock::new(),
             awaiting_teleport: Mutex::new(None),
             breath_manager: BreathManager::default(),
@@ -2409,7 +2415,7 @@ impl Player {
 
         let original_item = stack.item;
         let world = self.world();
-        let player_context = world.server.upgrade().zip(self.event_player());
+        let player_context = world.server.upgrade().zip(self.event_player(&world));
         let amount = if let Some((server, player)) = &player_context {
             let mut event =
                 crate::plugin::api::events::player::player_item_damage::PlayerItemDamageEvent::new(
