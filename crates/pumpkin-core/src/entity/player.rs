@@ -1052,7 +1052,7 @@ impl Player {
         )
     }
 
-    pub fn is_connectionless_actor(&self) -> bool {
+    pub const fn is_connectionless_actor(&self) -> bool {
         self.connectionless_actor
     }
 

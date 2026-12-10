@@ -70,7 +70,7 @@ pub fn capture_outputs<T>(world: &World, action: impl FnOnce() -> T) -> (T, Acti
         scopes.borrow_mut().push(Capture {
             world: std::ptr::from_ref(world),
             outputs: ActionOutputs::default(),
-        })
+        });
     });
     let scope = Scope;
     let result = action();
@@ -152,16 +152,19 @@ impl ConnectionlessActor {
             .apply_current_equipment_attribute_modifiers(Some(stack));
     }
 
+    #[must_use]
     pub fn hand(&self) -> ItemStack {
         self.player.inventory().get_stack_in_hand(Hand::Right)
     }
 
-    pub fn player(&self) -> &Arc<Player> {
+    #[must_use]
+    pub const fn player(&self) -> &Arc<Player> {
         &self.player
     }
 
     /// Drain native remainder slots as well as action drops. The caller owns
     /// their routing/persistence rather than writing a player data file.
+    #[must_use]
     pub fn take_overflow(&self) -> Vec<ItemStack> {
         let inventory = self.player.inventory();
         let mut stacks = Vec::new();
