@@ -1783,16 +1783,6 @@ impl LightContainer {
         matches!(self, Self::Empty(_))
     }
 
-    /// Reclaims heap storage when every nibble in a materialized array holds the same level.
-    pub fn compact(&mut self) {
-        if let Self::Full(data) = self
-            && matches!(data, Cow::Owned(_))
-            && let Some(uniform) = Self::shared_bytes(data)
-        {
-            *data = Cow::Borrowed(uniform);
-        }
-    }
-
     #[inline]
     const fn index(x: usize, y: usize, z: usize) -> usize {
         y * 16 * 16 + z * 16 + x
