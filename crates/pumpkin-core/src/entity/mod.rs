@@ -2109,8 +2109,10 @@ pub struct Entity {
     pub removal_reason: AtomicCell<Option<RemovalReason>>,
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
+    pub(crate) has_passengers_flag: AtomicBool,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    pub(crate) has_vehicle_flag: AtomicBool,
     /// Cooldown before entity can mount again after dismounting
     pub riding_cooldown: AtomicI32,
     /// Vanilla `fallDistance`.
@@ -2446,7 +2448,9 @@ impl Entity {
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
             passengers: std::sync::Mutex::new(Vec::new()),
+            has_passengers_flag: AtomicBool::new(false),
             vehicle: std::sync::Mutex::new(None),
+            has_vehicle_flag: AtomicBool::new(false),
 
             riding_cooldown: AtomicI32::new(0),
             fall_distance: AtomicCell::new(0.0),
@@ -7116,14 +7120,13 @@ impl Entity {
     }
 
     pub fn has_passengers(&self) -> bool {
-        !self
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.has_passengers_flag.load(Ordering::Acquire)
     }
 
     pub fn has_passenger(&self, id: i32) -> bool {
+        if !self.has_passengers_flag.load(Ordering::Acquire) {
+            return false;
+        }
         self.passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7132,6 +7135,9 @@ impl Entity {
     }
 
     pub fn has_vehicle(&self) -> bool {
+        if !self.has_vehicle_flag.load(Ordering::Acquire) {
+            return false;
+        }
         self.vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7140,6 +7146,9 @@ impl Entity {
     }
 
     pub fn get_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+        if !self.has_vehicle_flag.load(Ordering::Acquire) {
+            return None;
+        }
         self.vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7345,6 +7354,9 @@ impl Entity {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity
+            .has_vehicle_flag
+            .store(true, Ordering::Release);
 
         if let Some(player) = passenger.get_player() {
             player.pending_riding_jump.store(None);
@@ -7395,6 +7407,7 @@ impl Entity {
         } else {
             passengers.push(passenger.clone());
         }
+        self.has_passengers_flag.store(true, Ordering::Release);
         let is_controlling = passengers
             .first()
             .is_some_and(|p| p.get_entity().entity_id == passenger_entity_id);
@@ -7482,6 +7495,9 @@ impl Entity {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity
+            .has_vehicle_flag
+            .store(true, Ordering::Release);
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
@@ -7489,6 +7505,7 @@ impl Entity {
         } else {
             passengers.push(passenger);
         }
+        self.has_passengers_flag.store(true, Ordering::Release);
         drop(passengers);
     }
 
@@ -7541,12 +7558,18 @@ impl Entity {
             .iter()
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)?;
         let passenger = passengers.remove(index);
+        self.has_passengers_flag
+            .store(!passengers.is_empty(), Ordering::Release);
         let _ = self.release_passenger_seat(passenger_id);
         *passenger
             .get_entity()
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        passenger
+            .get_entity()
+            .has_vehicle_flag
+            .store(false, Ordering::Release);
         let passenger_ids: Vec<VarInt> = passengers
             .iter()
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
@@ -7642,9 +7665,15 @@ impl Entity {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .take();
+                    passenger
+                        .get_entity()
+                        .has_vehicle_flag
+                        .store(false, Ordering::Release);
                     (passenger, vehicle)
                 });
             let is_last_passenger = passengers.is_empty();
+            self.has_passengers_flag
+                .store(!is_last_passenger, Ordering::Release);
 
             let passenger_ids: Vec<VarInt> = passengers
                 .iter()
@@ -7930,10 +7959,13 @@ impl Entity {
                 return false;
             }
             *vehicle = None;
+            rider.has_vehicle_flag.store(false, Ordering::Release);
             if let Some(cold) = rider.cold() {
                 cold.custom_rider_offset.store(None);
             }
             passengers.remove(index);
+            self.has_passengers_flag
+                .store(!passengers.is_empty(), Ordering::Release);
             self.release_passenger_seat(rider.entity_id);
             passengers
                 .iter()

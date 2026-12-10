@@ -4932,6 +4932,9 @@ mod lifecycle_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(rider.clone());
+        cow.get_entity()
+            .has_passengers_flag
+            .store(true, std::sync::atomic::Ordering::Release);
         assert_eq!(run_controlled_goals(&*cow), [false, false, false]);
         let slime = SlimeEntity::new(Entity::new(
             world.clone(),
@@ -4952,6 +4955,9 @@ mod lifecycle_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+        cow.get_entity()
+            .has_passengers_flag
+            .store(false, std::sync::atomic::Ordering::Release);
         let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
@@ -4961,6 +4967,9 @@ mod lifecycle_tests {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&boat));
+        cow.get_entity()
+            .has_vehicle_flag
+            .store(true, std::sync::atomic::Ordering::Release);
         let boat_controls = run_controlled_goals(&*cow);
         let chest_boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
             world.clone(),
@@ -4971,6 +4980,9 @@ mod lifecycle_tests {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&chest_boat));
+        cow.get_entity()
+            .has_vehicle_flag
+            .store(true, std::sync::atomic::Ordering::Release);
         let chest_boat_controls = run_controlled_goals(&*cow);
         world.level.shutdown().await;
         assert_eq!(boat_controls, [true, true, false]);
@@ -4997,12 +5009,19 @@ mod lifecycle_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(rider.clone());
+        cow.get_entity()
+            .has_passengers_flag
+            .store(true, std::sync::atomic::Ordering::Release);
         let cow_base: Arc<dyn EntityBase> = cow.clone();
         *rider
             .get_entity()
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&cow_base));
+        rider
+            .get_entity()
+            .has_vehicle_flag
+            .store(true, std::sync::atomic::Ordering::Release);
         rider.get_mob_entity().steered().navigator().set_progress(
             crate::entity::ai::pathfinder::NavigatorGoal::new(
                 Vector3::new(0.0, 64.0, 0.0),
