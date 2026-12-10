@@ -208,7 +208,7 @@ impl RecipeManager {
     }
 
     fn empty_dynamic_recipes() -> Arc<[DynamicRecipe]> {
-        static EMPTY: OnceLock<Arc<[DynamicRecipe]>> = OnceLock::new();
+        static EMPTY: std::sync::OnceLock<Arc<[DynamicRecipe]>> = std::sync::OnceLock::new();
         Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
     }
 

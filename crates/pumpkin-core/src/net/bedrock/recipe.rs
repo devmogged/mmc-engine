@@ -51,7 +51,7 @@ pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<Bedro
 
     let mut recipes = Vec::new();
     let mut network_id = pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID;
-    for recipe in dynamic {
+    for recipe in dynamic.iter() {
         match recipe {
             DynamicRecipe::Crafting(crafting) => {
                 append_dynamic_crafting_recipe(&mut recipes, &crafting, &mut network_id);

@@ -493,7 +493,7 @@ mod tests {
         assert!(matches!(
             recipe,
             DynamicRecipe::Crafting(OwnedCraftingRecipe::Native { serializer, .. })
-                if serializer == "test:special"
+                if serializer.as_ref() == "test:special"
         ));
     }
 
@@ -523,8 +523,11 @@ mod tests {
         })) = parsed
         {
             assert_eq!(recipe_id.as_deref(), Some("test:diamond_sword"));
-            assert_eq!(result.item_id, "minecraft:diamond_sword");
-            assert_eq!(pattern, ["X", "X", "#"]);
+            assert_eq!(result.item_id.as_ref(), "minecraft:diamond_sword");
+            assert_eq!(
+                pattern.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+                ["X", "X", "#"]
+            );
         } else {
             panic!("Expected shaped recipe");
         }
@@ -534,17 +537,13 @@ mod tests {
     fn shaped_pattern_is_shrunk_like_vanilla() {
         assert_eq!(
             shrink(&[" # ", " I "]),
-            Some(vec!["#".to_string(), "I".to_string()])
+            Some(vec![Arc::from("#"), Arc::from("I")])
         );
         assert_eq!(
             shrink(&["###", "   ", "###"]),
-            Some(vec![
-                "###".to_string(),
-                "   ".to_string(),
-                "###".to_string()
-            ])
+            Some(vec![Arc::from("###"), Arc::from("   "), Arc::from("###")])
         );
-        assert_eq!(shrink(&["   ", "  #"]), Some(vec!["#".to_string()]));
+        assert_eq!(shrink(&["   ", "  #"]), Some(vec![Arc::from("#")]));
         assert_eq!(shrink(&["##", "#"]), None);
         assert_eq!(shrink(&["   "]), None);
         assert_eq!(shrink(&["  # "]), None);

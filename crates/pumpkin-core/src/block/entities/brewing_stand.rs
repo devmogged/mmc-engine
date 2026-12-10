@@ -80,7 +80,7 @@ impl BrewingStandBlockEntity {
             .recipe_manager
             .get_dynamic_recipes_internal()
             .iter()
-            .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(r) if r.reagent == key))
+            .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(r) if r.reagent.as_ref() == key.as_ref()))
     }
 
     fn is_dynamic_potion_input(&self, stack: &ItemStack) -> bool {
@@ -95,7 +95,7 @@ impl BrewingStandBlockEntity {
             .recipe_manager
             .get_dynamic_recipes_internal()
             .iter()
-            .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(r) if r.input_item == key))
+            .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(r) if r.input_item.as_ref() == key.as_ref()))
     }
 
     /// Vanilla `setChanged` only persists the entity, comparators react to slot changes instead.
@@ -155,8 +155,8 @@ impl BrewingStandBlockEntity {
                 let ing_key = ingredient.get_item().identifier();
                 for dyn_recipe in &*dynamic_recipes {
                     if let DynamicRecipe::Brewing(r) = dyn_recipe
-                        && r.input_item == slot_key
-                        && r.reagent == ing_key
+                        && r.input_item.as_ref() == slot_key.as_ref()
+                        && r.reagent.as_ref() == ing_key.as_ref()
                     {
                         if let Some(req_pot) = &r.input_potion {
                             let current_pot = potion_id
@@ -261,8 +261,8 @@ impl BrewingStandBlockEntity {
                     let ing_key = ingredient.get_item().identifier();
                     for dyn_recipe in &*dynamic_recipes {
                         if let DynamicRecipe::Brewing(r) = dyn_recipe
-                            && r.input_item == slot_key
-                            && r.reagent == ing_key
+                            && r.input_item.as_ref() == slot_key.as_ref()
+                            && r.reagent.as_ref() == ing_key.as_ref()
                         {
                             if let Some(req_pot) = &r.input_potion {
                                 let current_pot = potion_id

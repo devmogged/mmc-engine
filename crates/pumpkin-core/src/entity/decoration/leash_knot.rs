@@ -852,12 +852,12 @@ mod tests {
         drop(restored);
 
         // Publishing a new attachment resets the leash's angular momentum.
-        base.leash_angular_momentum.store(0.25);
+        base.cold_or_init().leash_angular_momentum.store(0.25);
         assert!(matches!(
             base.tick_leash(cow.as_ref()),
             LeashTick::CloseRange(_)
         ));
-        assert!(base.leash_angular_momentum.load() > 0.0);
+        assert!(base.cold_or_init().leash_angular_momentum.load() > 0.0);
         assert_eq!(
             world
                 .entities

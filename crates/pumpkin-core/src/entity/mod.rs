@@ -1983,17 +1983,17 @@ struct MultipartFrame {
 
 /// Cold optional entity state allocated lazily on first use.
 #[derive(Default)]
-struct EntityCold {
+pub(super) struct EntityCold {
     previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
     combat_random: std::sync::Mutex<Option<LegacyRand>>,
     custom_seats: std::sync::Mutex<Vec<Option<[f64; 3]>>>,
     custom_rider_offset: AtomicCell<Option<(i32, [f64; 3])>>,
-    stable_seats: std::sync::Mutex<Option<StableSeats>>,
+    pub(super) stable_seats: std::sync::Mutex<Option<StableSeats>>,
     custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
     ground_side_dismount: AtomicBool,
     leashed_to: std::sync::Mutex<Option<LeashLink>>,
     delayed_leash: std::sync::Mutex<Option<DelayedLeash>>,
-    leash_angular_momentum: AtomicCell<f64>,
+    pub(super) leash_angular_momentum: AtomicCell<f64>,
     leash_release_cancelled: AtomicBool,
     crystal_sound_intensity: AtomicCell<f32>,
     last_crystal_sound_play_tick: AtomicI32,
@@ -2272,12 +2272,12 @@ pub(crate) const NON_PLAYER_PORTAL_COOLDOWN: u32 = 300;
 
 impl Entity {
     #[inline]
-    fn cold(&self) -> Option<&EntityCold> {
+    pub(super) fn cold(&self) -> Option<&EntityCold> {
         self.cold.get().map(Box::as_ref)
     }
 
     #[inline]
-    fn cold_or_init(&self) -> &EntityCold {
+    pub(super) fn cold_or_init(&self) -> &EntityCold {
         self.cold.get_or_init(|| Box::new(EntityCold::default()))
     }
 
@@ -6001,7 +6001,7 @@ impl Entity {
     fn unleash_held_by(&self, held_by: Option<i32>) -> bool {
         let Some(holder) = self.get_leash_holder() else {
             let Some(cold) = self.cold() else {
-                return;
+                return false;
             };
             let suspended = {
                 let current = cold
@@ -6248,7 +6248,9 @@ impl Entity {
             return false;
         };
         self.send_leash_removed();
-        cold.leash_release_cancelled.store(false, Ordering::Relaxed);
+        if let Some(cold) = self.cold() {
+            cold.leash_release_cancelled.store(false, Ordering::Relaxed);
+        }
         if let Some(holder) = old_holder.holder() {
             holder.notify_leashee_removed();
         }
@@ -6501,7 +6503,7 @@ impl Entity {
     /// Applies leash snapping and the elastic pull. Mobs handle the other outcomes.
     pub fn tick_leash(&self, caller: &dyn EntityBase) -> LeashTick {
         let Some(cold) = self.cold() else {
-            return LeashTick::Unleashed;
+            return LeashTick::NotLeashed;
         };
         let delayed = *cold
             .delayed_leash
