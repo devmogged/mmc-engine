@@ -898,10 +898,9 @@ impl LightEngine {
     }
 
     pub fn run_light_updates(&mut self, cache: &mut Cache) {
-        let mut updated = false;
-        if !self.block_light.decrease_queue.is_empty() {
+        let mut updated = !self.block_light.decrease_queue.is_empty();
+        if updated {
             self.block_light.process_decrease_queue(cache);
-            updated = true;
         }
         if !self.block_light.queue.is_empty() {
             self.block_light.propagate(cache);
