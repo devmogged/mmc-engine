@@ -1564,6 +1564,8 @@ impl TrackedEntity {
 
 pub struct EntityTracker {
     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    tracked_scratch: Mutex<Vec<Arc<TrackedEntity>>>,
+    moved_scratch: Mutex<Vec<bool>>,
 }
 
 impl Default for EntityTracker {
@@ -1577,6 +1579,8 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::new(),
+            tracked_scratch: Mutex::new(Vec::new()),
+            moved_scratch: Mutex::new(Vec::new()),
         }
     }
 
@@ -1729,35 +1733,48 @@ impl EntityTracker {
             })
             .collect();
 
-        let tracked_entities: Vec<Arc<TrackedEntity>> = self
-            .entity_map
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect();
+        let mut tracked_entities = self
+            .tracked_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tracked_entities.clear();
+        tracked_entities.extend(self.entity_map.iter().map(|entry| entry.value().clone()));
 
-        let mut entity_moved = vec![false; tracked_entities.len()];
-        let moved_player_ids: FxHashSet<i32> = tracked_entities
+        let mut entity_moved = self
+            .moved_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        entity_moved.clear();
+        entity_moved.resize(tracked_entities.len(), false);
+
+        let moved_player_ids: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+        tracked_entities
             .par_iter()
             .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
+            .for_each(|(tracked, moved_slot)| {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
                 let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
-                    None
-                } else {
+                if section_changed || sub_section_moved {
                     *moved_slot = true;
                     let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
                     tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
                     if section_changed {
                         tracked.last_section_pos.store(new_pos);
                     }
-                    tracked.entity.get_player().map(|_| tracked.entity_id)
+                    if tracked.entity.get_player().is_some() {
+                        moved_player_ids
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(tracked.entity_id);
+                    }
                 }
-            })
-            .collect();
+            });
 
+        let moved_player_ids = moved_player_ids
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         if !moved_player_ids.is_empty() {
             let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
                 .iter()
@@ -1783,5 +1800,7 @@ impl EntityTracker {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
         });
+        // Release all Arc references before returning so removed entities drop promptly.
+        tracked_entities.clear();
     }
 }
