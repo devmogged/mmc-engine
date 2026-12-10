@@ -153,7 +153,7 @@ impl BrewingStandBlockEntity {
                 let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
                 let slot_key = slot.get_item().identifier();
                 let ing_key = ingredient.get_item().identifier();
-                for dyn_recipe in &dynamic_recipes {
+                for dyn_recipe in &*dynamic_recipes {
                     if let DynamicRecipe::Brewing(r) = dyn_recipe
                         && r.input_item == slot_key
                         && r.reagent == ing_key
@@ -162,7 +162,7 @@ impl BrewingStandBlockEntity {
                             let current_pot = potion_id
                                 .and_then(|id| Potion::from_id(id as u8))
                                 .map(|p| format!("minecraft:{}", p.name));
-                            if current_pot.as_deref() != Some(req_pot.as_str()) {
+                            if current_pot.as_deref() != Some(req_pot.as_ref()) {
                                 continue;
                             }
                         }
@@ -259,7 +259,7 @@ impl BrewingStandBlockEntity {
                     let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
                     let slot_key = slot.get_item().identifier();
                     let ing_key = ingredient.get_item().identifier();
-                    for dyn_recipe in &dynamic_recipes {
+                    for dyn_recipe in &*dynamic_recipes {
                         if let DynamicRecipe::Brewing(r) = dyn_recipe
                             && r.input_item == slot_key
                             && r.reagent == ing_key
@@ -268,7 +268,7 @@ impl BrewingStandBlockEntity {
                                 let current_pot = potion_id
                                     .and_then(|id| Potion::from_id(id as u8))
                                     .map(|p| format!("minecraft:{}", p.name));
-                                if current_pot.as_deref() != Some(req_pot.as_str()) {
+                                if current_pot.as_deref() != Some(req_pot.as_ref()) {
                                     continue;
                                 }
                             }

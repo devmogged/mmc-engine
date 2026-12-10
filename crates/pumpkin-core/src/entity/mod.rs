@@ -1981,6 +1981,26 @@ struct MultipartFrame {
     previous: Vec<(BoundingBox, f32)>,
 }
 
+/// Cold optional state allocated lazily on first use so common entities
+/// (items, XP orbs, unmounted/unleashed mobs) avoid ~360 bytes of inline
+/// mutexes and atomics.
+#[derive(Default)]
+struct EntityCold {
+    previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
+    combat_random: std::sync::Mutex<Option<LegacyRand>>,
+    custom_seats: std::sync::Mutex<Vec<Option<[f64; 3]>>>,
+    custom_rider_offset: AtomicCell<Option<(i32, [f64; 3])>>,
+    stable_seats: std::sync::Mutex<Option<StableSeats>>,
+    custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
+    ground_side_dismount: AtomicBool,
+    leashed_to: std::sync::Mutex<Option<LeashLink>>,
+    delayed_leash: std::sync::Mutex<Option<DelayedLeash>>,
+    leash_angular_momentum: AtomicCell<f64>,
+    leash_release_cancelled: AtomicBool,
+    crystal_sound_intensity: AtomicCell<f32>,
+    last_crystal_sound_play_tick: AtomicI32,
+}
+
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 #[repr(C)]
 pub struct Entity {
@@ -2064,7 +2084,7 @@ pub struct Entity {
     /// Transient, world-axis-aligned attack regions relative to the entity origin.
     pub multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
     pub(crate) has_multipart_regions: AtomicBool,
-    previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
+    cold: std::sync::OnceLock<Box<EntityCold>>,
     pub immovable: AtomicBool,
     pub pass_through_block: AtomicCell<Option<u16>>,
     /// Vanilla `LivingEntity.getScale` (`Attributes.SCALE`). 1.0 for non-living.
@@ -2082,7 +2102,6 @@ pub struct Entity {
     pub frozen_ticks: AtomicI32,
     /// Nonnegative while a host controls this projectile's motion; -1 is vanilla.
     pub controlled_projectile_lease: AtomicI32,
-    combat_random: std::sync::Mutex<Option<LegacyRand>>,
     pub(crate) controlled_projectile_resume: AtomicBool,
     /// Set during block-collision processing when the entity is touching powder snow.
     pub is_in_powder_snow: AtomicBool,
@@ -2091,20 +2110,8 @@ pub struct Entity {
     pub removal_reason: AtomicCell<Option<RemovalReason>>,
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
-    custom_seats: std::sync::Mutex<Vec<Option<[f64; 3]>>>,
-    /// A rider-owned, vehicle-specific world-axis offset of its feet.
-    custom_rider_offset: AtomicCell<Option<(i32, [f64; 3])>>,
-    stable_seats: std::sync::Mutex<Option<StableSeats>>,
-    custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
-    ground_side_dismount: AtomicBool,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
-    /// The current leash, including a fence knot waiting to reload.
-    pub(crate) leashed_to: std::sync::Mutex<Option<LeashLink>>,
-    pub delayed_leash: std::sync::Mutex<Option<DelayedLeash>>,
-    /// Spin a taut leash gives the leashed entity, applied to its yaw each tick.
-    leash_angular_momentum: AtomicCell<f64>,
-    leash_release_cancelled: AtomicBool,
     /// Cooldown before entity can mount again after dismounting
     pub riding_cooldown: AtomicI32,
     /// Vanilla `fallDistance`.
@@ -2113,8 +2120,6 @@ pub struct Entity {
     pub move_dist: AtomicCell<f32>,
     pub fly_dist: AtomicCell<f32>,
     pub next_step: AtomicCell<f32>,
-    crystal_sound_intensity: AtomicCell<f32>,
-    last_crystal_sound_play_tick: AtomicI32,
     /// Vanilla `AgeableMob.age`: negative while a baby, counting up to 0.
     pub age: AtomicI32,
     /// Vanilla `tickCount`: ticks since the entity was created.
@@ -2268,6 +2273,21 @@ fn empty_custom_name() -> Arc<Option<TextComponent>> {
 pub(crate) const NON_PLAYER_PORTAL_COOLDOWN: u32 = 300;
 
 impl Entity {
+    #[inline]
+    fn cold(&self) -> Option<&EntityCold> {
+        self.cold.get().map(Box::as_ref)
+    }
+
+    #[inline]
+    fn cold_or_init(&self) -> &EntityCold {
+        self.cold.get_or_init(|| Box::new(EntityCold::default()))
+    }
+
+    #[inline]
+    pub(crate) fn cold_leashed_to(&self) -> Option<&std::sync::Mutex<Option<LeashLink>>> {
+        self.cold().map(|cold| &cold.leashed_to)
+    }
+
     #[must_use]
     pub fn get_server(&self) -> Option<std::sync::Arc<Server>> {
         self.world.load().server.upgrade()
@@ -2409,7 +2429,7 @@ impl Entity {
             mob_sounds: std::sync::OnceLock::new(),
             multipart_regions: std::sync::RwLock::new(Vec::new()),
             has_multipart_regions: AtomicBool::new(false),
-            previous_multipart: std::sync::Mutex::new(None),
+            cold: std::sync::OnceLock::new(),
             immovable: AtomicBool::new(false),
             pass_through_block: AtomicCell::new(None),
             scale: AtomicCell::new(1.0),
@@ -2424,30 +2444,18 @@ impl Entity {
             has_visual_fire: AtomicBool::new(false),
             frozen_ticks: AtomicI32::new(0),
             controlled_projectile_lease: AtomicI32::new(-1),
-            combat_random: std::sync::Mutex::new(None),
             controlled_projectile_resume: AtomicBool::new(false),
             is_in_powder_snow: AtomicBool::new(false),
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
             passengers: std::sync::Mutex::new(Vec::new()),
-            custom_seats: std::sync::Mutex::new(Vec::new()),
-            custom_rider_offset: AtomicCell::new(None),
-            stable_seats: std::sync::Mutex::new(None),
-            custom_dismount: std::sync::Mutex::new(Vec::new()),
-            ground_side_dismount: AtomicBool::new(false),
             vehicle: std::sync::Mutex::new(None),
-            leashed_to: std::sync::Mutex::new(None),
-            delayed_leash: std::sync::Mutex::new(None),
-            leash_angular_momentum: AtomicCell::new(0.0),
-            leash_release_cancelled: AtomicBool::new(false),
 
             riding_cooldown: AtomicI32::new(0),
             fall_distance: AtomicCell::new(0.0),
             move_dist: AtomicCell::new(0.0),
             fly_dist: AtomicCell::new(0.0),
             next_step: AtomicCell::new(1.0),
-            crystal_sound_intensity: AtomicCell::new(0.0),
-            last_crystal_sound_play_tick: AtomicI32::new(0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
             current_biome: AtomicCell::new(current_biome),
@@ -2558,7 +2566,8 @@ impl Entity {
         if self.has_vehicle() {
             metadata.set_flag(entity_data_key::FLAGS, entity_data_flag::RIDING as u8, true);
         }
-        if let Ok(leash_guard) = self.leashed_to.try_lock()
+        if let Some(cold) = self.cold()
+            && let Ok(leash_guard) = cold.leashed_to.try_lock()
             && let Some(holder) = leash_guard.as_ref().and_then(LeashLink::holder)
         {
             metadata.set(
@@ -3627,6 +3636,7 @@ impl Entity {
         let tick = self.tick_count.load(Relaxed);
         let pos = self.pos.load();
         let mut frame = self
+            .cold_or_init()
             .previous_multipart
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3674,25 +3684,27 @@ impl Entity {
         &self,
         visit: impl FnOnce(&[(BoundingBox, f32)], Vector3<f64>) -> T,
     ) -> T {
-        let frame = self
-            .previous_multipart
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(frame) = frame.as_ref()
-            && frame.tick == self.tick_count.load(Relaxed)
-        {
-            visit(&frame.previous, Vector3::new(0.0, 0.0, 0.0))
-        } else {
-            let regions = self
-                .multipart_regions
-                .read()
+        if let Some(cold) = self.cold() {
+            let frame = cold
+                .previous_multipart
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            visit(&regions, self.last_pos.load())
+            if let Some(frame) = frame.as_ref()
+                && frame.tick == self.tick_count.load(Relaxed)
+            {
+                return visit(&frame.previous, Vector3::new(0.0, 0.0, 0.0));
+            }
         }
+        let regions = self
+            .multipart_regions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        visit(&regions, self.last_pos.load())
     }
 
     fn with_combat_random<T>(&self, draw: impl FnOnce(&mut LegacyRand) -> T) -> T {
         let mut random = self
+            .cold_or_init()
             .combat_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4292,21 +4304,24 @@ impl Entity {
             .to_block()
             .has_tag(&tag::Block::MINECRAFT_CRYSTAL_SOUND_BLOCKS)
             && self.tick_count.load(Ordering::Relaxed)
-                >= self.last_crystal_sound_play_tick.load(Ordering::Relaxed) + 20
+                >= self.cold().map_or(0, |cold| {
+                    cold.last_crystal_sound_play_tick.load(Ordering::Relaxed)
+                }) + 20
     }
 
     /// Vanilla `playAmethystStepSound`.
     fn play_amethyst_step_sound(&self, caller: &dyn EntityBase) {
+        let cold = self.cold_or_init();
         let tick_count = self.tick_count.load(Ordering::Relaxed);
-        let ticks_since = tick_count - self.last_crystal_sound_play_tick.load(Ordering::Relaxed);
-        let intensity = (self.crystal_sound_intensity.load() * 0.997f64.powi(ticks_since) as f32
+        let ticks_since = tick_count - cold.last_crystal_sound_play_tick.load(Ordering::Relaxed);
+        let intensity = (cold.crystal_sound_intensity.load() * 0.997f64.powi(ticks_since) as f32
             + 0.07)
             .min(1.0);
-        self.crystal_sound_intensity.store(intensity);
+        cold.crystal_sound_intensity.store(intensity);
         let pitch = (intensity * rand::random::<f32>()).mul_add(1.2, 0.5);
         let volume = intensity.mul_add(1.2, 0.1);
         caller.play_entity_sound(Sound::BlockAmethystBlockChime, volume, pitch);
-        self.last_crystal_sound_play_tick
+        cold.last_crystal_sound_play_tick
             .store(tick_count, Ordering::Relaxed);
     }
 
@@ -5880,6 +5895,7 @@ impl Entity {
             None
         };
         let mut current = self
+            .cold_or_init()
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5890,7 +5906,10 @@ impl Entity {
     }
 
     pub(crate) fn suspend_unloading_knot_leash(&self) {
-        let mut current = self
+        let Some(cold) = self.cold() else {
+            return;
+        };
+        let mut current = cold
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5926,7 +5945,9 @@ impl Entity {
 
     /// Vanilla `Entity.resetAngularLeashMomentum`.
     pub(crate) fn reset_angular_leash_momentum(&self) {
-        self.leash_angular_momentum.store(0.0);
+        if let Some(cold) = self.cold() {
+            cold.leash_angular_momentum.store(0.0);
+        }
     }
 
     /// Resets the leash motion and tells clients about the new holder. Call it without holding
@@ -5934,10 +5955,12 @@ impl Entity {
     fn send_leash_attached(&self, holder: &Arc<dyn EntityBase>) {
         let holder_entity_id = holder.get_entity().entity_id;
         self.reset_angular_leash_momentum();
-        *self
-            .delayed_leash
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        if let Some(cold) = self.cold() {
+            *cold
+                .delayed_leash
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
 
         let je_packet = pumpkin_protocol::java::client::play::CSetEntityLink::new(
             self.entity_id,
@@ -5962,7 +5985,9 @@ impl Entity {
             tick: VarULong(0),
         };
 
-        self.leash_release_cancelled.store(false, Ordering::Relaxed);
+        if let Some(cold) = self.cold() {
+            cold.leash_release_cancelled.store(false, Ordering::Relaxed);
+        }
         self.world.load().broadcast_to_chunk_editioned(
             self.chunk_pos.load(),
             &je_packet,
@@ -5977,8 +6002,11 @@ impl Entity {
 
     fn unleash_held_by(&self, held_by: Option<i32>) -> bool {
         let Some(holder) = self.get_leash_holder() else {
+            let Some(cold) = self.cold() else {
+                return;
+            };
             let suspended = {
-                let current = self
+                let current = cold
                     .leashed_to
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6038,13 +6066,17 @@ impl Entity {
         drop_lead: bool,
         condition: impl FnOnce(&LeashLink) -> bool,
     ) {
-        if self.leash_release_cancelled.load(Ordering::Relaxed)
+        if self
+            .cold()
+            .is_some_and(|cold| cold.leash_release_cancelled.load(Ordering::Relaxed))
             || holder.is_some_and(|holder| is_unloading_leash_knot(holder.get_entity()))
         {
             return;
         }
         if !self.fire_unleash_events(holder) {
-            self.leash_release_cancelled.store(true, Ordering::Relaxed);
+            self.cold_or_init()
+                .leash_release_cancelled
+                .store(true, Ordering::Relaxed);
             return;
         }
         if self.take_leash_if(condition) && drop_lead {
@@ -6156,7 +6188,7 @@ impl Entity {
             ) else {
                 return false;
             };
-            let Ok(mut current) = self.leashed_to.try_lock() else {
+            let Ok(mut current) = self.cold_or_init().leashed_to.try_lock() else {
                 return false;
             };
             if self.is_removed()
@@ -6198,7 +6230,10 @@ impl Entity {
     }
 
     fn take_leash_if(&self, condition: impl FnOnce(&LeashLink) -> bool) -> bool {
-        let mut current = self
+        let Some(cold) = self.cold() else {
+            return false;
+        };
+        let mut current = cold
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6215,7 +6250,7 @@ impl Entity {
             return false;
         };
         self.send_leash_removed();
-        self.leash_release_cancelled.store(false, Ordering::Relaxed);
+        cold.leash_release_cancelled.store(false, Ordering::Relaxed);
         if let Some(holder) = old_holder.holder() {
             holder.notify_leashee_removed();
         }
@@ -6253,7 +6288,8 @@ impl Entity {
 
     /// Distinguish no connection from a connection without a live holder.
     pub fn leash_connection(&self) -> Option<Option<Arc<dyn EntityBase>>> {
-        self.leashed_to
+        self.cold()?
+            .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
@@ -6268,10 +6304,12 @@ impl Entity {
     }
 
     pub fn has_leash_data(&self) -> bool {
-        self.leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        self.cold().is_some_and(|cold| {
+            cold.leashed_to
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        })
     }
 
     /// Vanilla `Leashable.leashableLeashedTo`: entities in the 32 block box around this one
@@ -6336,8 +6374,11 @@ impl Entity {
     }
 
     pub fn write_leash_data(&self, nbt: &mut NbtCompound) {
+        let Some(cold) = self.cold() else {
+            return;
+        };
         let leash = {
-            let current = self
+            let current = cold
                 .leashed_to
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6354,7 +6395,7 @@ impl Entity {
             }
         };
         let leash = leash.or_else(|| {
-            *self
+            *cold
                 .delayed_leash
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -6378,12 +6419,24 @@ impl Entity {
         };
         if leash.is_none() {
             self.remove_leash();
+            if let Some(cold) = self.cold() {
+                *cold
+                    .leashed_to
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                *cold
+                    .delayed_leash
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+            return;
         }
-        *self
+        let cold = self.cold_or_init();
+        *cold
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
+        *cold
             .delayed_leash
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = leash;
@@ -6410,7 +6463,10 @@ impl Entity {
             ),
         };
         if missing && self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
-            let mut pending = self
+            let Some(cold) = self.cold() else {
+                return;
+            };
+            let mut pending = cold
                 .delayed_leash
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6446,7 +6502,10 @@ impl Entity {
 
     /// Applies leash snapping and the elastic pull. Mobs handle the other outcomes.
     pub fn tick_leash(&self, caller: &dyn EntityBase) -> LeashTick {
-        let delayed = *self
+        let Some(cold) = self.cold() else {
+            return LeashTick::Unleashed;
+        };
+        let delayed = *cold
             .delayed_leash
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6455,7 +6514,7 @@ impl Entity {
         }
 
         let holder = {
-            let Ok(guard) = self.leashed_to.try_lock() else {
+            let Ok(guard) = cold.leashed_to.try_lock() else {
                 return LeashTick::NotLeashed;
             };
             match guard.as_ref() {
@@ -6524,9 +6583,9 @@ impl Entity {
             LeashTick::CloseRange(holder)
         };
 
-        let momentum = self.leash_angular_momentum.load();
+        let momentum = cold.leash_angular_momentum.load();
         self.yaw.store(self.yaw.load() - momentum as f32);
-        self.leash_angular_momentum
+        cold.leash_angular_momentum
             .store(momentum * f64::from(self.leash_angular_friction()));
         result
     }
@@ -6602,8 +6661,9 @@ impl Entity {
         }
 
         let scale = if quad_connection { 0.25 } else { 1.0 };
-        self.leash_angular_momentum.store(
-            self.leash_angular_momentum.load() + LEASH_TORSIONAL_ELASTICITY * torque * scale,
+        let cold = self.cold_or_init();
+        cold.leash_angular_momentum.store(
+            cold.leash_angular_momentum.load() + LEASH_TORSIONAL_ELASTICITY * torque * scale,
         );
         let relative_velocity = holder_movement(holder) - caller.known_movement();
         let pull = (force * scale).multiply(
@@ -6719,6 +6779,7 @@ impl Entity {
     pub fn set_custom_seat(&self, index: usize, offset: [f64; 3]) {
         let _mutation = self.checkpoint_mutation();
         let mut seats = self
+            .cold_or_init()
             .custom_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6738,17 +6799,20 @@ impl Entity {
         {
             return false;
         }
-        self.custom_rider_offset.store(Some((vehicle, offset)));
+        self.cold_or_init()
+            .custom_rider_offset
+            .store(Some((vehicle, offset)));
         true
     }
 
     fn rider_offset_for(&self, vehicle: i32) -> Option<Vector3<f64>> {
-        let (mount, [x, y, z]) = self.custom_rider_offset.load()?;
+        let (mount, [x, y, z]) = self.cold()?.custom_rider_offset.load()?;
         (mount == vehicle).then_some(Vector3::new(x, y, z))
     }
 
     fn custom_seat(&self, index: usize) -> Option<Vector3<f64>> {
         let seats = self
+            .cold()?
             .custom_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6768,6 +6832,7 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut seats = self
+            .cold_or_init()
             .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6800,7 +6865,8 @@ impl Entity {
     }
 
     pub fn passenger_seat(&self, passenger: i32) -> Option<usize> {
-        self.stable_seats
+        self.cold()?
+            .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()?
@@ -6812,6 +6878,7 @@ impl Entity {
     /// Restore a saved non-player passenger's index before the layout is configured.
     pub(crate) fn restore_passenger_seat(&self, passenger: i32, index: usize) {
         let mut seats = self
+            .cold_or_init()
             .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6848,7 +6915,10 @@ impl Entity {
             if !passengers.iter().any(|entry| Arc::ptr_eq(entry, &rider)) {
                 return false;
             }
-            let mut seats = self
+            let Some(cold) = self.cold() else {
+                return false;
+            };
+            let mut seats = cold
                 .stable_seats
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6886,7 +6956,10 @@ impl Entity {
     /// Optional exact local dismount point for each fixed seat.
     pub fn set_stable_seat_dismounts(&self, offsets: Vec<[f64; 3]>) -> bool {
         let _mutation = self.checkpoint_mutation();
-        let mut seats = self
+        let Some(cold) = self.cold() else {
+            return false;
+        };
+        let mut seats = cold
             .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6909,7 +6982,10 @@ impl Entity {
     ) -> bool {
         let id = passenger.get_entity().entity_id;
         let class = riding_policy::class(passenger);
-        let mut seats = self
+        let Some(cold) = self.cold() else {
+            return requested.is_none();
+        };
+        let mut seats = cold
             .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6928,7 +7004,10 @@ impl Entity {
         requested: Option<usize>,
         allowed: Option<u64>,
     ) -> bool {
-        self.stable_seats
+        let Some(cold) = self.cold() else {
+            return requested.is_none() && allowed.is_none();
+        };
+        cold.stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
@@ -6942,6 +7021,7 @@ impl Entity {
 
     fn release_passenger_seat(&self, passenger: i32) -> Option<([f64; 3], bool)> {
         let mut seats = self
+            .cold()?
             .stable_seats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6959,17 +7039,20 @@ impl Entity {
     /// Set preferred local dismount candidates; unsafe positions are skipped at dismount.
     pub fn set_custom_dismount(&self, offsets: Vec<[f64; 3]>) {
         let _mutation = self.checkpoint_mutation();
-        *self
+        let cold = self.cold_or_init();
+        *cold
             .custom_dismount
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = offsets;
-        self.ground_side_dismount.store(false, Relaxed);
+        cold.ground_side_dismount.store(false, Relaxed);
     }
 
     /// Use the native horse-style side search with live rider and vehicle bounds.
     pub fn set_ground_side_dismount(&self) {
         let _mutation = self.checkpoint_mutation();
-        self.ground_side_dismount.store(true, Relaxed);
+        self.cold_or_init()
+            .ground_side_dismount
+            .store(true, Relaxed);
     }
 
     fn custom_dismount_position(
@@ -6978,6 +7061,7 @@ impl Entity {
         world: &World,
     ) -> Option<Vector3<f64>> {
         let offsets = self
+            .cold()?
             .custom_dismount
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7055,15 +7139,18 @@ impl Entity {
     }
 
     pub fn is_leashed(&self) -> bool {
-        self.leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|link| matches!(link, LeashLink::Live(h) if h.strong_count() > 0))
+        self.cold().is_some_and(|cold| {
+            cold.leashed_to
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|link| matches!(link, LeashLink::Live(h) if h.strong_count() > 0))
+        })
     }
 
     pub fn get_leash_holder(&self) -> Option<Arc<dyn EntityBase>> {
-        self.leashed_to
+        self.cold()?
+            .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
@@ -7071,8 +7158,11 @@ impl Entity {
     }
 
     pub(crate) fn leash_tick_links(&self) -> (Option<i32>, Option<Uuid>) {
+        let Some(cold) = self.cold() else {
+            return (None, None);
+        };
         let holder = {
-            let current = self
+            let current = cold
                 .leashed_to
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -7085,7 +7175,7 @@ impl Entity {
                 .and_then(LeashLink::holder)
                 .map(|holder| holder.get_entity().entity_id)
         };
-        let pending = match *self
+        let pending = match *cold
             .delayed_leash
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7502,7 +7592,9 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    passenger.get_entity().custom_rider_offset.store(None);
+                    if let Some(cold) = passenger.get_entity().cold() {
+                        cold.custom_rider_offset.store(None);
+                    }
                     if let Some(player) = passenger.get_player() {
                         player.pending_riding_jump.store(None);
                     }
@@ -7606,11 +7698,12 @@ impl Entity {
             // Preserve explicitly configured dismounts before using the native vehicle rules.
             if passenger.get_living_entity().is_none()
                 && seat_dismount.is_none()
-                && self
-                    .custom_dismount
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_empty()
+                && self.cold().is_none_or(|cold| {
+                    cold.custom_dismount
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_empty()
+                })
             {
                 return;
             }
@@ -7631,7 +7724,9 @@ impl Entity {
                         .then_some(target)
                 })
                 .or_else(|| {
-                    (self.ground_side_dismount.load(Relaxed)
+                    (self
+                        .cold()
+                        .is_some_and(|cold| cold.ground_side_dismount.load(Relaxed))
                         && passenger.get_living_entity().is_some())
                     .then(|| dismount_helper::horse_dismount_location(self, passenger.as_ref()))
                 })
@@ -7719,12 +7814,14 @@ impl Entity {
             || passenger.get_living_entity().is_none()
             || !passenger.saves_with_chunk()
             || self.entity_type != &EntityType::INTERACTION
-            || self.ground_side_dismount.load(Relaxed)
+            || self
+                .cold()
+                .is_some_and(|cold| cold.ground_side_dismount.load(Relaxed))
         {
             return None;
         }
         let offset = {
-            let seats = self.stable_seats.lock().ok()?;
+            let seats = self.cold()?.stable_seats.lock().ok()?;
             let seats = seats.as_ref()?;
             let index = *seats.riders.get(&rider.entity_id)?;
             if seats
@@ -7796,7 +7893,9 @@ impl Entity {
                 return false;
             }
             *vehicle = None;
-            rider.custom_rider_offset.store(None);
+            if let Some(cold) = rider.cold() {
+                cold.custom_rider_offset.store(None);
+            }
             passengers.remove(index);
             self.release_passenger_seat(rider.entity_id);
             passengers

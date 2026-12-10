@@ -7,7 +7,7 @@ use crate::pumpkin::plugin::recipe::{
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
-    OwnedRecipeIngredient, OwnedRecipeResult,
+    OwnedRecipeIngredient, OwnedRecipeResult, intern_recipe_str,
 };
 use pumpkin_wasm_host_common::state::PluginHostState;
 use wasmtime::component::Resource;
@@ -29,19 +29,23 @@ impl HostRecipeManager for PluginHostState {
             .map_or(RecipeCategoryTypes::Misc, to_data_category);
 
         let owned_recipe = OwnedCraftingRecipe::Shaped {
-            recipe_id: Some(id),
+            recipe_id: Some(intern_recipe_str(&id)),
             exclusions: Vec::new(),
             category,
-            group: recipe.group,
+            group: recipe.group.as_deref().map(intern_recipe_str),
             show_notification: recipe.show_notification.unwrap_or(true),
             key: recipe
                 .key
                 .into_iter()
                 .map(|(k, ing)| (k.chars().next().unwrap_or(' '), to_owned_ingredient(ing)))
                 .collect(),
-            pattern: recipe.pattern,
+            pattern: recipe
+                .pattern
+                .iter()
+                .map(|p| intern_recipe_str(p))
+                .collect(),
             result: OwnedRecipeResult {
-                item_id: result_stack.item.registry_key.to_string(),
+                item_id: intern_recipe_str(result_stack.item.registry_key),
                 count: result_stack.item_count,
             },
         };
@@ -70,17 +74,17 @@ impl HostRecipeManager for PluginHostState {
             .map_or(RecipeCategoryTypes::Misc, to_data_category);
 
         let owned_recipe = OwnedCraftingRecipe::Shapeless {
-            recipe_id: Some(id),
+            recipe_id: Some(intern_recipe_str(&id)),
             exclusions: Vec::new(),
             category,
-            group: recipe.group,
+            group: recipe.group.as_deref().map(intern_recipe_str),
             ingredients: recipe
                 .ingredients
                 .into_iter()
                 .map(to_owned_ingredient)
                 .collect(),
             result: OwnedRecipeResult {
-                item_id: result_stack.item.registry_key.to_string(),
+                item_id: intern_recipe_str(result_stack.item.registry_key),
                 count: result_stack.item_count,
             },
         };
@@ -110,14 +114,14 @@ impl HostRecipeManager for PluginHostState {
             .map_or(RecipeCategoryTypes::Misc, to_data_category);
 
         let owned_cooking = OwnedCookingRecipe {
-            recipe_id: id,
+            recipe_id: intern_recipe_str(&id),
             category,
-            group: recipe.group,
+            group: recipe.group.as_deref().map(intern_recipe_str),
             ingredient: to_owned_ingredient(recipe.ingredient),
             cooking_time: recipe.cooking_time as i32,
             experience: recipe.experience,
             result: OwnedRecipeResult {
-                item_id: result_stack.item.registry_key.to_string(),
+                item_id: intern_recipe_str(result_stack.item.registry_key),
                 count: result_stack.item_count,
             },
         };
@@ -163,8 +167,10 @@ const fn to_data_category(cat: WitRecipeCategory) -> RecipeCategoryTypes {
 
 fn to_owned_ingredient(ing: WitIngredient) -> OwnedRecipeIngredient {
     match ing {
-        WitIngredient::Item(id) => OwnedRecipeIngredient::Simple(id),
-        WitIngredient::Tag(tag) => OwnedRecipeIngredient::Tagged(tag),
-        WitIngredient::OneOf(items) => OwnedRecipeIngredient::OneOf(items),
+        WitIngredient::Item(id) => OwnedRecipeIngredient::Simple(intern_recipe_str(&id)),
+        WitIngredient::Tag(tag) => OwnedRecipeIngredient::Tagged(intern_recipe_str(&tag)),
+        WitIngredient::OneOf(items) => {
+            OwnedRecipeIngredient::OneOf(items.iter().map(|i| intern_recipe_str(i)).collect())
+        }
     }
 }

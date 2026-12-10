@@ -1382,7 +1382,7 @@ fn excluded_match<'a>(
             return Some(false);
         }
         for id in recipe.exclusions() {
-            if let Some(other) = by_id.get(id.as_str())
+            if let Some(other) = by_id.get(id.as_ref())
                 && excluded_match(other, by_id, matches, active, memo)?
             {
                 return Some(false);
@@ -1486,7 +1486,7 @@ pub fn for_each_matching_crafting_recipe(
         if dynamic.iter().any(
             |recipe| matches!(recipe, DynamicRecipe::Crafting(c) if !c.exclusions().is_empty()),
         ) {
-            for recipe in &dynamic {
+            for recipe in dynamic.iter() {
                 if let DynamicRecipe::Crafting(crafting) = recipe
                     && let Some(id) = recipe.recipe_id()
                 {
@@ -1508,7 +1508,7 @@ pub fn for_each_matching_crafting_recipe(
             )
             .is_some()
         };
-        for recipe in &dynamic {
+        for recipe in dynamic.iter() {
             if let DynamicRecipe::Crafting(crafting) = recipe
                 && let Some(mut result) = recipe_matches(
                     GenericRecipe::Dynamic(crafting),
@@ -2426,8 +2426,8 @@ mod tests {
     fn filtered_generated_recipe_cannot_be_crafted() {
         struct Filtered;
         impl RecipeProvider for Filtered {
-            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-                Vec::new()
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+                Arc::from([])
             }
             fn blocked_vanilla_recipes(&self) -> Option<Arc<HashSet<&'static str>>> {
                 Some(Arc::new(HashSet::from(["minecraft:bookshelf"])))
@@ -2453,26 +2453,28 @@ mod tests {
 
         struct Shards(Vec<DynamicRecipe>);
         impl RecipeProvider for Shards {
-            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
-                self.0.clone()
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
+                Arc::from(self.0.as_slice())
             }
         }
-        let recipe =
-            |id: &str, ingredient: OwnedRecipeIngredient, result: &str, exclusions: Vec<String>| {
-                DynamicRecipe::Crafting(OwnedCraftingRecipe::Shaped {
-                    recipe_id: Some(id.into()),
-                    exclusions,
-                    category: RecipeCategoryTypes::Misc,
-                    group: None,
-                    show_notification: true,
-                    key: vec![('#', ingredient)],
-                    pattern: vec!["##".into(), "##".into()],
-                    result: OwnedRecipeResult {
-                        item_id: result.into(),
-                        count: 1,
-                    },
-                })
-            };
+        let recipe = |id: &str,
+                      ingredient: OwnedRecipeIngredient,
+                      result: &str,
+                      exclusions: Vec<Arc<str>>| {
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shaped {
+                recipe_id: Some(id.into()),
+                exclusions,
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                show_notification: true,
+                key: vec![('#', ingredient)],
+                pattern: vec!["##".into(), "##".into()],
+                result: OwnedRecipeResult {
+                    item_id: result.into(),
+                    count: 1,
+                },
+            })
+        };
         let provider = Shards(vec![
             recipe(
                 "test:mixed",
@@ -2536,7 +2538,7 @@ mod tests {
 
         struct Conflicts;
         impl RecipeProvider for Conflicts {
-            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
                 ["minecraft:diamond", "minecraft:emerald"]
                     .into_iter()
                     .enumerate()
@@ -2612,7 +2614,7 @@ mod tests {
         #[derive(Default)]
         struct Conflicts(AtomicBool);
         impl RecipeProvider for Conflicts {
-            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
                 let mut recipes: Vec<_> = ["minecraft:diamond", "minecraft:emerald"]
                     .into_iter()
                     .enumerate()
@@ -2750,9 +2752,9 @@ mod tests {
 
         struct ReloadableRecipes(AtomicBool);
         impl RecipeProvider for ReloadableRecipes {
-            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+            fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]> {
                 if self.0.load(Ordering::Acquire) {
-                    return Vec::new();
+                    return Arc::from([]);
                 }
                 ["minecraft:diamond", "minecraft:emerald"]
                     .into_iter()
