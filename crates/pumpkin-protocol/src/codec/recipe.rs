@@ -7,9 +7,7 @@ use pumpkin_data::tag::Taggable;
 
 static RECIPE_STR_INTERNER: OnceLock<Mutex<HashSet<Arc<str>>>> = OnceLock::new();
 
-/// Interns recipe identifiers, item/tag IDs, groups, and pattern rows so
-/// datapack and modded recipes share a single `Arc<str>` allocation per unique
-/// string instead of duplicating `String` heaps across thousands of recipes.
+/// Interns a recipe string into a shared `Arc<str>`.
 #[must_use]
 pub fn intern_recipe_str(s: &str) -> Arc<str> {
     let interner = RECIPE_STR_INTERNER.get_or_init(|| Mutex::new(HashSet::new()));

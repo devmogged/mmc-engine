@@ -1981,9 +1981,7 @@ struct MultipartFrame {
     previous: Vec<(BoundingBox, f32)>,
 }
 
-/// Cold optional state allocated lazily on first use so common entities
-/// (items, XP orbs, unmounted/unleashed mobs) avoid ~360 bytes of inline
-/// mutexes and atomics.
+/// Cold optional entity state allocated lazily on first use.
 #[derive(Default)]
 struct EntityCold {
     previous_multipart: std::sync::Mutex<Option<Box<MultipartFrame>>>,
