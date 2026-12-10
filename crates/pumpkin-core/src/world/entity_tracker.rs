@@ -108,6 +108,8 @@ pub struct TrackedEntity {
     pub update_interval: u32,
     pub track_deltas: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<Player>>>,
+    /// Total players in `seen_by` for lock-free empty fast paths.
+    viewer_count: AtomicU32,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
@@ -159,6 +161,7 @@ impl TrackedEntity {
             update_interval,
             track_deltas,
             seen_by: RwLock::default(),
+            viewer_count: AtomicU32::new(0),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
@@ -184,15 +187,14 @@ impl TrackedEntity {
 
     #[must_use]
     pub fn has_viewers(&self) -> bool {
-        !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.viewer_count.load(Relaxed) > 0
     }
 
     #[must_use]
     pub fn is_seen_by(&self, uuid: &Uuid) -> bool {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return false;
+        }
         self.seen_by
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -680,30 +682,22 @@ impl TrackedEntity {
         );
     }
 
-    fn collect_indirect_passengers(
-        entity: &Arc<dyn EntityBase>,
-        result: &mut Vec<Arc<dyn EntityBase>>,
-    ) {
+    fn max_passenger_tracking_range(entity: &Arc<dyn EntityBase>, mut max_range: u32) -> u32 {
         if let Ok(passengers) = entity.get_entity().passengers.try_lock() {
             for passenger in passengers.iter() {
-                result.push(passenger.clone());
-                Self::collect_indirect_passengers(passenger, result);
+                let passenger_range = passenger.get_entity().entity_type.client_tracking_range;
+                if passenger_range > max_range {
+                    max_range = passenger_range;
+                }
+                max_range = Self::max_passenger_tracking_range(passenger, max_range);
             }
         }
+        max_range
     }
 
     #[must_use]
     pub fn get_effective_range(&self) -> u32 {
-        let mut effective_range = self.tracking_range;
-        let mut passengers = Vec::new();
-        Self::collect_indirect_passengers(&self.entity, &mut passengers);
-        for passenger in passengers {
-            let passenger_range = passenger.get_entity().entity_type.client_tracking_range;
-            if passenger_range > effective_range {
-                effective_range = passenger_range;
-            }
-        }
-        effective_range
+        Self::max_passenger_tracking_range(&self.entity, self.tracking_range)
     }
 
     fn broadcast_to_player(&self, player: &Player) -> bool {
@@ -784,12 +778,17 @@ impl TrackedEntity {
                 {
                     return;
                 }
-                let inserted = self
-                    .seen_by
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(player.gameprofile.id, player.clone())
-                    .is_none();
+                let inserted = {
+                    let mut guard = self
+                        .seen_by
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let inserted = guard
+                        .insert(player.gameprofile.id, player.clone())
+                        .is_none();
+                    self.viewer_count.store(guard.len() as u32, Relaxed);
+                    inserted
+                };
                 if inserted {
                     if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
                         self.bedrock_watchers.fetch_add(1, Relaxed);
@@ -1241,12 +1240,16 @@ impl TrackedEntity {
     }
 
     pub fn broadcast_removed(&self, _world: &World) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let had_bedrock = self.bedrock_watchers.swap(0, Relaxed) > 0;
         let seen_by = {
             let mut guard = self
                 .seen_by
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.viewer_count.store(0, Relaxed);
             std::mem::take(&mut *guard)
         };
         if seen_by.is_empty() {
@@ -1269,20 +1272,24 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
-        if !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&player.gameprofile.id)
+        if self.viewer_count.load(Relaxed) == 0
+            || !self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&player.gameprofile.id)
         {
             return;
         }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
+        let removed = {
+            let mut guard = self
+                .seen_by
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let removed = guard.remove(&player.gameprofile.id).is_some();
+            self.viewer_count.store(guard.len() as u32, Relaxed);
+            removed
+        };
         if removed {
             if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
                 self.bedrock_watchers.fetch_sub(1, Relaxed);
@@ -1293,26 +1300,33 @@ impl TrackedEntity {
 
     /// Forgets the player as a viewer without a removal packet; the client already dropped it.
     pub fn forget_player(&self, player: &Player) {
-        if !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&player.gameprofile.id)
+        if self.viewer_count.load(Relaxed) == 0
+            || !self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&player.gameprofile.id)
         {
             return;
         }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
+        let removed = {
+            let mut guard = self
+                .seen_by
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let removed = guard.remove(&player.gameprofile.id).is_some();
+            self.viewer_count.store(guard.len() as u32, Relaxed);
+            removed
+        };
         if removed && matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
             self.bedrock_watchers.fetch_sub(1, Relaxed);
         }
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1329,6 +1343,9 @@ impl TrackedEntity {
         packet: &P,
         _world: &World,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1353,6 +1370,9 @@ impl TrackedEntity {
         packet: &P,
         _world: &World,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1436,6 +1456,9 @@ impl TrackedEntity {
         be_packet: &B,
         _world: &World,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1487,6 +1510,9 @@ impl TrackedEntity {
         _world: &World,
         filter: F,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1508,6 +1534,9 @@ impl TrackedEntity {
         _world: &World,
         filter: F,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1683,6 +1712,9 @@ impl EntityTracker {
 
     pub fn update_all(&self, world: &World) {
         let players = world.players.load();
+        if players.is_empty() {
+            return;
+        }
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
             .map(|player| {
@@ -1744,7 +1776,9 @@ impl EntityTracker {
 
         tracked_entities.par_iter().for_each(|tracked| {
             if tracked.entity.get_player().is_none() {
-                tracked.send_changes(world);
+                if tracked.has_viewers() {
+                    tracked.send_changes(world);
+                }
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
