@@ -1,6 +1,7 @@
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
+pub mod connectionless_actor;
 pub mod mining_overflow;
 mod shoulders;
 pub mod simulated_player;
@@ -721,6 +722,8 @@ pub struct Player {
     pub gameprofile: GameProfile,
     /// The client connection associated with the player.
     pub client: Arc<ClientPlatform>,
+    connectionless_actor: bool,
+    connectionless_self: OnceLock<Weak<Self>>,
     /// The player's inventory.
     pub inventory: Arc<PlayerInventory>,
     pub(crate) menu_save_lock: std::sync::Mutex<()>,
@@ -1025,11 +1028,23 @@ impl Player {
 
     /// A short-lived placement context, never admitted to the world or player list.
     pub(crate) fn placement_actor(world: &Arc<World>) -> Self {
+        Self::unadmitted_player(world, Uuid::new_v4(), "[Automation]".into())
+    }
+
+    /// A survival action context with no connection, chunk tickets or world admission.
+    /// The caller owns its identity and inventory; it must never be added as a player.
+    pub fn connectionless_actor(world: &Arc<World>, id: Uuid, name: String) -> Self {
+        let mut player = Self::unadmitted_player(world, id, name);
+        player.connectionless_actor = true;
+        player
+    }
+
+    fn unadmitted_player(world: &Arc<World>, id: Uuid, name: String) -> Self {
         Self::new_inner(
             Arc::new(ClientPlatform::simulated_player(false)),
             GameProfile {
-                id: Uuid::new_v4(),
-                name: "[Automation]".into(),
+                id,
+                name,
                 properties: ArcSwap::from_pointee(Vec::new()),
                 profile_actions: None,
             },
@@ -1041,6 +1056,19 @@ impl Player {
             GameMode::Survival,
             false,
         )
+    }
+
+    pub const fn is_connectionless_actor(&self) -> bool {
+        self.connectionless_actor
+    }
+
+    /// Obtain the native event source without admitting machinery to the player list.
+    pub(crate) fn event_player(&self, world: &World) -> Option<Arc<Self>> {
+        if self.is_connectionless_actor() {
+            self.connectionless_self.get().and_then(Weak::upgrade)
+        } else {
+            world.get_player_by_uuid(self.gameprofile.id)
+        }
     }
 
     #[expect(clippy::too_many_lines, clippy::items_after_statements)]
@@ -1153,6 +1181,8 @@ impl Player {
             )),
             gameprofile,
             client,
+            connectionless_actor: false,
+            connectionless_self: OnceLock::new(),
             awaiting_teleport: Mutex::new(None),
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
@@ -2385,10 +2415,7 @@ impl Player {
 
         let original_item = stack.item;
         let world = self.world();
-        let player_context = world
-            .server
-            .upgrade()
-            .zip(world.get_player_by_uuid(self.gameprofile.id));
+        let player_context = world.server.upgrade().zip(self.event_player(&world));
         let amount = if let Some((server, player)) = &player_context {
             let mut event =
                 crate::plugin::api::events::player::player_item_damage::PlayerItemDamageEvent::new(
@@ -4775,6 +4802,9 @@ impl Player {
     }
 
     pub fn increment_stat(&self, category: statistics::StatisticCategory, stat: i32, amount: i32) {
+        if self.is_connectionless_actor() {
+            return;
+        }
         let final_amount = if let Some(server) = self.world().server.upgrade()
             && server
                 .plugin_manager
@@ -8450,6 +8480,9 @@ impl Player {
         screen_handler_factory: &dyn ScreenHandlerFactory,
         block_pos: Option<BlockPos>,
     ) -> Option<u8> {
+        if self.is_connectionless_actor() {
+            return None;
+        }
         let custom_name = block_pos
             .and_then(|pos| self.world().get_block_entity(&pos))
             .and_then(|be| be.get_custom_name());
@@ -8678,6 +8711,9 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
+        if self.is_connectionless_actor() {
+            return;
+        }
         if !self
             .current_screen_handler
             .lock()
@@ -9129,6 +9165,9 @@ impl Player {
 
     /// Swing the hand of the player
     pub fn swing_hand(&self, hand: Hand, all: bool) {
+        if self.is_connectionless_actor() {
+            return;
+        }
         let world = self.world();
         let entity_id = self.entity_id();
 

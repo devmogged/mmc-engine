@@ -8124,6 +8124,9 @@ impl World {
     ///
     /// * `player`: An `Arc<Player>` reference to the player object.
     pub fn add_player(&self, player: &Arc<Player>) -> Result<(), String> {
+        if player.is_connectionless_actor() {
+            return Err("Connectionless actors cannot join a world".into());
+        }
         self.players.rcu(|current_list| {
             let mut new_list = (**current_list).clone();
             new_list.push(player.clone());
@@ -8475,6 +8478,10 @@ impl World {
             return false;
         }
 
+        if crate::entity::player::connectionless_actor::capture_item(self, entity.as_ref()) {
+            return true;
+        }
+
         if let Some(hook) = ITEM_SPAWN_REPLACEMENT.get()
             && let Some(item) = entity.get_item_entity()
             && item.eligible_for_spawn_replacement()
@@ -8533,6 +8540,12 @@ impl World {
 
     #[expect(clippy::needless_pass_by_value)]
     fn add_entity_when(&self, entity: Arc<dyn EntityBase>, commit: impl FnOnce() -> bool) -> bool {
+        if entity
+            .get_player()
+            .is_some_and(Player::is_connectionless_actor)
+        {
+            return false;
+        }
         let base_entity = entity.get_entity();
         crate::entity::private_container::prepare(entity.as_ref(), false);
 

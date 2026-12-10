@@ -10,7 +10,6 @@ impl JavaClient {
         }
         player.update_last_action_time();
 
-        let inventory = player.inventory();
         let Ok(hand) = Hand::from_packet_id(use_item.hand.0) else {
             self.try_kick(&TextComponent::text("InvalidHand"));
             return;
@@ -23,12 +22,30 @@ impl JavaClient {
         }
         self.update_sequence(use_item.sequence.0);
 
-        if self.pre_use_gesture.handled() {
+        Self::use_item(
+            player,
+            hand,
+            (use_item.yaw, use_item.pitch),
+            server,
+            Some(self),
+        );
+    }
+
+    pub(crate) fn use_item(
+        player: &Arc<Player>,
+        hand: Hand,
+        (ray_yaw, ray_pitch): (f32, f32),
+        server: &Arc<Server>,
+        client: Option<&Self>,
+    ) -> BlockActionResult {
+        let local_gesture = crate::net::java::PreUseGesture::default();
+        let gesture = client.map_or(&local_gesture, |client| &client.pre_use_gesture);
+        if gesture.handled() {
             player.resync_predicted_hand(hand);
-            return;
+            return BlockActionResult::Consume;
         }
 
-        let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        let mut item_in_hand = player.inventory().get_stack_in_hand(hand);
 
         let mut consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
@@ -37,7 +54,7 @@ impl JavaClient {
             );
         consume_event = server.plugin_manager.fire_blocking(server, consume_event);
         if consume_event.cancelled {
-            return;
+            return BlockActionResult::Fail;
         }
 
         let (item_id, _item) = (item_in_hand.item.id, item_in_hand.item);
@@ -45,10 +62,9 @@ impl JavaClient {
 
         let hit = player.world().clip(&pumpkin_world::clip::ClipContext::new(
             player.eye_position(),
-            player.eye_position().add(
-                &(Vector3::rotation_vector(f64::from(use_item.pitch), f64::from(use_item.yaw))
-                    * 4.5),
-            ),
+            player
+                .eye_position()
+                .add(&(Vector3::rotation_vector(f64::from(ray_pitch), f64::from(ray_yaw)) * 4.5)),
             pumpkin_world::clip::ClipBlock::Outline,
             pumpkin_world::clip::ClipFluid::None,
         ));
@@ -65,24 +81,28 @@ impl JavaClient {
             )
         };
         let (item_for_use, stack_for_use) = (item_in_hand.item, item_in_hand.clone());
-        let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
-            (use_item.yaw, use_item.pitch)
-        } else {
-            player.rotation()
-        };
+        let (use_yaw, use_pitch) =
+            if client.is_none_or(|client| client.version.load() >= JavaMinecraftVersion::V_1_21) {
+                (ray_yaw, ray_pitch)
+            } else {
+                player.rotation()
+            };
         if !Self::should_continue_use_after_fish_event(server, player, hand, item_for_use) {
-            return;
+            return BlockActionResult::Fail;
         }
 
         send_cancellable_blocking! {{
             server;
             event;
+            'cancelled: {
+                return BlockActionResult::Fail;
+            }
             'after: {
-                if self.pre_use_gesture.offer(hand, || {
+                if gesture.offer(hand, || {
                     pre_use_ray(player, hand, use_yaw, use_pitch, None)
                 }) == PreUseRayResult::Handled {
                     player.resync_predicted_hand(hand);
-                    return;
+                    return BlockActionResult::Consume;
                 }
                 server
                     .item_registry
@@ -92,6 +112,7 @@ impl JavaClient {
                     );
             }
         }}
+        BlockActionResult::Success
     }
 
     fn prepare_hand_item_for_use(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) {

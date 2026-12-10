@@ -111,54 +111,7 @@ impl JavaClient {
                             let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
                                 return;
                             };
-                            let mut stack = player.inventory().get_stack_in_hand(hand);
-                            let before = stack.clone();
-                            let native_interaction =
-                                event.target.interact_with_hand_at(player, &mut stack, hand, event.target_position);
-                            let mut interacted = native_interaction
-                                .unwrap_or_else(|| event.target.interact(player, &mut stack));
-                            let item_id = before.item.id;
-                            if !interacted {
-                                interacted = server
-                                    .item_registry
-                                    .use_on_entity(&mut stack, player, event.target.clone());
-                            }
-                            if interacted || !stack.are_equal(&before) {
-                                let is_baby =
-                                    event.target.get_entity().age.load(Ordering::Relaxed) < 0;
-                                let player_wearing_safe_armor =
-                                    crate::entity::mob::piglin_ai::PiglinAi::is_wearing_safe_armor(
-                                        &player.living_entity,
-                                    );
-                                player.trigger_advancement(
-                                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerInteractedWithEntity {
-                                        entity_type: crate::entity::player::advancement::trigger::criterion_entity_type(event.target.as_ref()),
-                                        item_id: before.item.registry_key.to_string(),
-                                        is_baby,
-                                        player_wearing_safe_armor,
-                                    },
-                                );
-                            }
-                            if native_interaction.is_none() && !stack.are_equal(&before) {
-                                player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
-                                if before.is_damageable() && stack.is_empty() {
-                                    player.increment_stat(
-                                        StatisticCategory::Broken,
-                                        item_id as i32,
-                                        1,
-                                    );
-                                    player.world().send_entity_status(
-                                        player.get_entity(),
-                                        crate::entity::equipment_break_status(
-                                            &crate::entity::hand_equipment_slot(hand),
-                                        ),
-                                        ActorEventID::None,
-                                    );
-                                }
-                            }
-                            if !stack.are_equal(&before) {
-                                player.inventory().set_stack_in_hand(hand, stack);
-                            }
+                            Self::interact_entity_item(player, &event.target, hand, event.target_position, server);
                         }
                     }
                 }
@@ -181,5 +134,59 @@ impl JavaClient {
                 }
             }}
         }
+    }
+
+    pub(crate) fn interact_entity_item(
+        player: &Arc<Player>,
+        target: &Arc<dyn EntityBase>,
+        hand: Hand,
+        target_position: Option<Vector3<f64>>,
+        server: &Server,
+    ) -> bool {
+        let mut stack = player.inventory().get_stack_in_hand(hand);
+        let before = stack.clone();
+        let native_interaction =
+            target.interact_with_hand_at(player, &mut stack, hand, target_position);
+        let mut interacted =
+            native_interaction.unwrap_or_else(|| target.interact(player, &mut stack));
+        let item_id = before.item.id;
+        if !interacted {
+            interacted = server
+                .item_registry
+                .use_on_entity(&mut stack, player, target.clone());
+        }
+        if interacted || !stack.are_equal(&before) {
+            let is_baby = target.get_entity().age.load(Ordering::Relaxed) < 0;
+            let player_wearing_safe_armor =
+                crate::entity::mob::piglin_ai::PiglinAi::is_wearing_safe_armor(
+                    &player.living_entity,
+                );
+            player.trigger_advancement(
+                                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerInteractedWithEntity {
+                                        entity_type: crate::entity::player::advancement::trigger::criterion_entity_type(target.as_ref()),
+                                        item_id: before.item.registry_key.to_string(),
+                                        is_baby,
+                                        player_wearing_safe_armor,
+                                    },
+                                );
+        }
+        if native_interaction.is_none() && !stack.are_equal(&before) {
+            player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
+            if before.is_damageable() && stack.is_empty() {
+                player.increment_stat(StatisticCategory::Broken, item_id as i32, 1);
+                player.world().send_entity_status(
+                    player.get_entity(),
+                    crate::entity::equipment_break_status(&crate::entity::hand_equipment_slot(
+                        hand,
+                    )),
+                    ActorEventID::None,
+                );
+            }
+        }
+        let changed = !stack.are_equal(&before);
+        if changed {
+            player.inventory().set_stack_in_hand(hand, stack);
+        }
+        interacted || changed
     }
 }

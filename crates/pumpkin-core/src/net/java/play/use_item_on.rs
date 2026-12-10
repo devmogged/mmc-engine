@@ -7,7 +7,6 @@ use pumpkin_data::{
 use pumpkin_inventory::Inventory;
 
 impl JavaClient {
-    #[allow(clippy::too_many_lines)]
     pub fn handle_use_item_on(
         &self,
         player: &Arc<Player>,
@@ -19,7 +18,20 @@ impl JavaClient {
         }
         player.update_last_action_time();
         self.update_sequence(use_item_on.sequence.0);
+        Self::use_item_on(player, use_item_on, server, Some(self)).map(|_| ())
+    }
 
+    /// Native interaction dispatch. Automation has no packet sequence or client
+    /// gesture to reconcile, but shares the same events and block/item callbacks.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn use_item_on(
+        player: &Arc<Player>,
+        use_item_on: &SUseItemOn,
+        server: &Arc<Server>,
+        client: Option<&Self>,
+    ) -> Result<BlockActionResult, BlockPlacingError> {
+        let local_gesture = crate::net::java::PreUseGesture::default();
+        let gesture = client.map_or(&local_gesture, |client| &client.pre_use_gesture);
         let position = use_item_on.position;
         let cursor_pos = use_item_on.cursor_pos;
 
@@ -39,12 +51,12 @@ impl JavaClient {
             return Err(BlockPlacingError::InvalidHand);
         };
 
-        if self.pre_use_gesture.handled() {
+        if let Some(client) = client.filter(|_| gesture.handled()) {
             let world = player.world();
-            self.sync_block_state_to_client(&world, position);
-            self.sync_block_state_to_client(&world, position.offset(face.to_offset()));
+            client.sync_block_state_to_client(&world, position);
+            client.sync_block_state_to_client(&world, position.offset(face.to_offset()));
             player.resync_predicted_hand(hand);
-            return Ok(());
+            return Ok(BlockActionResult::Consume);
         }
 
         if player.gamemode.load() == GameMode::Spectator {
@@ -68,7 +80,7 @@ impl JavaClient {
                         position,
                         VarInt(state_id.as_u32() as i32),
                     ));
-                    return Ok(());
+                    return Ok(BlockActionResult::Fail);
                 }
             }}
 
@@ -78,7 +90,7 @@ impl JavaClient {
             {
                 player.open_handled_screen(factory.as_ref(), Some(position));
             }
-            return Ok(());
+            return Ok(BlockActionResult::Consume);
         }
 
         let inventory = player.inventory();
@@ -112,7 +124,7 @@ impl JavaClient {
                     position,
                     VarInt(state_id.as_u32() as i32),
                 ));
-                return Ok(());
+                return Ok(BlockActionResult::Fail);
             }
         }}
 
@@ -137,7 +149,7 @@ impl JavaClient {
         } else {
             None
         };
-        let pre_ray = self.pre_use_gesture.offer(hand, || {
+        let pre_ray = gesture.offer(hand, || {
             if use_item_on.is_against_world_border {
                 return None;
             }
@@ -150,10 +162,12 @@ impl JavaClient {
             }
         });
         if pre_ray == PreUseRayResult::Handled {
-            self.sync_block_state_to_client(&world, position);
-            self.sync_block_state_to_client(&world, position.offset(face.to_offset()));
-            player.resync_predicted_hand(hand);
-            return Ok(());
+            if let Some(client) = client {
+                client.sync_block_state_to_client(&world, position);
+                client.sync_block_state_to_client(&world, position.offset(face.to_offset()));
+                player.resync_predicted_hand(hand);
+            }
+            return Ok(BlockActionResult::Consume);
         }
 
         // Content items may intercept before either block interaction or sneak-use.
@@ -176,7 +190,7 @@ impl JavaClient {
                 player.swing_hand(hand, true);
             }
             sync_used_hand_item(player, hand, slot_index, &before, item);
-            return Ok(());
+            return Ok(pre_result);
         };
 
         // Native fence block and lead hooks must use the same admission as pre-use.
@@ -213,14 +227,14 @@ impl JavaClient {
                 if matches!(result, BlockActionResult::SuccessServer) {
                     player.swing_hand(hand, true);
                 }
-                return Ok(());
+                return Ok(result);
             }
         }
 
         if item.is_empty() {
             // TODO item cool down
             // If the hand is empty we stop here
-            return Ok(());
+            return Ok(BlockActionResult::Pass);
         }
 
         let item_result = if native_block_use || item.item != &Item::LEAD {
@@ -294,7 +308,7 @@ impl JavaClient {
             if pumpkin_data::content::item(before.item.id)
                 .is_some_and(|entry| entry.block.is_some())
                 && let Some(equippable) = before.get_data_component::<EquippableImpl>()
-                && self.pre_use_gesture.finish_placement()
+                && gesture.finish_placement()
                 && let Some(slot) = inventory.equipment_slot_index(equippable.slot)
             {
                 player.sync_hand_slot(slot, inventory.get_stack(slot));
@@ -330,7 +344,11 @@ impl JavaClient {
             );
         }
 
-        Ok(())
+        Ok(if placed_position.is_some() {
+            BlockActionResult::Success
+        } else {
+            item_result
+        })
     }
 
     #[expect(clippy::too_many_arguments)]

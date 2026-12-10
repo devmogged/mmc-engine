@@ -363,6 +363,9 @@ impl Player {
         reason = "dispatching all advancement triggers"
     )]
     pub fn trigger_advancement(&self, trigger: AdvancementTrigger) {
+        if self.is_connectionless_actor() {
+            return;
+        }
         match trigger {
             AdvancementTrigger::InventoryChanged => {
                 let mut inventory_items: Vec<predicate::InventoryItemSnapshot<'_>> = Vec::new();
