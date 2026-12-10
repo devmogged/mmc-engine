@@ -270,6 +270,9 @@ impl ExperienceOrbEntity {
         direction: Vector3<f64>,
         amount: u32,
     ) {
+        if crate::entity::player::connectionless_actor::capture_experience(world, amount) {
+            return;
+        }
         let mut amount = amount;
         while amount > 0 {
             let i = Self::round_to_orb_size(amount);

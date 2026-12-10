@@ -3360,7 +3360,12 @@ impl LivingEntity {
             // Like vanilla, stats go to the kill credit, loot and XP to the killing blow.
             let kill_credit = self.get_kill_credit();
 
-            self.update_death_stats(&*dyn_self, kill_credit.as_deref());
+            let detached_killer = killer.filter(|killer| {
+                killer
+                    .get_player()
+                    .is_some_and(crate::entity::player::Player::is_connectionless_actor)
+            });
+            self.update_death_stats(&*dyn_self, detached_killer.or(kill_credit.as_deref()));
 
             if let Some((death, volume)) = self.entity.mob_sounds.get().and_then(|sounds| {
                 sounds

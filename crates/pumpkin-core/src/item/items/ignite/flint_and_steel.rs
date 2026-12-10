@@ -40,7 +40,7 @@ impl ItemBehaviour for FlintAndSteelItem {
         let world = player.world();
         let server_ref = world.server.upgrade();
         if let Some(server_ref) = server_ref {
-            let player_arc = world.get_player_by_uuid(player.gameprofile.id);
+            let player_arc = player.event_player();
             let mut event = crate::plugin::api::events::block::block_ignite::BlockIgniteEvent::new(
                 location,
                 &pumpkin_data::Block::FIRE,
