@@ -278,6 +278,17 @@ impl BlockEntity for HopperBlockEntity {
     fn tick(&self, world: &Arc<World>) {
         self.ticked_game_time
             .store(world.get_world_age(), Ordering::Relaxed);
+        // Vanilla `pushItemsTick`: atomic wrapping decrement floored at 0, move once it hits 0.
+        // Skip the chunk block-state lookup on cooldown ticks when no transfer can run.
+        let previous = self
+            .cooldown_time
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.wrapping_sub(1).max(0))
+            })
+            .unwrap_or_else(|current| current);
+        if previous.wrapping_sub(1) > 0 {
+            return;
+        }
         // The block entity outlives its block by a tick when another Rayon worker replaces it,
         // so guard like `trial_spawner.rs::tick` does. One snapshot for id and state: a second
         // read could already be the replacement, and the pair would not belong together.
@@ -285,15 +296,7 @@ impl BlockEntity for HopperBlockEntity {
         let Some(properties) = hopper_properties(block.id, state.id) else {
             return;
         };
-        // Vanilla `pushItemsTick`: atomic wrapping decrement floored at 0, move once it hits 0.
-        let previous = self
-            .cooldown_time
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                Some(current.wrapping_sub(1).max(0))
-            })
-            .unwrap_or_else(|current| current);
-        if previous.wrapping_sub(1) <= 0
-            && properties.enabled
+        if properties.enabled
             && let Some(entity) = world.get_block_entity(&self.position)
             && let Some(hopper) = entity.as_any().downcast_ref::<Self>()
         {
