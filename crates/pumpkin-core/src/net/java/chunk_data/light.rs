@@ -61,8 +61,12 @@ fn changed_arrays(sections: &[LightContainer], changed: &[u64]) -> (BitSet, BitS
                 arrays.push(vec![*value << 4 | *value; LightContainer::ARRAY_SIZE]);
             }
             LightContainer::Full(data) => {
-                present.set_bit(bit, true);
-                arrays.push(data.to_vec());
+                if section.is_all_zero() {
+                    empty.set_bit(bit, true);
+                } else {
+                    present.set_bit(bit, true);
+                    arrays.push(data.to_vec());
+                }
             }
         }
     }
@@ -230,14 +234,20 @@ pub fn light_data_from_chunk(
         for section_index in 0..num_sections {
             let bit_index = section_index + 1;
 
-            if let LightContainer::Full(data) = &light_engine.sky_light[section_index] {
+            let sky = &light_engine.sky_light[section_index];
+            if let LightContainer::Full(data) = sky
+                && !sky.is_all_zero()
+            {
                 sky_light_mask |= 1 << bit_index;
                 sky_light_arrays.push(data.to_vec());
             } else {
                 sky_light_empty_mask |= 1 << bit_index;
             }
 
-            if let LightContainer::Full(data) = &light_engine.block_light[section_index] {
+            let block = &light_engine.block_light[section_index];
+            if let LightContainer::Full(data) = block
+                && !block.is_all_zero()
+            {
                 block_light_mask |= 1 << bit_index;
                 block_light_arrays.push(data.to_vec());
             } else {

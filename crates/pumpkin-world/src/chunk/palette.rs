@@ -489,26 +489,35 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                         })
                         .collect(),
                     PaletteStorage::Packed4(nibbles) => {
-                        let bpi = blocks_per_i64 as usize;
-                        let n_longs = Self::VOLUME.div_ceil(bpi);
-                        let mut longs = Vec::with_capacity(n_longs);
-                        let mut idx = 0usize;
-                        for _ in 0..n_longs {
-                            let mut acc = 0i64;
-                            for slot in 0..bpi {
-                                if idx >= Self::VOLUME {
-                                    break;
+                        if bits_per_entry == 4 && Self::VOLUME.is_multiple_of(16) {
+                            nibbles
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .map(|chunk| i64::from_le_bytes(*chunk))
+                                .collect()
+                        } else {
+                            let bpi = blocks_per_i64 as usize;
+                            let n_longs = Self::VOLUME.div_ceil(bpi);
+                            let mut longs = Vec::with_capacity(n_longs);
+                            let mut idx = 0usize;
+                            for _ in 0..n_longs {
+                                let mut acc = 0i64;
+                                for slot in 0..bpi {
+                                    if idx >= Self::VOLUME {
+                                        break;
+                                    }
+                                    let key_index = HeterogeneousPaletteData::<V, DIM>::get_packed4(
+                                        nibbles, idx,
+                                    ) as u64;
+                                    acc |= (key_index << (u64::from(bits_per_entry) * slot as u64))
+                                        as i64;
+                                    idx += 1;
                                 }
-                                let key_index =
-                                    HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, idx)
-                                        as u64;
-                                acc |=
-                                    (key_index << (u64::from(bits_per_entry) * slot as u64)) as i64;
-                                idx += 1;
+                                longs.push(acc);
                             }
-                            longs.push(acc);
+                            longs.into_boxed_slice()
                         }
-                        longs.into_boxed_slice()
                     }
                 };
 
