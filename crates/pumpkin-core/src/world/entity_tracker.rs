@@ -101,13 +101,117 @@ struct PlayerViewSnapshot<'a> {
     view_distance: i32,
 }
 
+/// Compact watcher map: zero heap allocations for 0 or 1 viewer, `FxHashMap` for crowds.
+#[derive(Default)]
+enum SeenBy {
+    #[default]
+    Empty,
+    One(Uuid, Arc<Player>),
+    Many(FxHashMap<Uuid, Arc<Player>>),
+}
+
+enum SeenByValues<'a> {
+    Empty,
+    One(std::option::IntoIter<&'a Arc<Player>>),
+    Many(std::collections::hash_map::Values<'a, Uuid, Arc<Player>>),
+}
+
+impl<'a> Iterator for SeenByValues<'a> {
+    type Item = &'a Arc<Player>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Empty => None,
+            Self::One(iter) => iter.next(),
+            Self::Many(iter) => iter.next(),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Empty => (0, Some(0)),
+            Self::One(iter) => iter.size_hint(),
+            Self::Many(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl SeenBy {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    #[inline]
+    fn contains_key(&self, key: &Uuid) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(id, _) => id == key,
+            Self::Many(map) => map.contains_key(key),
+        }
+    }
+
+    #[allow(clippy::single_call_fn)]
+    fn insert(&mut self, key: Uuid, value: Arc<Player>) -> Option<Arc<Player>> {
+        match self {
+            Self::Empty => {
+                *self = Self::One(key, value);
+                None
+            }
+            Self::One(existing_id, existing_val) if *existing_id == key => {
+                Some(std::mem::replace(existing_val, value))
+            }
+            Self::One(_, _) => {
+                if let Self::One(old_id, old_val) = std::mem::take(self) {
+                    let mut map = FxHashMap::with_capacity_and_hasher(4, rustc_hash::FxBuildHasher);
+                    map.insert(old_id, old_val);
+                    map.insert(key, value);
+                    *self = Self::Many(map);
+                }
+                None
+            }
+            Self::Many(map) => map.insert(key, value),
+        }
+    }
+
+    fn remove(&mut self, key: &Uuid) -> Option<Arc<Player>> {
+        match self {
+            Self::Empty => None,
+            Self::One(existing_id, _) if existing_id == key => match std::mem::take(self) {
+                Self::One(_, val) => Some(val),
+                Self::Empty | Self::Many(_) => None,
+            },
+            Self::One(_, _) => None,
+            Self::Many(map) => {
+                let removed = map.remove(key);
+                if map.is_empty() {
+                    *self = Self::Empty;
+                }
+                removed
+            }
+        }
+    }
+
+    #[inline]
+    fn values(&self) -> SeenByValues<'_> {
+        match self {
+            Self::Empty => SeenByValues::Empty,
+            Self::One(_, player) => SeenByValues::One(Some(player).into_iter()),
+            Self::Many(map) => SeenByValues::Many(map.values()),
+        }
+    }
+}
+
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
     pub tracking_range: u32,
     pub update_interval: u32,
     pub track_deltas: bool,
-    seen_by: RwLock<FxHashMap<Uuid, Arc<Player>>>,
+    seen_by: RwLock<SeenBy>,
+    viewer_count: AtomicU32,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
@@ -159,6 +263,7 @@ impl TrackedEntity {
             update_interval,
             track_deltas,
             seen_by: RwLock::default(),
+            viewer_count: AtomicU32::new(0),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
@@ -184,15 +289,14 @@ impl TrackedEntity {
 
     #[must_use]
     pub fn has_viewers(&self) -> bool {
-        !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.viewer_count.load(Relaxed) > 0
     }
 
     #[must_use]
     pub fn is_seen_by(&self, uuid: &Uuid) -> bool {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return false;
+        }
         self.seen_by
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -791,6 +895,7 @@ impl TrackedEntity {
                     .insert(player.gameprofile.id, player.clone())
                     .is_none();
                 if inserted {
+                    self.viewer_count.fetch_add(1, Relaxed);
                     if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
                         self.bedrock_watchers.fetch_add(1, Relaxed);
                     }
@@ -1241,6 +1346,9 @@ impl TrackedEntity {
     }
 
     pub fn broadcast_removed(&self, _world: &World) {
+        if self.viewer_count.swap(0, Relaxed) == 0 {
+            return;
+        }
         let had_bedrock = self.bedrock_watchers.swap(0, Relaxed) > 0;
         let seen_by = {
             let mut guard = self
@@ -1269,6 +1377,9 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         if !self
             .seen_by
             .read()
@@ -1284,6 +1395,7 @@ impl TrackedEntity {
             .remove(&player.gameprofile.id)
             .is_some();
         if removed {
+            self.viewer_count.fetch_sub(1, Relaxed);
             if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
                 self.bedrock_watchers.fetch_sub(1, Relaxed);
             }
@@ -1293,6 +1405,9 @@ impl TrackedEntity {
 
     /// Forgets the player as a viewer without a removal packet; the client already dropped it.
     pub fn forget_player(&self, player: &Player) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         if !self
             .seen_by
             .read()
@@ -1307,12 +1422,18 @@ impl TrackedEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&player.gameprofile.id)
             .is_some();
-        if removed && matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-            self.bedrock_watchers.fetch_sub(1, Relaxed);
+        if removed {
+            self.viewer_count.fetch_sub(1, Relaxed);
+            if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
+                self.bedrock_watchers.fetch_sub(1, Relaxed);
+            }
         }
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()

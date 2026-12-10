@@ -413,6 +413,91 @@ impl CellRange {
     }
 }
 
+/// Lock-free tear-free per-entity bounding box storage (replaces `AtomicCell<BoundingBox>`'s
+/// global 64-slot spinlock table with a single-cache-line per-slot seqlock).
+struct AtomicBounds {
+    seq: AtomicU32,
+    coords: [AtomicU64; 6],
+}
+
+impl AtomicBounds {
+    fn new(area: BoundingBox) -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            coords: [
+                AtomicU64::new(area.min.x.to_bits()),
+                AtomicU64::new(area.min.y.to_bits()),
+                AtomicU64::new(area.min.z.to_bits()),
+                AtomicU64::new(area.max.x.to_bits()),
+                AtomicU64::new(area.max.y.to_bits()),
+                AtomicU64::new(area.max.z.to_bits()),
+            ],
+        }
+    }
+
+    #[inline]
+    fn load(&self) -> BoundingBox {
+        loop {
+            let seq1 = self.seq.load(Ordering::Acquire);
+            if seq1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let min_x = f64::from_bits(self.coords[0].load(Ordering::Relaxed));
+            let min_y = f64::from_bits(self.coords[1].load(Ordering::Relaxed));
+            let min_z = f64::from_bits(self.coords[2].load(Ordering::Relaxed));
+            let max_x = f64::from_bits(self.coords[3].load(Ordering::Relaxed));
+            let max_y = f64::from_bits(self.coords[4].load(Ordering::Relaxed));
+            let max_z = f64::from_bits(self.coords[5].load(Ordering::Relaxed));
+            fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == seq1 {
+                return BoundingBox {
+                    min: pumpkin_util::math::vector3::Vector3::new(min_x, min_y, min_z),
+                    max: pumpkin_util::math::vector3::Vector3::new(max_x, max_y, max_z),
+                };
+            }
+        }
+    }
+
+    #[inline]
+    fn store(&self, area: BoundingBox) {
+        // Acquire writer slot by transitioning an even seq to odd.
+        let seq = loop {
+            let cur = self.seq.load(Ordering::Relaxed);
+            if cur & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            if self
+                .seq
+                .compare_exchange_weak(
+                    cur,
+                    cur.wrapping_add(1),
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                break cur.wrapping_add(1);
+            }
+        };
+        self.coords[0].store(area.min.x.to_bits(), Ordering::Relaxed);
+        self.coords[1].store(area.min.y.to_bits(), Ordering::Relaxed);
+        self.coords[2].store(area.min.z.to_bits(), Ordering::Relaxed);
+        self.coords[3].store(area.max.x.to_bits(), Ordering::Relaxed);
+        self.coords[4].store(area.max.y.to_bits(), Ordering::Relaxed);
+        self.coords[5].store(area.max.z.to_bits(), Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(1), Ordering::Release);
+    }
+}
+
+#[inline]
+fn swap_remove_slot(vec: &mut Vec<usize>, slot: usize) {
+    if let Some(pos) = vec.iter().position(|&member| member == slot) {
+        vec.swap_remove(pos);
+    }
+}
+
 #[derive(Default)]
 struct Index {
     generation: u64,
@@ -422,7 +507,7 @@ struct Index {
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<AtomicBounds>,
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in slot order.
     listeners: Vec<usize>,
@@ -468,7 +553,7 @@ impl Index {
             self.listeners.push(slot);
         }
         let bounds = entity.bounding_box.load();
-        self.bounds.push(AtomicCell::new(bounds));
+        self.bounds.push(AtomicBounds::new(bounds));
         let range = Self::entity_range(&bounds);
         self.ranges.push(range);
         self.entries.push(Some(Arc::downgrade(registered)));
@@ -488,14 +573,14 @@ impl Index {
                 if let std::collections::hash_map::Entry::Occupied(mut entry) =
                     self.cells.entry(cell)
                 {
-                    entry.get_mut().retain(|member| *member != slot);
+                    swap_remove_slot(entry.get_mut(), slot);
                     if entry.get().is_empty() {
                         entry.remove();
                     }
                 }
             }
         } else {
-            self.oversized.retain(|member| *member != slot);
+            swap_remove_slot(&mut self.oversized, slot);
         }
         if let Ok(pos) = self.listeners.binary_search(&slot) {
             self.listeners.remove(pos);
@@ -552,20 +637,32 @@ impl Index {
         }
         if let Some(previous) = previous {
             for cell in previous.cells() {
+                if next.is_some_and(|range| range.contains(cell)) {
+                    continue;
+                }
                 if let std::collections::hash_map::Entry::Occupied(mut entry) =
                     self.cells.entry(cell)
                 {
-                    entry.get_mut().retain(|member| *member != slot);
+                    swap_remove_slot(entry.get_mut(), slot);
                     if entry.get().is_empty() {
                         entry.remove();
                     }
                 }
             }
         } else {
-            self.oversized.retain(|member| *member != slot);
+            swap_remove_slot(&mut self.oversized, slot);
         }
         self.ranges[slot] = next;
-        self.insert(slot, next);
+        if let Some(next) = next {
+            for cell in next.cells() {
+                if previous.is_some_and(|range| range.contains(cell)) {
+                    continue;
+                }
+                self.cells.entry(cell).or_default().push(slot);
+            }
+        } else {
+            self.oversized.push(slot);
+        }
     }
 
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
@@ -638,10 +735,12 @@ impl Index {
                 }
             }
         }
-        if slots.len() > 1 && (cell_count > 1 || !self.oversized.is_empty()) {
-            // Keep the registry order, including entities spanning several cells.
+        if slots.len() > 1 {
+            // Keep the registry order even after swap-remove or cell transitions.
             slots.sort_unstable();
-            slots.dedup();
+            if cell_count > 1 || !self.oversized.is_empty() {
+                slots.dedup();
+            }
         }
         slots
     }
@@ -653,7 +752,7 @@ struct PlayerIndex {
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<AtomicBounds>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
 }
@@ -675,7 +774,7 @@ impl PlayerIndex {
             self.slots.insert(entity.entity_id, slot);
             self.uuids.entry(player.gameprofile.id).or_insert(slot);
             let bounds = entity.bounding_box.load();
-            self.bounds.push(AtomicCell::new(bounds));
+            self.bounds.push(AtomicBounds::new(bounds));
             let range = Index::entity_range(&bounds);
             self.ranges.push(range);
             self.insert(slot, range);
@@ -705,20 +804,32 @@ impl PlayerIndex {
         }
         if let Some(previous) = previous {
             for cell in previous.cells() {
+                if next.is_some_and(|range| range.contains(cell)) {
+                    continue;
+                }
                 if let std::collections::hash_map::Entry::Occupied(mut entry) =
                     self.cells.entry(cell)
                 {
-                    entry.get_mut().retain(|member| *member != slot);
+                    swap_remove_slot(entry.get_mut(), slot);
                     if entry.get().is_empty() {
                         entry.remove();
                     }
                 }
             }
         } else {
-            self.oversized.retain(|member| *member != slot);
+            swap_remove_slot(&mut self.oversized, slot);
         }
         self.ranges[slot] = next;
-        self.insert(slot, next);
+        if let Some(next) = next {
+            for cell in next.cells() {
+                if previous.is_some_and(|range| range.contains(cell)) {
+                    continue;
+                }
+                self.cells.entry(cell).or_default().push(slot);
+            }
+        } else {
+            self.oversized.push(slot);
+        }
     }
 
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {

@@ -117,6 +117,11 @@ struct AwaitingDelivery {
 }
 
 #[derive(Debug)]
+thread_local! {
+    static CHUNK_ENCODE_BUF: std::cell::RefCell<Vec<u8>> =
+        std::cell::RefCell::new(Vec::with_capacity(32 * 1024));
+}
+
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
     pub(crate) waiting_for_world_change: bool,
@@ -548,29 +553,37 @@ impl ChunkSender {
                 }
 
                 let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
                 let mut logical_shapes = Vec::new();
-                if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
-                    chunk,
-                    &mut chunk_buf,
-                    CURRENT_MC_VERSION,
-                    Some(&mut logical_shapes),
-                )
-                .is_err()
-                {
-                    return None;
-                }
+                let payload = CHUNK_ENCODE_BUF.with(|cell| {
+                    let mut chunk_buf = cell.borrow_mut();
+                    chunk_buf.clear();
+                    if chunk_buf
+                        .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
+                        .is_err()
+                    {
+                        return None;
+                    }
+                    if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
+                        chunk,
+                        &mut *chunk_buf,
+                        CURRENT_MC_VERSION,
+                        Some(&mut logical_shapes),
+                    )
+                    .is_err()
+                    {
+                        return None;
+                    }
+                    let bytes = Bytes::copy_from_slice(&chunk_buf);
+                    if chunk_buf.capacity() > 512 * 1024 {
+                        chunk_buf.clear();
+                        chunk_buf.shrink_to(64 * 1024);
+                    }
+                    Some(bytes)
+                })?;
 
-                chunk_buf.shrink_to_fit();
                 let encoded = EncodedChunk {
                     position: pos,
-                    payload: Bytes::from(chunk_buf),
+                    payload,
                     logical_shapes: logical_shapes.into(),
                     chunk_ref: Arc::downgrade(chunk),
                 };
