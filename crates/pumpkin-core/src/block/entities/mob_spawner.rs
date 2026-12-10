@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc, Mutex, OnceLock, PoisonError,
     atomic::{AtomicI32, Ordering},
 };
 
@@ -13,6 +13,15 @@ use crate::{
     item::items::spawn_egg::{CUSTOM_SPAWN_KIND, create_spawn_target, matches_spawn_target},
     world::World,
 };
+
+/// An embedder may observe ordinary block spawners just before their native
+/// tick. Minecart and trial spawners do not go through this callback.
+pub type SpawnerTickObserver = fn(&World, BlockPos);
+static SPAWNER_TICK: OnceLock<SpawnerTickObserver> = OnceLock::new();
+
+pub fn install_spawner_tick_observer(observer: SpawnerTickObserver) -> bool {
+    SPAWNER_TICK.set(observer).is_ok()
+}
 
 #[derive(Clone)]
 pub(crate) struct SpawnerParams {
@@ -387,6 +396,9 @@ impl BlockEntity for MobSpawnerBlockEntity {
     }
 
     fn tick(&self, world: &Arc<World>) {
+        if let Some(observer) = SPAWNER_TICK.get() {
+            observer(world, self.position);
+        }
         tick_spawner(world, self.position, &self.delay, &self.params(), || {
             world.add_synced_block_event(self.position, 1, 0);
         });
