@@ -421,7 +421,7 @@ struct AtomicBounds {
 }
 
 impl AtomicBounds {
-    fn new(area: BoundingBox) -> Self {
+    const fn new(area: BoundingBox) -> Self {
         Self {
             seq: AtomicU32::new(0),
             coords: [

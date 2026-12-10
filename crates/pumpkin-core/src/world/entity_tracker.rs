@@ -140,7 +140,7 @@ impl<'a> Iterator for SeenByValues<'a> {
 
 impl SeenBy {
     #[inline]
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
     }
 
@@ -178,12 +178,11 @@ impl SeenBy {
 
     fn remove(&mut self, key: &Uuid) -> Option<Arc<Player>> {
         match self {
-            Self::Empty => None,
             Self::One(existing_id, _) if existing_id == key => match std::mem::take(self) {
                 Self::One(_, val) => Some(val),
                 Self::Empty | Self::Many(_) => None,
             },
-            Self::One(_, _) => None,
+            Self::Empty | Self::One(_, _) => None,
             Self::Many(map) => {
                 let removed = map.remove(key);
                 if map.is_empty() {
