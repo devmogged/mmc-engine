@@ -489,26 +489,43 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                         })
                         .collect(),
                     PaletteStorage::Packed4(nibbles) => {
-                        let bpi = blocks_per_i64 as usize;
-                        let n_longs = Self::VOLUME.div_ceil(bpi);
-                        let mut longs = Vec::with_capacity(n_longs);
-                        let mut idx = 0usize;
-                        for _ in 0..n_longs {
-                            let mut acc = 0i64;
-                            for slot in 0..bpi {
-                                if idx >= Self::VOLUME {
-                                    break;
+                        if bits_per_entry == 4
+                            && nibbles.len() * 2 == Self::VOLUME
+                            && nibbles.len().is_multiple_of(8)
+                        {
+                            // Nibble order in `Packed4` matches Minecraft's 4-bit LE `i64` layout
+                            // verbatim (16 entries per 8 bytes).
+                            nibbles
+                                .chunks_exact(8)
+                                .map(|chunk| {
+                                    i64::from_le_bytes([
+                                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5],
+                                        chunk[6], chunk[7],
+                                    ])
+                                })
+                                .collect()
+                        } else {
+                            let bpi = blocks_per_i64 as usize;
+                            let n_longs = Self::VOLUME.div_ceil(bpi);
+                            let mut longs = Vec::with_capacity(n_longs);
+                            let mut idx = 0usize;
+                            for _ in 0..n_longs {
+                                let mut acc = 0i64;
+                                for slot in 0..bpi {
+                                    if idx >= Self::VOLUME {
+                                        break;
+                                    }
+                                    let key_index = HeterogeneousPaletteData::<V, DIM>::get_packed4(
+                                        nibbles, idx,
+                                    ) as u64;
+                                    acc |= (key_index << (u64::from(bits_per_entry) * slot as u64))
+                                        as i64;
+                                    idx += 1;
                                 }
-                                let key_index =
-                                    HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, idx)
-                                        as u64;
-                                acc |=
-                                    (key_index << (u64::from(bits_per_entry) * slot as u64)) as i64;
-                                idx += 1;
+                                longs.push(acc);
                             }
-                            longs.push(acc);
+                            longs.into_boxed_slice()
                         }
-                        longs.into_boxed_slice()
                     }
                 };
 
@@ -542,26 +559,55 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             let mut nibbles = vec![0u8; Self::VOLUME.div_ceil(2)].into_boxed_slice();
             let mut counts = vec![0u16; palette.len()];
 
-            let mut packed_data_iter = packed_data.iter();
-            let mut current_packed_word = *packed_data_iter.next().unwrap_or(&0);
-
-            for i in 0..Self::VOLUME {
-                let bit_index_in_word = i % keys_per_i64 as usize;
-                if bit_index_in_word == 0 && i > 0 {
-                    current_packed_word = *packed_data_iter.next().unwrap_or(&0);
+            if bits_per_key == 4 && Self::VOLUME.is_multiple_of(16) {
+                let pal_len = palette.len();
+                let words = Self::VOLUME / 16;
+                for (w, dst) in nibbles.chunks_exact_mut(8).take(words).enumerate() {
+                    let bytes = packed_data.get(w).copied().unwrap_or(0).to_le_bytes();
+                    for (slot, &b) in dst.iter_mut().zip(&bytes) {
+                        let lo = usize::from(b & 0x0F);
+                        let hi = usize::from(b >> 4);
+                        let lo_safe = if lo < pal_len {
+                            counts[lo] += 1;
+                            b & 0x0F
+                        } else {
+                            warn!("Lookup index out of bounds! Defaulting...");
+                            counts[0] += 1;
+                            0
+                        };
+                        let hi_safe = if hi < pal_len {
+                            counts[hi] += 1;
+                            b & 0xF0
+                        } else {
+                            warn!("Lookup index out of bounds! Defaulting...");
+                            counts[0] += 1;
+                            0
+                        };
+                        *slot = lo_safe | hi_safe;
+                    }
                 }
+            } else {
+                let mut packed_data_iter = packed_data.iter();
+                let mut current_packed_word = *packed_data_iter.next().unwrap_or(&0);
 
-                let lookup_index = ((current_packed_word as u64)
-                    >> (bit_index_in_word as u64 * bits_per_key as u64))
-                    & index_mask;
+                for i in 0..Self::VOLUME {
+                    let bit_index_in_word = i % keys_per_i64 as usize;
+                    if bit_index_in_word == 0 && i > 0 {
+                        current_packed_word = *packed_data_iter.next().unwrap_or(&0);
+                    }
 
-                let idx = lookup_index as usize;
-                if idx < palette.len() {
-                    HeterogeneousPaletteData::<V, DIM>::set_packed4(&mut nibbles, i, idx as u8);
-                    counts[idx] += 1;
-                } else {
-                    warn!("Lookup index out of bounds! Defaulting...");
-                    counts[0] += 1;
+                    let lookup_index = ((current_packed_word as u64)
+                        >> (bit_index_in_word as u64 * bits_per_key as u64))
+                        & index_mask;
+
+                    let idx = lookup_index as usize;
+                    if idx < palette.len() {
+                        HeterogeneousPaletteData::<V, DIM>::set_packed4(&mut nibbles, i, idx as u8);
+                        counts[idx] += 1;
+                    } else {
+                        warn!("Lookup index out of bounds! Defaulting...");
+                        counts[0] += 1;
+                    }
                 }
             }
 
