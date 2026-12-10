@@ -825,7 +825,7 @@ mod test {
             assert!(!super::valid_journaled_vanilla_entity(
                 state, position, &forged
             ));
-            let inventory = entity.get_inventory().unwrap();
+            let inventory = Arc::clone(&entity).get_inventory().unwrap();
             inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
             let mut nonempty = NbtCompound::new();
             entity.write_internal(&mut nonempty);
