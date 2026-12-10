@@ -615,12 +615,11 @@ impl ChunkSections {
         if min_rx > max_rx || min_rz > max_rz || min_y > max_y {
             return;
         }
-        let max_rel_y = match max_y
+        let Some(max_rel_y) = max_y
             .checked_sub(self.min_y)
             .and_then(|v| usize::try_from(v).ok())
-        {
-            Some(v) => v,
-            None => return,
+        else {
+            return;
         };
         let min_rel_y = min_y
             .checked_sub(self.min_y)
