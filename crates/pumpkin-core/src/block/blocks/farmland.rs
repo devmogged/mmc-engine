@@ -10,6 +10,7 @@ use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_macros::pumpkin_block;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::tick::TickPriority;
@@ -24,13 +25,8 @@ pub struct FarmlandBlock;
 
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
         if !can_place_at(args.world.as_ref(), args.position) {
-            args.world.set_block_state(
-                args.position,
-                Block::DIRT.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+            turn_to_dirt(args.world, args.position);
         }
     }
 
@@ -76,11 +72,7 @@ impl BlockBehaviour for FarmlandBlock {
                 );
                 let dim = entity.entity_dimension.load();
                 if can_trample && dim.width * dim.width * dim.height > 0.512 {
-                    args.world.set_block_state(
-                        &pos,
-                        Block::DIRT.default_state.id,
-                        BlockFlags::NOTIFY_ALL,
-                    );
+                    turn_to_dirt(args.world, &pos);
                 }
             }
         }
@@ -122,12 +114,7 @@ impl BlockBehaviour for FarmlandBlock {
                 .get_block(&args.position.up())
                 .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
             {
-                //TODO push entities up
-                args.world.set_block_state(
-                    args.position,
-                    Block::DIRT.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
+                turn_to_dirt(args.world, args.position);
             }
         } else {
             let mut new_moisture = (props.moisture as i32 - 1).clamp(0, 7);
@@ -155,6 +142,43 @@ impl BlockBehaviour for FarmlandBlock {
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {
         false
+    }
+}
+
+/// Vanilla `FarmlandBlock.turnToDirt`, also used by dirt paths.
+pub fn turn_to_dirt(world: &Arc<World>, pos: &BlockPos) {
+    push_entities_up(world, pos);
+    world.set_block_state(pos, Block::DIRT.default_state.id, BlockFlags::NOTIFY_ALL);
+}
+
+/// Vanilla `Block.pushEntitiesUp` from a 15/16 block to a full one. Entities in the added top
+/// sixteenth move up onto it; ones that reach below the block's bottom stay where they are.
+fn push_entities_up(world: &Arc<World>, pos: &BlockPos) {
+    let bottom = f64::from(pos.0.y);
+    let added = BoundingBox::new(
+        Vector3::new(f64::from(pos.0.x), bottom + 15.0 / 16.0, f64::from(pos.0.z)),
+        Vector3::new(
+            f64::from(pos.0.x) + 1.0,
+            bottom + 1.0,
+            f64::from(pos.0.z) + 1.0,
+        ),
+    );
+    for entity in world.get_all_at_box(&added) {
+        let base = entity.get_entity();
+        let min_y = base.bounding_box.load().min.y;
+        // Shapes.collide on the box raised one block, moving down by at most one block.
+        let rise = if min_y >= bottom {
+            bottom + 1.0 - min_y
+        } else {
+            0.0
+        };
+        let position = base.pos.load();
+        entity.teleport(
+            Vector3::new(position.x, position.y + rise, position.z),
+            None,
+            None,
+            world.clone(),
+        );
     }
 }
 
