@@ -2,7 +2,7 @@ use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use std::{collections::HashSet, sync::Arc};
 
 pub trait RecipeProvider: Send + Sync {
-    fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe>;
+    fn get_dynamic_recipes(&self) -> Arc<[DynamicRecipe]>;
 
     /// Generated recipes hidden by active datapack filters.
     fn blocked_vanilla_recipes(&self) -> Option<Arc<HashSet<&'static str>>> {

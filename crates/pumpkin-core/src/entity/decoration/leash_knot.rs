@@ -207,8 +207,10 @@ impl LeashKnotEntity {
             if base.is_removed() || entity.get_mob().is_none() {
                 return false;
             }
-            let link = base
-                .leashed_to
+            let Some(leashed_to) = base.cold_leashed_to() else {
+                return false;
+            };
+            let link = leashed_to
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             matches!(link.as_ref(), Some(LeashLink::SuspendedKnot(knot))
@@ -850,12 +852,12 @@ mod tests {
         drop(restored);
 
         // Publishing a new attachment resets the leash's angular momentum.
-        base.leash_angular_momentum.store(0.25);
+        base.cold_or_init().leash_angular_momentum.store(0.25);
         assert!(matches!(
             base.tick_leash(cow.as_ref()),
             LeashTick::CloseRange(_)
         ));
-        assert!(base.leash_angular_momentum.load() > 0.0);
+        assert!(base.cold_or_init().leash_angular_momentum.load() > 0.0);
         assert_eq!(
             world
                 .entities

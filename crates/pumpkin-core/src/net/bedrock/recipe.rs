@@ -51,16 +51,16 @@ pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<Bedro
 
     let mut recipes = Vec::new();
     let mut network_id = pumpkin_data::bedrock_recipe::NEXT_RECIPE_NETWORK_ID;
-    for recipe in dynamic {
+    for recipe in dynamic.iter() {
         match recipe {
             DynamicRecipe::Crafting(crafting) => {
-                append_dynamic_crafting_recipe(&mut recipes, &crafting, &mut network_id);
+                append_dynamic_crafting_recipe(&mut recipes, crafting, &mut network_id);
             }
             DynamicRecipe::Stonecutting(stonecutting) => {
-                append_dynamic_stonecutter_recipe(&mut recipes, &stonecutting, &mut network_id);
+                append_dynamic_stonecutter_recipe(&mut recipes, stonecutting, &mut network_id);
             }
             DynamicRecipe::Cooking(cooking) => {
-                append_dynamic_cooking_recipe(&mut recipes, &cooking, &mut network_id);
+                append_dynamic_cooking_recipe(&mut recipes, cooking, &mut network_id);
             }
             DynamicRecipe::Brewing(_)
             | DynamicRecipe::SmithingTransform(_)
@@ -214,7 +214,7 @@ fn append_dynamic_crafting_recipe(
             let Ok(height) = i32::try_from(pattern.len()) else {
                 return;
             };
-            let Ok(width) = i32::try_from(pattern.iter().map(String::len).max().unwrap_or(0))
+            let Ok(width) = i32::try_from(pattern.iter().map(|row| row.len()).max().unwrap_or(0))
             else {
                 return;
             };
@@ -242,8 +242,8 @@ fn append_dynamic_crafting_recipe(
             };
             for input in ingredient_variants(&options) {
                 let id_str = recipe_id
-                    .clone()
-                    .unwrap_or_else(|| format!("pumpkin:dynamic_{network_id}"));
+                    .as_deref()
+                    .map_or_else(|| format!("pumpkin:dynamic_{network_id}"), str::to_owned);
                 recipes.push(BedrockRecipe::Shaped(BedrockShapedRecipe {
                     recipe_id: id_str,
                     width: VarInt(width),
@@ -278,8 +278,8 @@ fn append_dynamic_crafting_recipe(
             };
             for input in ingredient_variants(&options) {
                 let id_str = recipe_id
-                    .clone()
-                    .unwrap_or_else(|| format!("pumpkin:dynamic_{network_id}"));
+                    .as_deref()
+                    .map_or_else(|| format!("pumpkin:dynamic_{network_id}"), str::to_owned);
                 recipes.push(BedrockRecipe::Shapeless(BedrockShapelessRecipe {
                     recipe_id: id_str,
                     input,
@@ -307,7 +307,7 @@ fn append_dynamic_stonecutter_recipe(
     };
     for input in ingredient_variants(&[options]) {
         recipes.push(BedrockRecipe::Shapeless(BedrockShapelessRecipe {
-            recipe_id: recipe.recipe_id.clone(),
+            recipe_id: recipe.recipe_id.to_string(),
             input,
             output: vec![output.clone()],
             uuid: Uuid::from_u128(u128::from(*network_id)),
@@ -339,7 +339,7 @@ fn append_dynamic_cooking_recipe(
     for &block in blocks {
         for input in &variants {
             recipes.push(BedrockRecipe::Shapeless(BedrockShapelessRecipe {
-                recipe_id: inner.recipe_id.clone(),
+                recipe_id: inner.recipe_id.to_string(),
                 input: input.clone(),
                 output: vec![output.clone()],
                 uuid: Uuid::from_u128(u128::from(*network_id)),
