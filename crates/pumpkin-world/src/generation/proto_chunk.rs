@@ -260,6 +260,7 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    #[allow(clippy::too_many_lines)]
     fn set(&mut self, index: usize, state: BlockStateId) {
         let section = &mut self.sections[index / BlockPalette::VOLUME];
         let local = index % BlockPalette::VOLUME;
@@ -386,6 +387,7 @@ impl GenerationBlockMap {
 
     /// Compacts flat `Compact`/`Wide` sections into 0-byte `Uniform` or 2 KiB `Packed4`
     /// storage so idle border `ProtoChunk`s don't hold 8–16 KiB per section.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn compact(&mut self) {
         for section in &mut self.sections {
             match section {

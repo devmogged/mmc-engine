@@ -165,12 +165,12 @@ impl TemplateCache {
         let key = canonicalize(name);
 
         // Check cache first
-        if let Some(template) = self
+        let cached = self
             .cache
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(key.as_ref())
-        {
+            .get(key.as_ref());
+        if let Some(template) = cached {
             return Ok(template);
         }
 
