@@ -18,6 +18,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   CI_RUST_TOOLCHAIN_VER: stable
 
 jobs:
@@ -28,14 +29,38 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - uses: Swatinem/rust-cache@v2
+      - name: Configure Rust toolchain
+        id: rustc
+        run: |
+          if [ "${{ env.CI_RUST_TOOLCHAIN_VER }}" != "stable" ] || ! rustup toolchain list | grep -q '^stable'; then
+            rustup update "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          fi
+          rustup default "${{ env.CI_RUST_TOOLCHAIN_VER }}"
+          echo "version=$(rustc --version | awk '{print $2 "-" substr($3, 2)}')" >> "$GITHUB_OUTPUT"
+      - name: Enable lld linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lld
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - name: Cache Cargo registry and build artifacts
+        id: cargo-cache
+        uses: actions/cache@v4
         with:
-          shared-key: debug-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/debug/build/
+          key: v1-cargo-gametest-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            v1-cargo-gametest-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.version }}-
       - name: Build GameTest server
         run: cargo build --locked -p pumpkin
       - name: Run GameTests
         run: target/debug/pumpkin --tests --universe gametestserver --report --packs assets/tests/worldgen-datapacks
+      - name: Prune workspace crates before caching
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: rm -rf target/debug/build/pumpkin target/debug/build/pumpkin-*
       - uses: actions/setup-node@v7
         if: always()
         with:
