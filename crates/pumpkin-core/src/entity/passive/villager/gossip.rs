@@ -144,10 +144,9 @@ impl GossipContainer {
         let map = self.gossips.get_or_insert_with(Box::default);
         let empty = {
             let gossips = map.entry(target).or_default();
-            let merged = match gossips.get(gossip_type) {
-                Some(old_value) => merge_values_for_addition(gossip_type, old_value, value),
-                None => value,
-            };
+            let merged = gossips.get(gossip_type).map_or(value, |old_value| {
+                merge_values_for_addition(gossip_type, old_value, value)
+            });
             let clamped = merged.min(gossip_type.max_value());
             if clamped < DISCARD_THRESHOLD {
                 gossips.remove(gossip_type);
@@ -195,10 +194,9 @@ impl GossipContainer {
             if decayed_value >= DISCARD_THRESHOLD {
                 let map = self.gossips.get_or_insert_with(Box::default);
                 let gossips = map.entry(new_gossip.target).or_default();
-                let merged = match gossips.get(new_gossip.gossip_type) {
-                    Some(old_value) => old_value.max(decayed_value),
-                    None => decayed_value,
-                };
+                let merged = gossips
+                    .get(new_gossip.gossip_type)
+                    .map_or(decayed_value, |old_value| old_value.max(decayed_value));
                 gossips.set(new_gossip.gossip_type, merged);
             }
         }
