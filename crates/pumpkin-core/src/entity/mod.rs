@@ -2200,7 +2200,7 @@ pub struct Entity {
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
     value: AtomicCell<BoundingBox>,
-    index: std::sync::RwLock<std::sync::Weak<crate::world::EntityIndex>>,
+    index: ArcSwap<crate::world::EntityIndex>,
     is_player: bool,
     entity_id: i32,
 }
@@ -2209,7 +2209,7 @@ impl EntityBoundingBox {
     fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
         Self {
             value: AtomicCell::new(bounds),
-            index: std::sync::RwLock::new(Arc::downgrade(&world.entity_index)),
+            index: ArcSwap::from(Arc::clone(&world.entity_index)),
             is_player: entity_type == &EntityType::PLAYER,
             entity_id,
         }
@@ -2223,27 +2223,16 @@ impl EntityBoundingBox {
 
     /// Publishes bounds and their spatial index membership together.
     pub fn store(&self, bounds: BoundingBox) {
-        let index = self
-            .index
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = index.upgrade() {
-            if self.is_player {
-                index.set_player_bounds(self.entity_id, &self.value, bounds);
-            } else {
-                index.set_bounds(self.entity_id, &self.value, bounds);
-            }
+        let index = self.index.load();
+        if self.is_player {
+            index.set_player_bounds(self.entity_id, &self.value, bounds);
         } else {
-            self.value.store(bounds);
+            index.set_bounds(self.entity_id, &self.value, bounds);
         }
     }
 
     fn set_index(&self, index: &Arc<crate::world::EntityIndex>) {
-        let mut owner = self
-            .index
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *owner = Arc::downgrade(index);
+        self.index.store(Arc::clone(index));
         if self.is_player {
             index.set_player_bounds(self.entity_id, &self.value, self.value.load());
         } else {

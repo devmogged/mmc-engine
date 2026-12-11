@@ -118,7 +118,7 @@ fn nearby_wants_jobsite(poi_type: PoiType, nearby: &VillagerEntity, poi_pos: Blo
     {
         return false;
     }
-    let job_site = nearby.mob_entity.cached_job_site.load();
+    let job_site = nearby.mob_entity.cached_job_site();
     if job_site.is_some_and(|job_site| job_site.pos != poi_pos) {
         return false;
     }
