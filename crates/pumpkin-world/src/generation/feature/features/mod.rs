@@ -130,11 +130,10 @@ impl JavaBlockPosHashSet {
         let (head, tail) = &mut self.buckets[idx];
         if *head == EMPTY_IDX {
             *head = node_idx;
-            *tail = node_idx;
         } else {
             self.entries[*tail as usize].2 = node_idx;
-            *tail = node_idx;
         }
+        *tail = node_idx;
         self.len += 1;
         if self.len > self.threshold {
             self.resize();
@@ -229,11 +228,10 @@ impl JavaBlockPosHashSet {
                 let (head, tail) = &mut new_buckets[target];
                 if *head == EMPTY_IDX {
                     *head = cur;
-                    *tail = cur;
                 } else {
                     self.entries[*tail as usize].2 = cur;
-                    *tail = cur;
                 }
+                *tail = cur;
                 cur = next;
             }
         }
