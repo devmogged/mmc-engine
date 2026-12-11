@@ -361,6 +361,9 @@ pub trait FlowingFluid: Send + Sync {
                 if new_level <= current_level {
                     return;
                 }
+            } else if current_props.falling == Falling::True {
+                // Falling fluid (level 8) is never overwritten by a non-source horizontal flow.
+                return;
             }
         } else {
             // Replace non-fluid blocks
