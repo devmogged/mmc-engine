@@ -745,7 +745,7 @@ impl MobEntity {
         world: Uuid,
         sequence: u64,
     ) {
-        self.cold()
+        self.cold_or_init()
             .pending_navigation_updates
             .push((position, world, sequence));
         self.process_navigation_updates();
