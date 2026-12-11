@@ -26,6 +26,16 @@ thread_local! {
     };
 }
 
+/// Releases all pooled density scratch buffers cached on the calling thread.
+pub fn clear_thread_local_density_pool() {
+    DENSITY_BUFFER_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        pool.buffers.clear();
+        pool.buffers.shrink_to_fit();
+        pool.total_bytes = 0;
+    });
+}
+
 fn take_best(
     pool: &mut BufferPool,
     min_capacity: usize,
