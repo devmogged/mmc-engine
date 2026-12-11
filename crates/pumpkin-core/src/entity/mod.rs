@@ -2004,6 +2004,7 @@ struct EntityCold {
     portal_manager: std::sync::Mutex<Option<Box<PortalProcessor>>>,
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
     push_impulse: AtomicCell<Vector3<f64>>,
+    movement_multiplier: AtomicCell<Vector3<f64>>,
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
@@ -2169,8 +2170,8 @@ pub struct Entity {
     /// Vanilla `firstTick`: true until the first base tick has run.
     pub first_tick: AtomicBool,
     pub synched_data: synched_entity_data::SynchedEntityData,
-    /// Multiplies movement for one tick before being reset
-    pub movement_multiplier: AtomicCell<Vector3<f64>>,
+    /// Fast-path flag indicating a non-zero `EntityCold::movement_multiplier` is pending.
+    has_movement_multiplier: AtomicBool,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
     /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
@@ -2506,7 +2507,7 @@ impl Entity {
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
-            movement_multiplier: AtomicCell::new(Vector3::default()),
+            has_movement_multiplier: AtomicBool::new(false),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
@@ -4310,7 +4311,7 @@ impl Entity {
             return;
         }
 
-        let movement_multiplier = self.movement_multiplier.swap(Vector3::default());
+        let movement_multiplier = self.take_movement_multiplier();
 
         if movement_multiplier.length_squared() > 1.0e-7 {
             motion = motion.multiply(
@@ -7325,6 +7326,47 @@ impl Entity {
             .any(|passenger| passenger.get_entity().entity_id == id)
     }
 
+    #[must_use]
+    #[inline]
+    pub fn has_movement_multiplier(&self) -> bool {
+        self.has_movement_multiplier.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn movement_multiplier(&self) -> Vector3<f64> {
+        if !self.has_movement_multiplier.load(Ordering::Acquire) {
+            return Vector3::default();
+        }
+        self.cold
+            .get()
+            .map_or_else(Vector3::default, |cold| cold.movement_multiplier.load())
+    }
+
+    #[inline]
+    pub fn set_movement_multiplier(&self, multiplier: Vector3<f64>) {
+        if multiplier == Vector3::default() {
+            if self.has_movement_multiplier.swap(false, Ordering::AcqRel)
+                && let Some(cold) = self.cold.get()
+            {
+                cold.movement_multiplier.store(Vector3::default());
+            }
+            return;
+        }
+        self.cold_or_init().movement_multiplier.store(multiplier);
+        self.has_movement_multiplier.store(true, Ordering::Release);
+    }
+
+    #[inline]
+    fn take_movement_multiplier(&self) -> Vector3<f64> {
+        if !self.has_movement_multiplier.swap(false, Ordering::AcqRel) {
+            return Vector3::default();
+        }
+        self.cold.get().map_or_else(Vector3::default, |cold| {
+            cold.movement_multiplier.swap(Vector3::default())
+        })
+    }
+
     pub fn has_vehicle(&self) -> bool {
         if !self.has_vehicle_flag.load(Ordering::Acquire) {
             return false;
@@ -8268,7 +8310,7 @@ impl Entity {
             _ => {}
         }
         self.fall_distance.store(0.0);
-        self.movement_multiplier.store(multiplier);
+        self.set_movement_multiplier(multiplier);
     }
 
     /// Acquire shared access for an ordinary mutation. Exclusive checkpoint

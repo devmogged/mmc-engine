@@ -816,9 +816,7 @@ impl ItemEntity {
         {
             return None;
         }
-        if entity.velocity.load() != Vector3::default()
-            || entity.movement_multiplier.load() != Vector3::default()
-        {
+        if entity.velocity.load() != Vector3::default() || entity.has_movement_multiplier() {
             return None;
         }
         let pos = entity.pos.load();

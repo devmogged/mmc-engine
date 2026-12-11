@@ -179,7 +179,7 @@ impl Mob for DolphinEntity {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
         let velocity = entity.velocity.load().length();
-        let multiplier = entity.movement_multiplier.load();
+        let multiplier = entity.movement_multiplier();
         let multiplier = multiplier
             .x
             .abs()
