@@ -833,7 +833,10 @@ impl ItemEntity {
 
     #[inline]
     fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
-        if self.resting_block_gen.load(Relaxed) == world.block_change_gen.load(Relaxed) {
+        let chunk_pos = self.entity.chunk_pos.load();
+        if self.resting_block_gen.load(Relaxed)
+            == world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y)
+        {
             self.can_rest_pos(world)
         } else {
             None
@@ -1231,7 +1234,8 @@ impl EntityBase for ItemEntity {
         }
 
         let world = entity.world.load();
-        let block_gen = world.block_change_gen.load(Relaxed);
+        let chunk_pos = entity.chunk_pos.load();
+        let block_gen = world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y);
         if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
             let tick_count = entity.tick_count.fetch_add(1, Relaxed).wrapping_add(1);
             self.decrement_pickup_delay();
@@ -1267,8 +1271,10 @@ impl EntityBase for ItemEntity {
 
         if self.process_age_and_merge() {
             self.mark_needs_sync(caller, original_velo, moved);
+            let post_chunk = entity.chunk_pos.load();
             if moved
-                && world.block_change_gen.load(Relaxed) == block_gen
+                && post_chunk == chunk_pos
+                && world.chunk_block_change_gen(post_chunk.x, post_chunk.y) == block_gen
                 && self.can_rest(&world)
                 && world
                     .is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
