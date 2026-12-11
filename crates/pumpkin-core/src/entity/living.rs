@@ -1634,14 +1634,21 @@ impl LivingEntity {
 
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
     fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
-        let updated: Vec<u8> = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter_mut()
-            .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
-            .collect();
-        if let Some(mob) = caller.get_mob() {
+        let mut updated: Vec<u8> = Vec::new();
+        {
+            let map = self
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (&id, instance) in map.iter() {
+                if instance.updated.load(Relaxed) && instance.updated.swap(false, Relaxed) {
+                    updated.push(id);
+                }
+            }
+        }
+        if !updated.is_empty()
+            && let Some(mob) = caller.get_mob()
+        {
             for attribute in updated {
                 mob.get_mob_entity().on_attribute_updated(attribute);
             }

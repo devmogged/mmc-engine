@@ -3075,9 +3075,16 @@ impl World {
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
         let t_packets = std::time::Instant::now();
-        self.players.load().par_iter().for_each(|player| {
-            player.process_inbound_packets();
-        });
+        let inbound_players = self.players.load();
+        if inbound_players.len() <= 1 {
+            for player in inbound_players.iter() {
+                player.process_inbound_packets();
+            }
+        } else {
+            inbound_players.par_iter().for_each(|player| {
+                player.process_inbound_packets();
+            });
+        }
         let packet_elapsed = t_packets.elapsed();
         let t_active = std::time::Instant::now();
         self.update_active_chunks();
@@ -3100,9 +3107,15 @@ impl World {
 
         let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
-        players.par_iter().for_each(|player| {
-            player.tick(server);
-        });
+        if players.len() <= 1 {
+            for player in players.iter() {
+                player.tick(server);
+            }
+        } else {
+            players.par_iter().for_each(|player| {
+                player.tick(server);
+            });
+        }
         self.encoded_chunk_cache.clear();
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
@@ -3411,37 +3424,53 @@ impl World {
                     })
             } else {
                 let islands = (|| {
-                    let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
-                        .par_chunks(256)
-                        .map_init(
-                            || {
-                                (
-                                    self.enter_chunk_lookup_cache(),
-                                    entity_islands::ContactSectionCacheGuard::enter(),
-                                )
-                            },
-                            |_guards, chunk| {
-                                let mut reps = Vec::with_capacity(chunk.len());
-                                let mut checks = Vec::with_capacity(chunk.len());
-                                for entity in chunk {
-                                    let report = entity_islands::EntityReach::of(
-                                        entity.as_ref(),
-                                        islands_config,
-                                    );
-                                    let check = report.block_write_check(entity.as_ref());
-                                    reps.push(report);
-                                    checks.push(check);
-                                }
-                                (reps, checks)
-                            },
-                        )
-                        .collect();
-                    let mut reports = Vec::with_capacity(tickable.len());
-                    let mut block_write_checks = Vec::with_capacity(tickable.len());
-                    for (reps, checks) in chunk_pairs {
-                        reports.extend(reps);
-                        block_write_checks.extend(checks);
-                    }
+                    let (reports, block_write_checks) = if tickable.len() <= 256 {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
+                        let mut reps = Vec::with_capacity(tickable.len());
+                        let mut checks = Vec::with_capacity(tickable.len());
+                        for entity in &tickable {
+                            let report =
+                                entity_islands::EntityReach::of(entity.as_ref(), islands_config);
+                            let check = report.block_write_check(entity.as_ref());
+                            reps.push(report);
+                            checks.push(check);
+                        }
+                        (reps, checks)
+                    } else {
+                        let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
+                            .par_chunks(256)
+                            .map_init(
+                                || {
+                                    (
+                                        self.enter_chunk_lookup_cache(),
+                                        entity_islands::ContactSectionCacheGuard::enter(),
+                                    )
+                                },
+                                |_guards, chunk| {
+                                    let mut reps = Vec::with_capacity(chunk.len());
+                                    let mut checks = Vec::with_capacity(chunk.len());
+                                    for entity in chunk {
+                                        let report = entity_islands::EntityReach::of(
+                                            entity.as_ref(),
+                                            islands_config,
+                                        );
+                                        let check = report.block_write_check(entity.as_ref());
+                                        reps.push(report);
+                                        checks.push(check);
+                                    }
+                                    (reps, checks)
+                                },
+                            )
+                            .collect();
+                        let mut reports = Vec::with_capacity(tickable.len());
+                        let mut block_write_checks = Vec::with_capacity(tickable.len());
+                        for (reps, checks) in chunk_pairs {
+                            reports.extend(reps);
+                            block_write_checks.extend(checks);
+                        }
+                        (reports, block_write_checks)
+                    };
                     let (mut reaches, mut flags) =
                         entity_islands::resolve_with_flags(reports, islands_config)?;
                     if flags.has_block_writes {
@@ -3603,7 +3632,12 @@ impl World {
                         entity_islands::leave();
                     };
                     let island_count = islands.len();
-                    if island_count <= 256 {
+                    if island_count <= 1 {
+                        let _cache = self.enter_chunk_lookup_cache();
+                        for i in 0..island_count {
+                            run_island(islands.island(i));
+                        }
+                    } else if island_count <= 256 {
                         (0..island_count)
                             .into_par_iter()
                             .with_max_len(1)
@@ -3629,20 +3663,30 @@ impl World {
                 EntityTickPlan::AllIsolated => {
                     let chunk_size =
                         (tickable.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
-                    tickable
-                        .par_chunks(chunk_size)
-                        .enumerate()
-                        .for_each(|(chunk_idx, chunk)| {
-                            let base_index = chunk_idx * chunk_size;
-                            for (offset, entity) in chunk.iter().enumerate() {
-                                if entity.get_entity().is_removed() {
-                                    continue;
-                                }
-                                set_turn_order(base_index + offset);
-                                tick_entity_isolated(entity.as_ref(), server);
+                    if tickable.len() <= chunk_size {
+                        for (offset, entity) in tickable.iter().enumerate() {
+                            if entity.get_entity().is_removed() {
+                                continue;
                             }
-                            order::set_entity_order(None);
-                        });
+                            set_turn_order(offset);
+                            tick_entity_isolated(entity.as_ref(), server);
+                        }
+                        order::set_entity_order(None);
+                    } else {
+                        tickable.par_chunks(chunk_size).enumerate().for_each(
+                            |(chunk_idx, chunk)| {
+                                let base_index = chunk_idx * chunk_size;
+                                for (offset, entity) in chunk.iter().enumerate() {
+                                    if entity.get_entity().is_removed() {
+                                        continue;
+                                    }
+                                    set_turn_order(base_index + offset);
+                                    tick_entity_isolated(entity.as_ref(), server);
+                                }
+                                order::set_entity_order(None);
+                            },
+                        );
+                    }
                 }
                 EntityTickPlan::Split {
                     isolated,
@@ -3653,8 +3697,8 @@ impl World {
                         let chunk_size = (isolated.len()
                             / (rayon::current_num_threads() * 2).clamp(4, 32))
                         .max(256);
-                        isolated.par_chunks(chunk_size).for_each(|chunk| {
-                            for &index in chunk {
+                        if isolated.len() <= chunk_size {
+                            for &index in &isolated {
                                 let entity = tickable[index];
                                 if entity.get_entity().is_removed() {
                                     continue;
@@ -3663,7 +3707,19 @@ impl World {
                                 tick_entity_isolated(entity.as_ref(), server);
                             }
                             order::set_entity_order(None);
-                        });
+                        } else {
+                            isolated.par_chunks(chunk_size).for_each(|chunk| {
+                                for &index in chunk {
+                                    let entity = tickable[index];
+                                    if entity.get_entity().is_removed() {
+                                        continue;
+                                    }
+                                    set_turn_order(index);
+                                    tick_entity_isolated(entity.as_ref(), server);
+                                }
+                                order::set_entity_order(None);
+                            });
+                        }
                     }
                     if let Some(islands) = active_islands {
                         run_islands_mapped(&islands, Some(&active_indices));
@@ -3773,6 +3829,23 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let serial_hoppers: Vec<_> = if block_entities.is_empty() {
             Vec::new()
+        } else if block_entities.len() <= 16 {
+            let _watch_guard = self.enter_watched_sections_snapshot();
+            let _mutation_batch = self.enter_block_mutation_batch();
+            let _chunk_cache = self.enter_chunk_lookup_cache();
+            let mut hoppers = Vec::new();
+            for be in &block_entities {
+                if be
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
+                    .is_some_and(|hopper| hopper.has_journaled_content_endpoint(self))
+                {
+                    hoppers.push(be);
+                } else {
+                    be.tick(self);
+                }
+            }
+            hoppers
         } else {
             let _watch_guard = self.enter_watched_sections_snapshot();
             block_entities
@@ -4569,16 +4642,24 @@ impl World {
         // Batch these cheap lookups and atomic increments to avoid waking Rayon
         // workers for tiny tasks every tick, while retaining parallelism for large sets.
         let t4 = dbg_timing.then(std::time::Instant::now);
-        let loaded_chunks = self.level.loaded_chunks.clone();
-        let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
-        active_chunks_vec
-            .par_iter()
-            .with_min_len(INHABITED_TIME_BATCH_SIZE)
-            .for_each(|pos| {
-                if let Some(chunk) = loaded_chunks.get(pos) {
+        if active_chunks.len() <= INHABITED_TIME_BATCH_SIZE {
+            for pos in active_chunks.iter() {
+                if let Some(chunk) = self.level.loaded_chunks.get(pos) {
                     chunk.inhabited_time.fetch_add(1, Relaxed);
                 }
-            });
+            }
+        } else {
+            let loaded_chunks = self.level.loaded_chunks.clone();
+            let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
+            active_chunks_vec
+                .par_iter()
+                .with_min_len(INHABITED_TIME_BATCH_SIZE)
+                .for_each(|pos| {
+                    if let Some(chunk) = loaded_chunks.get(pos) {
+                        chunk.inhabited_time.fetch_add(1, Relaxed);
+                    }
+                });
+        }
         if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t0, t1, t2, t3, t4) {
             let total = t0.elapsed();
             if total.as_millis() >= 25 {
@@ -4592,7 +4673,7 @@ impl World {
                     t2.duration_since(t1).saturating_sub(t_part),
                     t3.duration_since(t2),
                     t4.elapsed(),
-                    active_chunks_vec.len()
+                    active_chunks.len()
                 );
             }
         }

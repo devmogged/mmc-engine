@@ -867,6 +867,7 @@ pub fn spawn_for_chunk(
                 spawn_category_for_position(
                     category,
                     world,
+                    chunk,
                     random_pos,
                     &chunk_pos,
                     spawn_state,
@@ -1131,14 +1132,18 @@ pub fn adjust_spawn_position(
 pub fn spawn_category_for_position(
     category: &'static MobCategory,
     world: &Arc<World>,
+    chunk: &ChunkData,
     pos: BlockPos,
     chunk_pos: &Vector2<i32>,
     spawn_state: &SpawnState,
     is_thundering: bool,
 ) {
     let y_start = pos.0.y;
-    let state = world.get_block_state(&pos);
-    if state.is_solid_block() {
+    let state_id = chunk
+        .section
+        .get_block_absolute_y((pos.0.x & 15) as usize, y_start, (pos.0.z & 15) as usize)
+        .unwrap_or(Block::AIR.default_state.id);
+    if BlockState::from_id(state_id).is_solid_block() {
         return;
     }
 

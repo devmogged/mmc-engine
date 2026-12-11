@@ -1983,12 +1983,21 @@ impl Server {
             world.update_active_chunks();
 
             let players = world.players.load();
-            players.par_iter().for_each(|player| {
-                player.process_inbound_packets();
-            });
-            players.par_iter().for_each(|player| {
-                player.tick(self);
-            });
+            if players.len() <= 1 {
+                for player in players.iter() {
+                    player.process_inbound_packets();
+                }
+                for player in players.iter() {
+                    player.tick(self);
+                }
+            } else {
+                players.par_iter().for_each(|player| {
+                    player.process_inbound_packets();
+                });
+                players.par_iter().for_each(|player| {
+                    player.tick(self);
+                });
+            }
         }
     }
 
@@ -2010,7 +2019,19 @@ impl Server {
         self.sync_game_time();
 
         let worlds = self.worlds.load();
-        let samples: Vec<_> = worlds.par_iter().map(|world| world.tick(self)).collect();
+        let active_worlds = worlds
+            .iter()
+            .filter(|w| {
+                !w.players.load().is_empty()
+                    || !w.entities.load().is_empty()
+                    || !w.level.loaded_chunks.is_empty()
+            })
+            .count();
+        let samples: Vec<_> = if active_worlds <= 1 {
+            worlds.iter().map(|world| world.tick(self)).collect()
+        } else {
+            worlds.par_iter().map(|world| world.tick(self)).collect()
+        };
         // Drop-in block callbacks can change the world. Run them in dimension order
         // once world workers have joined, and recheck each sampled state at dispatch.
         for (world, samples) in worlds.iter().zip(samples) {

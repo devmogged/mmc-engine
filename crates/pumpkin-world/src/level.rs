@@ -899,16 +899,27 @@ impl Level {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let min_y = chunk.section.min_y;
 
+                        let mut rand_bits = 0u64;
+                        let mut avail_samples = 0u32;
                         for i in ticking_sections {
                             let y_base = min_y + (i as i32 * 16);
                             for _ in 0..samples_per_section {
-                                let r = rand::RngExt::random::<u32>(&mut rng);
-                                let x_offset = (r & 0xF) as usize;
-                                let z_offset = (r >> 8 & 0xF) as usize;
-                                let y_in_section = ((r >> 4) & 0xF) as usize;
+                                if avail_samples == 0 {
+                                    rand_bits = rand::RngExt::random::<u64>(&mut rng);
+                                    avail_samples = 5;
+                                }
+                                let r = (rand_bits & 0xFFF) as usize;
+                                rand_bits >>= 12;
+                                avail_samples -= 1;
+                                let x_offset = r & 0xF;
+                                let y_in_section = (r >> 4) & 0xF;
+                                let z_offset = (r >> 8) & 0xF;
 
                                 let block_state_id =
                                     sections[i].get(x_offset, y_in_section, z_offset);
+                                if block_state_id == pumpkin_data::Block::AIR.default_state.id {
+                                    continue;
+                                }
                                 let tick_block = has_random_ticks(block_state_id);
                                 let tick_fluid = has_random_ticking_fluid(block_state_id);
                                 let custom_block = tick_block && !block_state_id.is_vanilla();
