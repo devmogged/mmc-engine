@@ -1783,6 +1783,20 @@ impl LightContainer {
         matches!(self, Self::Empty(_))
     }
 
+    /// Reclaims a heap-allocated `Full` array when all nibbles have returned to a uniform level
+    /// (compacting all-zero back to `Empty(0)` so live light updates emit empty-mask bits).
+    pub fn compact_if_uniform(&mut self) {
+        if let Self::Full(Cow::Owned(data)) = self
+            && let Some(shared) = Self::shared_bytes(data)
+        {
+            if std::ptr::eq(shared.as_ptr(), UNIFORM_LIGHT_BYTES[0].as_ptr()) {
+                *self = Self::Empty(0);
+            } else {
+                *self = Self::Full(Cow::Borrowed(shared));
+            }
+        }
+    }
+
     /// Returns `true` if every nibble in this section is zero.
     #[inline]
     #[must_use]

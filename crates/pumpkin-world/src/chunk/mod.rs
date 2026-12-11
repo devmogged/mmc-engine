@@ -302,6 +302,32 @@ pub struct ChunkLight {
     pub pending_updates: LightUpdateSections,
 }
 
+impl ChunkLight {
+    /// Compacts changed sections that returned to a uniform light level before wire encoding.
+    pub fn compact_pending_sections(&mut self) {
+        for (word_idx, &word) in self.pending_updates.sky.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if let Some(sec) = self.sky_light.get_mut(word_idx * 64 + bit) {
+                    sec.compact_if_uniform();
+                }
+            }
+        }
+        for (word_idx, &word) in self.pending_updates.block.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if let Some(sec) = self.block_light.get_mut(word_idx * 64 + bit) {
+                    sec.compact_if_uniform();
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct LightUpdateSections {
     pub sky: Vec<u64>,
