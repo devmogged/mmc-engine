@@ -60,16 +60,20 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
             continue;
         };
 
-        // Holes get distance 0
+        // Holes get distance 0; if a hole was already found (min_dist == 0),
+        // any non-hole direction has distance >= 1 and can never tie or beat it.
         let slope_dist = if is_hole(world, fluid, &side_pos) {
             0
+        } else if min_dist == 0 {
+            continue;
         } else {
-            get_in_flow_down_distance_iterative(
+            get_in_flow_down_distance_bounded(
                 fluid_impl,
                 world,
                 fluid,
                 side_pos,
                 direction.opposite(),
+                min_dist,
             )
         };
 
@@ -117,7 +121,28 @@ pub fn get_in_flow_down_distance_iterative<T: FlowingFluid + Sync + ?Sized>(
     start_pos: BlockPos,
     initial_exclude_dir: BlockDirection,
 ) -> i32 {
-    let reach = fluid_impl.get_max_flow_distance(world);
+    get_in_flow_down_distance_bounded(
+        fluid_impl,
+        world,
+        fluid,
+        start_pos,
+        initial_exclude_dir,
+        1000,
+    )
+}
+
+fn get_in_flow_down_distance_bounded<T: FlowingFluid + Sync + ?Sized>(
+    fluid_impl: &T,
+    world: &Arc<World>,
+    fluid: &'static Fluid,
+    start_pos: BlockPos,
+    initial_exclude_dir: BlockDirection,
+    max_dist: i32,
+) -> i32 {
+    let reach = fluid_impl.get_max_flow_distance(world).min(max_dist);
+    if reach <= 0 {
+        return 1000;
+    }
     if reach <= VANILLA_REACH {
         search::<VANILLA_REACH, { cells(VANILLA_REACH) }>(
             fluid_impl,
