@@ -373,8 +373,8 @@ impl WalkNodeEvaluator {
         y: i32,
         z: i32,
         mob_data: &MobData,
-    ) -> Vec<PathType> {
-        let mut block_types = Vec::new();
+    ) -> PathTypeSet {
+        let mut block_types = PathTypeSet::new();
         let mob_block_pos = mob_data.block_position();
 
         for dx in 0..self.base.entity_width {
@@ -406,13 +406,11 @@ impl WalkNodeEvaluator {
                         }
                     }
 
-                    block_types.push(block_type);
+                    block_types.insert(block_type);
                 }
             }
         }
 
-        block_types.sort();
-        block_types.dedup();
         block_types
     }
 }
@@ -618,15 +616,15 @@ impl NodeEvaluator for WalkNodeEvaluator {
         mob_data: &MobData,
     ) -> PathType {
         let block_types = self.get_path_type_within_mob_bb(context, pos.x, pos.y, pos.z, mob_data);
-        if block_types.len() == 1 {
-            return block_types[0];
+        if let Some(only) = block_types.single() {
+            return only;
         }
 
-        if block_types.contains(&PathType::Fence) {
+        if block_types.contains(PathType::Fence) {
             return PathType::Fence;
         }
 
-        if block_types.contains(&PathType::UnpassableRail) {
+        if block_types.contains(PathType::UnpassableRail) {
             return PathType::UnpassableRail;
         }
 
@@ -634,7 +632,7 @@ impl NodeEvaluator for WalkNodeEvaluator {
         let mut highest_malus_within_bb =
             mob_data.get_pathfinding_malus(highest_malus_path_type_within_bb);
 
-        for &path_type in &block_types {
+        for path_type in block_types.iter() {
             let malus = mob_data.get_pathfinding_malus(path_type);
             if malus < 0.0 {
                 return path_type;
