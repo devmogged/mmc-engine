@@ -963,7 +963,7 @@ impl PathNavigation {
             && let Some(path) = &self.path
             && !path.is_done()
         {
-            return Some(path.clone());
+            return Some((**path).clone());
         }
         let path = self.compute_path(entity, target.0.to_f64(), reach_range);
         if let Some(path) = &path {
@@ -994,7 +994,7 @@ impl PathNavigation {
             && !path.is_done()
             && targets.contains(&target)
         {
-            return Some(path.clone());
+            return Some((**path).clone());
         }
         let path = self.compute_path_to_targets(entity, targets, reach_range);
         if let Some(path) = &path {
@@ -1509,7 +1509,7 @@ impl PathNavigationTrait for GroundPathNavigation {
             if self
                 .inner
                 .path
-                .as_ref()
+                .as_deref()
                 .map_or(0, path::Path::get_node_count)
                 == 0
             {
