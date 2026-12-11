@@ -418,12 +418,7 @@ impl Mob for RabbitEntity {
                 self.jump_at_target();
             }
 
-            let wants_jump = self
-                .mob_entity
-                .jump_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .wants_jump();
+            let wants_jump = self.mob_entity.jump_control.wants_jump();
             if !wants_jump {
                 let (has_wanted, wanted, _) = self.move_control_state();
                 if has_wanted && self.jump_delay_ticks.load(Ordering::Relaxed) == 0 {
@@ -632,11 +627,7 @@ impl MoveControlTrait for RabbitMoveControl {
     fn tick(&mut self, mob: &dyn Mob) {
         let mob_entity = mob.get_mob_entity();
         let living = &mob_entity.living_entity;
-        let wants_jump = mob_entity
-            .jump_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .wants_jump();
+        let wants_jump = mob_entity.jump_control.wants_jump();
         if living.entity.on_ground.load(Ordering::Relaxed)
             && !living.jumping.load(Ordering::SeqCst)
             && !wants_jump
