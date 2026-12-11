@@ -1909,6 +1909,7 @@ struct EntityCold {
     portal_manager: std::sync::Mutex<Option<Box<PortalProcessor>>>,
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
     push_impulse: AtomicCell<Vector3<f64>>,
+    scoreboard_tags: std::sync::Mutex<HashSet<String>>,
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
@@ -2057,9 +2058,8 @@ pub struct Entity {
     pub silent: AtomicBool,
     pub air_supply: AtomicI32,
     pub has_no_gravity: AtomicBool,
-    /// Scoreboard tags attached to this entity, managed with `/tag`.
-    /// Vanilla allows at most [`MAX_SCOREBOARD_TAGS`] tags per entity.
-    pub scoreboard_tags: std::sync::Mutex<HashSet<String>>,
+    /// Fast-path flag indicating whether `EntityCold::scoreboard_tags` is non-empty.
+    has_scoreboard_tags: AtomicBool,
     /// The data send in the Entity Spawn packet
     pub data: AtomicI32,
     /// Stores entity boolean flags (on fire, sneaking, invisible, glowing, etc.)
@@ -2405,7 +2405,7 @@ impl Entity {
             silent: AtomicBool::new(false),
             air_supply: AtomicI32::new(breath::MAX_AIR),
             has_no_gravity: AtomicBool::new(false),
-            scoreboard_tags: std::sync::Mutex::new(HashSet::new()),
+            has_scoreboard_tags: AtomicBool::new(false),
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
@@ -2672,21 +2672,110 @@ impl Entity {
     pub fn add_scoreboard_tag(&self, tag: &str) -> bool {
         let _mutation = self.checkpoint_mutation();
         let mut tags = self
+            .cold_or_init()
             .scoreboard_tags
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tags.len() < MAX_SCOREBOARD_TAGS && tags.insert(tag.to_owned())
+        if tags.len() < MAX_SCOREBOARD_TAGS && tags.insert(tag.to_owned()) {
+            self.has_scoreboard_tags.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
     }
 
     /// Removes a scoreboard tag from this entity.
     ///
     /// Returns `false` if the entity did not have the tag.
     pub fn remove_scoreboard_tag(&self, tag: &str) -> bool {
+        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+            return false;
+        }
         let _mutation = self.checkpoint_mutation();
-        self.scoreboard_tags
+        let Some(cold) = self.cold() else {
+            return false;
+        };
+        let mut tags = cold
+            .scoreboard_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = tags.remove(tag);
+        if removed && tags.is_empty() {
+            self.has_scoreboard_tags.store(false, Ordering::Release);
+        }
+        removed
+    }
+
+    /// Returns whether this entity currently carries `tag`.
+    #[inline]
+    pub fn has_scoreboard_tag(&self, tag: &str) -> bool {
+        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(cold) = self.cold() else {
+            return false;
+        };
+        cold.scoreboard_tags
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(tag)
+            .contains(tag)
+    }
+
+    /// Returns a cloned snapshot of this entity's scoreboard tags.
+    pub fn scoreboard_tags_snapshot(&self) -> Vec<String> {
+        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let Some(cold) = self.cold() else {
+            return Vec::new();
+        };
+        cold.scoreboard_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Extends `out` with clones of all scoreboard tags on this entity.
+    pub fn extend_scoreboard_tags_into(&self, out: &mut impl Extend<String>) {
+        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(cold) = self.cold() else {
+            return;
+        };
+        let tags = cold
+            .scoreboard_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        out.extend(tags.iter().cloned());
+    }
+
+    /// Copies all scoreboard tags from `source` onto this entity.
+    pub fn copy_scoreboard_tags_from(&self, source: &Self) {
+        if !source.has_scoreboard_tags.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(src_cold) = source.cold() else {
+            return;
+        };
+        let src_tags = src_cold
+            .scoreboard_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if src_tags.is_empty() {
+            return;
+        }
+        let mut dst_tags = self
+            .cold_or_init()
+            .scoreboard_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        dst_tags.extend(src_tags.iter().cloned());
+        if !dst_tags.is_empty() {
+            self.has_scoreboard_tags.store(true, Ordering::Release);
+        }
     }
 
     /// Sets a custom name for the entity, typically used with nametags
@@ -8218,19 +8307,23 @@ impl Entity {
             nbt.put_bool("HasVisualFire", true);
         }
 
-        let tags = self
-            .scoreboard_tags
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !tags.is_empty() {
-            nbt.put(
-                "Tags",
-                NbtTag::List(
-                    tags.iter()
-                        .map(|tag| NbtTag::String(tag.as_str().into()))
-                        .collect(),
-                ),
-            );
+        if self.has_scoreboard_tags.load(Ordering::Acquire)
+            && let Some(cold) = self.cold()
+        {
+            let tags = cold
+                .scoreboard_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !tags.is_empty() {
+                nbt.put(
+                    "Tags",
+                    NbtTag::List(
+                        tags.iter()
+                            .map(|tag| NbtTag::String(tag.as_str().into()))
+                            .collect(),
+                    ),
+                );
+            }
         }
 
         let custom_data = self
@@ -8378,20 +8471,39 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Self::persisted_custom_data(nbt);
 
-        {
-            let mut tags = self
-                .scoreboard_tags
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            tags.clear();
-            if let Some(tag_list) = nbt.get_list("Tags") {
+        if let Some(tag_list) = nbt.get_list("Tags") {
+            if tag_list.is_empty() {
+                if self.has_scoreboard_tags.swap(false, Ordering::AcqRel)
+                    && let Some(cold) = self.cold()
+                {
+                    cold.scoreboard_tags
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
+                }
+            } else {
+                let mut tags = self
+                    .cold_or_init()
+                    .scoreboard_tags
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                tags.clear();
                 tags.extend(
                     tag_list
                         .iter()
                         .filter_map(|tag| tag.extract_string().map(str::to_owned))
                         .take(MAX_SCOREBOARD_TAGS),
                 );
+                self.has_scoreboard_tags
+                    .store(!tags.is_empty(), Ordering::Release);
             }
+        } else if self.has_scoreboard_tags.swap(false, Ordering::AcqRel)
+            && let Some(cold) = self.cold()
+        {
+            cold.scoreboard_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
         }
 
         if let Some(team_name) = nbt.get_string("Team") {

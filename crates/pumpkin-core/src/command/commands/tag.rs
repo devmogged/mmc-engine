@@ -117,12 +117,9 @@ impl CommandExecutor for ListExecutor {
         // BTreeSet keeps the output deterministic.
         let mut all_tags = BTreeSet::new();
         for target in &targets {
-            let tags = target
+            target
                 .get_entity()
-                .scoreboard_tags
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            all_tags.extend(tags.iter().cloned());
+                .extend_scoreboard_tags_into(&mut all_tags);
         }
 
         let tag_list =
