@@ -161,7 +161,7 @@ impl SleepingEntityScheduler {
 
         if !allow_sleeping {
             if !self.sleeping_indices.is_empty() {
-                for entity in entities.iter() {
+                for entity in entities {
                     if entity.get_entity().has_pending_sleep() {
                         entity.catch_up_sleep(current_tick);
                     }
