@@ -967,7 +967,7 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let Some(item_entity) = entity.get_item_entity() else {
             return Ok(false);
         };
-        *item_entity.get_item_stack().lock_ignore_poison() = stack;
+        item_entity.set_item_stack(stack);
         entity.init_data_tracker();
         Ok(true)
     }

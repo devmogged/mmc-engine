@@ -122,7 +122,6 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::MobCategory;
 use pumpkin_data::fluid::FluidState;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-use pumpkin_data::noise_settings::NoiseSettings;
 use pumpkin_data::{
     Block, BlockStateId,
     entity::{EntityStatus, EntityType},
@@ -1169,13 +1168,7 @@ impl World {
         block_registry: Arc<BlockRegistry>,
         server: Weak<Server>,
     ) -> Arc<Self> {
-        // TODO
-        let generation_settings = match level.world_gen.load().as_ref() {
-            pumpkin_world::generation::generator::WorldGenerator::Noise(generator) => {
-                generator.settings
-            }
-            _ => NoiseSettings::from_dimension(&dimension),
-        };
+        let generation_settings = level.noise_settings;
 
         // POI regions are loaded from disk when queried.
         let portal_poi = portal::PortalPoiStorage::new(level.level_folder.poi_folder.clone());
@@ -11415,10 +11408,7 @@ impl World {
             .iter()
             .filter_map(|name| pumpkin_data::structures::StructureKeys::from_name(name))
             .collect();
-        self.level
-            .world_gen
-            .load()
-            .has_structure_piece_at(pos, &wanted)
+        self.level.world_gen().has_structure_piece_at(pos, &wanted)
     }
 
     /// A random living player in this world.

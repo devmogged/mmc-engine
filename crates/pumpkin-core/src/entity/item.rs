@@ -26,7 +26,7 @@ use std::sync::atomic::Ordering::{AcqRel, Relaxed};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{
-        AtomicBool, AtomicI32, AtomicU64,
+        AtomicBool, AtomicI32, AtomicU32, AtomicU64,
         Ordering::{self},
     },
 };
@@ -137,6 +137,8 @@ pub struct ItemEntity {
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
+    /// Lock-free mergeability cache: `0` when the stack is full or empty, otherwise `item_id + 1`.
+    mergeable_item_id: AtomicU32,
     /// Vanilla `ItemEntity.pickupDelay`, NBT `PickupDelay` as a short.
     pickup_delay: AtomicI32,
     health: AtomicF32,
@@ -215,10 +217,12 @@ impl ItemEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self::update_fire_immune(&entity, &item_stack);
 
+        let mergeable_item_id = AtomicU32::new(Self::encode_mergeable(&item_stack));
         Self {
             entity,
             item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
+            mergeable_item_id,
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
@@ -239,10 +243,12 @@ impl ItemEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self::update_fire_immune(&entity, &item_stack);
 
+        let mergeable_item_id = AtomicU32::new(Self::encode_mergeable(&item_stack));
         Self {
             entity,
             item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
+            mergeable_item_id,
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
@@ -259,6 +265,7 @@ impl ItemEntity {
             entity,
             item_tick: crossbeam::atomic::AtomicCell::new(None),
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
+            mergeable_item_id: AtomicU32::new(0),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(0),
@@ -270,6 +277,29 @@ impl ItemEntity {
 
     pub const fn get_item_stack(&self) -> &Mutex<ItemStack> {
         &self.item_stack
+    }
+
+    fn encode_mergeable(stack: &ItemStack) -> u32 {
+        if stack.item_count > 0 && stack.item_count < stack.get_max_stack_size() {
+            u32::from(stack.item.id) + 1
+        } else {
+            0
+        }
+    }
+
+    pub fn refresh_mergeable_cache(&self, stack: &ItemStack) {
+        self.mergeable_item_id
+            .store(Self::encode_mergeable(stack), Relaxed);
+    }
+
+    pub fn set_item_stack(&self, stack: ItemStack) {
+        Self::update_fire_immune(&self.entity, &stack);
+        self.item_tick.store(item_tick_hook(&stack));
+        self.refresh_mergeable_cache(&stack);
+        *self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
     }
 
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
@@ -332,6 +362,7 @@ impl ItemEntity {
         let rest = insert(stack.clone()).item_count;
         let changed = rest != stack.item_count;
         stack.set_count(rest);
+        self.refresh_mergeable_cache(&stack);
         drop(stack);
 
         if rest == 0 {
@@ -382,12 +413,8 @@ impl ItemEntity {
         {
             return None;
         }
-        // Blocking is safe here, a skipped check would delay the merge by up to 40 ticks.
-        let item_stack = self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (item_stack.item_count < item_stack.get_max_stack_size()).then_some(item_stack.item.id)
+        let encoded = self.mergeable_item_id.load(Ordering::Relaxed);
+        encoded.checked_sub(1).and_then(|id| u16::try_from(id).ok())
     }
 
     /// Vanilla `ItemEntity.mergeWithNeighbours`.
@@ -519,6 +546,8 @@ impl ItemEntity {
         };
 
         Self::merge(&mut stack1, &mut stack2, MERGE_MAX_COUNT);
+        target.refresh_mergeable_cache(&stack1);
+        source.refresh_mergeable_cache(&stack2);
         let source_empty = stack2.is_empty();
         drop(stack1);
         drop(stack2);
@@ -555,6 +584,7 @@ impl ItemEntity {
             let original = ITEM_DESTROYED_HOOK.get().map(|_| stack.clone());
             // Claims the item -> a pickup waiting on the lock sees an empty stack.
             stack.set_count(0);
+            self.refresh_mergeable_cache(&stack);
             let mut contents = Vec::new();
             if let Some(container) = stack.get_data_component::<ContainerImpl>()
                 && !container.items.is_empty()
@@ -849,6 +879,7 @@ impl ItemEntity {
                         } else {
                             let original = stack.clone();
                             stack.set_count(0);
+                            self.refresh_mergeable_cache(&stack);
                             Some(original)
                         }
                     };
@@ -938,7 +969,7 @@ impl EntityBase for ItemEntity {
         }
         let entity = &self.entity;
         let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
-        if next_tick % 40 == 0 {
+        if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
             return false;
         }
         let age = self.item_age.load(Relaxed);
@@ -961,7 +992,7 @@ impl EntityBase for ItemEntity {
         let world = entity.world.load();
         if let Some(pos) = self.resting_pos(&world) {
             let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
-            let entities = if next_tick % 40 == 0 {
+            let entities = if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
                 MERGE_DISTANCE
             } else {
                 -1.0
@@ -1322,6 +1353,7 @@ impl EntityBase for ItemEntity {
             if !stack.is_empty() && player.is_creative() {
                 stack.set_count(0);
             }
+            self.refresh_mergeable_cache(&stack);
             (
                 item_id,
                 count_before,
@@ -1429,12 +1461,7 @@ impl EntityBase for ItemEntity {
             && let Some(stack) = ItemStack::read_item_stack(item_compound)
         {
             // `new_empty` had no item yet to derive this from.
-            Self::update_fire_immune(&self.entity, &stack);
-            self.item_tick.store(item_tick_hook(&stack));
-            *self
-                .item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+            self.set_item_stack(stack);
         }
 
         // Vanilla stores `Age` / `PickupDelay` as shorts, including -32768 and -6000.

@@ -161,19 +161,25 @@ impl GenerationSchedule {
         let io_lock = level.block_io_lock.clone();
 
         for _ in 0..io_read_thread_count {
-            level.chunk_system_tasks.spawn(io_read_work(
+            let fut = io_read_work(
                 recv_read_io.clone(),
                 send_chunk.clone(),
                 level.clone(),
                 io_lock.clone(),
-            ));
+            );
+            if let Some(handle) = level.rt_handle.get() {
+                level.chunk_system_tasks.spawn_on(fut, handle);
+            } else {
+                level.chunk_system_tasks.spawn(fut);
+            }
         }
 
-        level.chunk_system_tasks.spawn(io_write_work(
-            recv_write_io,
-            level.clone(),
-            io_lock.clone(),
-        ));
+        let write_fut = io_write_work(recv_write_io, level.clone(), io_lock.clone());
+        if let Some(handle) = level.rt_handle.get() {
+            level.chunk_system_tasks.spawn_on(write_fut, handle);
+        } else {
+            level.chunk_system_tasks.spawn(write_fut);
+        }
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let gen_threads = (cpus / 2).clamp(2, 16);

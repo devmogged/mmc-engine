@@ -56,7 +56,7 @@ fn needs_relighting(chunk: &crate::chunk::ChunkData, config: LightingEngineConfi
 }
 
 fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChunk {
-    ProtoChunk::from_chunk_data(chunk, &level.world_gen.load())
+    ProtoChunk::from_chunk_data(chunk, &level.world_gen())
 }
 
 fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
@@ -163,7 +163,7 @@ pub async fn io_read_work(
                             RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
                                 pos.x,
                                 pos.y,
-                                &level.world_gen.load(),
+                                &level.world_gen(),
                             )))),
                         ))
                         .is_err()
@@ -219,7 +219,7 @@ pub(crate) async fn io_write_work(
                     Chunk::Proto(chunk) => {
                         let mut temp = Chunk::Proto(chunk);
                         temp.upgrade_to_level_chunk(
-                            level_for_upgrade.world_gen.load().dimension(),
+                            level_for_upgrade.dimension,
                             &level_for_upgrade.lighting_config,
                         );
                         let Chunk::Level(chunk) = temp else { panic!() };
@@ -305,7 +305,7 @@ pub fn run_generation(
         .then(|| level.light_engine.lock_generation());
         cache.advance(
             stage,
-            &level.world_gen.load(),
+            &level.world_gen(),
             portal_ref,
             &level.lighting_config,
         );

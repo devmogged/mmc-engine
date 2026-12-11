@@ -4,7 +4,7 @@ use crate::level::Level;
 use std::collections::hash_map::Entry;
 use std::mem::swap;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 /// Stage changes per chunk, and the levels written since the previous send in order, with
 /// `ChunkLoading::MAX_LEVEL` for chunks that no longer have a level.
@@ -16,6 +16,7 @@ pub type LevelChange = (
 pub struct LevelChannel {
     pub value: Mutex<(Option<LevelChange>, Option<Vec<ChunkPos>>)>,
     pub notify: Condvar,
+    level: OnceLock<Weak<Level>>,
 }
 
 impl Default for LevelChannel {
@@ -30,6 +31,17 @@ impl LevelChannel {
         Self {
             value: Mutex::new((None, None)),
             notify: Condvar::new(),
+            level: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn attach_level(&self, level: Weak<Level>) {
+        let _ = self.level.set(level);
+    }
+
+    fn ensure_started(&self) {
+        if let Some(level) = self.level.get().and_then(Weak::upgrade) {
+            level.ensure_chunk_system_started();
         }
     }
     pub fn set_both(&self, new_value: LevelChange, pos: Vec<ChunkPos>) {
@@ -61,6 +73,8 @@ impl LevelChannel {
         } else {
             value.0 = Some(new_value);
         }
+        drop(value);
+        self.ensure_started();
         self.notify.notify_one();
     }
     pub fn set_level(&self, new_value: LevelChange) {
@@ -91,6 +105,8 @@ impl LevelChannel {
         } else {
             value.0 = Some(new_value);
         }
+        drop(value);
+        self.ensure_started();
         self.notify.notify_one();
     }
     pub fn set_priority(&self, pos: Vec<ChunkPos>) {
@@ -99,6 +115,7 @@ impl LevelChannel {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .1 = Some(pos);
+        self.ensure_started();
         self.notify.notify_one();
     }
     pub fn get(&self) -> (Option<LevelChange>, Option<Vec<ChunkPos>>) {
