@@ -39,7 +39,7 @@ impl GateBehavior {
         running_policy: RunningPolicy,
         weighted_behaviors: Vec<(Box<dyn BehaviorControl>, i32)>,
     ) -> Self {
-        let mut behaviors = ShufflingList::new();
+        let mut behaviors = ShufflingList::with_capacity(weighted_behaviors.len());
         let entry_mask = MemoryConditionMask::from_conditions(&entry_condition);
         let mut required_mask = entry_mask.required_mask();
         for (behavior, weight) in weighted_behaviors {
