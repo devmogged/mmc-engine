@@ -55,7 +55,7 @@ use crate::generation::structure::placement::should_generate_structure;
 use crate::generation::structure::structures::{
     StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
 };
-use crate::generation::surface::rule::try_apply_material_rule;
+use crate::generation::surface::rule::CompiledSurfaceRule;
 use crate::{
     chunk::CHUNK_AREA,
     generation::{biome, positions::chunk_pos},
@@ -1857,6 +1857,18 @@ impl ProtoChunk {
             None
         };
         context.vein_context = vein_context.as_mut();
+        let compiled_rule = CompiledSurfaceRule::compile(
+            generator.surface_rule,
+            surface_biomes,
+            context.vein_context.is_some(),
+            &context,
+        );
+        let uses_ceiling = compiled_rule.uses_ceiling() || generator.native_surface_rules.is_some();
+        let default_block_id = generator.default_block.id;
+        let default_is_solid =
+            !generator.default_block.is_air() && !generator.default_block.is_liquid();
+        let min_y_i32 = i32::from(min_y);
+        let max_y_inclusive = min_y_i32 + i32::from(self.height()) - 1;
         let has_eroded_badlands = surface_biomes.contains_biome(Biome::ERODED_BADLANDS.id);
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
@@ -1899,43 +1911,44 @@ impl ProtoChunk {
                 let mut stone_depth_above = 0;
                 let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
-                for y in (min_y as i32..=top_block).rev() {
-                    let pos = Vector3::new(x, y, z);
-                    let state_id = self.get_block_state(&pos);
+                let y_start = top_block.min(max_y_inclusive);
+                for y in (min_y_i32..=y_start).rev() {
+                    let state_id = self.get_block_state_raw(local_x, y - min_y_i32, local_z);
                     if state_id == BlockStateId::AIR {
                         stone_depth_above = 0;
                         fluid_height = i32::MIN;
                         continue;
                     }
-                    let state = state_id.to_state();
-                    if state.is_air() {
-                        stone_depth_above = 0;
-                        fluid_height = i32::MIN;
-                        continue;
-                    }
-                    if state.is_liquid() {
-                        if fluid_height == i32::MIN {
-                            fluid_height = y + 1;
+                    if !(default_is_solid && state_id == default_block_id) {
+                        let state = state_id.to_state();
+                        if state.is_air() {
+                            stone_depth_above = 0;
+                            fluid_height = i32::MIN;
+                            continue;
                         }
-                        continue;
+                        if state.is_liquid() {
+                            if fluid_height == i32::MIN {
+                                fluid_height = y + 1;
+                            }
+                            continue;
+                        }
                     }
-                    if min >= y {
-                        let shift = min_y << 4;
-                        min = shift as i32;
-
-                        for search_y in ((min_y as i32 - 1)..y).rev() {
-                            if search_y < min_y as i32 {
+                    if uses_ceiling && min >= y {
+                        min = min_y_i32;
+                        for search_y in (min_y_i32..y).rev() {
+                            let search_state_id =
+                                self.get_block_state_raw(local_x, search_y - min_y_i32, local_z);
+                            if default_is_solid && search_state_id == default_block_id {
+                                continue;
+                            }
+                            if search_state_id == BlockStateId::AIR {
                                 min = search_y + 1;
                                 break;
                             }
-
-                            let block_id = self
-                                .get_block_state(&Vector3::new(local_x, search_y, local_z))
-                                .to_block_id();
-
-                            if !(block_id != AIR_BLOCK
-                                && block_id != WATER_BLOCK
-                                && block_id != LAVA_BLOCK)
+                            let block_id = search_state_id.to_block_id();
+                            if block_id == AIR_BLOCK
+                                || block_id == WATER_BLOCK
+                                || block_id == LAVA_BLOCK
                             {
                                 min = search_y + 1;
                                 break;
@@ -1944,11 +1957,11 @@ impl ProtoChunk {
                     }
 
                     stone_depth_above += 1;
-                    let stone_depth_below = y - min + 1;
+                    let stone_depth_below = if uses_ceiling { y - min + 1 } else { 1 };
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
-                    let new_state = try_apply_material_rule(
-                        generator.surface_rule,
+                    let pos = Vector3::new(x, y, z);
+                    let new_state = compiled_rule.try_apply(
                         self,
                         &mut context,
                         surface_height_estimate_sampler,
