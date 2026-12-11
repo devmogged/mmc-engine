@@ -13,7 +13,7 @@ use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockState, HorizontalFacingExt};
 use pumpkin_macros::pumpkin_block;
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
 use crate::block::registry::BlockActionResult;
@@ -277,6 +277,36 @@ impl BlockBehaviour for RedstoneWireBlock {
 // ---------------------------------------------------------------------------
 // Evaluator Logic (O(N) bucket-queue wave evaluator with Vanilla parity)
 // ---------------------------------------------------------------------------
+
+/// Deduplicated 24 non-origin offsets within Manhattan distance 2 of a wire,
+/// preserving the exact first-visit order of iterating
+/// `[None, Down, Up, North, South, West, East]` x `BlockDirection::update_order()`.
+const WIRE_NOTIFY_OFFSETS: [Vector3<i32>; 24] = [
+    Vector3::new(-1, 0, 0),
+    Vector3::new(1, 0, 0),
+    Vector3::new(0, -1, 0),
+    Vector3::new(0, 1, 0),
+    Vector3::new(0, 0, -1),
+    Vector3::new(0, 0, 1),
+    Vector3::new(-1, -1, 0),
+    Vector3::new(1, -1, 0),
+    Vector3::new(0, -2, 0),
+    Vector3::new(0, -1, -1),
+    Vector3::new(0, -1, 1),
+    Vector3::new(-1, 1, 0),
+    Vector3::new(1, 1, 0),
+    Vector3::new(0, 2, 0),
+    Vector3::new(0, 1, -1),
+    Vector3::new(0, 1, 1),
+    Vector3::new(-1, 0, -1),
+    Vector3::new(1, 0, -1),
+    Vector3::new(0, 0, -2),
+    Vector3::new(-1, 0, 1),
+    Vector3::new(1, 0, 1),
+    Vector3::new(0, 0, 2),
+    Vector3::new(-2, 0, 0),
+    Vector3::new(2, 0, 0),
+];
 
 struct WireEvalScratch {
     /// Wires visited during a wave: `pos -> (original_props, new_power)`
@@ -605,31 +635,33 @@ pub fn update_power_strength(world: &Arc<World>, pos: &BlockPos) {
         let new_state_id = wire.to_state_id(&Block::REDSTONE_WIRE);
         world.set_block_state(&cur_pos, new_state_id, BlockFlags::NOTIFY_LISTENERS);
 
-        for center_offset in [
-            None,
-            Some(BlockDirection::Down),
-            Some(BlockDirection::Up),
-            Some(BlockDirection::North),
-            Some(BlockDirection::South),
-            Some(BlockDirection::West),
-            Some(BlockDirection::East),
-        ] {
-            let center = center_offset.map_or(cur_pos, |dir| cur_pos.offset(dir.to_offset()));
-            for dir in BlockDirection::update_order() {
-                let target = center.offset(dir.to_offset());
-                if !scratch.wires.contains_key(&target) && scratch.notify_seen.insert(target) {
-                    scratch.notify_order.push(target);
-                }
+        for offset in WIRE_NOTIFY_OFFSETS {
+            let target = cur_pos.offset(offset);
+            if !scratch.wires.contains_key(&target) && scratch.notify_seen.insert(target) {
+                scratch.notify_order.push(target);
             }
         }
     }
 
     // Move notification targets out and return scratch to TLS before running callbacks,
     // so any nested redstone update reuses TLS cleanly without aliasing.
-    let targets = std::mem::take(&mut scratch.notify_order);
+    let mut targets = std::mem::take(&mut scratch.notify_order);
     return_scratch(scratch);
 
     world.update_neighbors_batch(&targets, &Block::REDSTONE_WIRE);
+
+    // Recycle the targets Vec capacity back into TLS scratch to avoid reallocating on the next wave.
+    targets.clear();
+    if targets.capacity() > 4096 {
+        targets.shrink_to(4096);
+    }
+    WIRE_SCRATCH.with(|cell| {
+        if let Some(scratch) = cell.borrow_mut().as_mut()
+            && scratch.notify_order.capacity() < targets.capacity()
+        {
+            scratch.notify_order = targets;
+        }
+    });
 }
 
 pub type WirePowerHook = fn(&World, &BlockPos) -> bool;
