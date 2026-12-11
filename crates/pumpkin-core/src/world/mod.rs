@@ -482,12 +482,18 @@ fn partition_block_tick_islands(
 
 enum EntityTickPlan {
     Serial,
+    AllIsolated,
     Full(entity_islands::Islands),
     Split {
         isolated: Vec<usize>,
         active_indices: Vec<usize>,
         active_islands: Option<entity_islands::Islands>,
     },
+}
+
+fn tick_entity_isolated(entity: &dyn EntityBase, server: &Server) {
+    entity.get_entity().tick_count.fetch_add(1, Relaxed);
+    entity.tick_isolated(entity, server);
 }
 
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
@@ -3250,11 +3256,7 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .record_plan(1);
                 if parallel {
-                    EntityTickPlan::Split {
-                        isolated: isolated_indices,
-                        active_indices: Vec::new(),
-                        active_islands: None,
-                    }
+                    EntityTickPlan::AllIsolated
                 } else {
                     EntityTickPlan::Serial
                 }
@@ -3633,6 +3635,24 @@ impl World {
             }
         };
         match tick_plan {
+            EntityTickPlan::AllIsolated => {
+                let chunk_size =
+                    (tickable.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
+                tickable
+                    .par_chunks(chunk_size)
+                    .enumerate()
+                    .for_each(|(chunk_idx, chunk)| {
+                        let base_index = chunk_idx * chunk_size;
+                        for (offset, entity) in chunk.iter().enumerate() {
+                            if entity.get_entity().is_removed() {
+                                continue;
+                            }
+                            set_turn_order(base_index + offset);
+                            tick_entity_isolated(entity.as_ref(), server);
+                        }
+                        order::set_entity_order(None);
+                    });
+            }
             EntityTickPlan::Split {
                 isolated,
                 active_indices,
@@ -3641,21 +3661,17 @@ impl World {
                 if !isolated.is_empty() {
                     let chunk_size =
                         (isolated.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
-                    isolated.par_chunks(chunk_size).for_each_init(
-                        || self.enter_chunk_lookup_cache(),
-                        |_cache, chunk| {
-                            for &index in chunk {
-                                let entity = tickable[index];
-                                let base = entity.get_entity();
-                                if base.is_removed() {
-                                    continue;
-                                }
-                                set_turn_order(index);
-                                tick_entity(entity.as_ref(), server);
+                    isolated.par_chunks(chunk_size).for_each(|chunk| {
+                        for &index in chunk {
+                            let entity = tickable[index];
+                            if entity.get_entity().is_removed() {
+                                continue;
                             }
-                            order::set_entity_order(None);
-                        },
-                    );
+                            set_turn_order(index);
+                            tick_entity_isolated(entity.as_ref(), server);
+                        }
+                        order::set_entity_order(None);
+                    });
                 }
                 if let Some(islands) = active_islands {
                     run_islands_mapped(&islands, Some(&active_indices));
