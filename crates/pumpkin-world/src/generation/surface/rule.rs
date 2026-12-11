@@ -120,7 +120,7 @@ enum CompiledCondition {
     VerticalGradient {
         true_at: i32,
         false_at: i32,
-        inv_span: f64,
+        span: f64,
         random: GradientRandom,
     },
     YAbove {
@@ -230,10 +230,10 @@ impl CompiledSurfaceRule {
                 if true_at >= max_y_excl - 1 {
                     return FoldedCond::Const(true);
                 }
-                if false_at <= min_y {
+                if false_at <= min_y && true_at < min_y {
                     return FoldedCond::Const(false);
                 }
-                let inv_span = 1.0 / f64::from(false_at - true_at);
+                let span = f64::from(false_at - true_at);
                 let random = if context.legacy_random_source {
                     let mut root = LegacyRand::from_seed(context.world_seed);
                     let root_seed = root.next_i64();
@@ -251,7 +251,7 @@ impl CompiledSurfaceRule {
                 CompiledCondition::VerticalGradient {
                     true_at,
                     false_at,
-                    inv_span,
+                    span,
                     random,
                 }
             }
@@ -446,7 +446,7 @@ impl CompiledSurfaceRule {
             CompiledCondition::VerticalGradient {
                 true_at,
                 false_at,
-                inv_span,
+                span,
                 random,
             } => {
                 let block_y = context.block_pos_y;
@@ -456,7 +456,7 @@ impl CompiledSurfaceRule {
                 if block_y >= *false_at {
                     return false;
                 }
-                let mapped = 1.0 - f64::from(block_y - *true_at) * *inv_span;
+                let mapped = 1.0 - f64::from(block_y - *true_at) / *span;
                 match random {
                     GradientRandom::Xoroshiro(splitter) => {
                         let mut rng =
