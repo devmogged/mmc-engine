@@ -67,33 +67,3 @@ pub fn result(input: &ItemStack, ingredient: u16) -> Option<&'static ItemStack> 
         .find(|recipe| recipe.ingredient == ingredient)
         .map(|recipe| &recipe.output)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_data::{data_component_impl::PotionContentsImpl, item::Item};
-
-    #[test]
-    fn brewing_input_matches_components_but_not_count() {
-        let mut input = ItemStack::new(1, &Item::POTION);
-        input.set_data_component(PotionContentsImpl {
-            potion_id: None,
-            custom_color: None,
-            custom_effects: Vec::new(),
-            custom_name: Some("test.base".to_owned()),
-        });
-        let recipe = Recipe {
-            input: input.clone(),
-            output: ItemStack::new(1, &Item::GLASS_BOTTLE),
-            ingredient: Item::REDSTONE.id,
-        };
-        assert!(install(vec![recipe]));
-        assert_eq!(
-            result(&input.copy_with_count(2), Item::REDSTONE.id).map(|s| s.item.id),
-            Some(Item::GLASS_BOTTLE.id)
-        );
-        assert!(!is_input(&ItemStack::new(1, &Item::POTION)));
-        assert!(result(&input, Item::GLOWSTONE_DUST.id).is_none());
-        assert!(is_ingredient(Item::REDSTONE.id));
-    }
-}

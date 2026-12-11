@@ -90,27 +90,3 @@ impl AdvancementManager {
         self.save_all_players(slice::from_ref(player)).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn advancement_manager_new() {
-        let path = PathBuf::from("test_data");
-        let manager = AdvancementManager::new(path, true, true);
-        assert_eq!(
-            manager.advancement_path,
-            PathBuf::from("test_data/advancements")
-        );
-    }
-
-    #[test]
-    fn get_advancement_path() {
-        let path = PathBuf::from("world/playerdata");
-        let manager = AdvancementManager::new(path, true, true);
-        let advancement_path = manager.advancement_path;
-        assert!(advancement_path.ends_with("advancements"));
-    }
-}

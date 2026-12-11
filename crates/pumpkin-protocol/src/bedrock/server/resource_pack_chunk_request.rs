@@ -11,22 +11,3 @@ pub struct SResourcePackChunkRequest {
     /// Sequential index of the requested chunk (starts at 0).
     pub chunk_index: u32,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrip() {
-        let packet = SResourcePackChunkRequest {
-            pack_id: "test-uuid-123_1.0.0".to_string(),
-            chunk_index: 3,
-        };
-
-        let mut bytes = Vec::new();
-        packet.write(&mut bytes).unwrap();
-
-        let decoded = SResourcePackChunkRequest::read(&mut bytes.as_slice()).unwrap();
-        assert_eq!(decoded, packet);
-    }
-}

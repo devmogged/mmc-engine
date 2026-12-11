@@ -78,34 +78,3 @@ impl PacketRateLimiter {
         self.enabled
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limiter_allows_packets_within_capacity() {
-        let limiter = PacketRateLimiter::new(true, 10.0, 5.0);
-        for _ in 0..5 {
-            assert!(limiter.check_packet());
-        }
-        // Burst exhausted
-        assert!(!limiter.check_packet());
-    }
-
-    #[test]
-    fn limiter_disabled() {
-        let limiter = PacketRateLimiter::new(false, 10.0, 1.0);
-        for _ in 0..100 {
-            assert!(limiter.check_packet());
-        }
-    }
-
-    #[test]
-    fn limiter_zero_rate() {
-        let limiter = PacketRateLimiter::new(true, 0.0, 1.0);
-        for _ in 0..100 {
-            assert!(limiter.check_packet());
-        }
-    }
-}

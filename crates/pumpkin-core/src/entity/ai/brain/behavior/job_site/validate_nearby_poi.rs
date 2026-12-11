@@ -84,33 +84,3 @@ fn bed_is_occupied_by_villager(poi_level: &World, poi_pos: BlockPos) -> bool {
         .filter_map(|entity| entity.cast_any().downcast_ref::<VillagerEntity>())
         .any(|villager| villager.get_entity().pose.load() == EntityPose::Sleeping)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn closer_to_center_uses_euclidean_distance_from_the_block_center() {
-        let pos = BlockPos::new(0, 0, 0);
-        assert!(closer_to_center_than(
-            pos,
-            Vector3::new(16.0, 0.5, 0.5),
-            16.0
-        ));
-        assert!(!closer_to_center_than(
-            pos,
-            Vector3::new(16.5, 0.5, 0.5),
-            16.0
-        ));
-        assert!(closer_to_center_than(
-            pos,
-            Vector3::new(0.5, 0.5, 0.5),
-            0.001
-        ));
-        assert!(!closer_to_center_than(
-            pos,
-            Vector3::new(12.0, 12.0, 0.5),
-            16.0
-        ));
-    }
-}

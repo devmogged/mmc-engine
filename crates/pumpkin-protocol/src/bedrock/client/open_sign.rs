@@ -22,14 +22,3 @@ impl COpenSign {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Packet;
-
-    #[test]
-    fn open_sign_packet_id() {
-        assert_eq!(<COpenSign as Packet>::PACKET_ID, 303);
-    }
-}

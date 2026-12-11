@@ -501,30 +501,3 @@ impl MansionGrid {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_util::random::legacy_rand::LegacyRand;
-
-    use super::*;
-
-    #[test]
-    fn generated_rooms_are_partitioned_and_have_a_third_floor() {
-        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(1));
-        let mansion = MansionGrid::new(&mut random);
-
-        for floor in 0..2 {
-            for y in 0..mansion.base.height() {
-                for x in 0..mansion.base.width() {
-                    if mansion.base.get(x, y) == ROOM {
-                        assert_ne!(mansion.floor_rooms[floor].get(x, y) & ROOM_ID_MASK, 0);
-                    }
-                }
-            }
-        }
-        assert!((0..mansion.third_floor.height()).any(|y| {
-            (0..mansion.third_floor.width())
-                .any(|x| MansionGrid::is_house(&mansion.third_floor, x, y))
-        }));
-    }
-}

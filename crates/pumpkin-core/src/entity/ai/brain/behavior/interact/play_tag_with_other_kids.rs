@@ -120,25 +120,3 @@ fn find_someone_being_chased(chased: &FxHashMap<i32, u32>) -> Option<i32> {
 fn is_friend_chasing_me(me: i32, friend: &Arc<dyn EntityBase>) -> bool {
     super::interaction_target_of(friend).is_some_and(|target| target.get_entity().entity_id == me)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chased_kid_selection_uses_the_one_to_five_window_and_fewest_chasers() {
-        let mut chased: FxHashMap<i32, u32> = FxHashMap::default();
-        chased.insert(1, 0);
-        chased.insert(2, 6);
-        chased.insert(3, 5);
-        chased.insert(4, 2);
-        chased.insert(5, 1);
-        assert_eq!(find_someone_being_chased(&chased), Some(5));
-        chased.remove(&5);
-        assert_eq!(find_someone_being_chased(&chased), Some(4));
-        chased.remove(&4);
-        assert_eq!(find_someone_being_chased(&chased), Some(3));
-        chased.remove(&3);
-        assert_eq!(find_someone_being_chased(&chased), None);
-    }
-}

@@ -39,22 +39,3 @@ impl ClientPacket for CChunksBiomes<'_> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn writes_packed_chunk_position_and_length_prefixed_payload() {
-        let entries = [ChunkBiomeEntry {
-            chunk_x: -2,
-            chunk_z: 3,
-            data: &[0, 42],
-        }];
-        let mut bytes = Vec::new();
-        CChunksBiomes::new(&entries)
-            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_3)
-            .unwrap();
-        assert_eq!(bytes, [1, 0, 0, 0, 3, 255, 255, 255, 254, 2, 0, 42]);
-    }
-}

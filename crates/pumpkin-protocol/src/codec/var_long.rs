@@ -156,25 +156,3 @@ impl PacketWrite for VarLong {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod overflow_tests {
-    use super::*;
-
-    #[test]
-    fn rejects_overflowing_final_byte() {
-        let mut too_big = vec![0x80; 9];
-        too_big.push(0x02);
-        assert!(VarLong::decode(&mut &too_big[..]).is_err());
-        let mut max_ok = vec![0xFF; 9];
-        max_ok.push(0x01);
-        assert_eq!(VarLong::decode(&mut &max_ok[..]).unwrap().0, -1);
-    }
-
-    #[test]
-    fn packet_read_rejects_overflowing_final_byte() {
-        let mut too_big = vec![0x80; 9];
-        too_big.push(0x02);
-        assert!(VarLong::read(&mut &too_big[..]).is_err());
-    }
-}

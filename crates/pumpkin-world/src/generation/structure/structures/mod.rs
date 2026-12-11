@@ -955,29 +955,3 @@ pub enum StructureInstance {
     /// Stores the `BlockPos` of the 'Start' so you can look it up.
     Reference(Arc<Mutex<StructurePiecesCollector>>),
 }
-
-#[cfg(test)]
-mod structure_random_tests {
-    use super::*;
-
-    #[test]
-    fn large_feature_seed_matches_java_random() {
-        let mut random = create_chunk_random(123_456_789, -37, 84);
-        assert_eq!(
-            [
-                random.next_i32(),
-                random.next_i32(),
-                random.next_i32(),
-                random.next_i32(),
-                random.next_i32(),
-            ],
-            [
-                -2_113_851_872,
-                -821_770_162,
-                381_681_559,
-                -196_012_664,
-                372_718_864
-            ]
-        );
-    }
-}

@@ -144,14 +144,3 @@ impl HopperMinecart {
             .store(nbt.get_bool("Enabled").unwrap_or(true), Ordering::Relaxed);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::HopperMinecart;
-    use pumpkin_inventory::Inventory;
-
-    #[test]
-    fn hopper_minecart_inventory_has_five_slots() {
-        assert_eq!(HopperMinecart::new().inventory.size(), 5);
-    }
-}

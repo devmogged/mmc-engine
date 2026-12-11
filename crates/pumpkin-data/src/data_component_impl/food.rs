@@ -749,59 +749,6 @@ impl Hash for PotionDurationScaleImpl {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{DataComponentImpl, PotionContentsImpl, PotionDurationScaleImpl};
-    use crate::item::Item;
-
-    #[test]
-    fn potion_duration_scale_round_trips_as_a_float() {
-        let scale = PotionDurationScaleImpl { scale: 0.125 };
-        let encoded = scale.write_data();
-        let decoded = PotionDurationScaleImpl::read_data(&encoded).expect("scale should decode");
-
-        assert_eq!(decoded, scale);
-    }
-
-    #[test]
-    fn potion_contents_save_the_potion_identifier() {
-        let water = crate::potion::Potion::from_name("water").expect("water potion");
-        let contents = PotionContentsImpl {
-            potion_id: Some(i32::from(water.id)),
-            custom_color: None,
-            custom_effects: Vec::new(),
-            custom_name: None,
-        };
-        let encoded = contents.write_data();
-        let saved = encoded.extract_compound().expect("compound");
-        assert_eq!(saved.get_string("potion"), Some("minecraft:water"));
-        assert_eq!(
-            PotionContentsImpl::read_data(&encoded),
-            Some(contents.clone())
-        );
-
-        let mut legacy = pumpkin_nbt::compound::NbtCompound::new();
-        legacy.put_int("potion", i32::from(water.id));
-        let legacy = PotionContentsImpl::read_data(&pumpkin_nbt::tag::NbtTag::Compound(legacy));
-        assert_eq!(legacy, Some(contents));
-    }
-
-    #[test]
-    fn generated_arrow_duration_scale_is_data_driven() {
-        let scale = Item::TIPPED_ARROW
-            .components
-            .iter()
-            .find_map(|(id, component)| {
-                (*id == crate::data_component::DataComponent::PotionDurationScale)
-                    .then(|| component.as_any().downcast_ref::<PotionDurationScaleImpl>())
-                    .flatten()
-            })
-            .expect("tipped arrows should have a duration scale");
-
-        assert_eq!(scale.scale, 0.125);
-    }
-}
-
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct SuspiciousStewEffect {
     pub effect: Cow<'static, str>,

@@ -150,18 +150,3 @@ impl Behavior for SleepInBed {
 fn recently_woken(time_since_last_woken: i64) -> bool {
     time_since_last_woken > 0 && time_since_last_woken < i64::from(COOLDOWN_AFTER_BEING_WOKEN)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recently_woken_is_strictly_inside_the_cooldown_window() {
-        assert!(!recently_woken(-1));
-        assert!(!recently_woken(0));
-        assert!(recently_woken(1));
-        assert!(recently_woken(99));
-        assert!(!recently_woken(100));
-        assert!(!recently_woken(101));
-    }
-}

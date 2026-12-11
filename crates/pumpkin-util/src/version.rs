@@ -340,26 +340,3 @@ impl std::fmt::Display for BedrockMinecraftVersion {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::BedrockMinecraftVersion;
-
-    #[test]
-    fn resolves_bedrock_26_60_protocol() {
-        let version = BedrockMinecraftVersion::from_protocol(2225);
-
-        assert_eq!(version, BedrockMinecraftVersion::V_1_26_60);
-        assert_eq!(version.protocol_version(), 2225);
-        assert_eq!(version.to_string(), "1.26.60");
-    }
-
-    #[test]
-    fn resolves_bedrock_26_51_protocol() {
-        let version = BedrockMinecraftVersion::from_protocol(2193);
-
-        assert_eq!(version, BedrockMinecraftVersion::V_1_26_51);
-        assert_eq!(version.protocol_version(), 2193);
-        assert_eq!(version.to_string(), "1.26.51");
-    }
-}

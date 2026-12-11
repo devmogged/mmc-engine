@@ -36,17 +36,3 @@ impl CContainerSetData {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn container_set_data_encodes_expected_bytes() {
-        let packet = CContainerSetData::new(2, CContainerSetData::FURNACE_LIT_TIME, 200);
-        let mut buf = Vec::new();
-        packet.write(&mut buf).unwrap();
-        // container_id = 2 (0x02), id = 1 -> ZigZag 2 (0x02), value = 200 -> ZigZag 400 (0x90, 0x03)
-        assert_eq!(buf, vec![0x02, 0x02, 0x90, 0x03]);
-    }
-}

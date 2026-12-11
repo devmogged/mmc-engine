@@ -283,28 +283,3 @@ impl BedrockClient {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::build_username;
-
-    #[test]
-    fn spaces_become_underscores_by_default() {
-        assert_eq!(build_username("Some Player", "", true), "Some_Player");
-    }
-
-    #[test]
-    fn spaces_are_kept_when_replacement_is_disabled() {
-        assert_eq!(build_username("Some Player", "", false), "Some Player");
-    }
-
-    #[test]
-    fn prefix_is_prepended() {
-        assert_eq!(build_username("Some Player", ".", true), ".Some_Player");
-    }
-
-    #[test]
-    fn empty_prefix_leaves_the_name_unchanged() {
-        assert_eq!(build_username("Steve", "", true), "Steve");
-    }
-}

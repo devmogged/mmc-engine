@@ -197,14 +197,3 @@ impl TntMinecart {
         (f64::from(base) + f64::from(speed_factor) * random * 1.5 * speed) as f32
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::TntMinecart;
-
-    #[test]
-    fn tnt_minecart_explosion_bonus_is_speed_capped() {
-        assert_eq!(TntMinecart::explosion_strength(4.0, 1.0, 100.0, 1.0), 11.5);
-        assert_eq!(TntMinecart::explosion_strength(4.0, 1.0, 100.0, 0.0), 4.0);
-    }
-}

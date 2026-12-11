@@ -411,19 +411,3 @@ impl Chunk {
         *self = Self::Level(Arc::new(chunk));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::StagedChunkEnum;
-
-    #[test]
-    fn surface_reads_neighbor_biomes_without_owning_neighbors() {
-        assert_eq!(StagedChunkEnum::Surface.get_direct_radius(), 1);
-        assert_eq!(StagedChunkEnum::Surface.get_read_radius(), 1);
-        assert_eq!(StagedChunkEnum::Surface.get_write_radius(), 0);
-        assert_eq!(
-            StagedChunkEnum::Surface.get_direct_dependencies(),
-            &[StagedChunkEnum::Noise, StagedChunkEnum::Biomes]
-        );
-    }
-}

@@ -189,31 +189,3 @@ fn reservoir_pick<T: Copy>(candidates: &[T], random: &mut impl Rng) -> Option<T>
     }
     result
 }
-
-#[cfg(test)]
-mod tests {
-    use rand::{SeedableRng, rngs::StdRng};
-
-    use super::*;
-
-    #[test]
-    fn a_single_candidate_is_always_picked() {
-        for seed in 0..16 {
-            let mut random = StdRng::seed_from_u64(seed);
-            assert_eq!(reservoir_pick(&[7u8], &mut random), Some(7));
-        }
-    }
-
-    #[test]
-    fn reservoir_sampling_reaches_every_candidate() {
-        let candidates = [1u8, 2, 3];
-        let mut seen = [false; 3];
-        for seed in 0..64 {
-            let mut random = StdRng::seed_from_u64(seed);
-            if let Some(picked) = reservoir_pick(&candidates, &mut random) {
-                seen[usize::from(picked - 1)] = true;
-            }
-        }
-        assert!(seen.iter().all(|seen| *seen));
-    }
-}

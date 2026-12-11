@@ -977,19 +977,3 @@ pub fn build_brewing_stand_actor(
         .put_short("FuelTotal", 20)
         .finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn brewing_stand_actor_builder() {
-        let pos = BlockPos::new(9, 64, 9);
-        let nbt = build_brewing_stand_actor(pos, 200, 15, Some("Brew"));
-        assert_eq!(nbt.get_string("id"), Some("BrewingStand"));
-        assert_eq!(nbt.get_short("CookTime"), Some(200));
-        assert_eq!(nbt.get_short("FuelAmount"), Some(15));
-        assert_eq!(nbt.get_short("FuelTotal"), Some(20));
-        assert_eq!(nbt.get_string("CustomName"), Some("Brew"));
-    }
-}

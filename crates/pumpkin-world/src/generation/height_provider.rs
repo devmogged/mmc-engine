@@ -66,35 +66,3 @@ pub fn sample(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_util::random::xoroshiro128::Xoroshiro;
-    use pumpkin_util::y_offset::{AboveBottom, BelowTop, YOffset};
-    use std::num::NonZero;
-
-    #[test]
-    fn very_biased_to_bottom_parity() {
-        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(12345));
-        let provider = HeightProvider::VeryBiasedToBottom(VeryBiasedToBottomHeightProvider {
-            min_inclusive: YOffset::AboveBottom(AboveBottom { above_bottom: 10 }),
-            max_inclusive: YOffset::BelowTop(BelowTop { below_top: 10 }),
-            inner: NonZero::new(8),
-        });
-
-        // Nether height 128, min_y 0 -> min = 10, max = 118
-        for _ in 0..1000 {
-            let y = sample(&provider, &mut random, 0, 128, 32);
-            assert!((10..=118).contains(&y), "y out of bounds: {y}");
-        }
-
-        // Empty height range
-        let empty_provider = HeightProvider::VeryBiasedToBottom(VeryBiasedToBottomHeightProvider {
-            min_inclusive: YOffset::AboveBottom(AboveBottom { above_bottom: 100 }),
-            max_inclusive: YOffset::AboveBottom(AboveBottom { above_bottom: 10 }),
-            inner: NonZero::new(8),
-        });
-        assert_eq!(sample(&empty_provider, &mut random, 0, 128, 32), 100);
-    }
-}

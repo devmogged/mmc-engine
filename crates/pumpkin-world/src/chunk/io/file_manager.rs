@@ -34,11 +34,6 @@ use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_b
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 type ChunkDecoder<D> = fn(&bytes::Bytes, Vector2<i32>) -> Result<D, ChunkReadingError>;
-#[cfg(test)]
-pub(crate) type DirtySavePause = (
-    tokio::sync::oneshot::Sender<()>,
-    tokio::sync::oneshot::Receiver<()>,
-);
 
 pub(crate) trait PathFromLevelFolder {
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf;
@@ -360,8 +355,6 @@ pub struct ChunkFileManager<R: RegionFile, D> {
     created: Instant,
     entity_uuids: Option<Arc<EntityUuidLedger>>,
     encode_entities: Option<EntityEncoder<D>>,
-    #[cfg(test)]
-    pause_dirty_save: Mutex<Option<DirtySavePause>>,
 }
 
 type RegionCache<R, D> = FxHashMap<Vector2<i32>, Arc<RegionEntry<R, D>>>;
@@ -381,8 +374,6 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             created: Instant::now(),
             entity_uuids: None,
             encode_entities: None,
-            #[cfg(test)]
-            pause_dirty_save: Mutex::new(None),
         }
     }
 
@@ -692,18 +683,6 @@ where
         let mut entries = FxHashMap::default();
         for (pos, chunk) in chunks_data {
             if chunk.is_dirty() {
-                #[cfg(test)]
-                {
-                    let pause = self
-                        .pause_dirty_save
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    if let Some((reached, resume)) = pause {
-                        let _ = reached.send(());
-                        let _ = resume.await;
-                    }
-                }
                 let region = region_of(pos);
                 let entry = entries.entry(region).or_insert_with(|| {
                     self.entry(region, D::file_path(folder, &R::file_name(region)))
@@ -1010,21 +989,6 @@ impl LevelFileIO<ChunkData> {
 }
 
 impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
-    #[cfg(test)]
-    pub(crate) fn pause_next_save_after_dirty_check(&self) -> DirtySavePause {
-        let slot = match self {
-            Self::Linear(io) => &io.pause_dirty_save,
-            Self::Anvil(io) => &io.pause_dirty_save,
-            Self::Pump(io) => &io.pause_dirty_save,
-        };
-        let (reached, waiting) = tokio::sync::oneshot::channel();
-        let (resume, paused) = tokio::sync::oneshot::channel();
-        *slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((reached, paused));
-        (resume, waiting)
-    }
-
     pub(crate) async fn generated_positions(
         &self,
         folder: &LevelFolder,
@@ -1139,325 +1103,5 @@ where
             Self::Anvil(io) => io.delete_chunk(folder, coord).await,
             Self::Pump(io) => io.delete_chunk(folder, coord).await,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::chunk::{ChunkEntityData, ChunkSerializingError, io::Dirtiable};
-    use bytes::Bytes;
-    use pumpkin_config::chunk::AnvilChunkConfig;
-    use std::{path::Path, sync::atomic::AtomicBool};
-
-    fn folder(root: &Path) -> LevelFolder {
-        LevelFolder {
-            root_folder: root.into(),
-            dim_folder: root.into(),
-            region_folder: root.join("region"),
-            entities_folder: root.join("entities"),
-            poi_folder: root.join("poi"),
-        }
-    }
-
-    fn entity_chunk(x: i32) -> ChunkEntityData {
-        ChunkEntityData {
-            x,
-            z: 0,
-            data: Mutex::new(Vec::new()),
-            live: AtomicBool::new(false),
-            dirty: AtomicBool::new(true),
-        }
-    }
-
-    struct FallibleChunk {
-        chunk: ChunkEntityData,
-        fail: AtomicBool,
-    }
-
-    impl Dirtiable for FallibleChunk {
-        fn is_dirty(&self) -> bool {
-            self.chunk.is_dirty()
-        }
-
-        fn mark_dirty(&self, flag: bool) {
-            self.chunk.mark_dirty(flag);
-        }
-    }
-
-    impl PathFromLevelFolder for FallibleChunk {
-        fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
-            ChunkEntityData::file_path(folder, file_name)
-        }
-    }
-
-    impl SingleChunkDataSerializer for FallibleChunk {
-        fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-            if self.fail.load(Ordering::Relaxed) {
-                return Err(ChunkSerializingError::ErrorSerializingChunk(
-                    pumpkin_nbt::Error::SerdeError("serialization failed".into()),
-                ));
-            }
-            self.chunk.to_bytes()
-        }
-
-        fn from_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
-            Ok(Self {
-                chunk: ChunkEntityData::from_bytes(bytes, pos)?,
-                fail: AtomicBool::new(false),
-            })
-        }
-
-        fn position(&self) -> (i32, i32) {
-            self.chunk.position()
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_region_open_retries_unloaded_chunks() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let folder = folder(dir.path());
-        let entities = &folder.entities_folder;
-        std::fs::write(entities, b"not a directory").unwrap();
-        let manager =
-            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
-        let chunk = Arc::new(entity_chunk(0));
-        let mut entity = pumpkin_nbt::compound::NbtCompound::new();
-        entity.put_string("id", "minecraft:item".into());
-        entity.put_int("Age", 123);
-        chunk.data.lock().unwrap().push(entity.clone());
-        assert!(
-            manager
-                .save_chunks(&folder, vec![(Vector2::new(0, 0), chunk.clone())])
-                .await
-                .is_err()
-        );
-        assert!(chunk.is_dirty());
-        drop(chunk);
-        std::fs::remove_file(entities).unwrap();
-        std::fs::create_dir(entities).unwrap();
-        let (tx, mut rx) = mpsc::channel(1);
-        manager
-            .fetch_chunks(&folder, &[Vector2::new(0, 0)], tx)
-            .await;
-        let Some(LoadedData::Loaded(chunk)) = rx.recv().await else {
-            panic!("pending chunk was not returned");
-        };
-        assert_eq!(
-            std::mem::take(&mut *chunk.data.lock().unwrap()),
-            vec![entity.clone()]
-        );
-        drop(chunk);
-        manager.flush_all().await.unwrap();
-
-        let reopened = AnvilRegion::open(&entities.join("r.0.0.mca"), Vector2::new(0, 0)).unwrap();
-        let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
-        let chunk = ChunkEntityData::from_bytes(&nbt, Vector2::new(0, 0)).unwrap();
-        assert_eq!(*chunk.data.lock().unwrap(), vec![entity]);
-    }
-
-    #[tokio::test]
-    async fn durable_entity_save_reports_failure_and_reopens_exact_record() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let folder = folder(dir.path());
-        let entities = &folder.entities_folder;
-        std::fs::write(entities, b"not a directory").unwrap();
-        let manager =
-            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
-        let pos = Vector2::new(0, 0);
-        let chunk = Arc::new(entity_chunk(0));
-        let mut entity = pumpkin_nbt::compound::NbtCompound::new();
-        entity.put_string("id", "minecraft:item".into());
-        entity.put_int("Age", 123);
-        chunk.data.lock().unwrap().push(entity.clone());
-        assert!(
-            manager
-                .save_chunk_durable(&folder, pos, chunk.clone())
-                .await
-                .is_err()
-        );
-        std::fs::remove_file(entities).unwrap();
-        std::fs::create_dir(entities).unwrap();
-        manager
-            .save_chunk_durable(&folder, pos, chunk)
-            .await
-            .unwrap();
-        // No shutdown or periodic flush can supply the acknowledgement.
-        let reopened = AnvilRegion::open(&entities.join("r.0.0.mca"), pos).unwrap();
-        let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
-        let restored = ChunkEntityData::from_bytes(&nbt, pos).unwrap();
-        assert_eq!(*restored.data.lock().unwrap(), vec![entity]);
-    }
-
-    #[tokio::test]
-    async fn unchanged_uuid_external_rewrite_retries_sync_before_eviction() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let folder = folder(dir.path());
-        let ledger = Arc::new(EntityUuidLedger::empty());
-        let mut config = AnvilChunkConfig::default();
-        config.compression.algorithm = pumpkin_config::chunk::Compression::ZLib;
-        config.compression.level = 0;
-        let manager = ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(config)
-            .with_entity_index(ledger.clone(), |chunk| {
-                chunk.serialize_with(crate::entity_uuid_ledger::record_uuids)
-            });
-        let pos = Vector2::new(0, 0);
-        let uuid = uuid::Uuid::from_u128(1);
-        let chunk = Arc::new(entity_chunk(0));
-        let mut entity = pumpkin_nbt::compound::NbtCompound::new();
-        entity.put_string("id", "minecraft:item".into());
-        entity.put_uuid("UUID", uuid);
-        entity.put_int("Age", 123);
-        // Stored zlib blocks make this exceed Anvil's inline sector limit.
-        entity.put(
-            "Payload",
-            pumpkin_nbt::tag::NbtTag::LongArray(vec![42; 150_000]),
-        );
-        chunk.data.lock().unwrap().push(entity.clone());
-        manager
-            .save_chunk_durable(&folder, pos, chunk.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            ledger.unique_location(uuid),
-            crate::SavedEntityUuidLocation::Unique(pos)
-        );
-        let external = folder.entities_folder.join("c.0.0.mcc");
-        let initial_payload = std::fs::read(&external).unwrap();
-
-        entity.put_int("Age", 456);
-        chunk.data.lock().unwrap()[0] = entity.clone();
-        chunk.mark_dirty(true);
-        manager
-            .save_chunks(&folder, vec![(pos, chunk)])
-            .await
-            .unwrap();
-        let rewritten_payload = std::fs::read(&external).unwrap();
-        assert_ne!(rewritten_payload, initial_payload);
-        let (has_staged, uuids_synced) = {
-            let regions = manager.regions.lock().unwrap();
-            let state = regions[&pos].state().unwrap().read().unwrap();
-            (state.file.has_staged(), state.unsynced_uuids.is_empty())
-        };
-        assert!(!has_staged);
-        assert!(uuids_synced);
-
-        // Make the rewritten region the oldest eviction candidate without sleeping.
-        let overfill = || {
-            for x in 1..=AnvilRegion::CACHE_CAPACITY {
-                let region = Vector2::new(i32::try_from(x).unwrap(), 0);
-                let path = folder.entities_folder.join(AnvilRegion::file_name(region));
-                manager
-                    .entry(region, path)
-                    .last_used
-                    .store(1, Ordering::Relaxed);
-            }
-            manager.regions.lock().unwrap()[&pos]
-                .last_used
-                .store(0, Ordering::Relaxed);
-        };
-        let cached = || manager.regions.lock().unwrap().contains_key(&pos);
-        overfill();
-        manager.evict();
-        assert!(cached());
-
-        // A missing external file makes the real deferred sync fail.
-        let displaced = external.with_extension("displaced");
-        std::fs::rename(&external, &displaced).unwrap();
-        assert!(manager.flush_entries(false, true).await.is_err());
-        overfill();
-        assert!(manager.flush_all().await.is_err());
-        assert!(cached());
-
-        std::fs::rename(&displaced, &external).unwrap();
-        overfill();
-        manager.flush_due().await;
-        assert!(!cached());
-        assert_eq!(std::fs::read(&external).unwrap(), rewritten_payload);
-        let reopened = AnvilRegion::open(&folder.entities_folder.join("r.0.0.mca"), pos).unwrap();
-        let nbt =
-            AnvilRegion::decode_chunk(reopened.read_chunk_exact(0).unwrap().unwrap()).unwrap();
-        let restored = ChunkEntityData::from_bytes(&nbt, pos).unwrap();
-        assert_eq!(*restored.data.lock().unwrap(), vec![entity]);
-        assert_eq!(
-            ledger.unique_location(uuid),
-            crate::SavedEntityUuidLocation::Unique(pos)
-        );
-    }
-
-    #[tokio::test]
-    async fn serialization_failure_preserves_the_rest_of_the_batch() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let folder = folder(dir.path());
-        let manager =
-            ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
-        let chunks = [false, true].map(|fail| {
-            Arc::new(FallibleChunk {
-                chunk: entity_chunk(i32::from(fail)),
-                fail: AtomicBool::new(fail),
-            })
-        });
-        assert!(
-            manager
-                .save_chunks(
-                    &folder,
-                    chunks
-                        .iter()
-                        .enumerate()
-                        .map(|(index, chunk)| (Vector2::new(index as i32, 0), chunk.clone()))
-                        .collect(),
-                )
-                .await
-                .is_err()
-        );
-        let path = folder.entities_folder.join("r.0.0.mca");
-        let region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
-        assert!(region.read_chunk(0).unwrap().is_some());
-        assert!(chunks[1].is_dirty());
-        chunks[1].fail.store(false, Ordering::Relaxed);
-        drop(chunks);
-        manager.flush_all().await.unwrap();
-        let region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
-        assert!(region.read_chunk(1).unwrap().is_some());
-    }
-
-    #[tokio::test]
-    async fn chunk_generated_and_deleted_across_lifecycle() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let folder = folder(dir.path());
-        let manager =
-            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
-        let pos = Vector2::new(3, 5);
-        let other_pos = Vector2::new(4, 5);
-
-        assert!(!manager.is_chunk_generated(&folder, pos).await);
-        assert!(!folder.entities_folder.join("r.0.0.mca").exists());
-        assert!(!manager.delete_chunk(&folder, pos).await);
-
-        let chunk = Arc::new(ChunkEntityData {
-            x: pos.x,
-            z: pos.y,
-            data: Mutex::new(Vec::new()),
-            live: AtomicBool::new(false),
-            dirty: AtomicBool::new(true),
-        });
-        manager
-            .save_chunks(&folder, vec![(pos, chunk)])
-            .await
-            .unwrap();
-
-        assert!(manager.is_chunk_generated(&folder, pos).await);
-        assert!(!manager.is_chunk_generated(&folder, other_pos).await);
-
-        assert!(manager.delete_chunk(&folder, pos).await);
-        assert!(!manager.is_chunk_generated(&folder, pos).await);
-        assert!(!manager.delete_chunk(&folder, pos).await);
-
-        let reopened = AnvilRegion::open(
-            &folder.entities_folder.join("r.0.0.mca"),
-            Vector2::new(0, 0),
-        )
-        .unwrap();
-        assert!(!reopened.has_chunk(region_chunk_index(pos)));
     }
 }

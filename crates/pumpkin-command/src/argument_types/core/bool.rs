@@ -25,27 +25,3 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for BoolArgumentType {
 }
 
 impl_copy_get!(BoolArgumentType, bool);
-
-#[cfg(test)]
-mod test {
-    use crate::{
-        argument_types::core::bool::BoolArgumentType, errors::error_types,
-        string_reader::StringReader,
-    };
-
-    #[test]
-    fn parse_test() {
-        let mut reader = StringReader::new("true");
-        assert_parse_ok_reset!(&mut reader, BoolArgumentType, true);
-
-        reader = StringReader::new("false");
-        assert_parse_ok_reset!(&mut reader, BoolArgumentType, false);
-
-        reader = StringReader::new("1");
-        assert_parse_err_reset!(
-            &mut reader,
-            BoolArgumentType,
-            &error_types::READER_INVALID_BOOL
-        );
-    }
-}

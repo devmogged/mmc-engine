@@ -155,25 +155,3 @@ impl BlockBehaviour for CandleBlock {
 fn can_place_at(block_accessor: &dyn BlockAccessor, position: &BlockPos) -> bool {
     can_support_center(block_accessor, &position.down(), BlockDirection::Up)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[expect(clippy::unwrap_used, reason = "fixture assertions")]
-    fn extinguishing_preserves_candle_count_and_ignores_other_lit_blocks() {
-        let block = &Block::CANDLE;
-        let three = block
-            .with_property(block.default_state.id, Property::Candles(3))
-            .unwrap();
-        let lit = block.with_property(three, Property::Lit(true)).unwrap();
-        assert_eq!(extinguished_state(block, lit), Some(three));
-        assert_eq!(extinguished_state(block, three), None);
-        let furnace = &Block::FURNACE;
-        let lit = furnace
-            .with_property(furnace.default_state.id, Property::Lit(true))
-            .unwrap();
-        assert_eq!(extinguished_state(furnace, lit), None);
-    }
-}

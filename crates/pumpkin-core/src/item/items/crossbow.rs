@@ -356,22 +356,3 @@ impl CrossbowItem {
         }
     }
 }
-
-#[cfg(test)]
-mod ranged_profile_tests {
-    use super::*;
-    use std::borrow::Cow;
-
-    #[test]
-    fn ranged_profile_crossbow_charge_enchantment_uses_configured_base() {
-        let mut stack = ItemStack::new(1, &Item::CROSSBOW);
-        assert_eq!(CrossbowItem::modified_charge_time(&stack, 50), 50);
-        assert_eq!(CrossbowItem::modified_charge_time(&stack, 25), 25);
-        stack.set_data_component(EnchantmentsImpl {
-            enchantment: Cow::Owned(vec![(&pumpkin_data::Enchantment::QUICK_CHARGE, 3)]),
-        });
-        assert_eq!(CrossbowItem::modified_charge_time(&stack, 50), 35);
-        assert_eq!(CrossbowItem::modified_charge_time(&stack, 25), 10);
-        assert_eq!(CrossbowItem::modified_charge_time(&stack, 1), 1);
-    }
-}

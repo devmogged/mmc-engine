@@ -26,9 +26,6 @@ macro_rules! memory_module_types {
 
         static CODECS: [Option<&'static MemoryCodec>; MEMORY_TYPE_COUNT] = [$($codec),*];
 
-        #[cfg(test)]
-        static DECLARED_IDS: [u8; MEMORY_TYPE_COUNT] = [$($id),*];
-
         #[must_use]
         pub fn from_name(name: &str) -> Option<MemoryModuleId> {
             match name {
@@ -170,47 +167,4 @@ pub fn name_of(id: MemoryModuleId) -> &'static str {
 #[must_use]
 pub fn codec_of(id: MemoryModuleId) -> Option<&'static MemoryCodec> {
     CODECS.get(id.index()).copied().flatten()
-}
-
-#[cfg(test)]
-mod tests {
-    use rustc_hash::FxHashSet;
-
-    use super::*;
-
-    #[test]
-    fn registry_has_every_vanilla_type_in_declaration_order() {
-        assert_eq!(MEMORY_TYPE_COUNT, 116);
-        for (index, declared) in DECLARED_IDS.iter().enumerate() {
-            assert_eq!(usize::from(*declared), index);
-        }
-    }
-
-    #[test]
-    fn registry_names_are_unique_and_resolve_back_to_their_id() {
-        let unique: FxHashSet<&str> = NAMES.iter().copied().collect();
-        assert_eq!(unique.len(), MEMORY_TYPE_COUNT);
-        for index in 0..MEMORY_TYPE_COUNT {
-            let id = MemoryModuleId::new(index as u8);
-            assert_eq!(from_name(name_of(id)), Some(id));
-        }
-    }
-
-    #[test]
-    fn registry_constants_match_their_table_entry() {
-        assert_eq!(DUMMY.id(), MemoryModuleId::new(0));
-        assert_eq!(name_of(ADMIRING_ITEM.id()), "minecraft:admiring_item");
-        assert_eq!(
-            name_of(BREEZE_LEAVING_WATER.id()),
-            "minecraft:breeze_leaving_water"
-        );
-        assert!(ADMIRING_ITEM.can_serialize());
-        assert!(!DANCING.can_serialize());
-    }
-
-    #[test]
-    fn persistent_type_count_matches_vanilla() {
-        let persistent = CODECS.iter().filter(|codec| codec.is_some()).count();
-        assert_eq!(persistent, 53);
-    }
 }

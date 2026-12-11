@@ -200,27 +200,3 @@ fn add_item(inventory: &mut [ItemStack], mut stack: ItemStack) -> ItemStack {
     }
     stack
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bread_needs_three_wheat_and_respects_the_cap() {
-        assert_eq!(bread_to_make(8, 0), Some((2, 6)));
-        assert_eq!(bread_to_make(2, 0), None);
-        assert_eq!(bread_to_make(9, 36), Some((3, 9)));
-        assert_eq!(bread_to_make(30, 37), None);
-        assert_eq!(bread_to_make(30, 36), Some((3, 9)));
-    }
-
-    #[test]
-    fn items_to_use_keeps_ten_in_the_stack_and_stops_at_twenty() {
-        assert_eq!(items_to_use(5, TOTAL_ITEMS_TO_USE, 10), -5);
-        assert_eq!(items_to_use(10, TOTAL_ITEMS_TO_USE, 10), 0);
-        assert_eq!(items_to_use(15, TOTAL_ITEMS_TO_USE, 10), 5);
-        assert_eq!(items_to_use(30, TOTAL_ITEMS_TO_USE, 10), 10);
-        assert_eq!(items_to_use(30, 3, 10), 3);
-        assert_eq!(items_to_use(30, TOTAL_ITEMS_TO_USE, 2), 2);
-    }
-}

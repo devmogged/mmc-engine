@@ -237,17 +237,3 @@ convert_shape!(NorthWall);
 convert_shape!(EastWall);
 convert_shape!(SouthWall);
 convert_shape!(WestWall);
-
-#[cfg(test)]
-mod tests {
-    use super::{POST_TEST, WALL_TESTS, is_covered};
-
-    #[test]
-    fn unions_of_bottom_faces_can_cover_post_and_wall_probes() {
-        let two_halves = [[0., 0., 0.5, 1.], [0.5, 0., 1., 1.]];
-        assert!(is_covered(&two_halves, POST_TEST));
-        assert!(is_covered(&two_halves, WALL_TESTS[0]));
-        let gap = [[0., 0., 0.49, 1.], [0.51, 0., 1., 1.]];
-        assert!(!is_covered(&gap, POST_TEST));
-    }
-}

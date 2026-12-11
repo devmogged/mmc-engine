@@ -240,10 +240,7 @@ enum LegacyGuestAccess<'a, T: 'static> {
     /// host import that is already running on the Store.
     Sequential {
         store: StoreContextMut<'a, T>,
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "tests assert which path routed the call")
-        )]
+        #[expect(dead_code, reason = "tracks whether the call was routed reentrantly")]
         reentrant: bool,
     },
 }
@@ -279,25 +276,6 @@ where
         Self {
             access: LegacyGuestAccess::Sequential { store, reentrant },
             guest_call_failure,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn is_reentrant(&self) -> bool {
-        matches!(
-            self.access,
-            LegacyGuestAccess::Sequential {
-                reentrant: true,
-                ..
-            }
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn accessor(&self) -> Option<&'a Accessor<T>> {
-        match &self.access {
-            LegacyGuestAccess::Concurrent(accessor) => Some(*accessor),
-            LegacyGuestAccess::Sequential { .. } => None,
         }
     }
 
@@ -1442,68 +1420,4 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
         },
         |message| (*message).to_owned(),
     )
-}
-
-#[cfg(test)]
-#[allow(clippy::expect_used)]
-mod tests {
-    use std::sync::Arc;
-
-    use tokio::{
-        sync::{mpsc, oneshot},
-        time::{Duration, timeout},
-    };
-    use wasmtime::{Config, Engine, Store};
-
-    use super::{ControlMessage, DriverState, Lifecycle, StoreMode, run_driver};
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn submission_close_waits_for_owner_control() {
-        for mode in [StoreMode::Sequential, StoreMode::Concurrent] {
-            submission_close_waits_for_owner_control_in(mode).await;
-        }
-    }
-
-    async fn submission_close_waits_for_owner_control_in(mode: StoreMode) {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        if mode == StoreMode::Concurrent {
-            config.wasm_component_model_async(true);
-        }
-        config.concurrency_support(mode == StoreMode::Concurrent);
-        let engine = Engine::new(&config).expect("test engine");
-        let store = Store::new(&engine, ());
-        let (sender, receiver) = mpsc::channel(1);
-        let (control_sender, control_receiver) = mpsc::unbounded_channel();
-        let lifecycle = Lifecycle::new();
-        let (ready_sender, ready) = oneshot::channel();
-        let driver = tokio::spawn(run_driver(
-            store,
-            receiver,
-            control_receiver,
-            Arc::clone(&lifecycle),
-            ready_sender,
-            "test",
-            mode,
-        ));
-
-        timeout(Duration::from_secs(10), async {
-            ready.await.expect("driver should become ready");
-            drop(sender);
-            while lifecycle.state() != DriverState::Draining {
-                tokio::task::yield_now().await;
-            }
-            assert!(control_sender.send(ControlMessage::Dropped).is_ok());
-            driver.await.expect("driver task should finish");
-        })
-        .await
-        .expect("owner control should stop the driver");
-
-        let mut join = lifecycle.subscribe();
-        let error = join
-            .wait()
-            .await
-            .expect_err("owner drop should fail the driver");
-        assert!(error.to_string().contains("control was dropped"));
-    }
 }

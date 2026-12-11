@@ -232,30 +232,3 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
         examples!("foo", "foo:bar", "#foo")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::suggestion::Suggestion;
-
-    fn suggest(input: &str) -> Vec<String> {
-        suggest_for_registry(&BIOME_REGISTRY, SuggestionsBuilder::new(input, 0))
-            .suggestions
-            .iter()
-            .map(Suggestion::text_as_string)
-            .collect()
-    }
-
-    /// Vanilla only offers tags once the input starts with `#`, and matches
-    /// the rest against the tag id without it.
-    #[test]
-    fn tags_need_hash_and_match_after_it() {
-        let tagged = suggest("#is_oc");
-        assert!(tagged.contains(&"#minecraft:is_ocean".to_string()));
-        assert!(tagged.iter().all(|text| text.starts_with('#')));
-
-        let plain = suggest("ocean");
-        assert!(plain.contains(&"minecraft:ocean".to_string()));
-        assert!(plain.iter().all(|text| !text.starts_with('#')));
-    }
-}

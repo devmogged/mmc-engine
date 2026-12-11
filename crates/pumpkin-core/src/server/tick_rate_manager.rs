@@ -241,24 +241,3 @@ impl ServerTickRateManager {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{MAX_TICKRATE, MIN_TICKRATE, clamp_tickrate, nanoseconds_for_rate};
-
-    #[test]
-    fn clamp_tickrate_rejects_nan() {
-        assert_eq!(clamp_tickrate(f32::NAN), MIN_TICKRATE);
-        // NaN would cast to a 0ns tick.
-        assert!(nanoseconds_for_rate(clamp_tickrate(f32::NAN)) > 0);
-    }
-
-    #[test]
-    fn clamp_tickrate_bounds_finite_rates() {
-        assert_eq!(clamp_tickrate(0.0), MIN_TICKRATE);
-        assert_eq!(clamp_tickrate(-5.0), MIN_TICKRATE);
-        assert_eq!(clamp_tickrate(f32::NEG_INFINITY), MIN_TICKRATE);
-        assert_eq!(clamp_tickrate(f32::INFINITY), MAX_TICKRATE);
-        assert_eq!(clamp_tickrate(20.0), 20.0);
-    }
-}

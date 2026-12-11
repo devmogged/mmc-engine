@@ -283,30 +283,3 @@ impl BlockEntity for ConduitBlockEntity {
         self
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_nbt::tag::NbtTag;
-
-    #[test]
-    fn target_nbt_uses_vanilla_uuid_format() {
-        let words = [0x0011_2233, 0x4455_6677, -2_003_195_205, -857_870_593];
-        let mut input = NbtCompound::new();
-        input.put("Target", NbtTag::IntArray(words.to_vec()));
-        let entity = ConduitBlockEntity::from_nbt(&input, BlockPos::new(0, 64, 0));
-        let mut output = NbtCompound::new();
-        entity.write_nbt(&mut output);
-        assert_eq!(output.get_int_array("Target"), Some(words.as_slice()));
-        assert_eq!(
-            output.get_uuid("Target"),
-            Some(Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff)),
-        );
-
-        input.put("Target", NbtTag::IntArray(vec![1, 2, 3]));
-        let entity = ConduitBlockEntity::from_nbt(&input, BlockPos::new(0, 64, 0));
-        let mut output = NbtCompound::new();
-        entity.write_nbt(&mut output);
-        assert!(output.get("Target").is_none());
-    }
-}

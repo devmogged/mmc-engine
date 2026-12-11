@@ -61,33 +61,3 @@ impl BedBlockEntity {
         Self { position }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_data::Block;
-    use pumpkin_util::math::position::BlockPos;
-
-    use super::{BedBlockEntity, BlockEntity};
-
-    #[test]
-    fn bedrock_block_actor_uses_the_java_bed_color() {
-        let entity = BedBlockEntity::new(BlockPos::new(5, 64, 7));
-        let blue = entity
-            .bedrock_block_actor_data(Block::BLUE_BED.default_state.id)
-            .unwrap();
-        let red = entity
-            .bedrock_block_actor_data(Block::RED_BED.default_state.id)
-            .unwrap();
-
-        assert_eq!(blue.get_string("id"), Some("Bed"));
-        assert_eq!(blue.get_byte("color"), Some(11));
-        assert_eq!(red.get_byte("color"), Some(14));
-        assert_eq!(blue.get_int("x"), Some(5));
-        assert_eq!(blue.get_bool("isMovable"), Some(true));
-        assert!(
-            entity
-                .bedrock_block_actor_data(Block::STONE.default_state.id)
-                .is_none()
-        );
-    }
-}

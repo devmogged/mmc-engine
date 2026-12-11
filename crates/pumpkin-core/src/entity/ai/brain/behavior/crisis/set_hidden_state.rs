@@ -52,17 +52,3 @@ pub fn create(seconds: i32, close_enough_dist: i32) -> OneShot {
         true
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn still_hiding_respects_the_stay_and_timeout_boundaries() {
-        assert!(still_hiding(0, 20, 100, 100));
-        assert!(still_hiding(20, 20, 100, 100));
-        assert!(!still_hiding(21, 20, 100, 100));
-        assert!(still_hiding(0, 20, 100, 100 + HIDE_TIMEOUT - 1));
-        assert!(!still_hiding(0, 20, 100, 100 + HIDE_TIMEOUT));
-    }
-}

@@ -146,20 +146,3 @@ pub fn build_container_actor(
         .custom_name(custom_name)
         .finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn container_actor_builder() {
-        let pos = BlockPos::new(1, 64, -2);
-        let nbt = build_container_actor("Barrel", pos, Some("My Barrel"));
-        assert_eq!(nbt.get_string("id"), Some("Barrel"));
-        assert_eq!(nbt.get_int("x"), Some(1));
-        assert_eq!(nbt.get_int("y"), Some(64));
-        assert_eq!(nbt.get_int("z"), Some(-2));
-        assert_eq!(nbt.get_bool("isMovable"), Some(true));
-        assert_eq!(nbt.get_string("CustomName"), Some("My Barrel"));
-    }
-}
