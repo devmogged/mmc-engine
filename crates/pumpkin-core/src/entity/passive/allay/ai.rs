@@ -194,7 +194,7 @@ fn get_item_deposit_position(tick: &mut BrainTick<'_>) -> Option<Arc<dyn Positio
         .map(|player| Arc::new(EntityTracker::new(player, true)) as Arc<dyn PositionTracker>)
 }
 
-fn has_wanted_item(tick: &BrainTick<'_>) -> bool {
+const fn has_wanted_item(tick: &BrainTick<'_>) -> bool {
     tick.state
         .has_memory_value(types::NEAREST_VISIBLE_WANTED_ITEM.id())
 }

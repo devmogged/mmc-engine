@@ -1,7 +1,6 @@
 use rand::RngExt;
 
 use super::super::BrainTick;
-use super::super::memory::MemoryModuleId;
 use super::{BehaviorControl, Status};
 
 pub struct DoNothing {
@@ -28,8 +27,8 @@ impl BehaviorControl for DoNothing {
         self.status
     }
 
-    fn required_memories(&self) -> &[MemoryModuleId] {
-        &[]
+    fn required_memories_mask(&self) -> u128 {
+        0
     }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {

@@ -1,10 +1,9 @@
 use super::super::BrainTick;
-use super::super::memory::{MemoryModuleId, MemoryModuleType};
+use super::super::memory::MemoryModuleType;
 use super::{BehaviorControl, Status};
 
 pub struct CountDownCooldownTicks {
     memory: MemoryModuleType<i32>,
-    required: [MemoryModuleId; 1],
     status: Status,
 }
 
@@ -13,7 +12,6 @@ impl CountDownCooldownTicks {
     pub const fn new(memory: MemoryModuleType<i32>) -> Self {
         Self {
             memory,
-            required: [memory.id()],
             status: Status::Stopped,
         }
     }
@@ -24,8 +22,8 @@ impl BehaviorControl for CountDownCooldownTicks {
         self.status
     }
 
-    fn required_memories(&self) -> &[MemoryModuleId] {
-        &self.required
+    fn required_memories_mask(&self) -> u128 {
+        self.memory.id().bit()
     }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {

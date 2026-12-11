@@ -13,7 +13,8 @@ use crate::world::World;
 use activity::{ActivityData, ActivitySet, activity_slot};
 use behavior::{ActivityBehaviors, Status};
 use memory::{
-    MemoryModuleId, MemoryModuleType, MemoryStatus, MemoryStore, MemoryValue, PackedMemories,
+    MemoryConditionMask, MemoryModuleId, MemoryModuleType, MemoryStatus, MemoryStore, MemoryValue,
+    PackedMemories,
 };
 use sensing::{SensorEntry, SensorType};
 
@@ -103,7 +104,7 @@ pub struct VisibilityContext<'a> {
     pub follow_range: f64,
 }
 
-type ActivityConditions = Box<[(MemoryModuleId, MemoryStatus)]>;
+type ActivityConditions = MemoryConditionMask;
 pub(crate) type BrainEffectUpdate = Box<dyn FnOnce(&mut BrainTick<'_>) + Send>;
 pub(crate) type BrainEffect = Box<dyn FnOnce(&dyn Mob) -> Option<BrainEffectUpdate> + Send>;
 
@@ -196,13 +197,19 @@ impl DerefMut for Brain {
 }
 
 impl BrainState {
-    pub fn register_memory(&mut self, id: MemoryModuleId) {
+    pub const fn register_memory(&mut self, id: MemoryModuleId) {
         self.memories.register(id);
     }
 
     #[must_use]
-    pub fn check(&self, id: MemoryModuleId, status: MemoryStatus) -> bool {
+    pub const fn check(&self, id: MemoryModuleId, status: MemoryStatus) -> bool {
         self.memories.check(id, status)
+    }
+
+    #[must_use]
+    #[inline]
+    pub const fn check_mask(&self, mask: MemoryConditionMask) -> bool {
+        self.memories.check_mask(mask)
     }
 
     #[must_use]
@@ -213,7 +220,7 @@ impl BrainState {
     }
 
     #[must_use]
-    pub fn has_memory_value(&self, id: MemoryModuleId) -> bool {
+    pub const fn has_memory_value(&self, id: MemoryModuleId) -> bool {
         self.memories.has_value(id)
     }
 
@@ -378,10 +385,10 @@ impl BrainState {
 
     #[must_use]
     pub fn activity_requirements_are_met(&self, activity: Activity) -> bool {
-        let Some(Some(conditions)) = self.activity_requirements.get(activity as usize) else {
+        let Some(Some(mask)) = self.activity_requirements.get(activity as usize) else {
             return false;
         };
-        self.check_all(conditions)
+        self.check_mask(*mask)
     }
 }
 
@@ -395,15 +402,16 @@ impl Brain {
                 .activity_memories_to_erase
                 .resize_with(slots, || None);
         }
-        self.state.activity_requirements[index] = Some(data.conditions.into_boxed_slice());
+        self.state.activity_requirements[index] =
+            Some(MemoryConditionMask::from_conditions(&data.conditions));
         if !data.memories_to_erase_when_stopped.is_empty() {
             self.state.activity_memories_to_erase[index] =
                 Some(data.memories_to_erase_when_stopped.into_boxed_slice());
         }
         for (priority, behavior) in data.behaviors {
-            for id in behavior.required_memories() {
-                self.state.memories.register(*id);
-            }
+            self.state
+                .memories
+                .register_mask(behavior.required_memories_mask());
             let pos = match self.behaviors.binary_search_by_key(&priority, |(p, _)| *p) {
                 Ok(pos) => pos,
                 Err(pos) => {

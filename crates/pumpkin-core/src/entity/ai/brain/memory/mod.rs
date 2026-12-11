@@ -36,6 +36,17 @@ impl MemoryModuleId {
     }
 
     #[must_use]
+    #[inline]
+    pub const fn bit(self) -> u128 {
+        let idx = self.0 as usize;
+        if idx < types::MEMORY_TYPE_COUNT {
+            1u128 << idx
+        } else {
+            0
+        }
+    }
+
+    #[must_use]
     pub fn name(self) -> &'static str {
         types::name_of(self)
     }
@@ -85,6 +96,45 @@ pub enum MemoryStatus {
     ValuePresent,
     ValueAbsent,
     Registered,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct MemoryConditionMask {
+    pub registered: u128,
+    pub present: u128,
+    pub absent: u128,
+}
+
+impl MemoryConditionMask {
+    #[must_use]
+    pub const fn from_conditions(conditions: &[(MemoryModuleId, MemoryStatus)]) -> Self {
+        let mut registered = 0u128;
+        let mut present = 0u128;
+        let mut absent = 0u128;
+        let mut i = 0;
+        while i < conditions.len() {
+            let (id, status) = conditions[i];
+            let bit = id.bit();
+            registered |= bit;
+            match status {
+                MemoryStatus::Registered => {}
+                MemoryStatus::ValuePresent => present |= bit,
+                MemoryStatus::ValueAbsent => absent |= bit,
+            }
+            i += 1;
+        }
+        Self {
+            registered,
+            present,
+            absent,
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub const fn required_mask(self) -> u128 {
+        self.registered
+    }
 }
 
 pub struct MemorySlot {
@@ -166,49 +216,68 @@ const _: () = assert!(types::MEMORY_TYPE_COUNT <= 128);
 
 #[derive(Default)]
 pub struct MemoryStore {
-    slots: Vec<Option<MemorySlot>>,
+    registered_mask: u128,
+    present_mask: u128,
     expiring_mask: u128,
+    entries: Vec<(MemoryModuleId, MemorySlot)>,
 }
 
 impl MemoryStore {
     #[must_use]
+    #[inline]
     pub const fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.registered_mask == 0
     }
 
-    pub fn register(&mut self, id: MemoryModuleId) {
-        if self.slots.is_empty() {
-            self.slots.resize_with(types::MEMORY_TYPE_COUNT, || None);
-        }
-        if let Some(slot) = self.slots.get_mut(id.index())
-            && slot.is_none()
-        {
-            *slot = Some(MemorySlot::empty());
-        }
+    #[inline]
+    pub const fn register(&mut self, id: MemoryModuleId) {
+        self.registered_mask |= id.bit();
+    }
+
+    #[inline]
+    pub const fn register_mask(&mut self, mask: u128) {
+        self.registered_mask |= mask;
     }
 
     #[must_use]
-    pub fn check(&self, id: MemoryModuleId, status: MemoryStatus) -> bool {
-        let Some(Some(slot)) = self.slots.get(id.index()) else {
+    #[inline]
+    pub const fn check(&self, id: MemoryModuleId, status: MemoryStatus) -> bool {
+        let bit = id.bit();
+        if (self.registered_mask & bit) == 0 {
             return false;
-        };
+        }
         match status {
             MemoryStatus::Registered => true,
-            MemoryStatus::ValuePresent => slot.has_value(),
-            MemoryStatus::ValueAbsent => !slot.has_value(),
+            MemoryStatus::ValuePresent => (self.present_mask & bit) != 0,
+            MemoryStatus::ValueAbsent => (self.present_mask & bit) == 0,
         }
     }
 
     #[must_use]
-    pub fn has_value(&self, id: MemoryModuleId) -> bool {
-        self.check(id, MemoryStatus::ValuePresent)
+    #[inline]
+    pub const fn check_mask(&self, mask: MemoryConditionMask) -> bool {
+        (self.registered_mask & mask.registered) == mask.registered
+            && (self.present_mask & mask.present) == mask.present
+            && (self.present_mask & mask.absent) == 0
+    }
+
+    #[must_use]
+    #[inline]
+    pub const fn has_value(&self, id: MemoryModuleId) -> bool {
+        let bit = id.bit();
+        (self.registered_mask & bit) != 0 && (self.present_mask & bit) != 0
     }
 
     #[must_use]
     pub fn get<T: MemoryValue>(&self, key: MemoryModuleType<T>) -> Option<&T> {
-        self.slots
-            .get(key.id.index())?
-            .as_ref()?
+        let bit = key.id.bit();
+        if (self.present_mask & bit) == 0 {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find(|(id, _)| *id == key.id)?
+            .1
             .value
             .as_ref()?
             .as_any()
@@ -217,10 +286,17 @@ impl MemoryStore {
 
     #[must_use]
     pub fn time_until_expiry(&self, id: MemoryModuleId) -> Option<i64> {
-        self.slots
-            .get(id.index())?
-            .as_ref()
-            .map(MemorySlot::time_to_live)
+        let bit = id.bit();
+        if (self.registered_mask & bit) == 0 {
+            return None;
+        }
+        if (self.present_mask & bit) == 0 {
+            return Some(NEVER_EXPIRE);
+        }
+        self.entries
+            .iter()
+            .find(|(entry_id, _)| *entry_id == id)
+            .map(|(_, slot)| slot.time_to_live())
     }
 
     pub fn set<T: MemoryValue>(&mut self, key: MemoryModuleType<T>, value: T) {
@@ -240,44 +316,62 @@ impl MemoryStore {
         value: T,
         ttl: i64,
     ) {
-        let idx = key.id.index();
-        let Some(Some(slot)) = self.slots.get_mut(idx) else {
+        let bit = key.id.bit();
+        if (self.registered_mask & bit) == 0 {
             return;
-        };
+        }
         if value.is_empty_collection() {
-            slot.clear();
-            self.expiring_mask &= !(1u128 << idx);
+            self.erase(key.id);
             return;
         }
-        let reused = slot
-            .value
-            .as_mut()
-            .and_then(|boxed| boxed.as_any_mut().downcast_mut::<T>());
-        if let Some(existing) = reused {
-            *existing = value;
+        if (self.present_mask & bit) != 0
+            && let Some((_, slot)) = self.entries.iter_mut().find(|(id, _)| *id == key.id)
+        {
+            let reused = slot
+                .value
+                .as_mut()
+                .and_then(|boxed| boxed.as_any_mut().downcast_mut::<T>());
+            if let Some(existing) = reused {
+                *existing = value;
+            } else {
+                slot.value = Some(Box::new(value));
+            }
+            slot.ttl = ttl;
         } else {
-            slot.value = Some(Box::new(value));
+            self.entries.push((
+                key.id,
+                MemorySlot {
+                    value: Some(Box::new(value)),
+                    ttl,
+                },
+            ));
+            self.present_mask |= bit;
         }
-        slot.ttl = ttl;
-        if slot.can_expire() {
-            self.expiring_mask |= 1u128 << idx;
+        if ttl == NEVER_EXPIRE {
+            self.expiring_mask &= !bit;
         } else {
-            self.expiring_mask &= !(1u128 << idx);
+            self.expiring_mask |= bit;
         }
     }
 
     pub fn erase(&mut self, id: MemoryModuleId) {
-        let idx = id.index();
-        if let Some(Some(slot)) = self.slots.get_mut(idx) {
-            slot.clear();
-            self.expiring_mask &= !(1u128 << idx);
+        let bit = id.bit();
+        if (self.present_mask & bit) != 0 {
+            if let Some(pos) = self
+                .entries
+                .iter()
+                .position(|(entry_id, _)| *entry_id == id)
+            {
+                self.entries.swap_remove(pos);
+            }
+            self.present_mask &= !bit;
+            self.expiring_mask &= !bit;
         }
     }
 
     pub fn clear_all(&mut self) {
-        for slot in self.slots.iter_mut().flatten() {
-            slot.clear();
-        }
+        self.entries.clear();
+        self.present_mask = 0;
         self.expiring_mask = 0;
     }
 
@@ -291,15 +385,26 @@ impl MemoryStore {
     }
 
     pub fn tick(&mut self) {
-        let mut mask = self.expiring_mask;
-        while mask != 0 {
-            let idx = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            if let Some(Some(slot)) = self.slots.get_mut(idx) {
-                slot.tick();
-                if !slot.can_expire() {
-                    self.expiring_mask &= !(1u128 << idx);
+        if self.expiring_mask == 0 {
+            return;
+        }
+        let mut i = 0;
+        while i < self.entries.len() {
+            let bit = self.entries[i].0.bit();
+            if (self.expiring_mask & bit) == 0 {
+                i += 1;
+                continue;
+            }
+            self.entries[i].1.tick();
+            if self.entries[i].1.has_value() {
+                if !self.entries[i].1.can_expire() {
+                    self.expiring_mask &= !bit;
                 }
+                i += 1;
+            } else {
+                self.present_mask &= !bit;
+                self.expiring_mask &= !bit;
+                self.entries.swap_remove(i);
             }
         }
     }
@@ -307,22 +412,18 @@ impl MemoryStore {
     #[must_use]
     pub fn pack(&self) -> PackedMemories {
         let mut packed = Vec::new();
-        for (index, slot) in self.slots.iter().enumerate() {
-            let Some(slot) = slot.as_ref() else {
-                continue;
-            };
+        for (id, slot) in &self.entries {
             let Some(value) = slot.value.as_ref() else {
                 continue;
             };
-            let id = MemoryModuleId::new(index as u8);
-            let Some(codec) = types::codec_of(id) else {
+            let Some(codec) = types::codec_of(*id) else {
                 continue;
             };
             let Some(tag) = (codec.encode)(value.as_ref()) else {
                 continue;
             };
             let ttl = slot.can_expire().then_some(slot.ttl);
-            packed.push((id, tag, ttl));
+            packed.push((*id, tag, ttl));
         }
         PackedMemories(packed)
     }
@@ -336,20 +437,33 @@ impl MemoryStore {
                 tracing::debug!("Dropping undecodable brain memory {}", id.name());
                 continue;
             };
-            let idx = id.index();
-            let Some(Some(slot)) = self.slots.get_mut(idx) else {
+            let bit = id.bit();
+            if (self.registered_mask & bit) == 0 {
                 continue;
-            };
+            }
             if value.is_empty_collection() {
-                slot.clear();
-                self.expiring_mask &= !(1u128 << idx);
+                self.erase(*id);
             } else {
-                slot.value = Some(value);
-                slot.ttl = ttl.unwrap_or(NEVER_EXPIRE);
-                if slot.can_expire() {
-                    self.expiring_mask |= 1u128 << idx;
+                let ttl_val = ttl.unwrap_or(NEVER_EXPIRE);
+                if (self.present_mask & bit) != 0
+                    && let Some((_, slot)) = self.entries.iter_mut().find(|(eid, _)| eid == id)
+                {
+                    slot.value = Some(value);
+                    slot.ttl = ttl_val;
                 } else {
-                    self.expiring_mask &= !(1u128 << idx);
+                    self.entries.push((
+                        *id,
+                        MemorySlot {
+                            value: Some(value),
+                            ttl: ttl_val,
+                        },
+                    ));
+                    self.present_mask |= bit;
+                }
+                if ttl_val == NEVER_EXPIRE {
+                    self.expiring_mask &= !bit;
+                } else {
+                    self.expiring_mask |= bit;
                 }
             }
         }
@@ -357,17 +471,24 @@ impl MemoryStore {
 
     #[must_use]
     pub fn debug_lines(&self) -> Vec<String> {
-        let mut lines: Vec<String> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| slot.as_ref().map(|slot| (index, slot)))
-            .map(|(index, slot)| {
-                let name = MemoryModuleId::new(index as u8).name();
-                let path = name.strip_prefix("minecraft:").unwrap_or(name);
-                truncate_description(format!("{path}: {}", slot.describe()))
-            })
-            .collect();
+        let mut lines = Vec::new();
+        let mut mask = self.registered_mask;
+        while mask != 0 {
+            let index = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let id = MemoryModuleId::new(index as u8);
+            let name = id.name();
+            let path = name.strip_prefix("minecraft:").unwrap_or(name);
+            let desc = if (self.present_mask & (1u128 << index)) != 0 {
+                self.entries
+                    .iter()
+                    .find(|(eid, _)| *eid == id)
+                    .map_or_else(|| "-".to_owned(), |(_, slot)| slot.describe())
+            } else {
+                "-".to_owned()
+            };
+            lines.push(truncate_description(format!("{path}: {desc}")));
+        }
         lines.sort();
         lines
     }

@@ -1,7 +1,7 @@
 use rand::Rng;
 
 use super::super::BrainTick;
-use super::super::memory::{MemoryModuleId, MemoryStatus};
+use super::super::memory::{MemoryConditionMask, MemoryModuleId, MemoryStatus};
 use super::shuffling_list::ShufflingList;
 use super::{BehaviorControl, Status};
 
@@ -19,17 +19,18 @@ pub enum RunningPolicy {
 
 pub struct GateBehavior {
     name: &'static str,
-    entry_condition: Box<[(MemoryModuleId, MemoryStatus)]>,
+    entry_mask: MemoryConditionMask,
     exit_erased_memories: Box<[MemoryModuleId]>,
     order_policy: OrderPolicy,
     running_policy: RunningPolicy,
     behaviors: ShufflingList<Box<dyn BehaviorControl>>,
-    required: Box<[MemoryModuleId]>,
+    required_mask: u128,
     status: Status,
 }
 
 impl GateBehavior {
     #[must_use]
+    #[allow(clippy::needless_pass_by_value)]
     pub fn new(
         name: &'static str,
         entry_condition: Vec<(MemoryModuleId, MemoryStatus)>,
@@ -39,23 +40,20 @@ impl GateBehavior {
         weighted_behaviors: Vec<(Box<dyn BehaviorControl>, i32)>,
     ) -> Self {
         let mut behaviors = ShufflingList::new();
-        let mut required: Vec<MemoryModuleId> = entry_condition.iter().map(|(id, _)| *id).collect();
+        let entry_mask = MemoryConditionMask::from_conditions(&entry_condition);
+        let mut required_mask = entry_mask.required_mask();
         for (behavior, weight) in weighted_behaviors {
-            for id in behavior.required_memories() {
-                if !required.contains(id) {
-                    required.push(*id);
-                }
-            }
+            required_mask |= behavior.required_memories_mask();
             behaviors.add(behavior, weight);
         }
         Self {
             name,
-            entry_condition: entry_condition.into_boxed_slice(),
+            entry_mask,
             exit_erased_memories: exit_erased_memories.into_boxed_slice(),
             order_policy,
             running_policy,
             behaviors,
-            required: required.into_boxed_slice(),
+            required_mask,
             status: Status::Stopped,
         }
     }
@@ -72,12 +70,12 @@ impl BehaviorControl for GateBehavior {
         self.status
     }
 
-    fn required_memories(&self) -> &[MemoryModuleId] {
-        &self.required
+    fn required_memories_mask(&self) -> u128 {
+        self.required_mask
     }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {
-        if !tick.state.check_all(&self.entry_condition) {
+        if !tick.state.check_mask(self.entry_mask) {
             return false;
         }
         self.status = Status::Running;

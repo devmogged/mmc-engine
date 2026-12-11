@@ -20,11 +20,11 @@ impl Default for VillagerPanicTrigger {
     }
 }
 
-fn is_hurt(tick: &BrainTick<'_>) -> bool {
+const fn is_hurt(tick: &BrainTick<'_>) -> bool {
     tick.state.has_memory_value(types::HURT_BY.id())
 }
 
-fn has_hostile(tick: &BrainTick<'_>) -> bool {
+const fn has_hostile(tick: &BrainTick<'_>) -> bool {
     tick.state.has_memory_value(types::NEAREST_HOSTILE.id())
 }
 
