@@ -11,6 +11,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
+#[cfg(feature = "wasm-plugins")]
 use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use tracing::{debug, info, warn};
@@ -113,9 +114,12 @@ pub async fn run(options: DedicatedServerOptions, launch: Launch) {
     }
     print_support_links_and_warning();
 
+    #[cfg(feature = "wasm-plugins")]
     let plugin_loaders: Vec<Arc<dyn PluginLoader>> = vec![Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,
     ))];
+    #[cfg(not(feature = "wasm-plugins"))]
+    let plugin_loaders: Vec<Arc<dyn PluginLoader>> = Vec::new();
 
     for hook in launch.before_worlds_loaded {
         hook();
