@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::placed_feature::PlacedFeature;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{biome::ActiveBiomeSupplier, world_info::BiomeSource};
 
@@ -34,8 +34,7 @@ impl StepOrder {
         let mut biome_masks = Vec::new();
 
         if word_count > 0 {
-            let mut index_map =
-                FxHashMap::with_capacity_and_hasher(features.len(), Default::default());
+            let mut index_map = FxHashMap::with_capacity_and_hasher(features.len(), FxBuildHasher);
             for (idx, &feature) in features.iter().enumerate() {
                 index_map.insert(feature, idx);
             }
