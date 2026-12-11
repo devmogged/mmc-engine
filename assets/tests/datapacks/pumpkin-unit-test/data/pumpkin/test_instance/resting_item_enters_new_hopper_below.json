@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:resting_item_enters_new_hopper_below",
+  "max_ticks": 300,
+  "setup_ticks": 0
+}

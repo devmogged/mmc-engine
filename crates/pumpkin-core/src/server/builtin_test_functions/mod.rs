@@ -39,6 +39,7 @@ mod scaffolding;
 mod sheep_shearing;
 mod sign_authorization;
 mod simulated_player;
+mod sleeping_entities;
 mod snow_golem_interaction;
 mod target_and_projectiles;
 mod tripwire;
@@ -152,6 +153,9 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:iron_golem_pattern_spawns", golems::test_iron_golem_pattern_spawns);
         register_test_function("pumpkin:wither_pattern_spawns", golems::test_wither_pattern_spawns);
         register_test_function("pumpkin:item_entities_merge", entities_and_ai::test_item_entities_merge);
+        register_test_function("pumpkin:resting_item_falls_when_support_removed", sleeping_entities::test_resting_item_falls_when_support_removed);
+        register_test_function("pumpkin:resting_item_enters_new_hopper_below", sleeping_entities::test_resting_item_enters_new_hopper_below);
+        register_test_function("pumpkin:new_item_merges_with_resting_item", sleeping_entities::test_new_item_merges_with_resting_item);
         register_test_function("pumpkin:zombie_pathfinds_to_villager", entities_and_ai::test_zombie_pathfinds_to_villager);
         register_test_function("pumpkin:villager_stays_when_player_is_far", entities_and_ai::test_villager_stays_when_player_is_far);
         register_test_function("pumpkin:wandering_trader_stays_when_player_is_far", entities_and_ai::test_wandering_trader_stays_when_player_is_far);

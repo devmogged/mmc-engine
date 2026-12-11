@@ -366,6 +366,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:minecart_dismounts_beside_its_motion" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/minecart_dismounts_beside_its_motion.json"
         )),
+        "pumpkin:new_item_merges_with_resting_item" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/new_item_merges_with_resting_item.json"
+        )),
         "pumpkin:note_block_instrument_and_power" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/note_block_instrument_and_power.json"
         )),
@@ -545,6 +548,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:referenced_environment" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/referenced_environment.json"
+        )),
+        "pumpkin:resting_item_enters_new_hopper_below" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/resting_item_enters_new_hopper_below.json"
+        )),
+        "pumpkin:resting_item_falls_when_support_removed" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/resting_item_falls_when_support_removed.json"
         )),
         "pumpkin:scaffolding_distance_and_collapse" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/scaffolding_distance_and_collapse.json"
@@ -838,6 +847,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:loot_entity_context_and_nested_tables",
         "pumpkin:minecart_carries_chest_boat_to_hopper",
         "pumpkin:minecart_dismounts_beside_its_motion",
+        "pumpkin:new_item_merges_with_resting_item",
         "pumpkin:note_block_instrument_and_power",
         "pumpkin:note_block_instruments_bone_iron_soul_pumpkin",
         "pumpkin:note_block_instruments_clay_gold_wool_ice",
@@ -898,6 +908,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:redstone_wire_strong_power_through_stone",
         "pumpkin:redstone_wire_t_junction",
         "pumpkin:referenced_environment",
+        "pumpkin:resting_item_enters_new_hopper_below",
+        "pumpkin:resting_item_falls_when_support_removed",
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shulker_box_open_blocked",
