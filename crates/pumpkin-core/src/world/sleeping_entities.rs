@@ -28,7 +28,7 @@ pub struct SleepSchedule {
 /// pickups, hopper pulls, merges, commands, and explosions still see them, while `World::tick`
 /// skips them completely until their scheduled `wake_tick`, a block change, a player entering
 /// proximity, a chunk deactivation, or an explicit `Entity::wake_from_sleep()` event.
-pub(crate) struct SleepingEntityScheduler {
+pub struct SleepingEntityScheduler {
     last_entities_ptr: usize,
     last_entities_len: usize,
     last_block_gen: u64,
@@ -51,7 +51,7 @@ impl Default for SleepingEntityScheduler {
 }
 
 impl SleepingEntityScheduler {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             last_entities_ptr: 0,
             last_entities_len: 0,
@@ -79,8 +79,9 @@ impl SleepingEntityScheduler {
 
     fn add_proximity(&mut self, idx: usize, pos: Vector3<f64>) {
         self.proximity_entries.push((idx, pos));
-        self.proximity_bounds = Some(match self.proximity_bounds {
-            Some(bounds) => BoundingBox {
+        self.proximity_bounds = Some(self.proximity_bounds.map_or(
+            BoundingBox { min: pos, max: pos },
+            |bounds| BoundingBox {
                 min: Vector3::new(
                     bounds.min.x.min(pos.x),
                     bounds.min.y.min(pos.y),
@@ -92,20 +93,18 @@ impl SleepingEntityScheduler {
                     bounds.max.z.max(pos.z),
                 ),
             },
-            None => BoundingBox { min: pos, max: pos },
-        });
+        ));
     }
 
     fn recompute_proximity_bounds(&mut self) {
         let mut bounds: Option<BoundingBox> = None;
         for &(_, pos) in &self.proximity_entries {
-            bounds = Some(match bounds {
-                Some(b) => BoundingBox {
+            bounds = Some(
+                bounds.map_or(BoundingBox { min: pos, max: pos }, |b| BoundingBox {
                     min: Vector3::new(b.min.x.min(pos.x), b.min.y.min(pos.y), b.min.z.min(pos.z)),
                     max: Vector3::new(b.max.x.max(pos.x), b.max.y.max(pos.y), b.max.z.max(pos.z)),
-                },
-                None => BoundingBox { min: pos, max: pos },
-            });
+                }),
+            );
         }
         self.proximity_bounds = bounds;
     }
@@ -143,17 +142,17 @@ impl SleepingEntityScheduler {
     /// Returns `(&[usize], &[usize])` referencing indices into `entities`.
     /// When `allow_sleeping` is `false`, any currently sleeping entities are woken first
     /// and all active entities are returned in `awake_indices`.
-    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub fn prepare_tick(
         &mut self,
         world: &World,
-        entities: &Arc<Vec<Arc<dyn EntityBase>>>,
+        entities: &[Arc<dyn EntityBase>],
         active_loaded_chunks: &FxHashSet<Vector2<i32>>,
         players: &[Arc<Player>],
         current_tick: u64,
         allow_sleeping: bool,
     ) -> (&[usize], &[usize]) {
-        let entities_ptr = Arc::as_ptr(entities).addr();
+        let entities_ptr = entities.as_ptr().addr();
         let entities_len = entities.len();
         let block_gen = world.block_change_gen.load(Ordering::Relaxed);
         let wake_gen = world.entity_wake_gen.load(Ordering::Acquire);

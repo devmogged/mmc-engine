@@ -2436,17 +2436,12 @@ impl Entity {
             self.wake_from_sleep();
             return None;
         }
-        if self
+        let claimed = self
             .sleep_start_tick
             .compare_exchange(start, u64::MAX, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            self.wake_from_sleep();
-            Some(current_tick.saturating_sub(start))
-        } else {
-            self.wake_from_sleep();
-            None
-        }
+            .is_ok();
+        self.wake_from_sleep();
+        claimed.then(|| current_tick.saturating_sub(start))
     }
 
     pub fn add_velocity(&self, velocity: Vector3<f64>) {
