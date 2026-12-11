@@ -193,10 +193,10 @@ impl BreedGoal {
 
         // Both parents' online breeders, vanilla's love causes.
         let online = |uuid: &Uuid| world.get_player_by_uuid(*uuid).is_some();
-        let first = mob_entity.breeder.load().filter(online);
+        let first = mob_entity.breeder().filter(online);
         let second = mate
             .get_mob()
-            .and_then(|mate| mate.get_mob_entity().breeder.load())
+            .and_then(|mate| mate.get_mob_entity().breeder())
             .filter(|uuid| online(uuid) && first != Some(*uuid));
         if let Some(baby_mob) = baby.as_ref().and_then(|baby| baby.get_mob()) {
             for breeder in first.into_iter().chain(second) {
@@ -262,14 +262,12 @@ impl Goal for BreedGoal {
             .collect();
         if running {
             // Both parents' breeders get trust, stats and the advancement.
-            let mate_breeder = self.mate.as_ref().and_then(Weak::upgrade).and_then(|mate| {
-                mate.get_mob()
-                    .and_then(|m| m.get_mob_entity().breeder.load())
-            });
-            for breeder in [mob_entity.breeder.load(), mate_breeder]
-                .into_iter()
-                .flatten()
-            {
+            let mate_breeder = self
+                .mate
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .and_then(|mate| mate.get_mob().and_then(|m| m.get_mob_entity().breeder()));
+            for breeder in [mob_entity.breeder(), mate_breeder].into_iter().flatten() {
                 if let Some(player) = world.get_player_by_uuid(breeder) {
                     links.push(player.entity_id());
                 }

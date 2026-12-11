@@ -3,7 +3,7 @@ use crate::entity::mob::Mob;
 use crossbeam::atomic::AtomicCell;
 use std::any::TypeId;
 use std::sync::atomic::{
-    AtomicBool, AtomicU64,
+    AtomicBool, AtomicU16, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
@@ -29,6 +29,7 @@ struct RegisteredGoal {
     registered: AtomicBool,
     running: AtomicBool,
     should_run_every_tick: AtomicBool,
+    counted_every_tick: AtomicBool,
     controls: AtomicCell<Controls>,
     goal: Mutex<GoalSlot>,
     available: OnceLock<Box<Condvar>>,
@@ -158,6 +159,7 @@ impl GoalRegistry {
 pub struct GoalSelector {
     inner: OnceLock<Box<GoalSelectorInner>>,
     has_goals: AtomicBool,
+    running_every_tick: AtomicU16,
     disabled_controls: AtomicCell<Controls>,
 }
 
@@ -194,6 +196,7 @@ impl GoalSelector {
             registered: AtomicBool::new(true),
             running: AtomicBool::new(false),
             should_run_every_tick: AtomicBool::new(goal.should_run_every_tick()),
+            counted_every_tick: AtomicBool::new(false),
             controls: AtomicCell::new(goal.controls()),
             goal: Mutex::new(GoalSlot {
                 value: Some(goal),
@@ -298,6 +301,7 @@ impl GoalSelector {
             }
             entry.registered.store(false, Relaxed);
             entry.running.store(false, Relaxed);
+            self.sync_every_tick_count(entry, false);
             retired.push(entry.clone());
             false
         });
@@ -410,10 +414,13 @@ impl GoalSelector {
                 }
                 let result = callback(goal);
                 entry.controls.store(goal.controls());
-                entry
-                    .should_run_every_tick
-                    .store(goal.should_run_every_tick(), Relaxed);
+                let every_tick = goal.should_run_every_tick();
+                entry.should_run_every_tick.store(every_tick, Relaxed);
                 entry.running.store(goal.running, Relaxed);
+                selector.sync_every_tick_count(
+                    entry,
+                    entry.registered.load(Relaxed) && goal.running && every_tick,
+                );
                 result
             })
         } else {
@@ -425,6 +432,7 @@ impl GoalSelector {
             mob_entity.process_navigation_updates();
         }
         if !entry.registered.load(Relaxed) {
+            selector.sync_every_tick_count(entry, false);
             entry.finish_retirement(mob);
             return None;
         }
@@ -613,8 +621,22 @@ impl GoalSelector {
         Self::tick_running_entries(selector, &entries, mob, true);
     }
 
+    fn sync_every_tick_count(&self, entry: &RegisteredGoal, active: bool) {
+        let prev = entry.counted_every_tick.swap(active, Relaxed);
+        if prev != active {
+            if active {
+                self.running_every_tick.fetch_add(1, Release);
+            } else {
+                self.running_every_tick.fetch_sub(1, Release);
+            }
+        }
+    }
+
     pub(in crate::entity) fn tick_goals(selector: &Self, mob: &dyn Mob, tick_all: bool) {
         if !selector.has_goals.load(Acquire) {
+            return;
+        }
+        if !tick_all && selector.running_every_tick.load(Acquire) == 0 {
             return;
         }
         let Some(inner) = selector.inner.get() else {
