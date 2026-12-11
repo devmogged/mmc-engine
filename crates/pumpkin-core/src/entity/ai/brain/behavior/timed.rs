@@ -1,8 +1,8 @@
 use rand::RngExt;
 
 use super::super::BrainTick;
-use super::super::memory::{MemoryModuleId, MemoryStatus};
-use super::{BehaviorControl, Status, required_memories_of};
+use super::super::memory::{MemoryConditionMask, MemoryModuleId, MemoryStatus};
+use super::{BehaviorControl, Status};
 
 pub const DEFAULT_DURATION: i32 = 60;
 
@@ -36,17 +36,17 @@ pub trait Behavior: Send + Sync {
 
 pub struct Timed<B: Behavior> {
     inner: B,
-    required: Box<[MemoryModuleId]>,
+    entry_mask: MemoryConditionMask,
     status: Status,
     end_timestamp: i64,
 }
 
 impl<B: Behavior> Timed<B> {
     pub fn new(inner: B) -> Self {
-        let required = required_memories_of(inner.entry_conditions());
+        let entry_mask = MemoryConditionMask::from_conditions(inner.entry_conditions());
         Self {
             inner,
-            required,
+            entry_mask,
             status: Status::Stopped,
             end_timestamp: 0,
         }
@@ -79,13 +79,12 @@ impl<B: Behavior> BehaviorControl for Timed<B> {
         self.status
     }
 
-    fn required_memories(&self) -> &[MemoryModuleId] {
-        &self.required
+    fn required_memories_mask(&self) -> u128 {
+        self.entry_mask.required_mask()
     }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {
-        if !tick.state.check_all(self.inner.entry_conditions())
-            || !self.inner.check_extra_start_conditions(tick)
+        if !tick.state.check_mask(self.entry_mask) || !self.inner.check_extra_start_conditions(tick)
         {
             return false;
         }
