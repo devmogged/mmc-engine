@@ -294,11 +294,6 @@ fn inspect_plugin(
     Ok((api_version, names.binding_language))
 }
 
-#[cfg(test)]
-fn plugin_api_version(wasm_bytes: &[u8]) -> Result<PluginApiVersion, PluginInitError> {
-    inspect_plugin(wasm_bytes).map(|(api_version, _)| api_version)
-}
-
 /// Builds the engine for one store mode, with the settings every plugin engine shares.
 fn new_engine(cache_dir: &Path, mode: StoreMode) -> Result<Engine, PluginInitError> {
     let mut config = wasmtime::Config::new();
