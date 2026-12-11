@@ -67,7 +67,7 @@ use pumpkin_util::random::{RandomImpl, get_seed, legacy_rand::LegacyRand};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::{
     Arc, OnceLock, Weak,
     atomic::{
@@ -8431,7 +8431,7 @@ impl Entity {
                     "Tags",
                     NbtTag::List(
                         tags.iter()
-                            .map(|tag| NbtTag::String(tag.as_ref().to_owned()))
+                            .map(|tag| NbtTag::String(tag.as_ref().into()))
                             .collect(),
                     ),
                 );
