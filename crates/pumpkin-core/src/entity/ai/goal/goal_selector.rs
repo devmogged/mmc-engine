@@ -396,7 +396,7 @@ impl GoalSelector {
         };
         drop(borrowed);
         let mob_entity = mob.get_mob_entity();
-        if !mob_entity.pending_navigation_updates.is_empty() {
+        if mob_entity.has_pending_navigation_updates() {
             mob_entity.process_navigation_updates();
         }
         if !entry.registered.load(Relaxed) {

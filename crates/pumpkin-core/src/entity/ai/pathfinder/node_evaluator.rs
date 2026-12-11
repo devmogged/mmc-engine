@@ -152,8 +152,8 @@ impl MobData {
 }
 
 pub struct BaseNodeEvaluator {
-    pub context: Option<PathfindingContext>,
-    pub mob_data: Option<MobData>,
+    pub context: Option<Box<PathfindingContext>>,
+    pub mob_data: Option<Box<MobData>>,
     pub nodes: FxHashMap<Vector3<i32>, Node>,
     pub entity_width: i32,
     pub entity_height: i32,

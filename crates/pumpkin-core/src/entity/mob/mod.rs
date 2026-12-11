@@ -281,6 +281,7 @@ pub(crate) struct MobCold {
     pub(crate) pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pub(crate) pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
     pub(crate) sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
+    pub(crate) pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
 }
 
 pub struct MobEntity {
@@ -289,8 +290,6 @@ pub struct MobEntity {
     pub target_selector: GoalSelector,
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
-    pub(in crate::entity) pending_navigation_updates:
-        crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
     has_active_nav: AtomicBool,
     target: std::sync::Mutex<Option<(i32, Weak<dyn EntityBase>)>>,
     // Opt-in species initialize their brain before exposing the mob.
@@ -544,7 +543,6 @@ impl MobEntity {
             goals_selector: GoalSelector::default(),
             target_selector: GoalSelector::default(),
             navigator: std::sync::Mutex::new(Navigator::default()),
-            pending_navigation_updates: crossbeam::queue::SegQueue::new(),
             has_active_nav: AtomicBool::new(false),
             target: std::sync::Mutex::new(None),
             use_brain_attack_target: false,
@@ -747,13 +745,21 @@ impl MobEntity {
         world: Uuid,
         sequence: u64,
     ) {
-        self.pending_navigation_updates
+        self.mob_cold_or_init()
+            .pending_navigation_updates
             .push((position, world, sequence));
         self.process_navigation_updates();
     }
 
+    #[inline]
+    pub(in crate::entity) fn has_pending_navigation_updates(&self) -> bool {
+        self.cold
+            .get()
+            .is_some_and(|cold| !cold.pending_navigation_updates.is_empty())
+    }
+
     pub(crate) fn process_navigation_updates(&self) {
-        if self.pending_navigation_updates.is_empty() {
+        if !self.has_pending_navigation_updates() {
             return;
         }
         let mut navigator = match self.navigator.try_lock() {
@@ -765,9 +771,12 @@ impl MobEntity {
     }
 
     fn apply_navigation_updates(&self, navigator: &mut Navigator) {
+        let Some(cold) = self.cold.get() else {
+            return;
+        };
         // A search can enqueue more changes; leave those for the next owner boundary.
-        for _ in 0..self.pending_navigation_updates.len() {
-            let Some((position, world, sequence)) = self.pending_navigation_updates.pop() else {
+        for _ in 0..cold.pending_navigation_updates.len() {
+            let Some((position, world, sequence)) = cold.pending_navigation_updates.pop() else {
                 break;
             };
             if self.living_entity.entity.world.load().uuid == world
@@ -788,7 +797,7 @@ impl MobEntity {
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
-        if !self.pending_navigation_updates.is_empty() {
+        if self.has_pending_navigation_updates() {
             self.process_navigation_updates();
         }
 

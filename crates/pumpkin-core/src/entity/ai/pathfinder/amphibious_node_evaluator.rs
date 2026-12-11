@@ -66,7 +66,7 @@ impl NodeEvaluator for AmphibiousNodeEvaluator {
     }
 
     fn get_start(&mut self) -> Option<Node> {
-        let mob_data = self.walk.base.mob_data?;
+        let mob_data = *self.walk.base.mob_data.as_deref()?;
         if mob_data.is_in_water {
             let half_width = f64::from(mob_data.width) / 2.0;
             let min_x = (mob_data.position.x - half_width).floor() as i32;
@@ -134,7 +134,12 @@ impl NodeEvaluator for AmphibiousNodeEvaluator {
             out.push(n);
         }
 
-        let sea_level = self.walk.base.mob_data.map_or(63, |d| d.sea_level);
+        let sea_level = self
+            .walk
+            .base
+            .mob_data
+            .as_deref()
+            .map_or(63, |d| d.sea_level);
         for neighbor in out.iter_mut() {
             if neighbor.path_type == PathType::Water
                 && self.prefers_shallow_swimming

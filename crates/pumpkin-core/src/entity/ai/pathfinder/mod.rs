@@ -39,7 +39,7 @@ const MAX_VISITED_NODES_MULTIPLIER: f32 = 16.0;
 pub struct PathFinder {
     max_visited_nodes: usize,
     debug_until: Option<Instant>,
-    debug: Option<PathSearchDebug>,
+    debug: Option<Box<PathSearchDebug>>,
 }
 
 struct PathSearchScratch {
@@ -246,7 +246,7 @@ impl PathFinder {
         let all_nodes = &evaluator.base_mut().nodes;
         if let Some(started) = started {
             let elapsed_micros = started.elapsed().as_micros() as u64;
-            self.debug = Some(PathSearchDebug {
+            self.debug = Some(Box::new(PathSearchDebug {
                 open: all_nodes
                     .values()
                     .filter(|node| open_set.contains(*node))
@@ -262,7 +262,7 @@ impl PathFinder {
                 visited: count,
                 candidates: all_nodes.len(),
                 elapsed_micros,
-            });
+            }));
         }
 
         if reached_targets.is_empty() {
@@ -677,7 +677,7 @@ impl PathNavigation {
         if !was_watched {
             finder.debug = None;
         }
-        finder.debug.as_ref()
+        finder.debug.as_deref()
     }
 
     pub const fn set_speed(&mut self, speed: f64) {
