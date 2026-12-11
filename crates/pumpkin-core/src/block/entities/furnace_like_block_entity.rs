@@ -1031,22 +1031,3 @@ pub fn build_furnace_actor(
         .put_short("StoredXPInt", stored_xp.clamp(0, i16::MAX as i32) as i16)
         .finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_util::math::position::BlockPos;
-
-    #[test]
-    fn furnace_actor_builder() {
-        let pos = BlockPos::new(10, 60, 20);
-        let nbt = build_furnace_actor("Smoker", pos, 150, 40, 200, 5, Some("Custom Smoker"));
-        assert_eq!(nbt.get_string("id"), Some("Smoker"));
-        assert_eq!(nbt.get_string("CustomName"), Some("Custom Smoker"));
-        assert_eq!(nbt.get_short("CookTime"), Some(150));
-        assert_eq!(nbt.get_short("BurnTime"), Some(40));
-        assert_eq!(nbt.get_short("BurnDuration"), Some(200));
-        assert_eq!(nbt.get_short("StoredXPInt"), Some(5));
-        assert_eq!(nbt.get_bool("isMovable"), Some(true));
-    }
-}

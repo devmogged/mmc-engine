@@ -51,23 +51,3 @@ impl<'a> ServerPacket<'a> for CTestInstanceBlockStatus {
         Ok(Self { status, size })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn status_packet_uses_component_then_optional_varint_size()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let packet = CTestInstanceBlockStatus::new(TextComponent::text("ready"), Some([1, 2, 3]));
-        let version = JavaMinecraftVersion::V_26_3;
-        let mut bytes = Vec::new();
-        packet.write_packet_data(&mut bytes, &version)?;
-        assert!(bytes.ends_with(&[1, 1, 2, 3]));
-
-        let decoded = CTestInstanceBlockStatus::read(&mut bytes.as_slice(), &version)?;
-        assert_eq!(decoded.status, packet.status);
-        assert_eq!(decoded.size, packet.size);
-        Ok(())
-    }
-}

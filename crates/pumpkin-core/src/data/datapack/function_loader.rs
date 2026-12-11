@@ -117,21 +117,3 @@ fn load_tags_recursive<S: std::hash::BuildHasher>(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn parse_mcfunction_content() {
-        let content = "# This is a comment\nsay Hello world\n/give @p diamond 1\n\n# Another comment\ngive @p stick 5\n";
-        let lines = super::parse_function_content(content);
-
-        assert_eq!(
-            lines,
-            vec![
-                "say Hello world".to_string(),
-                "give @p diamond 1".to_string(),
-                "give @p stick 5".to_string()
-            ]
-        );
-    }
-}

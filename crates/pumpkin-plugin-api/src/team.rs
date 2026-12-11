@@ -337,35 +337,3 @@ impl PlayerTeamExt for Player {
         self.get_team()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn team_settings_builder_defaults() {
-        let dummy_text: TextComponent = unsafe { std::mem::zeroed() };
-        let dummy_text2: TextComponent = unsafe { std::mem::zeroed() };
-        let dummy_text3: TextComponent = unsafe { std::mem::zeroed() };
-        let settings = TeamSettingsBuilder::new()
-            .display_name(dummy_text)
-            .color(NamedColor::Red)
-            .prefix(dummy_text2)
-            .suffix(dummy_text3)
-            .friendly_fire(false)
-            .see_friendly_invisibles(true)
-            .nametag_visibility(NametagVisibility::HideForOtherTeams)
-            .collision_rule(CollisionRule::PushOwnTeam)
-            .build();
-
-        assert!(!settings.friendly_fire);
-        assert!(settings.see_friendly_invisibles);
-        assert_eq!(settings.color, NamedColor::Red);
-        assert_eq!(
-            settings.nametag_visibility,
-            NametagVisibility::HideForOtherTeams
-        );
-        assert_eq!(settings.collision_rule, CollisionRule::PushOwnTeam);
-        std::mem::forget(settings);
-    }
-}

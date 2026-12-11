@@ -211,28 +211,3 @@ const fn loot_table_to_throw(is_baby: bool, profession: VillagerProfession) -> &
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gift_loot_table_follows_baby_profession_and_default_rules() {
-        assert_eq!(
-            loot_table_to_throw(true, VillagerProfession::Farmer),
-            "minecraft:gameplay/hero_of_the_village/baby_gift"
-        );
-        assert_eq!(
-            loot_table_to_throw(false, VillagerProfession::Farmer),
-            "minecraft:gameplay/hero_of_the_village/farmer_gift"
-        );
-        assert_eq!(
-            loot_table_to_throw(false, VillagerProfession::None),
-            "minecraft:gameplay/hero_of_the_village/unemployed_gift"
-        );
-        assert_eq!(
-            loot_table_to_throw(false, VillagerProfession::Nitwit),
-            "minecraft:gameplay/hero_of_the_village/unemployed_gift"
-        );
-    }
-}

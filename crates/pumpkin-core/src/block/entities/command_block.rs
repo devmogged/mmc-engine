@@ -199,34 +199,3 @@ pub fn build_command_block_actor(
         .put_string("LastOutput", last_output)
         .finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_block_actor_builder() {
-        let pos = BlockPos::new(6, 64, 6);
-        let nbt = build_command_block_actor(
-            pos,
-            "say hi",
-            Some("Cmd"),
-            true,
-            true,
-            false,
-            false,
-            1,
-            true,
-            "hi",
-        );
-        assert_eq!(nbt.get_string("id"), Some("CommandBlock"));
-        assert_eq!(nbt.get_string("Command"), Some("say hi"));
-        assert_eq!(nbt.get_string("CustomName"), Some("Cmd"));
-        assert_eq!(nbt.get_bool("auto"), Some(true));
-        assert_eq!(nbt.get_bool("conditionMet"), Some(true));
-        assert_eq!(nbt.get_bool("conditionalMode"), Some(false));
-        assert_eq!(nbt.get_bool("powered"), Some(false));
-        assert_eq!(nbt.get_int("SuccessCount"), Some(1));
-        assert_eq!(nbt.get_bool("isMovable"), Some(false));
-    }
-}

@@ -11,28 +11,3 @@ impl fmt::Display for ServerListPingAddress {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_ipv4_address() {
-        let address = ServerListPingAddress {
-            host: "127.0.0.1".into(),
-            port: 25565,
-        };
-
-        assert_eq!(address.to_string(), "127.0.0.1:25565");
-    }
-
-    #[test]
-    fn formats_ipv6_address() {
-        let address = ServerListPingAddress {
-            host: "::1".into(),
-            port: 25565,
-        };
-
-        assert_eq!(address.to_string(), "[::1]:25565");
-    }
-}

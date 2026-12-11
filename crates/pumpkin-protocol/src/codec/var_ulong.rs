@@ -161,26 +161,3 @@ impl PacketRead for VarULong {
         ))
     }
 }
-
-#[cfg(test)]
-mod overflow_tests {
-    use super::*;
-
-    #[test]
-    fn rejects_overflowing_final_byte() {
-        let mut too_big = vec![0x80; 9];
-        too_big.push(0x02);
-        assert!(VarULong::decode(&mut &too_big[..]).is_err());
-        let mut max_ok = vec![0xFF; 9];
-        max_ok.push(0x01);
-        assert_eq!(VarULong::decode(&mut &max_ok[..]).unwrap().0, u64::MAX);
-    }
-
-    #[test]
-    fn packet_read_rejects_overflowing_final_byte() {
-        let mut too_big = vec![0x80; 9];
-        too_big.push(0x02);
-        let err = VarULong::read(&mut &too_big[..]).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    }
-}

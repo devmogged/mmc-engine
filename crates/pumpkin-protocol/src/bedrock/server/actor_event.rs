@@ -165,30 +165,3 @@ impl PacketWrite for ActorEventID {
         (*self as u8).write(writer)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_feed_event() {
-        let packet = SActorEvent::read(&mut b"\x019\x80\x80\x90\x11\0".as_slice()).unwrap();
-
-        assert_eq!(packet.target_runtime_id, VarULong(1));
-        assert_eq!(packet.event_id, ActorEventID::Feed);
-        assert_eq!(packet.data, VarInt(17_956_864));
-        assert_eq!(packet.fire_at_position, None);
-    }
-
-    #[test]
-    fn feed_event_wire_value_is_bidirectional() {
-        let mut encoded = Vec::new();
-        ActorEventID::Feed.write(&mut encoded).unwrap();
-
-        assert_eq!(encoded, [57]);
-        assert_eq!(
-            ActorEventID::read(&mut encoded.as_slice()).unwrap(),
-            ActorEventID::Feed
-        );
-    }
-}

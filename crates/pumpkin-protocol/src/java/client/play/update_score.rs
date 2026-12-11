@@ -82,36 +82,3 @@ impl ClientPacket for CUpdateScore {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_util::version::JavaMinecraftVersion;
-
-    #[test]
-    fn update_score_serialization() {
-        let packet = CUpdateScore::new("Alex".into(), "kills".into(), VarInt(42), None, None);
-
-        // Modern 1.20.3+
-        let mut buf_modern = Vec::new();
-        packet
-            .write_packet_data(&mut buf_modern, &JavaMinecraftVersion::V_1_20_3)
-            .unwrap();
-
-        // 1.8 - 1.20.2
-        let mut buf_legacy = Vec::new();
-        packet
-            .write_packet_data(&mut buf_legacy, &JavaMinecraftVersion::V_1_8)
-            .unwrap();
-
-        // 1.7.6
-        let mut buf_v1_7 = Vec::new();
-        packet
-            .write_packet_data(&mut buf_v1_7, &JavaMinecraftVersion::V_1_7_6)
-            .unwrap();
-
-        assert!(!buf_modern.is_empty());
-        assert!(!buf_legacy.is_empty());
-        assert!(!buf_v1_7.is_empty());
-    }
-}

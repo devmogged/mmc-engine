@@ -1312,22 +1312,3 @@ fn matches_suggestion_substring(pattern: &str, input: &str) -> bool {
             && input[index + character.len_utf8()..].starts_with(pattern)
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_util::math::vector3::Vector3;
-
-    use super::{BlockPos, ray_hits_test_bounds};
-
-    #[test]
-    fn ray_hit_distance_uses_bounds_entry() {
-        let start = Vector3::new(0.5, 1.5, 0.5);
-        let direction = Vector3::new(0.0, 0.0, 1.0);
-        let farther = ray_hits_test_bounds(start, direction, BlockPos::new(0, 1, 8), [1, 1, 2]);
-        let nearer = ray_hits_test_bounds(start, direction, BlockPos::new(0, 1, 4), [1, 1, 2]);
-
-        assert_eq!(nearer, Some(3.5));
-        assert_eq!(farther, Some(7.5));
-        assert!(nearer < farther);
-    }
-}

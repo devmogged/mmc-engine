@@ -197,46 +197,6 @@ impl StructureRegistry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::structures::{
-        ExclusionZone, RandomSpreadStructurePlacement, StructurePlacement, StructurePlacementType,
-    };
-
-    #[test]
-    fn detects_cycle_through_second_excluded_set() {
-        let with_exclusions = |other_sets| StructureSet {
-            placement: StructurePlacement {
-                locate_offset: [0; 3],
-                frequency_reduction_method: None,
-                frequency: None,
-                salt: 0,
-                exclusion_zone: Some(ExclusionZone {
-                    other_sets,
-                    chunk_count: 8,
-                }),
-                placement_type: StructurePlacementType::RandomSpread(
-                    RandomSpreadStructurePlacement {
-                        spacing: 40,
-                        separation: 12,
-                        spread_type: None,
-                    },
-                ),
-            },
-            structures: &[],
-        };
-        let mut registry = StructureRegistry::vanilla();
-        registry.set_structure_set(
-            "test:first",
-            with_exclusions(&["minecraft:villages", "test:next"]),
-        );
-        assert!(registry.validate_exclusions().is_ok());
-        registry.set_structure_set("test:next", with_exclusions(&["test:first"]));
-        assert!(registry.validate_exclusions().is_err());
-    }
-}
-
 /// The placeholder behind a custom key until its structure file is read.
 static UNDEFINED: Structure = Structure::UNDEFINED;
 

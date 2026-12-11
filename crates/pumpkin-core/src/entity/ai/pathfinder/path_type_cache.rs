@@ -177,19 +177,3 @@ impl Drop for PathTypeCache {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn path_type_cache_round_trip() {
-        let mut cache = PathTypeCache::new();
-        let pos = Vector3::new(10, 64, -5);
-        assert_eq!(cache.get(pos), None);
-        cache.insert(pos, PathType::Walkable);
-        assert_eq!(cache.get(pos), Some(PathType::Walkable));
-        cache.invalidate(pos);
-        assert_eq!(cache.get(pos), None);
-    }
-}

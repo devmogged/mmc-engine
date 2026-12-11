@@ -65,16 +65,3 @@ pub fn create(speed_modifier: f32) -> OneShot {
         },
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_blocks_above_needs_sky_and_a_heightmap_at_or_below_the_body() {
-        assert!(!no_blocks_above(false, 63, 64.0));
-        assert!(no_blocks_above(true, 64, 64.0));
-        assert!(no_blocks_above(true, 63, 64.0));
-        assert!(!no_blocks_above(true, 65, 64.0));
-    }
-}

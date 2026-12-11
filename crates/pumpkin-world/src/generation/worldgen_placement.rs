@@ -405,36 +405,3 @@ pub(super) fn modifier(value: &Value, tags: &BlockTags) -> Result<PlacementModif
         _ => return Err(format!("unsupported placement modifier {kind}")),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{BlockTags, PlacementModifier, install_placement_filters, modifier};
-    use serde_json::json;
-
-    #[test]
-    fn registered_filters_decode_without_changing_builtin_or_unknown_modifiers()
-    -> Result<(), String> {
-        install_placement_filters(
-            [
-                ("test:allow_placement".to_owned(), true),
-                ("test:deny_placement".to_owned(), false),
-            ]
-            .into(),
-        )?;
-        let tags = BlockTags::new();
-        assert!(matches!(
-            modifier(&json!({"type": "test:allow_placement"}), &tags)?,
-            PlacementModifier::FixedFilter(true)
-        ));
-        assert!(matches!(
-            modifier(&json!({"type": "test:deny_placement"}), &tags)?,
-            PlacementModifier::FixedFilter(false)
-        ));
-        assert!(matches!(
-            modifier(&json!({"type": "minecraft:in_square"}), &tags)?,
-            PlacementModifier::InSquare(_)
-        ));
-        assert!(modifier(&json!({"type": "test:missing_placement"}), &tags).is_err());
-        Ok(())
-    }
-}

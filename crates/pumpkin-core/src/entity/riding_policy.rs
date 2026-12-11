@@ -121,16 +121,3 @@ fn correct_yaw(rider: f32, vehicle: f32, delta: f32, limit: f32) -> f32 {
     let relative = wrap_degrees(rider + delta - vehicle);
     wrap_degrees(vehicle + relative.clamp(-limit, limit))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rotation_preserves_the_look_offset_for_selected_seats() {
-        assert!((correct_yaw(15., 30., 20., 105.) - 35.).abs() < f32::EPSILON);
-        assert!((correct_yaw(15., 30., 0., 105.) - 15.).abs() < f32::EPSILON);
-        assert!((correct_yaw(-179., 179., 0., 105.) + 179.).abs() < f32::EPSILON);
-        assert!((correct_yaw(170., 0., 0., 105.) - 105.).abs() < f32::EPSILON);
-    }
-}

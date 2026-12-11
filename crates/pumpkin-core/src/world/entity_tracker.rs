@@ -1,5 +1,5 @@
 use std::sync::atomic::{
-    AtomicBool, AtomicU8, AtomicU32,
+    AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -29,9 +29,9 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_protocol::{BClientPacket, ClientPacket};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::EntityDimensions;
+use pumpkin_util::math::pack_degrees;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::math::{pack_degrees, position::chunk_section_from_pos};
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -226,21 +226,51 @@ pub struct TrackedEntity {
     viewer_count: AtomicU32,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
-    pub last_section_pos: AtomicCell<Vector3<i32>>,
+    pub(crate) last_section_pos: AtomicI64,
     pos_dirty: AtomicBool,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
     was_riding: AtomicBool,
-    last_pos_delta: AtomicCell<[i16; 3]>,
+    /// Packed `[i16; 3]` delta (low 48 bits) for lock-free reads/writes.
+    last_pos_delta: AtomicU64,
     last_pos_on_ground: AtomicBool,
     pos_delta_streak: AtomicU8,
     last_move_tick: AtomicU32,
     predicted_pos_ticks: AtomicU8,
     pos_has_delta_drift: AtomicBool,
     bedrock_pos: AtomicCell<Vector3<f64>>,
-    /// Packed pitch, yaw, head yaw.
-    bedrock_rot: AtomicCell<[u8; 3]>,
+    /// Packed pitch, yaw, head yaw (`[u8; 3]` in low 24 bits).
+    bedrock_rot: AtomicU32,
+}
+
+#[inline]
+const fn pack_pos_delta(delta: [i16; 3]) -> u64 {
+    let [x0, x1] = delta[0].to_le_bytes();
+    let [y0, y1] = delta[1].to_le_bytes();
+    let [z0, z1] = delta[2].to_le_bytes();
+    u64::from_le_bytes([x0, x1, y0, y1, z0, z1, 0, 0])
+}
+
+#[inline]
+const fn unpack_pos_delta(packed: u64) -> [i16; 3] {
+    let [x0, x1, y0, y1, z0, z1, _, _] = packed.to_le_bytes();
+    [
+        i16::from_le_bytes([x0, x1]),
+        i16::from_le_bytes([y0, y1]),
+        i16::from_le_bytes([z0, z1]),
+    ]
+}
+
+#[inline]
+const fn pack_bedrock_rot(rot: [u8; 3]) -> u32 {
+    u32::from_le_bytes([rot[0], rot[1], rot[2], 0])
+}
+
+#[inline]
+const fn unpack_bedrock_rot(packed: u32) -> [u8; 3] {
+    let [pitch, yaw, head_yaw, _] = packed.to_le_bytes();
+    [pitch, yaw, head_yaw]
 }
 
 impl TrackedEntity {
@@ -267,7 +297,7 @@ impl TrackedEntity {
         base.last_sent_pitch.store(rot[0], Relaxed);
         base.last_sent_yaw.store(rot[1], Relaxed);
         base.last_sent_head_yaw.store(rot[2], Relaxed);
-        let last_section_pos = chunk_section_from_pos(&base.block_pos.load());
+        let last_section_pos = base.packed_section_pos.load(Relaxed);
         Self {
             entity,
             entity_id,
@@ -277,20 +307,20 @@ impl TrackedEntity {
             seen_by: RwLock::default(),
             viewer_count: AtomicU32::new(0),
             bedrock_watchers: AtomicU32::new(0),
-            last_section_pos: AtomicCell::new(last_section_pos),
+            last_section_pos: AtomicI64::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
             tick_count: AtomicU32::new(0),
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
             was_riding: AtomicBool::new(false),
-            last_pos_delta: AtomicCell::new([0; 3]),
+            last_pos_delta: AtomicU64::new(0),
             last_pos_on_ground: AtomicBool::new(on_ground),
             pos_delta_streak: AtomicU8::new(0),
             last_move_tick: AtomicU32::new(u32::MAX),
             predicted_pos_ticks: AtomicU8::new(0),
             pos_has_delta_drift: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
-            bedrock_rot: AtomicCell::new(rot),
+            bedrock_rot: AtomicU32::new(pack_bedrock_rot(rot)),
         }
     }
 
@@ -343,7 +373,8 @@ impl TrackedEntity {
         }
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
-        let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
+        let needs_sync = entity.velocity_dirty.load(Relaxed)
+            && entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
@@ -355,7 +386,7 @@ impl TrackedEntity {
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
                 || pitch != entity.last_sent_pitch.load(Relaxed);
 
-            if self.entity.is_passenger() {
+            if entity.has_vehicle_flag.load(Relaxed) {
                 self.stop_predicted_pos(entity, world);
                 self.pos_has_delta_drift.store(false, Relaxed);
                 if rot_changed {
@@ -407,13 +438,19 @@ impl TrackedEntity {
 
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
         // (`hurtMarked`) sends motion to tracking players (and self, for players).
-        if entity.sync_velocity.swap(false, Ordering::SeqCst) {
+        if entity.sync_velocity.load(Relaxed) && entity.sync_velocity.swap(false, Ordering::SeqCst)
+        {
             self.send_motion(entity, world, true, true);
         }
 
         // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
         // `send_bedrock_move` (`MoveActorDelta` HAS_HEAD_YAW), not from this packet.
-        let head_yaw = pack_degrees(entity.head_yaw.load());
+        let raw_head_yaw = entity.head_yaw.load();
+        let head_yaw = if raw_head_yaw == 0.0 {
+            0
+        } else {
+            pack_degrees(raw_head_yaw)
+        };
         if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
             self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
             entity.last_sent_head_yaw.store(head_yaw, Relaxed);
@@ -592,8 +629,11 @@ impl TrackedEntity {
     }
 
     fn stop_predicted_pos(&self, entity: &Entity, world: &World) {
+        if self.pos_delta_streak.load(Relaxed) == 0 {
+            return;
+        }
         let prev_streak = self.pos_delta_streak.swap(0, Relaxed);
-        self.last_pos_delta.store([0; 3]);
+        self.last_pos_delta.store(0, Relaxed);
         self.predicted_pos_ticks.store(0, Relaxed);
         if prev_streak >= 2 {
             let on_ground = entity.on_ground.load(Relaxed);
@@ -632,7 +672,7 @@ impl TrackedEntity {
             }
             MoveSync::Pos(delta) => {
                 let cur = [delta.x, delta.y, delta.z];
-                let prev = self.last_pos_delta.load();
+                let prev = unpack_pos_delta(self.last_pos_delta.load(Relaxed));
                 let prev_ground = self.last_pos_on_ground.load(Relaxed);
                 let prev_streak = self.pos_delta_streak.load(Relaxed);
                 let prev_tick = self.last_move_tick.load(Relaxed);
@@ -684,7 +724,7 @@ impl TrackedEntity {
                 if cur != [0; 3] {
                     self.pos_has_delta_drift.store(true, Relaxed);
                 }
-                self.last_pos_delta.store(cur);
+                self.last_pos_delta.store(pack_pos_delta(cur), Relaxed);
                 self.last_pos_on_ground.store(on_ground, Relaxed);
                 self.pos_delta_streak.store(new_streak, Relaxed);
                 self.last_move_tick.store(tick, Relaxed);
@@ -700,7 +740,7 @@ impl TrackedEntity {
                 );
             }
             MoveSync::PosRot(delta) => {
-                self.last_pos_delta.store([0; 3]);
+                self.last_pos_delta.store(0, Relaxed);
                 self.pos_delta_streak.store(0, Relaxed);
                 self.predicted_pos_ticks.store(0, Relaxed);
                 if delta != Vector3::new(0, 0, 0) {
@@ -728,7 +768,7 @@ impl TrackedEntity {
                 );
             }
             MoveSync::Absolute => {
-                self.last_pos_delta.store([0; 3]);
+                self.last_pos_delta.store(0, Relaxed);
                 self.pos_delta_streak.store(0, Relaxed);
                 self.predicted_pos_ticks.store(0, Relaxed);
                 self.pos_has_delta_drift.store(false, Relaxed);
@@ -750,6 +790,9 @@ impl TrackedEntity {
 
     /// Bedrock -> every tick, only changed fields.
     fn send_bedrock_move(&self, entity: &Entity, world: &World) {
+        if !self.has_bedrock_watchers() {
+            return;
+        }
         let pos = self.entity.bedrock_pos();
         let rot = [
             pack_degrees(entity.pitch.load()),
@@ -757,7 +800,7 @@ impl TrackedEntity {
             pack_degrees(entity.head_yaw.load()),
         ];
         let last_pos = self.bedrock_pos.load();
-        let last_rot = self.bedrock_rot.load();
+        let last_rot = unpack_bedrock_rot(self.bedrock_rot.load(Relaxed));
 
         let mut flags = 0;
         if !self.entity.is_passenger() {
@@ -795,10 +838,7 @@ impl TrackedEntity {
         {
             self.bedrock_pos.store(pos);
         }
-        self.bedrock_rot.store(rot);
-        if !self.has_bedrock_watchers() {
-            return;
-        }
+        self.bedrock_rot.store(pack_bedrock_rot(rot), Relaxed);
         if entity.on_ground.load(Relaxed) {
             flags |= MOVE_ACTOR_DELTA_FLAG_ON_GROUND;
         }
@@ -932,12 +972,23 @@ impl TrackedEntity {
                     .is_none();
                 if inserted {
                     self.viewer_count.fetch_add(1, Relaxed);
-                    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                        self.bedrock_watchers.fetch_add(1, Relaxed);
+                    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_))
+                        && self.bedrock_watchers.fetch_add(1, Relaxed) == 0
+                    {
+                        let entity = self.entity.get_entity();
+                        self.bedrock_pos.store(self.entity.bedrock_pos());
+                        self.bedrock_rot.store(
+                            pack_bedrock_rot([
+                                pack_degrees(entity.pitch.load()),
+                                pack_degrees(entity.yaw.load()),
+                                pack_degrees(entity.head_yaw.load()),
+                            ]),
+                            Relaxed,
+                        );
                     }
                     // Reset linear motion prediction so existing viewers stop predicting
                     // and the newly paired viewer receives a clean initial delta on the next tick.
-                    if self.last_pos_delta.swap([0; 3]) != [0; 3] {
+                    if self.last_pos_delta.swap(0, Relaxed) != 0 {
                         self.predicted_pos_ticks.store(0, Relaxed);
                         let on_ground = self.entity.get_entity().on_ground.load(Relaxed);
                         let stop = CUpdateEntityPos::new(
@@ -1050,7 +1101,7 @@ impl TrackedEntity {
     #[allow(clippy::too_many_lines)]
     pub fn add_pairing(&self, player: &Arc<Player>) {
         // Reset constant-velocity prediction so the newly paired viewer receives the next delta.
-        self.last_pos_delta.store([0; 3]);
+        self.last_pos_delta.store(0, Relaxed);
         self.predicted_pos_ticks.store(0, Relaxed);
         player.client.try_enqueue_spawn_packet(&self.entity);
         player.try_restore_vehicle(&self.entity);
@@ -1876,8 +1927,8 @@ impl EntityTracker {
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
-            let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
-            tracked.last_section_pos.store(new_pos);
+            let new_pos = entity.get_entity().packed_section_pos.load(Relaxed);
+            tracked.last_section_pos.store(new_pos, Relaxed);
             let players = world.players.load();
             tracked.update_players(players.as_ref(), world);
         }
@@ -1910,15 +1961,15 @@ impl EntityTracker {
         let mut moved_player_ids: FxHashSet<i32> = FxHashSet::default();
         for snap in &all_snapshots {
             if let Some(tracked) = self.entity_map.get(&snap.entity_id) {
-                let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
-                let old_pos = tracked.last_section_pos.load();
+                let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
+                let old_pos = tracked.last_section_pos.load(Relaxed);
                 let section_changed = old_pos != new_pos;
                 let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
                 if section_changed || sub_section_moved {
-                    let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                    let chunk_changed = (old_pos ^ new_pos) >> 20 != 0;
                     tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
                     if section_changed {
-                        tracked.last_section_pos.store(new_pos);
+                        tracked.last_section_pos.store(new_pos, Relaxed);
                     }
                     moved_snapshots.push(*snap);
                     moved_player_ids.insert(snap.entity_id);
@@ -1935,19 +1986,19 @@ impl EntityTracker {
             }
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
+        let update_tracked = |tracked: &Arc<TrackedEntity>| {
             if tracked.entity.get_player().is_none() {
                 if !all_snapshots.is_empty() {
-                    let new_pos =
-                        chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
-                    let old_pos = tracked.last_section_pos.load();
+                    let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
+                    let old_pos = tracked.last_section_pos.load(Relaxed);
                     let section_changed = old_pos != new_pos;
-                    let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+                    let sub_section_moved =
+                        tracked.pos_dirty.load(Relaxed) && tracked.pos_dirty.swap(false, Relaxed);
                     if section_changed || sub_section_moved {
-                        let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                        let chunk_changed = (old_pos ^ new_pos) >> 20 != 0;
                         tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
                         if section_changed {
-                            tracked.last_section_pos.store(new_pos);
+                            tracked.last_section_pos.store(new_pos, Relaxed);
                         }
                     } else if !moved_snapshots.is_empty() {
                         tracked.update_players_from_snapshots(&moved_snapshots, false);
@@ -1957,6 +2008,16 @@ impl EntityTracker {
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
-        });
+        };
+        if tracked_entities.len() < 512 {
+            for tracked in tracked_entities.iter() {
+                update_tracked(tracked);
+            }
+        } else {
+            tracked_entities
+                .par_iter()
+                .with_min_len(256)
+                .for_each(update_tracked);
+        }
     }
 }

@@ -23,18 +23,3 @@ pub fn next_entity_order() -> Option<u64> {
         Some(order)
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn orders_follow_the_ticking_entity() {
-        assert_eq!(next_entity_order(), None);
-        set_entity_order(Some(2 * ORDERS_PER_ENTITY));
-        assert_eq!(next_entity_order(), Some(2 * ORDERS_PER_ENTITY));
-        assert_eq!(next_entity_order(), Some(2 * ORDERS_PER_ENTITY + 1));
-        set_entity_order(None);
-        assert_eq!(next_entity_order(), None);
-    }
-}

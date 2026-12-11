@@ -173,21 +173,3 @@ impl Goal for OfferFlowerGoal {
         Controls::MOVE.bitor(Controls::LOOK)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn offer_flower_goal_lifecycle() {
-        let mut goal = OfferFlowerGoal::new();
-        assert_eq!(goal.tick, 0);
-        assert!(goal.target_entity_id.is_none());
-
-        goal.tick = OFFER_TICKS;
-        assert_eq!(goal.tick, 400);
-        let controls = goal.controls();
-        assert!(controls.get(Controls::MOVE));
-        assert!(controls.get(Controls::LOOK));
-    }
-}

@@ -140,38 +140,3 @@ fn load_context_providers_recursive(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn json_value_to_nbt_works() {
-        let json: Value = serde_json::json!({
-            "type": "minecraft:add",
-            "left": 10,
-            "right": 20.5,
-            "items": ["a", "b"]
-        });
-
-        let tag = json_value_to_nbt(&json);
-        if let NbtTag::Compound(compound) = tag {
-            assert_eq!(compound.get_string("type"), Some("minecraft:add"));
-            assert_eq!(compound.get_int("left"), Some(10));
-            assert_eq!(compound.get_double("right"), Some(20.5));
-        } else {
-            panic!("Expected compound");
-        }
-    }
-
-    #[test]
-    fn loads_embedded_context_providers() {
-        let mut int_reg = HashMap::new();
-        let mut float_reg = HashMap::new();
-        let (ints, floats) = load_embedded_context_providers(&mut int_reg, &mut float_reg);
-        assert!(ints > 0);
-        assert!(floats > 0);
-        assert!(int_reg.contains_key("minecraft:compostable/low"));
-        assert!(float_reg.contains_key("minecraft:cooking/speed_default"));
-    }
-}

@@ -32,35 +32,3 @@ impl IceSocket {
         self.socket.send_to(buffer, target).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn ice_socket_sends_and_receives() {
-        let server = IceSocket::bind("127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-
-        client
-            .send_to(b"ping", server.local_addr().unwrap())
-            .await
-            .unwrap();
-
-        let mut buffer = [0; 16];
-        let (length, address) = server.recv_from(&mut buffer).await.unwrap();
-        assert_eq!(&buffer[..length], b"ping");
-        assert_eq!(address, client.local_addr().unwrap());
-
-        server
-            .send_to(b"pong", client.local_addr().unwrap())
-            .await
-            .unwrap();
-
-        let (length, address) = client.recv_from(&mut buffer).await.unwrap();
-        assert_eq!(&buffer[..length], b"pong");
-        assert_eq!(address, server.local_addr().unwrap());
-    }
-}

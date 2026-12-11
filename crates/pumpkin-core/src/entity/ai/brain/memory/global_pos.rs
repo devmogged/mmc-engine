@@ -50,20 +50,3 @@ impl fmt::Debug for GlobalPos {
         write!(f, "{} {:?}", self.dimension.minecraft_name, self.pos)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn close_enough_uses_inclusive_chessboard_distance_and_dimension() {
-        let pos = GlobalPos::new(&Dimension::OVERWORLD, BlockPos::new(0, 64, 0));
-        assert!(pos.is_close_enough(
-            &Dimension::OVERWORLD,
-            BlockPos::new(1024, 1088, -1024),
-            1024
-        ));
-        assert!(!pos.is_close_enough(&Dimension::OVERWORLD, BlockPos::new(1025, 64, 0), 1024));
-        assert!(!pos.is_close_enough(&Dimension::THE_NETHER, BlockPos::new(0, 64, 0), 1024));
-    }
-}

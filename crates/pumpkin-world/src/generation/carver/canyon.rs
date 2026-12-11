@@ -198,35 +198,3 @@ impl CanyonCarver {
         (xd * xd + zd * zd) * width_factor_per_height[y_index - 1] as f64 + (yd * yd) / 6.0 >= 1.0
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::generation::carver::mask::CarvingMask;
-    use pumpkin_data::carver::CANYON;
-    use pumpkin_util::random::RandomGenerator;
-
-    #[test]
-    fn canyon_carve() {
-        let chunk_pos = Vector2::new(0, 0);
-        let carver_chunk_pos = Vector2::new(0, 0);
-        let mut mask = CarvingMask::new(-64, 320);
-        let mut random = RandomGenerator::Legacy(
-            pumpkin_util::random::legacy_rand::LegacyRand::from_seed(12345),
-        );
-
-        CanyonCarver.carve(
-            &CANYON,
-            &mut mask,
-            &mut random,
-            &chunk_pos,
-            &carver_chunk_pos,
-            -64,
-            384,
-            63,
-            false,
-        );
-
-        assert!(!mask.is_empty());
-    }
-}

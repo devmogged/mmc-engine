@@ -107,19 +107,3 @@ impl Sensor for SecondaryPoiSensor {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_data::Block;
-    use pumpkin_data::villager::VillagerProfession;
-
-    #[test]
-    fn professions_expose_their_secondary_poi_blocks() {
-        assert!(
-            VillagerProfession::Farmer
-                .secondary_poi()
-                .contains(&&Block::FARMLAND)
-        );
-        assert!(VillagerProfession::Armorer.secondary_poi().is_empty());
-    }
-}

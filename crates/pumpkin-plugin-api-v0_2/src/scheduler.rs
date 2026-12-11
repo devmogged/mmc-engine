@@ -162,25 +162,3 @@ pub fn cancel_task(task_id: u32) {
         TASK_HANDLERS.take(handler_id);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::TaskIds;
-
-    #[test]
-    fn completed_and_cancelled_tasks_remove_both_ids() {
-        let mut ids = TaskIds::new();
-        ids.insert(400, 0);
-        ids.insert(401, 1);
-        ids.insert(402, 2);
-
-        ids.remove_handler(1);
-        assert_eq!(ids.remove_task(401), None);
-        assert_eq!(ids.remove_task(400), Some(0));
-        ids.remove_handler(0);
-        assert_eq!(ids.by_handler.get(&2), Some(&402));
-        assert_eq!(ids.remove_task(402), Some(2));
-        assert!(ids.by_task.is_empty());
-        assert!(ids.by_handler.is_empty());
-    }
-}

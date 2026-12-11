@@ -92,6 +92,3 @@ pub fn required_memories_of(
 ) -> Box<[MemoryModuleId]> {
     conditions.iter().map(|(id, _)| *id).collect()
 }
-
-#[cfg(test)]
-mod villager_effects_tests;

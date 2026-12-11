@@ -1526,7 +1526,7 @@ impl DynamicLightEngine {
             LightingEngineConfig::Default => {}
         }
 
-        if !level.world_gen.load().dimension().has_skylight {
+        if !level.dimension.has_skylight {
             return;
         }
 

@@ -338,25 +338,49 @@ impl Noise for PerlinNoise {
             }
             return;
         }
+        let mut y_stack = [(0i32, 0.0f32, 0.0f32); 512];
+        let mut y_heap = Vec::new();
+        let y_samples: &mut [(i32, f32, f32)] = if volume.size_y <= y_stack.len() {
+            &mut y_stack[..volume.size_y]
+        } else {
+            y_heap.resize(volume.size_y, (0i32, 0.0f32, 0.0f32));
+            &mut y_heap
+        };
+        for (index_y, slot) in y_samples.iter_mut().enumerate() {
+            let y = wrap(f64::from(volume.block_y(index_y)) * y_scale) + self.offset_y;
+            let floor_y = floor_to_i32(y);
+            let relative_y = (y - f64::from(floor_y)) as f32;
+            let alpha_y = smoothstep(relative_y);
+            *slot = (floor_y, relative_y, alpha_y);
+        }
+
+        let mut x_stack = [(0i32, 0i32, 0.0f32, 0.0f32); 64];
+        let mut x_heap = Vec::new();
+        let x_samples: &mut [(i32, i32, f32, f32)] = if volume.size_x <= x_stack.len() {
+            &mut x_stack[..volume.size_x]
+        } else {
+            x_heap.resize(volume.size_x, (0i32, 0i32, 0.0f32, 0.0f32));
+            &mut x_heap
+        };
+        for (index_x, slot) in x_samples.iter_mut().enumerate() {
+            let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
+            let floor_x = floor_to_i32(x);
+            let relative_x = (x - f64::from(floor_x)) as f32;
+            let x0 = self.permute(floor_x);
+            let x1 = self.permute(floor_x + 1);
+            let alpha_x = smoothstep(relative_x);
+            *slot = (x0, x1, relative_x, alpha_x);
+        }
+
         let mut index = 0;
         for index_z in 0..volume.size_z {
             let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.offset_z;
             let floor_z = floor_to_i32(z);
             let relative_z = (z - f64::from(floor_z)) as f32;
             let alpha_z = smoothstep(relative_z);
-            for index_x in 0..volume.size_x {
-                let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
-                let floor_x = floor_to_i32(x);
-                let relative_x = (x - f64::from(floor_x)) as f32;
-                let x0 = self.permute(floor_x);
-                let x1 = self.permute(floor_x + 1);
-                let alpha_x = smoothstep(relative_x);
+            for &(x0, x1, relative_x, alpha_x) in x_samples.iter() {
                 let mut last_floor_y = i32::MIN;
-                for index_y in 0..volume.size_y {
-                    let y = wrap(f64::from(volume.block_y(index_y)) * y_scale) + self.offset_y;
-                    let floor_y = floor_to_i32(y);
-                    let relative_y = (y - f64::from(floor_y)) as f32;
-                    let alpha_y = smoothstep(relative_y);
+                for &(floor_y, relative_y, alpha_y) in y_samples.iter() {
                     if last_floor_y != floor_y {
                         self.corners(
                             x0,
@@ -437,26 +461,52 @@ impl Noise for SmearedPerlinNoise {
         amplitude: f32,
     ) {
         let mut corners = Corners::zero();
+        let mut y_stack = [(0i32, 0.0f32, 0.0f32); 512];
+        let mut y_heap = Vec::new();
+        let y_samples: &mut [(i32, f32, f32)] = if volume.size_y <= y_stack.len() {
+            &mut y_stack[..volume.size_y]
+        } else {
+            y_heap.resize(volume.size_y, (0i32, 0.0f32, 0.0f32));
+            &mut y_heap
+        };
+        for (index_y, slot) in y_samples.iter_mut().enumerate() {
+            let original_y = f64::from(volume.block_y(index_y)) * y_scale;
+            let y = wrap(original_y) + self.noise.offset_y;
+            let floor_y = floor_to_i32(y);
+            let relative_y = y - f64::from(floor_y);
+            let alpha_y = smoothstep(relative_y as f32);
+            let fudged_relative_y =
+                (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32;
+            *slot = (floor_y, fudged_relative_y, alpha_y);
+        }
+
+        let mut x_stack = [(0i32, 0i32, 0.0f32, 0.0f32); 64];
+        let mut x_heap = Vec::new();
+        let x_samples: &mut [(i32, i32, f32, f32)] = if volume.size_x <= x_stack.len() {
+            &mut x_stack[..volume.size_x]
+        } else {
+            x_heap.resize(volume.size_x, (0i32, 0i32, 0.0f32, 0.0f32));
+            &mut x_heap
+        };
+        for (index_x, slot) in x_samples.iter_mut().enumerate() {
+            let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.noise.offset_x;
+            let floor_x = floor_to_i32(x);
+            let relative_x = (x - f64::from(floor_x)) as f32;
+            let x0 = self.noise.permute(floor_x);
+            let x1 = self.noise.permute(floor_x + 1);
+            let alpha_x = smoothstep(relative_x);
+            *slot = (x0, x1, relative_x, alpha_x);
+        }
+
         let mut index = 0;
         for index_z in 0..volume.size_z {
             let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.noise.offset_z;
             let floor_z = floor_to_i32(z);
             let relative_z = (z - f64::from(floor_z)) as f32;
             let alpha_z = smoothstep(relative_z);
-            for index_x in 0..volume.size_x {
-                let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.noise.offset_x;
-                let floor_x = floor_to_i32(x);
-                let relative_x = (x - f64::from(floor_x)) as f32;
-                let x0 = self.noise.permute(floor_x);
-                let x1 = self.noise.permute(floor_x + 1);
-                let alpha_x = smoothstep(relative_x);
+            for &(x0, x1, relative_x, alpha_x) in x_samples.iter() {
                 let mut last_floor_y = i32::MIN;
-                for index_y in 0..volume.size_y {
-                    let original_y = f64::from(volume.block_y(index_y)) * y_scale;
-                    let y = wrap(original_y) + self.noise.offset_y;
-                    let floor_y = floor_to_i32(y);
-                    let relative_y = y - f64::from(floor_y);
-                    let alpha_y = smoothstep(relative_y as f32);
+                for &(floor_y, fudged_relative_y, alpha_y) in y_samples.iter() {
                     if last_floor_y != floor_y {
                         self.noise.corners(
                             x0,
@@ -469,8 +519,6 @@ impl Noise for SmearedPerlinNoise {
                         );
                         last_floor_y = floor_y;
                     }
-                    let fudged_relative_y =
-                        (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32;
                     buffer[index] +=
                         amplitude * corners.lerp(alpha_x, alpha_y, alpha_z, fudged_relative_y);
                     index += 1;

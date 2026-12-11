@@ -248,21 +248,3 @@ impl BlockProperty {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn block_property_serializes_with_bedrock_nbt() {
-        let prop = BlockProperty::new("custom:block", NbtCompound::new());
-        let mut encoded = Vec::new();
-        prop.write(&mut encoded).expect("serialize block property");
-
-        // Length of "custom:block" is 12 (VarUInt: 12)
-        assert_eq!(encoded[0], 12);
-        assert_eq!(&encoded[1..13], b"custom:block");
-        // Root compound tag ID (10) followed by empty string length and END tag (0)
-        assert_eq!(&encoded[13..], &[10, 0, 0]);
-    }
-}

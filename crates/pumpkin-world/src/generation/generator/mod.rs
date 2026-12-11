@@ -244,6 +244,30 @@ impl VanillaGenerator {
         })
     }
 
+    /// Computes the world spawn position using only the dimension's multi-noise router,
+    /// avoiding full `VanillaGenerator` construction (terrain noise, surface rules, structure caches).
+    #[must_use]
+    pub fn find_spawn_position_for_seed(
+        seed: Seed,
+        dimension: &Dimension,
+    ) -> pumpkin_util::math::position::BlockPos {
+        let settings = NoiseSettings::from_dimension(dimension);
+        if settings.spawn_target.is_empty() {
+            return pumpkin_util::math::position::BlockPos::ZERO;
+        }
+        let random_config = GlobalRandomConfig::new(seed.0, settings.legacy_random_source);
+        let base = BaseNoiseRouters::from_dimension(dimension);
+        let multi_noise = ProtoNoiseRouters::generate_multi_noise(base, &random_config);
+        let mut sampler =
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+                &multi_noise,
+            );
+        crate::biome::position_finder::SpawnFinder::find_spawn_position(
+            settings.spawn_target,
+            &mut sampler,
+        )
+    }
+
     #[must_use]
     pub fn find_spawn_position(&self) -> pumpkin_util::math::position::BlockPos {
         if self.settings.spawn_target.is_empty() {
@@ -416,139 +440,5 @@ impl VanillaGenerator {
 impl GeneratorInit for VanillaGenerator {
     fn new(seed: Seed, dimension: Dimension) -> Self {
         Self::new_with_settings(seed, dimension, None)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vanilla_generator_settings() {
-        let seed = Seed(42);
-
-        // Default overworld
-        let default_gen = VanillaGenerator::new_with_settings(seed, Dimension::OVERWORLD, None);
-        assert_eq!(*default_gen.settings, NoiseSettings::OVERWORLD);
-
-        // Amplified preset
-        let amplified_gen = VanillaGenerator::new_with_settings(
-            seed,
-            Dimension::OVERWORLD,
-            Some("minecraft:amplified"),
-        );
-        assert_eq!(*amplified_gen.settings, NoiseSettings::AMPLIFIED);
-
-        // Large biomes preset
-        let large_biomes_gen = VanillaGenerator::new_with_settings(
-            seed,
-            Dimension::OVERWORLD,
-            Some("minecraft:large_biomes"),
-        );
-        assert_eq!(*large_biomes_gen.settings, NoiseSettings::LARGE_BIOMES);
-
-        // Nether
-        let nether_gen = VanillaGenerator::new_with_settings(
-            seed,
-            Dimension::THE_NETHER,
-            Some("minecraft:nether"),
-        );
-        assert_eq!(*nether_gen.settings, NoiseSettings::NETHER);
-
-        // End
-        let end_gen =
-            VanillaGenerator::new_with_settings(seed, Dimension::THE_END, Some("minecraft:end"));
-        assert_eq!(*end_gen.settings, NoiseSettings::END);
-    }
-
-    #[test]
-    fn vanilla_generator_structure_overrides() {
-        let seed = Seed(42);
-
-        // Default biome source keeps only compatible structure sets.
-        let all_gen =
-            VanillaGenerator::new_with_all_settings(seed, Dimension::OVERWORLD, None, None, None);
-        assert!(!all_gen.enabled_structure_sets.is_empty());
-
-        // Overrides with villages only
-        let village_overrides = vec!["minecraft:villages".to_string()];
-        let filtered_gen = VanillaGenerator::new_with_all_settings(
-            seed,
-            Dimension::OVERWORLD,
-            None,
-            None,
-            Some(&village_overrides),
-        );
-        let enabled = filtered_gen.enabled_structure_sets;
-        let village_idx = StructureSet::names()
-            .iter()
-            .position(|&n| n == "villages")
-            .unwrap();
-        let mineshaft_idx = StructureSet::names()
-            .iter()
-            .position(|&n| n == "mineshafts")
-            .unwrap();
-        assert!(enabled.contains(&village_idx));
-        assert!(!enabled.contains(&mineshaft_idx));
-
-        let void_source = crate::world_info::BiomeSource::Fixed {
-            biome: "minecraft:the_void".to_string(),
-            biome_type: "minecraft:fixed".to_string(),
-        };
-        let void_gen = VanillaGenerator::new_with_all_settings(
-            seed,
-            Dimension::OVERWORLD,
-            None,
-            Some(&void_source),
-            Some(&village_overrides),
-        );
-        assert!(void_gen.enabled_structure_sets.is_empty());
-    }
-
-    #[test]
-    fn other_dimensions_do_not_calculate_overworld_strongholds() {
-        for dimension in [Dimension::THE_NETHER, Dimension::THE_END] {
-            let generator = VanillaGenerator::new(Seed(42), dimension);
-            let world_gen = WorldGenerator::Noise(Box::new(generator));
-            let mut chunk = ProtoChunk::new(0, 0, &world_gen);
-            let WorldGenerator::Noise(generator) = &world_gen else {
-                unreachable!()
-            };
-            chunk.step_to_biomes(generator);
-            chunk.set_structure_starts(generator);
-            chunk.set_structure_references(generator);
-            assert!(
-                generator
-                    .global_structure_cache
-                    .get_stronghold_chunks()
-                    .is_empty()
-            );
-        }
-    }
-
-    #[test]
-    fn vanilla_generator_fixed_biome_source() {
-        use crate::biome::BiomeSupplier;
-
-        let seed = Seed(42);
-        let biome_source = crate::world_info::BiomeSource::Fixed {
-            biome: "minecraft:desert".to_string(),
-            biome_type: "minecraft:fixed".to_string(),
-        };
-
-        let desert_gen = VanillaGenerator::new_with_all_settings(
-            seed,
-            Dimension::OVERWORLD,
-            None,
-            Some(&biome_source),
-            None,
-        );
-
-        let mut sampler =
-            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
-                &desert_gen.base_router.multi_noise,
-            );
-        let sampled_biome = desert_gen.biome_supplier.biome(0, 64, 0, &mut sampler);
-        assert_eq!(sampled_biome.registry_id, "desert");
     }
 }

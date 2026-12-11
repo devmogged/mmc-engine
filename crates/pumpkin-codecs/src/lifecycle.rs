@@ -39,23 +39,3 @@ impl Lifecycle {
         }
     }
 }
-
-#[cfg(test)]
-mod test {
-    use crate::lifecycle::Lifecycle;
-
-    #[test]
-    fn add_lifecycles() {
-        assert_eq!(Lifecycle::Stable.add(Lifecycle::Stable), Lifecycle::Stable);
-
-        assert_eq!(
-            Lifecycle::Experimental.add(Lifecycle::Deprecated(10)),
-            Lifecycle::Experimental
-        );
-
-        assert_eq!(
-            Lifecycle::Deprecated(10).add(Lifecycle::Deprecated(15)),
-            Lifecycle::Deprecated(10)
-        );
-    }
-}

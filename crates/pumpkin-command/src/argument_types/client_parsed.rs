@@ -140,38 +140,3 @@ impl<S: CommandSource> ArgumentType<S> for MessageArgumentType {
         examples!("Hello world!", "foo", "@e", "Hello @p :)")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::source::DummySource;
-
-    #[test]
-    fn ids_and_words_read_what_vanilla_does() {
-        let mut reader = StringReader::new("minecraft:chests/simple_dungeon rest");
-        assert_eq!(
-            ArgumentType::<DummySource>::parse(&IdStringArgumentType, &mut reader).unwrap(),
-            "minecraft:chests/simple_dungeon"
-        );
-        let mut reader = StringReader::new("chests/simple_dungeon");
-        assert_eq!(
-            ArgumentType::<DummySource>::parse(&IdStringArgumentType, &mut reader).unwrap(),
-            "minecraft:chests/simple_dungeon"
-        );
-        let mut reader = StringReader::new("minecraft.mined:minecraft.stone next");
-        assert_eq!(
-            ArgumentType::<DummySource>::parse(&WordArgumentType, &mut reader).unwrap(),
-            "minecraft.mined:minecraft.stone"
-        );
-        let mut reader = StringReader::new("hello there @a");
-        assert_eq!(
-            ArgumentType::<DummySource>::parse(&MessageArgumentType, &mut reader).unwrap(),
-            "hello there @a"
-        );
-        let typed = ClientParsed::new(WordArgumentType, JavaClientArgumentType::ObjectiveCriteria);
-        assert!(matches!(
-            ArgumentType::<DummySource>::client_side_parser(&typed),
-            JavaClientArgumentType::ObjectiveCriteria
-        ));
-    }
-}

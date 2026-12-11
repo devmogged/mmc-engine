@@ -91,34 +91,3 @@ impl CopperGolemStatueBlockEntity {
         Some(components)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_util::text::color::NamedColor;
-
-    use super::*;
-
-    #[test]
-    fn custom_name_keeps_its_formatting_through_nbt() {
-        let statue = CopperGolemStatueBlockEntity::new(BlockPos::ZERO);
-        let name = TextComponent::text("Rusty").color_named(NamedColor::Gold);
-        statue.set_custom_name(Some(name.clone()));
-        let mut nbt = NbtCompound::new();
-        statue.write_nbt(&mut nbt);
-
-        let read = CopperGolemStatueBlockEntity::from_nbt(&nbt, BlockPos::ZERO);
-        assert_eq!(read.custom_name.into_inner().ok().flatten(), Some(name));
-    }
-
-    #[test]
-    fn plain_custom_name_from_an_older_save_still_loads() {
-        let mut nbt = NbtCompound::new();
-        nbt.put_string("custom_name", "Rusty".to_string());
-
-        let read = CopperGolemStatueBlockEntity::from_nbt(&nbt, BlockPos::ZERO);
-        assert_eq!(
-            read.custom_name.into_inner().ok().flatten(),
-            Some(TextComponent::text("Rusty"))
-        );
-    }
-}

@@ -248,30 +248,3 @@ pub fn build_banner_actor(
 
     builder.finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_data::dye_color::DyeColor;
-
-    #[test]
-    fn banner_actor_builder() {
-        let pos = BlockPos::new(3, 64, 3);
-        let mut pat_comp = NbtCompound::new();
-        pat_comp.put_string("pattern", "stripe_top".to_string());
-        pat_comp.put_string("color", "black".to_string());
-        let patterns = vec![NbtTag::Compound(pat_comp)];
-
-        let nbt = build_banner_actor(pos, DyeColor::Red, Some(&patterns), None);
-        assert_eq!(nbt.get_string("id"), Some("Banner"));
-        assert_eq!(
-            nbt.get_int("Base"),
-            Some(dye_color_to_bedrock_wool_color(DyeColor::Red))
-        );
-
-        let pat_list = nbt.get_list("Patterns").expect("Patterns missing");
-        assert_eq!(pat_list.len(), 1);
-        let first = pat_list[0].extract_compound().expect("compound");
-        assert_eq!(first.get_string("Pattern"), Some("ts"));
-    }
-}

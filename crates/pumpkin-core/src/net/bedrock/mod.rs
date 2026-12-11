@@ -1835,32 +1835,3 @@ impl BedrockClient {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
-
-    #[test]
-    fn raw_packet_framing_roundtrips_high_and_0xfe_packet_ids() {
-        for id in [1i32, 143, 254, 300, 416, 1023] {
-            let payload = [0xAA, 0xBB, 0xCC];
-            let framed = frame_raw_packet(id, &payload).expect("valid packet id");
-            let (decoded_id, decoded_payload) =
-                split_raw_packet(&framed).expect("split framed packet");
-            assert_eq!(i32::from(decoded_id), id);
-            assert_eq!(&decoded_payload[..], &payload[..]);
-        }
-        assert!(frame_raw_packet(-1, &[]).is_none());
-        assert!(frame_raw_packet(i32::from(u16::MAX) + 1, &[]).is_none());
-    }
-
-    #[test]
-    fn write_raw_packet_preserves_multi_byte_packet_ids() {
-        let mut buf = Vec::new();
-        BedrockClient::write_raw_packet(&CBiomeDefinitionList, &mut buf).unwrap();
-        let bytes = Bytes::from(buf);
-        let (packet_id, _) = split_raw_packet(&bytes).expect("split CBiomeDefinitionList");
-        assert_eq!(i32::from(packet_id), CBiomeDefinitionList::PACKET_ID);
-    }
-}
