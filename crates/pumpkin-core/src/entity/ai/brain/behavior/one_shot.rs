@@ -113,7 +113,7 @@ pub fn trigger_gate(
     order: OrderPolicy,
     running: RunningPolicy,
 ) -> OneShot {
-    let mut triggers = ShufflingList::new();
+    let mut triggers = ShufflingList::with_capacity(weighted_triggers.len());
     for (trigger, weight) in weighted_triggers {
         triggers.add(trigger, weight);
     }
