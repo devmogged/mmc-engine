@@ -481,6 +481,16 @@ fn partition_block_tick_islands(
     partition_positions_into_islands(ticks.len(), |i| ticks[i].position)
 }
 
+enum EntityTickPlan {
+    Serial,
+    Full(entity_islands::Islands),
+    Split {
+        isolated: Vec<usize>,
+        active_indices: Vec<usize>,
+        active_islands: Option<entity_islands::Islands>,
+    },
+}
+
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     let base = entity.get_entity();
     let mutation = base.checkpoint_mutation();
@@ -3174,15 +3184,6 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .should_plan(tickable.len());
-        enum EntityTickPlan {
-            Serial,
-            Full(entity_islands::Islands),
-            Split {
-                isolated: Vec<usize>,
-                active_indices: Vec<usize>,
-                active_islands: Option<entity_islands::Islands>,
-            },
-        }
         let tick_plan = if plan_islands && !tickable.is_empty() {
             let (mut isolated_indices, mut active_indices) = if tickable.len() >= 256 {
                 let flags: Vec<bool> = tickable
@@ -3254,44 +3255,28 @@ impl World {
                     }
                     let mut hazard_boxes = Vec::new();
                     let mut hazard_union: Option<BoundingBox> = None;
+                    let mut push_hazard = |bb: BoundingBox| {
+                        hazard_boxes.push(bb);
+                        hazard_union = Some(hazard_union.map_or(bb, |u| BoundingBox {
+                            min: Vector3::new(
+                                u.min.x.min(bb.min.x),
+                                u.min.y.min(bb.min.y),
+                                u.min.z.min(bb.min.z),
+                            ),
+                            max: Vector3::new(
+                                u.max.x.max(bb.max.x),
+                                u.max.y.max(bb.max.y),
+                                u.max.z.max(bb.max.z),
+                            ),
+                        }));
+                    };
                     let mut linked_ids: FxHashSet<i32> = FxHashSet::default();
                     for reach in &reaches {
                         if reach.reads_entities {
-                            hazard_boxes.push(reach.entities);
-                            hazard_union = Some(match hazard_union {
-                                Some(u) => BoundingBox {
-                                    min: Vector3::new(
-                                        u.min.x.min(reach.entities.min.x),
-                                        u.min.y.min(reach.entities.min.y),
-                                        u.min.z.min(reach.entities.min.z),
-                                    ),
-                                    max: Vector3::new(
-                                        u.max.x.max(reach.entities.max.x),
-                                        u.max.y.max(reach.entities.max.y),
-                                        u.max.z.max(reach.entities.max.z),
-                                    ),
-                                },
-                                None => reach.entities,
-                            });
+                            push_hazard(reach.entities);
                         }
                         if let Some(bw) = reach.block_writes {
-                            let expanded = bw.expand(1.0, 2.0, 1.0);
-                            hazard_boxes.push(expanded);
-                            hazard_union = Some(match hazard_union {
-                                Some(u) => BoundingBox {
-                                    min: Vector3::new(
-                                        u.min.x.min(expanded.min.x),
-                                        u.min.y.min(expanded.min.y),
-                                        u.min.z.min(expanded.min.z),
-                                    ),
-                                    max: Vector3::new(
-                                        u.max.x.max(expanded.max.x),
-                                        u.max.y.max(expanded.max.y),
-                                        u.max.z.max(expanded.max.z),
-                                    ),
-                                },
-                                None => expanded,
-                            });
+                            push_hazard(bw.expand(1.0, 2.0, 1.0));
                         }
                         if !reach.links.is_empty() {
                             linked_ids.extend(reach.links.iter().copied());
@@ -3299,7 +3284,7 @@ impl World {
                     }
                     if hazard_union.is_some() || !linked_ids.is_empty() {
                         let mut disjoint = Vec::with_capacity(isolated_indices.len());
-                        for idx in isolated_indices.drain(..) {
+                        for idx in std::mem::take(&mut isolated_indices) {
                             let base = tickable[idx].0.get_entity();
                             let bb = base.bounding_box.load();
                             let is_linked =
@@ -3359,14 +3344,15 @@ impl World {
                             .as_ref()
                             .map_or(tickable.len(), entity_islands::Islands::max_island_len),
                     );
-                match split_result.filter(|_| parallel) {
-                    Some(active_islands) => EntityTickPlan::Split {
-                        isolated: isolated_indices,
-                        active_indices,
-                        active_islands: Some(active_islands),
-                    },
-                    None => EntityTickPlan::Serial,
-                }
+                split_result
+                    .filter(|_| parallel)
+                    .map_or(EntityTickPlan::Serial, |active_islands| {
+                        EntityTickPlan::Split {
+                            isolated: isolated_indices,
+                            active_indices,
+                            active_islands: Some(active_islands),
+                        }
+                    })
             } else {
                 let islands = (|| {
                     let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
