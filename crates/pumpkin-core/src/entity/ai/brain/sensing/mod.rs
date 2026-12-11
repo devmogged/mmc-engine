@@ -184,7 +184,7 @@ impl SensorEntry {
                     tempting::TemptingSensor::for_nautilus().do_tick(tick);
                 }
                 SensorType::FrogAttackables => {
-                    frog_attackables::FrogAttackablesSensor.do_tick(tick)
+                    frog_attackables::FrogAttackablesSensor.do_tick(tick);
                 }
                 SensorType::IsInWater => is_in_water::IsInWaterSensor.do_tick(tick),
                 SensorType::NearestAdult => adult::AdultSensor.do_tick(tick),
