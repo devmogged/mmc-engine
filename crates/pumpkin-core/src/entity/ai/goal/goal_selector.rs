@@ -515,10 +515,13 @@ impl GoalSelector {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (disabled, mut entries, mut snapshot_gen) = {
-            let state = Self::lock(selector);
+            let mut state = Self::lock(selector);
             if state.goals.is_empty() {
                 return;
             }
+            // Goals displaced by `start_candidate` keep their other controls until this release,
+            // which vanilla's `GoalSelector.tick` runs every pass.
+            state.release_controls(RegisteredGoal::is_running);
             (
                 state.disabled_controls.clone(),
                 state.goals.clone(),
