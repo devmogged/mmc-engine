@@ -1807,7 +1807,7 @@ impl ProtoChunk {
             settings.sea_level,
         );
         context.surface_biomes = Some(surface_biomes);
-        let mut vein_context = settings.ore_veins_enabled.then(|| {
+        let mut vein_context = if settings.ore_veins_enabled {
             let chunk_min_y = i32::from(min_y);
             let chunk_max_y = chunk_min_y + i32::from(self.height());
             let vein_min_y = (-60).max(chunk_min_y);
@@ -1818,14 +1818,21 @@ impl ProtoChunk {
             let mut router = ChunkVeinRouter::generate(&generator.base_router.vein);
             let mut vein_toggle = DensityBuffer::acquire(&volume);
             router.vein_toggle_volume(&mut vein_toggle, &volume);
-            VeinContext {
-                volume,
-                vein_toggle,
-                vein_ridged: None,
-                router,
-                ore_random_deriver: &random_config.ore_random_deriver,
-            }
-        });
+            // Iron needs toggle <= -0.4 and copper needs toggle >= 0.4; if no cell in the
+            // chunk crosses |0.4|, ore veins cannot trigger anywhere in this chunk.
+            vein_toggle
+                .iter()
+                .any(|&v| v.abs() >= 0.4)
+                .then(|| VeinContext {
+                    volume,
+                    vein_toggle,
+                    vein_ridged: None,
+                    router,
+                    ore_random_deriver: &random_config.ore_random_deriver,
+                })
+        } else {
+            None
+        };
         context.vein_context = vein_context.as_mut();
         let has_eroded_badlands = surface_biomes.contains_biome(Biome::ERODED_BADLANDS.id);
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)

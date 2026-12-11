@@ -12,6 +12,7 @@ use crate::{
     },
 };
 
+#[inline]
 pub fn try_apply_material_rule(
     rule: &MaterialRule,
     chunk: &mut ProtoChunk,
@@ -51,6 +52,7 @@ impl BlockMaterialRule {
     }
 }
 
+#[inline]
 pub fn try_apply_sequence(
     rule: &SequenceMaterialRule,
     chunk: &mut ProtoChunk,
@@ -67,6 +69,7 @@ pub fn try_apply_sequence(
     None
 }
 
+#[inline]
 pub fn try_apply_condition(
     rule: &ConditionMaterialRule,
     chunk: &mut ProtoChunk,

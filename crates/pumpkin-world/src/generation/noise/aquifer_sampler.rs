@@ -218,6 +218,29 @@ macro_rules! from_grid_y {
     };
 }
 
+#[repr(align(32))]
+struct AquiferCellCache {
+    px: [i32; 16],
+    py: [i32; 16],
+    pz: [i32; 16],
+    indices: [usize; 12],
+    cell: (i32, i32, i32),
+    valid: bool,
+}
+
+impl AquiferCellCache {
+    const fn new() -> Self {
+        Self {
+            px: [0; 16],
+            py: [0; 16],
+            pz: [0; 16],
+            indices: [0; 12],
+            cell: (i32::MIN, i32::MIN, i32::MIN),
+            valid: false,
+        }
+    }
+}
+
 pub struct WorldAquiferSampler {
     fluid_level_sampler: StandardChunkFluidLevelSampler,
     start_x: i32,
@@ -234,6 +257,9 @@ pub struct WorldAquiferSampler {
     surface_level_sample_max_x: i32,
     surface_level_sample_max_z: i32,
     skip_sampling_above_y: Option<i32>,
+    cell_cache: Box<AquiferCellCache>,
+    #[cfg(target_arch = "x86_64")]
+    has_avx2: bool,
 }
 
 impl WorldAquiferSampler {
@@ -322,6 +348,9 @@ impl WorldAquiferSampler {
             surface_level_sample_max_x,
             surface_level_sample_max_z,
             skip_sampling_above_y: None,
+            cell_cache: Box::new(AquiferCellCache::new()),
+            #[cfg(target_arch = "x86_64")]
+            has_avx2: std::arch::is_x86_feature_detected!("avx2"),
         }
     }
 
@@ -402,6 +431,141 @@ impl WorldAquiferSampler {
             i01,
             i00,
         ])
+    }
+
+    #[inline]
+    fn find_nearest_scalar(
+        indices: &[usize; 12],
+        px: &[i32; 16],
+        py: &[i32; 16],
+        pz: &[i32; 16],
+        sample_x: i32,
+        sample_y: i32,
+        sample_z: i32,
+    ) -> [(usize, i32); 4] {
+        let mut nearest = [(0usize, i32::MAX); 4];
+        // Reverse Java traversal plus strict comparisons preserves its tie ordering.
+        for lane in 0..12 {
+            let dx = px[lane] - sample_x;
+            let dy = py[lane] - sample_y;
+            let dz = pz[lane] - sample_z;
+            let h = dx * dx + dy * dy + dz * dz;
+
+            if nearest[3].1 > h {
+                let idx = indices[lane];
+                nearest[3] = (idx, h);
+                if nearest[2].1 > h {
+                    nearest[3] = nearest[2];
+                    nearest[2] = (idx, h);
+                }
+                if nearest[1].1 > h {
+                    nearest[2] = nearest[1];
+                    nearest[1] = (idx, h);
+                }
+                if nearest[0].1 > h {
+                    nearest[1] = nearest[0];
+                    nearest[0] = (idx, h);
+                }
+            }
+        }
+        nearest
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn find_nearest_avx2(
+        px: &[i32; 16],
+        py: &[i32; 16],
+        pz: &[i32; 16],
+        sample_x: i32,
+        sample_y: i32,
+        sample_z: i32,
+    ) -> [i32; 4] {
+        use std::arch::x86_64::{
+            __m256i, _mm_cvtsi128_si32, _mm_min_epi32, _mm_shuffle_epi32, _mm256_add_epi32,
+            _mm256_blend_epi32, _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpeq_epi32,
+            _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_min_epi32, _mm256_mullo_epi32,
+            _mm256_or_si256, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_slli_epi32,
+            _mm256_sub_epi32,
+        };
+
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        fn hmin8(v: __m256i) -> i32 {
+            let hi = _mm256_extracti128_si256::<1>(v);
+            let lo = _mm256_castsi256_si128(v);
+            let m4 = _mm_min_epi32(lo, hi);
+            let m2 = _mm_min_epi32(m4, _mm_shuffle_epi32::<0b01_00_11_10>(m4));
+            let m1 = _mm_min_epi32(m2, _mm_shuffle_epi32::<0b10_11_00_01>(m2));
+            _mm_cvtsi128_si32(m1)
+        }
+
+        let sx = _mm256_set1_epi32(sample_x);
+        let sy = _mm256_set1_epi32(sample_y);
+        let sz = _mm256_set1_epi32(sample_z);
+
+        // SAFETY: px/py/pz are [i32; 16] (64 bytes); unaligned 32-byte loads at 0 and 8 are in bounds.
+        #[expect(clippy::cast_ptr_alignment)]
+        let (px0, py0, pz0, px1, py1, pz1) = unsafe {
+            (
+                _mm256_loadu_si256(px.as_ptr().cast::<__m256i>()),
+                _mm256_loadu_si256(py.as_ptr().cast::<__m256i>()),
+                _mm256_loadu_si256(pz.as_ptr().cast::<__m256i>()),
+                _mm256_loadu_si256(px.as_ptr().add(8).cast::<__m256i>()),
+                _mm256_loadu_si256(py.as_ptr().add(8).cast::<__m256i>()),
+                _mm256_loadu_si256(pz.as_ptr().add(8).cast::<__m256i>()),
+            )
+        };
+
+        let dx0 = _mm256_sub_epi32(px0, sx);
+        let dy0 = _mm256_sub_epi32(py0, sy);
+        let dz0 = _mm256_sub_epi32(pz0, sz);
+        let h0 = _mm256_add_epi32(
+            _mm256_add_epi32(_mm256_mullo_epi32(dx0, dx0), _mm256_mullo_epi32(dy0, dy0)),
+            _mm256_mullo_epi32(dz0, dz0),
+        );
+
+        let dx1 = _mm256_sub_epi32(px1, sx);
+        let dy1 = _mm256_sub_epi32(py1, sy);
+        let dz1 = _mm256_sub_epi32(pz1, sz);
+        let h1 = _mm256_add_epi32(
+            _mm256_add_epi32(_mm256_mullo_epi32(dx1, dx1), _mm256_mullo_epi32(dy1, dy1)),
+            _mm256_mullo_epi32(dz1, dz1),
+        );
+
+        // Pack (h << 4) | lane so ascending order breaks ties in favor of earlier lanes,
+        // matching the scalar reverse-Java strict comparison order. Max h <= 1284.
+        let lanes0 = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let lanes1 = _mm256_setr_epi32(8, 9, 10, 11, 0, 0, 0, 0);
+        let max_v = _mm256_set1_epi32(i32::MAX);
+
+        let mut k0 = _mm256_or_si256(_mm256_slli_epi32::<4>(h0), lanes0);
+        let mut k1 =
+            _mm256_blend_epi32::<0xF0>(_mm256_or_si256(_mm256_slli_epi32::<4>(h1), lanes1), max_v);
+
+        let best0 = hmin8(_mm256_min_epi32(k0, k1));
+        let b0 = _mm256_set1_epi32(best0);
+        k0 = _mm256_blendv_epi8(k0, max_v, _mm256_cmpeq_epi32(k0, b0));
+        k1 = _mm256_blendv_epi8(k1, max_v, _mm256_cmpeq_epi32(k1, b0));
+
+        let best1 = hmin8(_mm256_min_epi32(k0, k1));
+
+        // Fast path: when sim12 <= 0.0 (i.e. h1 - h0 >= 25), nearest[2] and nearest[3] are unused.
+        if (best1 >> 4) - (best0 >> 4) >= 25 {
+            return [best0, best1, 0, 0];
+        }
+
+        let b1 = _mm256_set1_epi32(best1);
+        k0 = _mm256_blendv_epi8(k0, max_v, _mm256_cmpeq_epi32(k0, b1));
+        k1 = _mm256_blendv_epi8(k1, max_v, _mm256_cmpeq_epi32(k1, b1));
+        let best2 = hmin8(_mm256_min_epi32(k0, k1));
+
+        let b2 = _mm256_set1_epi32(best2);
+        k0 = _mm256_blendv_epi8(k0, max_v, _mm256_cmpeq_epi32(k0, b2));
+        k1 = _mm256_blendv_epi8(k1, max_v, _mm256_cmpeq_epi32(k1, b2));
+        let best3 = hmin8(_mm256_min_epi32(k0, k1));
+
+        [best0, best1, best2, best3]
     }
 
     #[inline]
@@ -659,38 +823,62 @@ impl WorldAquiferSampler {
         let scaled_y = local_y!(sample_y + 1);
         let scaled_z = local_xz!(sample_z - 5);
 
-        let Some(random_indices) = self.random_indices_for_pos(scaled_x, scaled_y, scaled_z) else {
-            return (Some(fluid_level.get_block(sample_y).default_state), false);
-        };
-
-        let mut nearest = [(0usize, i32::MAX); 4];
-        let pos_x = &self.pos_x;
-        let pos_y = &self.pos_y;
-        let pos_z = &self.pos_z;
-
-        // Reverse Java traversal plus strict comparisons preserves its tie ordering.
-        for idx in random_indices {
-            let dx = pos_x[idx] - sample_x;
-            let dy = pos_y[idx] - sample_y;
-            let dz = pos_z[idx] - sample_z;
-            let h = dx * dx + dy * dy + dz * dz;
-
-            if nearest[3].1 > h {
-                nearest[3] = (idx, h);
-                if nearest[2].1 > h {
-                    nearest[3] = nearest[2];
-                    nearest[2] = (idx, h);
+        let cell = (scaled_x, scaled_y, scaled_z);
+        if self.cell_cache.cell != cell {
+            self.cell_cache.cell = cell;
+            if let Some(indices) = self.random_indices_for_pos(scaled_x, scaled_y, scaled_z) {
+                let cache = &mut *self.cell_cache;
+                cache.valid = true;
+                cache.indices = indices;
+                for (lane, &idx) in indices.iter().enumerate() {
+                    cache.px[lane] = self.pos_x[idx];
+                    cache.py[lane] = self.pos_y[idx];
+                    cache.pz[lane] = self.pos_z[idx];
                 }
-                if nearest[1].1 > h {
-                    nearest[2] = nearest[1];
-                    nearest[1] = (idx, h);
-                }
-                if nearest[0].1 > h {
-                    nearest[1] = nearest[0];
-                    nearest[0] = (idx, h);
-                }
+            } else {
+                self.cell_cache.valid = false;
             }
         }
+        if !self.cell_cache.valid {
+            return (Some(fluid_level.get_block(sample_y).default_state), false);
+        }
+
+        let cache = &*self.cell_cache;
+        #[cfg(target_arch = "x86_64")]
+        let nearest = if self.has_avx2 {
+            // SAFETY: self.has_avx2 guarantees AVX2 is supported on this CPU.
+            let keys = unsafe {
+                Self::find_nearest_avx2(
+                    &cache.px, &cache.py, &cache.pz, sample_x, sample_y, sample_z,
+                )
+            };
+            [
+                (cache.indices[(keys[0] & 15) as usize], keys[0] >> 4),
+                (cache.indices[(keys[1] & 15) as usize], keys[1] >> 4),
+                (cache.indices[(keys[2] & 15) as usize], keys[2] >> 4),
+                (cache.indices[(keys[3] & 15) as usize], keys[3] >> 4),
+            ]
+        } else {
+            Self::find_nearest_scalar(
+                &cache.indices,
+                &cache.px,
+                &cache.py,
+                &cache.pz,
+                sample_x,
+                sample_y,
+                sample_z,
+            )
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let nearest = Self::find_nearest_scalar(
+            &cache.indices,
+            &cache.px,
+            &cache.py,
+            &cache.pz,
+            sample_x,
+            sample_y,
+            sample_z,
+        );
 
         let fluid_level2 = self.get_water_level(nearest[0].0, router, height_estimator);
         let block_state = fluid_level2.get_block(sample_y);

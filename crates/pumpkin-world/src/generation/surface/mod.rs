@@ -65,6 +65,9 @@ pub struct MaterialRuleContext<'a> {
     /// reused for the lifetime of the context. Surface rules reference very few
     /// distinct noises, so a linear scan beats hashing here.
     noise_threshold_samplers: Vec<NoiseThresholdSampler>,
+    /// Cached `XoroshiroSplitter` instances for `VerticalGradientMaterialCondition`,
+    /// keyed by `(random_lo, random_hi)`. Overworld uses only 2 (bedrock & deepslate).
+    vertical_gradient_splitters: Vec<(u64, u64, XoroshiroSplitter)>,
     pub vein_context: Option<&'a mut VeinContext<'a>>,
 }
 
@@ -175,6 +178,7 @@ impl<'a> MaterialRuleContext<'a> {
             sea_level,
             steep_material_condition: None,
             noise_threshold_samplers: Vec::new(),
+            vertical_gradient_splitters: Vec::new(),
             vein_context: None,
         }
     }
@@ -303,6 +307,7 @@ impl<'a> MaterialRuleContext<'a> {
     }
 }
 
+#[inline]
 pub fn test_condition(
     condition: &MaterialCondition,
     chunk: &mut ProtoChunk,
@@ -380,6 +385,7 @@ impl HoleMaterialCondition {
     }
 }
 
+#[inline]
 pub const fn test_above_y_material(
     condition: &AboveYMaterialCondition,
     context: &MaterialRuleContext,
@@ -466,19 +472,25 @@ pub fn estimate_surface_height(
 pub struct BiomeMaterialCondition;
 
 impl BiomeMaterialCondition {
+    #[inline]
     pub fn test(
         biome_is: &[&'static Biome],
         chunk: &ProtoChunk,
         context: &mut MaterialRuleContext,
     ) -> bool {
-        if context.biome.is_none()
-            && let Some(surface_biomes) = context.surface_biomes
-            && !biome_is.iter().any(|b| surface_biomes.contains_biome(b.id))
-        {
-            return false;
+        if let Some(current) = context.biome {
+            return biome_is.iter().any(|b| b.id == current.id);
+        }
+        if let Some(surface_biomes) = context.surface_biomes {
+            if let Some(single_id) = surface_biomes.single_biome() {
+                return biome_is.iter().any(|b| b.id == single_id);
+            }
+            if !biome_is.iter().any(|b| surface_biomes.contains_biome(b.id)) {
+                return false;
+            }
         }
         let current = context.get_biome(chunk);
-        biome_is.contains(&current)
+        biome_is.iter().any(|b| b.id == current.id)
     }
 }
 
@@ -519,6 +531,7 @@ fn test_noise_threshold(
     value >= condition.min_threshold && value <= condition.max_threshold
 }
 
+#[inline]
 pub fn test_stone_depth(
     condition: &StoneDepthMaterialCondition,
     context: &mut MaterialRuleContext,
@@ -541,6 +554,7 @@ pub fn test_stone_depth(
     stone_depth <= 1 + condition.offset + depth + depth_range
 }
 
+#[inline]
 pub const fn test_water_material(
     condition: &WaterMaterialCondition,
     context: &MaterialRuleContext,
@@ -559,9 +573,10 @@ pub const fn test_water_material(
 
 // random_deriver: ThreadLocal<RefCell<LruCache<usize, RandomDeriver>>>,
 
+#[inline]
 pub fn test_vertical_gradient(
     condition: &VerticalGradientMaterialCondition,
-    context: &MaterialRuleContext,
+    context: &mut MaterialRuleContext,
 ) -> bool {
     let true_at = condition.true_at_and_below.resolve_y(
         context.min_y as i16,
@@ -593,11 +608,27 @@ pub fn test_vertical_gradient(
         let mut block_rand = LegacyRand::from_seed(pos_seed ^ derived_seed);
         f64::from(block_rand.next_f32()) < mapped
     } else {
-        let splitter = context
-            .random_deriver
-            .from_lo_and_hi(condition.random_lo, condition.random_hi)
-            .next_splitter();
-        let mut random = splitter.split_pos(context.block_pos_x, block_y, context.block_pos_z);
+        let lo = condition.random_lo;
+        let hi = condition.random_hi;
+        let idx = if let Some(pos) = context
+            .vertical_gradient_splitters
+            .iter()
+            .position(|(k_lo, k_hi, _)| *k_lo == lo && *k_hi == hi)
+        {
+            pos
+        } else {
+            let splitter = context
+                .random_deriver
+                .from_lo_and_hi(lo, hi)
+                .next_splitter();
+            context.vertical_gradient_splitters.push((lo, hi, splitter));
+            context.vertical_gradient_splitters.len() - 1
+        };
+        let mut random = context.vertical_gradient_splitters[idx].2.split_pos(
+            context.block_pos_x,
+            block_y,
+            context.block_pos_z,
+        );
         f64::from(random.next_f32()) < mapped
     }
 }
