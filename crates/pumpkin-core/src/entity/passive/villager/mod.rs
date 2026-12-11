@@ -511,7 +511,7 @@ impl VillagerEntity {
         navigator.set_required_path_length(48.0);
         mob_entity.set_can_pick_up_loot(true);
         let villager_data = VillagerData::new(VillagerType::Plains, VillagerProfession::None, 1);
-        let inventory = std::sync::Mutex::new((0..8).map(|_| ItemStack::EMPTY.clone()).collect());
+        let inventory = std::sync::Mutex::new(Vec::new());
 
         let villager = Self {
             mob_entity,
