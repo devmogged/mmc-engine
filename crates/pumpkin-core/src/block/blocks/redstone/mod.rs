@@ -42,6 +42,9 @@ pub fn is_emitting_redstone_power(
     pos: &BlockPos,
     facing: BlockDirection,
 ) -> bool {
+    if state.is_air() {
+        return false;
+    }
     if state.is_solid_block() && has_strong_power(world, pos, true) {
         return true;
     }
@@ -55,6 +58,9 @@ pub fn get_redstone_power(
     pos: &BlockPos,
     facing: BlockDirection,
 ) -> u8 {
+    if state.is_air() {
+        return 0;
+    }
     if state.is_solid_block() {
         let strong = get_max_strong_power(world, pos, true);
         if strong >= SIGNAL_MAX {
@@ -99,6 +105,9 @@ fn get_redstone_power_no_dust_inner(
     facing: BlockDirection,
     skip_strong_side: Option<BlockDirection>,
 ) -> u8 {
+    if state.is_air() {
+        return 0;
+    }
     if state.is_solid_block() {
         let strong = get_max_strong_power_except(world, &pos, false, skip_strong_side);
         if strong >= SIGNAL_MAX {
@@ -173,7 +182,7 @@ fn get_weak_power(
     side: BlockDirection,
     dust_power: bool,
 ) -> u8 {
-    if !dust_power && block == &Block::REDSTONE_WIRE {
+    if state.is_air() || (!dust_power && block == &Block::REDSTONE_WIRE) {
         return 0;
     }
     world
@@ -189,7 +198,7 @@ fn get_strong_power(
     side: BlockDirection,
     dust_power: bool,
 ) -> u8 {
-    if !dust_power && block == &Block::REDSTONE_WIRE {
+    if state.is_air() || (!dust_power && block == &Block::REDSTONE_WIRE) {
         return 0;
     }
     world
