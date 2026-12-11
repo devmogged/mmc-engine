@@ -36,7 +36,9 @@ pub struct PistonHandler<'a> {
     pos_to: BlockPos,
     motion_direction: BlockDirection,
     pub moved_blocks: Vec<BlockPos>,
+    pub(crate) moved_states: Vec<&'static BlockState>,
     pub broken_blocks: Vec<BlockPos>,
+    has_sticky: bool,
     piston_direction: BlockDirection,
 }
 
@@ -57,15 +59,23 @@ impl<'a> PistonHandler<'a> {
             retracted,
             motion_direction,
             pos_to,
-            moved_blocks: Vec::with_capacity(MAX_MOVABLE_BLOCKS),
+            moved_blocks: Vec::new(),
+            moved_states: Vec::new(),
             broken_blocks: Vec::new(),
+            has_sticky: false,
         }
     }
 
     pub fn calculate_push(&mut self) -> bool {
         self.moved_blocks.clear();
+        self.moved_states.clear();
         self.broken_blocks.clear();
+        self.has_sticky = false;
+
         let (block, block_state) = self.world.get_block_and_state(&self.pos_to);
+        if block_state.is_air() {
+            return true;
+        }
 
         if !PistonBlock::is_movable(
             block,
@@ -80,20 +90,23 @@ impl<'a> PistonHandler<'a> {
             }
             return false;
         }
-        if !self.try_move(self.pos_to, self.motion_direction) {
+        if !self.try_move_with_state(self.pos_to, block, block_state, self.motion_direction) {
             return false;
         }
-        let scan_limit = if CONNECTION_POLICY.get().is_some() {
-            MAX_MOVABLE_BLOCKS
-        } else {
-            self.moved_blocks.len()
-        };
-        for i in 0..scan_limit {
-            let Some(&pos) = self.moved_blocks.get(i) else {
-                break;
+        let custom_connections = CONNECTION_POLICY.get().is_some();
+        if self.has_sticky || custom_connections {
+            let scan_limit = if custom_connections {
+                MAX_MOVABLE_BLOCKS
+            } else {
+                self.moved_blocks.len()
             };
-            if !self.try_move_adjacent_blocks(pos) {
-                return false;
+            for i in 0..scan_limit {
+                if i >= self.moved_blocks.len() {
+                    break;
+                }
+                if !self.try_move_adjacent_blocks_at(i) {
+                    return false;
+                }
             }
         }
         true
@@ -118,8 +131,13 @@ impl<'a> PistonHandler<'a> {
             || (!self.retracted && pos == self.pos_from.offset(self.piston_direction.to_offset()))
     }
 
-    fn try_move(&mut self, pos: BlockPos, dir: BlockDirection) -> bool {
-        let (mut block, mut block_state) = self.world.get_block_and_state(&pos);
+    fn try_move_with_state(
+        &mut self,
+        pos: BlockPos,
+        mut block: &'static Block,
+        mut block_state: &'static BlockState,
+        dir: BlockDirection,
+    ) -> bool {
         if block_state.is_air() {
             return true;
         }
@@ -136,37 +154,41 @@ impl<'a> PistonHandler<'a> {
         if i + self.moved_blocks.len() > MAX_MOVABLE_BLOCKS {
             return false;
         }
+        let mut chain = [(pos, block, block_state); MAX_MOVABLE_BLOCKS];
         let opposite = self.motion_direction.opposite();
-        while Self::is_block_sticky(block) || CONNECTION_POLICY.get().is_some() {
+        let custom_connections = CONNECTION_POLICY.get().is_some();
+        while Self::is_block_sticky(block) || custom_connections {
             let block_pos = pos.offset_dir(opposite.to_offset(), i as i32);
             let (next_block, next_state) = self.world.get_block_and_state(&block_pos);
             let vanilla =
                 Self::is_block_sticky(block) && Self::is_adjacent_block_stuck(block, next_block);
             if next_state.is_air()
-                || (CONNECTION_POLICY.get().is_some() && self.moved_blocks.contains(&block_pos))
+                || (custom_connections && self.moved_blocks.contains(&block_pos))
                 || !Self::connects(block_state, next_state, opposite, vanilla)
                 || !PistonBlock::is_movable(
                     next_block,
                     next_state,
                     self.motion_direction,
                     false,
-                    self.motion_direction.opposite(),
+                    opposite,
                 )
                 || self.is_piston_head_or_base(block_pos)
             {
                 break;
             }
-            block = next_block;
-            block_state = next_state;
-            i += 1;
-            if i + self.moved_blocks.len() > MAX_MOVABLE_BLOCKS {
+            if i + self.moved_blocks.len() >= MAX_MOVABLE_BLOCKS {
                 return false;
             }
+            block = next_block;
+            block_state = next_state;
+            chain[i] = (block_pos, next_block, next_state);
+            i += 1;
         }
         let mut j = 0;
-        for k in (0..i).rev() {
-            self.moved_blocks
-                .push(pos.offset_dir(self.motion_direction.opposite().to_offset(), k as i32));
+        for &(chain_pos, chain_block, chain_state) in chain[..i].iter().rev() {
+            self.moved_blocks.push(chain_pos);
+            self.moved_states.push(chain_state);
+            self.has_sticky |= Self::is_block_sticky(chain_block);
             j += 1;
         }
         let mut k = 1;
@@ -175,7 +197,7 @@ impl<'a> PistonHandler<'a> {
             if let Some(l) = self.moved_blocks.iter().position(|&p| p == block_pos2) {
                 self.set_moved_blocks(j, l);
                 for m in 0..=(l + j) {
-                    if !self.try_move_adjacent_blocks(self.moved_blocks[m]) {
+                    if !self.try_move_adjacent_blocks_at(m) {
                         return false;
                     }
                 }
@@ -206,6 +228,8 @@ impl<'a> PistonHandler<'a> {
                 return false;
             }
             self.moved_blocks.push(block_pos2);
+            self.moved_states.push(block_state);
+            self.has_sticky |= Self::is_block_sticky(block);
             j += 1;
             k += 1;
         }
@@ -213,6 +237,7 @@ impl<'a> PistonHandler<'a> {
 
     fn set_moved_blocks(&mut self, from: usize, to: usize) {
         self.moved_blocks[to..].rotate_right(from);
+        self.moved_states[to..].rotate_right(from);
     }
 
     fn connects(from: &BlockState, to: &BlockState, side: BlockDirection, vanilla: bool) -> bool {
@@ -223,8 +248,10 @@ impl<'a> PistonHandler<'a> {
         }
     }
 
-    fn try_move_adjacent_blocks(&mut self, pos: BlockPos) -> bool {
-        let (block, state) = self.world.get_block_and_state(&pos);
+    fn try_move_adjacent_blocks_at(&mut self, idx: usize) -> bool {
+        let pos = self.moved_blocks[idx];
+        let state = self.moved_states[idx];
+        let block = Block::from_state_id(state.id);
         let sticky = Self::is_block_sticky(block);
         let custom_connections = CONNECTION_POLICY.get().is_some();
         if !sticky && !custom_connections {
@@ -239,7 +266,7 @@ impl<'a> PistonHandler<'a> {
             let (neighbor, neighbor_state) = self.world.get_block_and_state(&neighbor_pos);
             let vanilla = can_branch && Self::is_adjacent_block_stuck(block, neighbor);
             if Self::connects(state, neighbor_state, side, vanilla)
-                && !self.try_move(neighbor_pos, side)
+                && !self.try_move_with_state(neighbor_pos, neighbor, neighbor_state, side)
             {
                 return false;
             }

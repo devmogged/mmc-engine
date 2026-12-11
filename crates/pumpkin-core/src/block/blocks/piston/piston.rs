@@ -386,20 +386,21 @@ fn move_piston(
     }
 
     let moved_blocks: Vec<BlockPos> = handler.moved_blocks;
-    // At most 12 moved blocks (`MAX_MOVABLE_BLOCKS`); a small Vec avoids FxHashMap allocation.
-    let mut moved_block_states: Vec<&BlockState> = Vec::with_capacity(moved_blocks.len());
-    let mut remaining_vacated: Vec<(BlockPos, &BlockState)> =
-        Vec::with_capacity(moved_blocks.len());
-
-    for &pos in &moved_blocks {
-        let block_state = world.get_block_state(&pos);
-        moved_block_states.push(block_state);
-        remaining_vacated.push((pos, block_state));
-    }
+    let moved_block_states: Vec<&'static BlockState> = handler.moved_states;
+    // At most 12 moved blocks (`MAX_MOVABLE_BLOCKS`); a small Vec avoids FxHashMap allocation
+    // and stays zero-allocation when pushing air.
+    let mut remaining_vacated: Vec<(BlockPos, &'static BlockState)> = if moved_blocks.is_empty() {
+        Vec::new()
+    } else {
+        moved_blocks
+            .iter()
+            .copied()
+            .zip(moved_block_states.iter().copied())
+            .collect()
+    };
 
     let broken_blocks: Vec<BlockPos> = handler.broken_blocks;
-    let mut affected_block_states: Vec<&BlockState> =
-        Vec::with_capacity(moved_blocks.len() + broken_blocks.len());
+    let mut affected_block_states: Vec<&BlockState> = Vec::with_capacity(broken_blocks.len());
     let move_direction = if extend { dir } else { dir.opposite() };
 
     for &broken_block_pos in broken_blocks.iter().rev() {
@@ -455,7 +456,7 @@ fn move_piston(
             BlockFlags::NOTIFY_LISTENERS | BlockFlags::MOVED,
         );
 
-        let carried_entity = carried_entities.remove(&moved_block_pos);
+        let carried_entity = carried_entities.remove(&moved_block_pos).map(Box::new);
         if carried_entity.is_some() {
             if world.get_block_state_id_if_loaded(&target_pos) != Some(moving_state) {
                 return false;
@@ -474,7 +475,6 @@ fn move_piston(
             carried_entity,
             payload_claimed: false.into(),
         }));
-        affected_block_states.push(moved_state);
     }
 
     if extend {
