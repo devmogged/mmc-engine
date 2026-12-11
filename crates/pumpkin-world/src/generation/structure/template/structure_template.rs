@@ -3,6 +3,7 @@
 //! This module handles parsing vanilla Minecraft structure template files (`.nbt`)
 //! into a runtime representation with palettes, entities, block info, and transformations.
 
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::sync::OnceLock;
 
@@ -228,10 +229,10 @@ pub struct StructureTemplate {
 #[derive(Debug, Clone)]
 pub struct PaletteEntry {
     /// The block name (e.g., "`minecraft:stone_bricks`").
-    pub name: String,
+    pub name: Cow<'static, str>,
 
     /// Block state properties.
-    pub properties: Vec<pumpkin_data::Property>,
+    pub properties: Cow<'static, [pumpkin_data::Property]>,
 
     /// Pre-resolved unrotated/unmirrored block state ID, if known.
     pub state_id: Option<pumpkin_data::BlockStateId>,
@@ -258,30 +259,35 @@ impl std::hash::Hash for PaletteEntry {
 impl PaletteEntry {
     /// Creates a new palette entry with no properties.
     #[must_use]
-    pub const fn new(name: String) -> Self {
+    pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            name,
-            properties: Vec::new(),
+            name: name.into(),
+            properties: Cow::Borrowed(&[]),
             state_id: None,
         }
     }
 
     /// Creates a new palette entry with the given properties.
     #[must_use]
-    pub const fn with_properties(name: String, properties: Vec<pumpkin_data::Property>) -> Self {
+    pub fn with_properties(
+        name: impl Into<Cow<'static, str>>,
+        properties: impl Into<Cow<'static, [pumpkin_data::Property]>>,
+    ) -> Self {
         Self {
-            name,
-            properties,
+            name: name.into(),
+            properties: properties.into(),
             state_id: None,
         }
     }
 
-    /// Creates a palette entry from a pre-parsed static palette entry.
+    /// Creates a palette entry from a pre-parsed static palette entry without heap allocation.
     #[must_use]
-    pub fn from_static(entry: &pumpkin_data::structure_template::StaticPaletteEntry) -> Self {
+    pub const fn from_static(
+        entry: &'static pumpkin_data::structure_template::StaticPaletteEntry,
+    ) -> Self {
         Self {
-            name: entry.name.to_string(),
-            properties: entry.properties.to_vec(),
+            name: Cow::Borrowed(entry.name),
+            properties: Cow::Borrowed(entry.properties),
             state_id: Some(entry.state_id),
         }
     }
@@ -289,10 +295,17 @@ impl PaletteEntry {
     /// Parses a block state string (e.g. "`minecraft:oak_log`[axis=x]") into a palette entry.
     #[must_use]
     pub fn from_string(s: &str) -> Self {
-        if s == "minecraft:air" || s == "air" {
+        if s == "minecraft:air" {
             return Self {
-                name: s.to_string(),
-                properties: Vec::new(),
+                name: Cow::Borrowed("minecraft:air"),
+                properties: Cow::Borrowed(&[]),
+                state_id: Some(pumpkin_data::Block::AIR.default_state.id),
+            };
+        }
+        if s == "air" {
+            return Self {
+                name: Cow::Borrowed("air"),
+                properties: Cow::Borrowed(&[]),
                 state_id: Some(pumpkin_data::Block::AIR.default_state.id),
             };
         }
@@ -312,8 +325,8 @@ impl PaletteEntry {
                     })
                     .collect();
                 Self {
-                    name,
-                    properties,
+                    name: Cow::Owned(name),
+                    properties: Cow::Owned(properties),
                     state_id: None,
                 }
             },
@@ -348,7 +361,7 @@ impl PaletteEntry {
 
         Self {
             name: self.name.clone(),
-            properties,
+            properties: Cow::Owned(properties),
             state_id: None,
         }
     }
@@ -357,10 +370,10 @@ impl PaletteEntry {
     #[must_use]
     pub fn to_nbt_compound(&self) -> NbtCompound {
         let mut compound = NbtCompound::new();
-        compound.put_string("id", self.name.clone());
+        compound.put_string("id", self.name.to_string());
         if !self.properties.is_empty() {
             let mut props = NbtCompound::new();
-            for p in &self.properties {
+            for p in self.properties.as_ref() {
                 props.put_string(p.key_str(), p.value_str().to_string());
             }
             compound.put_compound("properties", props);
@@ -401,8 +414,8 @@ impl PaletteEntry {
             });
 
         Ok(Self {
-            name,
-            properties,
+            name: Cow::Owned(name),
+            properties: Cow::Owned(properties),
             state_id: None,
         })
     }
@@ -413,12 +426,25 @@ impl PaletteEntry {
 pub struct StructureBlockInfo {
     pub pos: Vector3<i32>,
     pub state: PaletteEntry,
-    pub nbt: Option<NbtCompound>,
+    pub nbt: Option<Box<NbtCompound>>,
 }
 
 impl StructureBlockInfo {
     #[must_use]
-    pub const fn new(pos: Vector3<i32>, state: PaletteEntry, nbt: Option<NbtCompound>) -> Self {
+    pub fn new(pos: Vector3<i32>, state: PaletteEntry, nbt: Option<NbtCompound>) -> Self {
+        Self {
+            pos,
+            state,
+            nbt: nbt.map(Box::new),
+        }
+    }
+
+    #[must_use]
+    pub const fn new_boxed(
+        pos: Vector3<i32>,
+        state: PaletteEntry,
+        nbt: Option<Box<NbtCompound>>,
+    ) -> Self {
         Self { pos, state, nbt }
     }
 }
@@ -457,7 +483,7 @@ pub struct JigsawBlockInfo {
 impl JigsawBlockInfo {
     #[must_use]
     pub fn of(info: StructureBlockInfo) -> Self {
-        let nbt = info.nbt.as_ref();
+        let nbt = info.nbt.as_deref();
         let joint_type = StructureTemplate::get_joint_type(nbt, &info.state);
         let name = nbt
             .and_then(|n| n.get_string("name"))
@@ -595,7 +621,7 @@ impl SimplePalette {
 pub struct TemplateBlock {
     pub pos: Vector3<i32>,
     pub state: u32,
-    pub nbt: Option<NbtCompound>,
+    pub nbt: Option<Box<NbtCompound>>,
 }
 
 /// An entity to spawn when placing the template (legacy format).
@@ -909,7 +935,7 @@ impl StructureTemplate {
         for jigsaw in jigsaws {
             let block_info = &jigsaw.info;
             let rel_pos = Self::calculate_relative_position(&settings, block_info.pos) + position;
-            let rotated_info = StructureBlockInfo::new(
+            let rotated_info = StructureBlockInfo::new_boxed(
                 rel_pos,
                 block_info.state.rotate(settings.get_rotation()),
                 block_info.nbt.clone(),
@@ -954,7 +980,7 @@ impl StructureTemplate {
                     block_info.pos
                 };
                 if bounding_box.is_none_or(|bb| bb.contains_pos(&block_pos)) {
-                    result.push(StructureBlockInfo::new(
+                    result.push(StructureBlockInfo::new_boxed(
                         block_pos,
                         block_info.state.rotate(settings.get_rotation()),
                         block_info.nbt.clone(),
@@ -1008,7 +1034,7 @@ impl StructureTemplate {
 
     /// Loads a structure template from a pre-parsed static template definition.
     pub fn from_static(
-        static_template: &pumpkin_data::structure_template::StaticStructureTemplate,
+        static_template: &'static pumpkin_data::structure_template::StaticStructureTemplate,
     ) -> Result<Self, TemplateError> {
         let size = Vector3::new(
             static_template.size[0],
@@ -1039,47 +1065,68 @@ impl StructureTemplate {
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map(|n| n.root_tag)
                 .unwrap_or_default();
-            block_entities_map.insert(be.pos, nbt);
+            block_entities_map.insert(be.pos, Box::new(nbt));
         }
 
         let block_count = static_template.packed_blocks.len() / 4;
         let mut palettes = Vec::with_capacity(static_template.palettes.len());
+        let mut legacy_palette = Vec::new();
+        let mut legacy_blocks = Vec::new();
 
-        for static_palette in static_template.palettes {
+        for (palette_idx, static_palette) in static_template.palettes.iter().enumerate() {
             let palette_entries: Vec<PaletteEntry> = static_palette
                 .iter()
                 .map(PaletteEntry::from_static)
                 .collect();
 
             let mut block_info_list = Vec::with_capacity(block_count);
+            if palette_idx == 0 {
+                legacy_blocks.reserve_exact(block_count);
+            }
             for chunk in static_template.packed_blocks.as_chunks::<4>().0 {
                 let pos = Vector3::new(chunk[0] as i32, chunk[1] as i32, chunk[2] as i32);
                 let state_idx = chunk[3] as usize;
                 let state = if state_idx < palette_entries.len() {
                     palette_entries[state_idx].clone()
                 } else {
-                    PaletteEntry::new("minecraft:air".to_string())
+                    PaletteEntry::new("minecraft:air")
                 };
                 let nbt = block_entities_map.get(&[pos.x, pos.y, pos.z]).cloned();
-                block_info_list.push(StructureBlockInfo::new(pos, state, nbt));
+                if palette_idx == 0 {
+                    legacy_blocks.push(TemplateBlock {
+                        pos,
+                        state: state_idx as u32,
+                        nbt: nbt.clone(),
+                    });
+                }
+                block_info_list.push(StructureBlockInfo::new_boxed(pos, state, nbt));
+            }
+            if palette_idx == 0 {
+                legacy_palette = palette_entries;
             }
             palettes.push(Palette::new(block_info_list));
         }
 
-        let mut template = Self {
+        let entities = entity_info_list
+            .iter()
+            .map(|e| TemplateEntity {
+                pos: e.pos,
+                block_pos: e.block_pos,
+                nbt: e.nbt.clone(),
+            })
+            .collect();
+
+        Ok(Self {
             palettes,
             entity_info_list,
             size,
             author,
             name: None,
-            palette: Vec::new(),
-            blocks: Vec::new(),
-            entities: Vec::new(),
+            palette: legacy_palette,
+            blocks: legacy_blocks,
+            entities,
             jigsaw_blocks_cache: OnceLock::new(),
-        };
-
-        template.sync_legacy_fields();
-        Ok(template)
+        })
     }
 
     /// Loads the structure template from an NBT compound matching vanilla 1:1.
@@ -1347,7 +1394,7 @@ impl StructureTemplate {
                 let id = palettes[0].id_for(block_info.state.clone());
                 block_tag.put_int(Self::BLOCK_TAG_STATE, id as i32);
 
-                if let Some(nbt) = &block_info.nbt {
+                if let Some(nbt) = block_info.nbt.as_deref() {
                     block_tag.put_compound(Self::BLOCK_TAG_NBT, nbt.clone());
                 }
 

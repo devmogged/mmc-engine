@@ -626,10 +626,14 @@ impl StructurePieceBase for OceanRuinPiece {
             if chunk.get_block_state(&world_pos).to_block_id() == Block::WATER.id {
                 let mut modified_entry = palette_entry.clone();
                 if let Some(waterlogged) =
-                    modified_entry.properties.iter_mut().find_map(|p| match p {
-                        pumpkin_data::Property::Waterlogged(w) => Some(w),
-                        _ => None,
-                    })
+                    modified_entry
+                        .properties
+                        .to_mut()
+                        .iter_mut()
+                        .find_map(|p| match p {
+                            pumpkin_data::Property::Waterlogged(w) => Some(w),
+                            _ => None,
+                        })
                 {
                     *waterlogged = true;
                     if let Some(waterlogged_state) =
