@@ -146,6 +146,39 @@ pub struct LazyActivityMeta<'a> {
     pub memories_to_erase: &'a [MemoryModuleId],
 }
 
+impl<'a> LazyActivityMeta<'a> {
+    #[must_use]
+    pub const fn new(
+        activity: Activity,
+        conditions: &'a [(MemoryModuleId, MemoryStatus)],
+        memories_to_erase: &'a [MemoryModuleId],
+    ) -> Self {
+        Self {
+            activity,
+            conditions,
+            memories_to_erase,
+        }
+    }
+}
+
+/// Computes the union of required memory module bitmasks across a mob's lazy activities.
+/// Intended to be cached once in a `OnceLock<u128>` per mob archetype.
+#[must_use]
+pub fn activity_memory_mask(
+    meta: &[LazyActivityMeta<'_>],
+    build: impl Fn(Activity) -> Option<ActivityData>,
+) -> u128 {
+    let mut mask = 0u128;
+    for entry in meta {
+        if let Some(data) = build(entry.activity) {
+            for (_, behavior) in data.behaviors {
+                mask |= behavior.required_memories_mask();
+            }
+        }
+    }
+    mask
+}
+
 #[derive(Default)]
 pub struct Brain {
     identity: Option<Arc<()>>,

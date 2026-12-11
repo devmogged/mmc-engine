@@ -10,8 +10,9 @@ use rand::RngExt;
 use super::{ArmadilloEntity, ArmadilloState};
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::{
-    Brain, BrainProvider, BrainTick,
+    Brain, BrainProvider, BrainTick, LazyActivityMeta,
     activity::ActivityData,
+    activity_memory_mask,
     behavior::{
         AnimalMakeLove, AnimalPanic, Behavior, CountDownCooldownTicks, DoNothing, FollowTemptation,
         LookAtTargetSink, MoveToTargetSink, OneShot, RandomLookAround, Swim, Timed,
@@ -34,6 +35,38 @@ const ADULT_FOLLOW_RANGE: (i32, i32) = (5, 16);
 const BALL_UP_STAY_IN_STATE: i32 = 5 * 60 * 20;
 const DANGER_DETECTED_RECENTLY_DANGER_THRESHOLD: i64 = 75;
 
+const ARMADILLO_PANIC_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (
+        types::DANGER_DETECTED_RECENTLY.id(),
+        MemoryStatus::ValuePresent,
+    ),
+    (types::IS_PANICKING.id(), MemoryStatus::ValueAbsent),
+];
+
+const ARMADILLO_META: &[LazyActivityMeta<'static>] = &[
+    LazyActivityMeta::new(Activity::Core, &[], &[]),
+    LazyActivityMeta::new(Activity::Idle, &[], &[]),
+    LazyActivityMeta::new(Activity::Panic, ARMADILLO_PANIC_COND, &[]),
+];
+
+fn build_armadillo_activity(activity: Activity) -> Option<ActivityData> {
+    match activity {
+        Activity::Core => Some(init_core_activity()),
+        Activity::Idle => Some(init_idle_activity()),
+        Activity::Panic => Some(init_scared_activity()),
+        _ => None,
+    }
+}
+
+fn build_lazy_activity(_mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    build_armadillo_activity(activity)
+}
+
+fn armadillo_memory_mask() -> u128 {
+    static MASK: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| activity_memory_mask(ARMADILLO_META, build_armadillo_activity))
+}
+
 pub(super) fn make_brain(armadillo: &ArmadilloEntity, packed: &PackedMemories) -> Brain {
     BrainProvider {
         memory_types: &[],
@@ -44,17 +77,15 @@ pub(super) fn make_brain(armadillo: &ArmadilloEntity, packed: &PackedMemories) -
             SensorType::NearestAdult,
             SensorType::ArmadilloScareDetected,
         ],
-        activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(armadillo, packed)
-}
-
-fn activities(_mob: &dyn Mob) -> Vec<ActivityData> {
-    vec![
-        init_core_activity(),
-        init_idle_activity(),
-        init_scared_activity(),
-    ]
+    .make_lazy_brain(
+        armadillo,
+        packed,
+        armadillo_memory_mask(),
+        ARMADILLO_META,
+        build_lazy_activity,
+    )
 }
 
 fn init_core_activity() -> ActivityData {
