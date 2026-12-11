@@ -2802,15 +2802,15 @@ impl Entity {
         let mut tags = tags_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pos) = tags.iter().position(|existing| existing.as_ref() == tag) {
-            tags.swap_remove(pos);
-            if tags.is_empty() {
-                self.has_scoreboard_tags.store(false, Ordering::Release);
-            }
-            true
-        } else {
-            false
-        }
+        tags.iter()
+            .position(|existing| existing.as_ref() == tag)
+            .is_some_and(|pos| {
+                tags.swap_remove(pos);
+                if tags.is_empty() {
+                    self.has_scoreboard_tags.store(false, Ordering::Release);
+                }
+                true
+            })
     }
 
     /// Returns whether this entity currently carries `tag`.
