@@ -39,6 +39,8 @@ pub struct SleepingEntityScheduler {
     idle_indices: Vec<usize>,
     sleeping_indices: Vec<usize>,
     is_sleeping: Vec<bool>,
+    sleep_stripe: Vec<u16>,
+    sleep_block_gen: Vec<u64>,
     wake_heap: BinaryHeap<Reverse<(u64, usize)>>,
     proximity_entries: Vec<(usize, Vector3<f64>)>,
     proximity_bounds: Option<BoundingBox>,
@@ -63,6 +65,8 @@ impl SleepingEntityScheduler {
             idle_indices: Vec::new(),
             sleeping_indices: Vec::new(),
             is_sleeping: Vec::new(),
+            sleep_stripe: Vec::new(),
+            sleep_block_gen: Vec::new(),
             wake_heap: BinaryHeap::new(),
             proximity_entries: Vec::new(),
             proximity_bounds: None,
@@ -72,6 +76,8 @@ impl SleepingEntityScheduler {
     fn clear_sleep_structures(&mut self) {
         self.sleeping_indices.clear();
         self.is_sleeping.clear();
+        self.sleep_stripe.clear();
+        self.sleep_block_gen.clear();
         self.wake_heap.clear();
         self.proximity_entries.clear();
         self.proximity_bounds = None;
@@ -111,12 +117,15 @@ impl SleepingEntityScheduler {
 
     fn put_to_sleep(
         &mut self,
+        world: &World,
         idx: usize,
         entity: &Arc<dyn EntityBase>,
         current_tick: u64,
         sched: SleepSchedule,
     ) {
         let base = entity.get_entity();
+        let chunk_pos = base.chunk_pos.load();
+        let stripe = World::chunk_block_gen_stripe(chunk_pos.x, chunk_pos.y);
         base.sleep_wake_tick
             .store(sched.wake_tick, Ordering::Relaxed);
         base.sleep_has_proximity
@@ -124,6 +133,8 @@ impl SleepingEntityScheduler {
         base.sleep_start_tick.store(current_tick, Ordering::Release);
         base.sleeping.store(true, Ordering::Release);
         self.is_sleeping[idx] = true;
+        self.sleep_stripe[idx] = stripe as u16;
+        self.sleep_block_gen[idx] = world.chunk_block_change_gen_by_stripe(stripe);
         self.sleeping_indices.push(idx);
         if sched.wake_tick != u64::MAX {
             self.wake_heap.push(Reverse((sched.wake_tick, idx)));
@@ -184,13 +195,16 @@ impl SleepingEntityScheduler {
 
         let topology_same = entities_ptr == self.last_entities_ptr
             && entities_len == self.last_entities_len
-            && block_gen == self.last_block_gen
             && active_chunks_gen == self.last_active_chunks_gen
             && active_loaded_len == self.last_active_loaded_len;
 
         if topology_same {
-            // If an external event woke one or more sleeping entities, sweep only `sleeping_indices`.
-            if wake_gen != self.last_wake_gen && !self.sleeping_indices.is_empty() {
+            let block_changed = block_gen != self.last_block_gen;
+            // If an external event or a block change occurred, sweep `sleeping_indices` and wake
+            // only entities whose chunk stripe's block_change_gen changed or that were explicitly woken.
+            if (wake_gen != self.last_wake_gen || block_changed)
+                && !self.sleeping_indices.is_empty()
+            {
                 let mut woke_any = false;
                 let mut kept = Vec::with_capacity(self.sleeping_indices.len());
                 for idx in self.sleeping_indices.drain(..) {
@@ -198,7 +212,11 @@ impl SleepingEntityScheduler {
                         continue;
                     }
                     let base = entities[idx].get_entity();
-                    if !base.is_sleeping() || base.is_removed() {
+                    let stripe_changed = block_changed
+                        && world
+                            .chunk_block_change_gen_by_stripe(usize::from(self.sleep_stripe[idx]))
+                            != self.sleep_block_gen[idx];
+                    if stripe_changed || !base.is_sleeping() || base.is_removed() {
                         self.is_sleeping[idx] = false;
                         entities[idx].catch_up_sleep(current_tick);
                         self.awake_indices.push(idx);
@@ -214,6 +232,7 @@ impl SleepingEntityScheduler {
                     self.recompute_proximity_bounds();
                 }
             }
+            self.last_block_gen = block_gen;
 
             // Pop any scheduled timer wakes due at or before `current_tick`.
             while let Some(&Reverse((wake_tick, _))) = self.wake_heap.peek() {
@@ -280,7 +299,7 @@ impl SleepingEntityScheduler {
                         continue;
                     }
                     if let Some(sched) = entity.try_sleep_schedule(world, current_tick) {
-                        self.put_to_sleep(idx, entity, current_tick, sched);
+                        self.put_to_sleep(world, idx, entity, current_tick, sched);
                     } else {
                         still_awake.push(idx);
                     }
@@ -303,6 +322,8 @@ impl SleepingEntityScheduler {
         self.idle_indices.clear();
         self.clear_sleep_structures();
         self.is_sleeping.resize(entities_len, false);
+        self.sleep_stripe.resize(entities_len, 0);
+        self.sleep_block_gen.resize(entities_len, 0);
 
         let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
         for (idx, entity) in entities.iter().enumerate() {
@@ -341,7 +362,7 @@ impl SleepingEntityScheduler {
                 continue;
             }
             if let Some(sched) = entity.try_sleep_schedule(world, current_tick) {
-                self.put_to_sleep(idx, entity, current_tick, sched);
+                self.put_to_sleep(world, idx, entity, current_tick, sched);
             } else {
                 self.awake_indices.push(idx);
             }
