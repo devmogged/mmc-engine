@@ -884,11 +884,7 @@ impl BrainProvider {
         mob: &dyn Mob,
         packed: &PackedMemories,
         extra_memory_mask: u128,
-        lazy_metadata: &[(
-            Activity,
-            &[(MemoryModuleId, MemoryStatus)],
-            &[MemoryModuleId],
-        )],
+        lazy_metadata: &[LazyActivityMeta<'_>],
         builder: LazyActivityBuilder,
     ) -> Brain {
         let mut brain = Self::empty_brain();
