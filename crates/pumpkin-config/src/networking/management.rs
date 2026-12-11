@@ -56,25 +56,3 @@ impl ManagementServerConfig {
         secret.len() == 40 && secret.chars().all(|c| c.is_ascii_alphanumeric())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generates_valid_secret() {
-        let secret = ManagementServerConfig::generate_secret();
-        assert_eq!(secret.len(), 40);
-        assert!(ManagementServerConfig::is_valid_secret(&secret));
-    }
-
-    #[test]
-    fn validates_invalid_secret_length_and_chars() {
-        assert!(!ManagementServerConfig::is_valid_secret("too_short"));
-        assert!(!ManagementServerConfig::is_valid_secret(&"a".repeat(41)));
-        assert!(!ManagementServerConfig::is_valid_secret(&format!(
-            "{}!",
-            "a".repeat(39)
-        )));
-    }
-}

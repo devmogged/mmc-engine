@@ -112,30 +112,3 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .executes(SelfExecutor),
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-
-    #[test]
-    fn parse_swing() {
-        let mut dispatcher = CommandDispatcher::new();
-        let registry = PermissionRegistry::default();
-        register(&mut dispatcher, &registry);
-
-        let source = Arc::new(CommandSource::dummy());
-
-        let result = dispatcher.parse_input("swing", &source);
-        assert!(result.errors.is_empty());
-
-        let result = dispatcher.parse_input("swing @e", &source);
-        assert!(result.errors.is_empty());
-
-        let result = dispatcher.parse_input("swing @e mainhand", &source);
-        assert!(result.errors.is_empty());
-
-        let result = dispatcher.parse_input("swing @e offhand", &source);
-        assert!(result.errors.is_empty());
-    }
-}

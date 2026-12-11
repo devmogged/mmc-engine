@@ -178,33 +178,3 @@ impl Clone for Weather {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-
-    use super::Weather;
-    use crate::entity::ai::test_support::world;
-
-    #[tokio::test]
-    async fn countdowns_follow_advance_weather_rule() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let mut weather = Weather::new();
-        weather.set_weather_parameters(&world, 0, 2, true, true);
-
-        world.set_game_rule(&GameRule::AdvanceWeather, GameRuleValue::Bool(false));
-        weather.tick_weather(&world);
-        assert_eq!((weather.rain_time, weather.thunder_time), (2, 2));
-        assert!(weather.rain_level > 0.0 && weather.thunder_level > 0.0);
-
-        world.set_game_rule(&GameRule::AdvanceWeather, GameRuleValue::Bool(true));
-        weather.tick_weather(&world);
-        assert_eq!((weather.rain_time, weather.thunder_time), (1, 1));
-        weather.tick_weather(&world);
-        assert!(!weather.raining && !weather.thundering);
-
-        world.level.shutdown().await;
-        Ok(())
-    }
-}

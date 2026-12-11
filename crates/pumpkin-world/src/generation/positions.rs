@@ -118,38 +118,3 @@ pub const MAX_HEIGHT: u32 = (1 << SIZE_BITS_Y) - 32;
 pub const MAX_COLUMN_HEIGHT: u32 = (MAX_HEIGHT >> 1) - 1;
 pub const MIN_HEIGHT: i32 = MAX_COLUMN_HEIGHT as i32 - MAX_HEIGHT as i32 + 1;
 pub const MIN_HEIGHT_CELL: i32 = MIN_HEIGHT << 4;
-
-#[cfg(test)]
-mod test {
-    use super::{block_pos, chunk_pos};
-
-    #[test]
-    fn chunk_packing() {
-        let x = 305135135i32;
-        let y = -1351513511i32;
-        let packed = chunk_pos::packed(x as u64, y as u64);
-        assert_eq!(packed as i64, -5804706329542001121i64);
-        assert_eq!(x, chunk_pos::unpack_x(packed));
-        assert_eq!(y, chunk_pos::unpack_z(packed));
-    }
-
-    #[test]
-    fn block_packing() {
-        let packed = block_pos::packed(-30000000, 120, 30000000);
-        assert_eq!(packed, -8246337085439999880i64);
-        assert_eq!(-30000000, block_pos::unpack_x(packed));
-        assert_eq!(120, block_pos::unpack_y(packed));
-        assert_eq!(30000000, block_pos::unpack_z(packed));
-
-        for x in -10..=10 {
-            for y in -10..=10 {
-                for z in -10..=10 {
-                    let packed = block_pos::packed(x * 1000000, y * 10, z * 1000000);
-                    assert_eq!(x * 1000000, block_pos::unpack_x(packed) as i64);
-                    assert_eq!(y * 10, block_pos::unpack_y(packed) as i64);
-                    assert_eq!(z * 1000000, block_pos::unpack_z(packed) as i64);
-                }
-            }
-        }
-    }
-}

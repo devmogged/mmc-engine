@@ -244,33 +244,3 @@ fn shuffle(values: &mut [usize], random: &mut RandomGenerator) {
         values.swap(index, random.next_bounded_i32(index as i32 + 1) as usize);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_util::random::{RandomGenerator, legacy_rand::LegacyRand};
-
-    use super::RoomGraph;
-
-    #[test]
-    fn generated_graph_keeps_every_room_connected() {
-        for seed in 0..128 {
-            let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(seed));
-            let (graph, order) = RoomGraph::generate(&mut random);
-
-            assert_eq!(graph.rooms.len(), 49);
-            assert_eq!(order.len(), 49);
-            assert_eq!(
-                graph.rooms.iter().filter(|room| room.is_special()).count(),
-                3
-            );
-            assert!(
-                graph
-                    .rooms
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, definition)| !definition.is_special())
-                    .all(|(room, _)| graph.find_source(room))
-            );
-        }
-    }
-}

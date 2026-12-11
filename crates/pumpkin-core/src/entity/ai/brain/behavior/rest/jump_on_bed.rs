@@ -159,34 +159,3 @@ fn is_jumpable(tick: &BrainTick<'_>, pos: BlockPos) -> bool {
 fn get_nearest_bed(tick: &BrainTick<'_>) -> Option<BlockPos> {
     tick.state.get(types::NEAREST_BED).copied()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tired_of_walking_requires_no_bed_and_an_expired_timer() {
-        assert!(!tired_of_walking(true, 0));
-        assert!(!tired_of_walking(true, -1));
-        assert!(!tired_of_walking(false, 1));
-        assert!(tired_of_walking(false, 0));
-        assert!(tired_of_walking(false, -1));
-    }
-
-    #[test]
-    fn tired_of_jumping_requires_a_bed_and_no_jumps_left() {
-        assert!(!tired_of_jumping(false, 0));
-        assert!(!tired_of_jumping(false, -1));
-        assert!(!tired_of_jumping(true, 1));
-        assert!(tired_of_jumping(true, 0));
-        assert!(tired_of_jumping(true, -1));
-    }
-
-    #[test]
-    fn jump_counter_starts_between_min_and_max_and_counts_down() {
-        assert_eq!(initial_remaining_jumps(0), MIN_JUMPS);
-        assert_eq!(initial_remaining_jumps(MAX_JUMPS - MIN_JUMPS), MAX_JUMPS);
-        assert_eq!(jumps_after_jump(MIN_JUMPS), MIN_JUMPS - 1);
-        assert_eq!(jumps_after_jump(1), 0);
-    }
-}

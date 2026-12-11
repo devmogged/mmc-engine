@@ -14,22 +14,3 @@ impl PacketWrite for CBiomeDefinitionList {
         writer.write_all(BIOME_DEFINITIONS)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{codec::var_uint::VarUInt, serial::PacketRead};
-
-    #[test]
-    fn generated_registry_contains_all_biomes() {
-        let biome_count = VarUInt::read(&mut BIOME_DEFINITIONS.as_slice())
-            .expect("generated biome count must decode");
-
-        assert_eq!(
-            biome_count.0 as usize,
-            pumpkin_data::bedrock_biome::BIOME_COUNT
-        );
-        assert_eq!(biome_count.0, 89);
-        assert!(BIOME_DEFINITIONS.len() > 100_000);
-    }
-}

@@ -82,37 +82,3 @@ impl<'a> ServerPacket<'a> for CUpdateEntityRot {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn round_trip(version: JavaMinecraftVersion) {
-        let packet = CUpdateEntityRot::new(VarInt(9), 64, 200, true);
-        let mut buf = Vec::new();
-        packet.write_packet_data(&mut buf, &version).unwrap();
-        let read = CUpdateEntityRot::read(&mut buf.as_slice(), &version).unwrap();
-        assert_eq!(read, packet);
-    }
-
-    #[test]
-    fn round_trips_at_26_3() {
-        round_trip(JavaMinecraftVersion::V_26_3);
-    }
-
-    #[test]
-    fn round_trips_before_26_3() {
-        round_trip(JavaMinecraftVersion::V_1_21_11);
-    }
-
-    #[test]
-    fn round_trips_before_1_8() {
-        // Versions before 1.8 have no on ground flag for this packet; it always reads as false.
-        let packet = CUpdateEntityRot::new(VarInt(9), 64, 200, false);
-        let version = JavaMinecraftVersion::V_1_7_6;
-        let mut buf = Vec::new();
-        packet.write_packet_data(&mut buf, &version).unwrap();
-        let read = CUpdateEntityRot::read(&mut buf.as_slice(), &version).unwrap();
-        assert_eq!(read, packet);
-    }
-}

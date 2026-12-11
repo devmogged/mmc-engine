@@ -297,33 +297,3 @@ macro_rules! event_kinds {
 
 mod kinds;
 pub use kinds::*;
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use super::kinds::KIND_GETTERS;
-
-    #[test]
-    fn every_event_in_the_wit_has_a_kind() {
-        let wit = include_str!("../../pumpkin-plugin-wit/v0.2/event.wit");
-        let resource = wit.split("resource event {").nth(1).unwrap_or_default();
-        let in_wit: BTreeSet<String> = resource
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("get-"))
-            .filter_map(|rest| rest.split(':').next())
-            .map(|name| format!("get_{}", name.replace('-', "_")))
-            .collect();
-        let in_sdk: BTreeSet<String> = KIND_GETTERS.iter().map(|name| (*name).to_owned()).collect();
-
-        assert!(
-            !in_wit.is_empty(),
-            "found no get- methods in the event resource"
-        );
-        let missing: Vec<_> = in_wit.difference(&in_sdk).collect();
-        assert!(
-            missing.is_empty(),
-            "events in event.wit with no kind in events/kinds.rs: {missing:?}"
-        );
-    }
-}

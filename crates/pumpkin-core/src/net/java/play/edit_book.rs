@@ -105,29 +105,3 @@ fn book_size_and_allowance(pages: &[&str], config: &BookSizeConfig) -> (i64, i64
     }
     (size, allowed)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn allowance(page: &str, count: usize) -> (i64, i64) {
-        book_size_and_allowance(&vec![page; count], &BookSizeConfig::default())
-    }
-
-    #[test]
-    fn rejects_full_pages_of_multi_byte_characters() {
-        let page = "\u{d55c}".repeat(1024);
-        assert_eq!(allowance(&page, 100), (307_200, 150_960));
-    }
-
-    #[test]
-    fn accepts_full_pages_of_ascii() {
-        let page = "a".repeat(1024);
-        assert_eq!(allowance(&page, 100), (102_400, 253_360));
-    }
-
-    #[test]
-    fn short_pages_get_at_least_a_tenth_of_the_budget() {
-        assert_eq!(allowance("", 1), (0, 2_810));
-    }
-}

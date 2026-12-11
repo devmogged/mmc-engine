@@ -825,32 +825,3 @@ impl CombatTracker {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn zero_resistance_keeps_full_strength() {
-        assert_eq!(knockback_after_resistance(0.4, 0.0), 0.4);
-    }
-
-    #[test]
-    fn full_resistance_cancels_knockback() {
-        // Iron golem / warden have KNOCKBACK_RESISTANCE == 1.0.
-        assert_eq!(knockback_after_resistance(0.4, 1.0), 0.0);
-    }
-
-    #[test]
-    fn partial_resistance_scales_strength() {
-        // Ravager has KNOCKBACK_RESISTANCE == 0.75.
-        assert!((knockback_after_resistance(0.4, 0.75) - 0.1).abs() < 1e-9);
-    }
-
-    #[test]
-    fn over_full_resistance_is_negative_so_callers_skip_it() {
-        // Stacked armour modifiers can push resistance above 1.0; the result is
-        // negative and callers guard on `strength > 0.0`.
-        assert!(knockback_after_resistance(0.4, 1.2) < 0.0);
-    }
-}

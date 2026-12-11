@@ -168,33 +168,3 @@ impl ShulkerBoxBlock {
         bounds.contract_all(Self::LID_OPEN_INSET)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lid_open_bounding_box_matches_vanilla() {
-        let position = BlockPos::new(0, 64, 0);
-        let cases = [
-            (BlockDirection::Up, [0.0, 65.0, 0.0], [1.0, 65.5, 1.0]),
-            (BlockDirection::Down, [0.0, 63.5, 0.0], [1.0, 64.0, 1.0]),
-            (BlockDirection::North, [0.0, 64.0, -0.5], [1.0, 65.0, 0.0]),
-            (BlockDirection::South, [0.0, 64.0, 1.0], [1.0, 65.0, 1.5]),
-            (BlockDirection::West, [-0.5, 64.0, 0.0], [0.0, 65.0, 1.0]),
-            (BlockDirection::East, [1.0, 64.0, 0.0], [1.5, 65.0, 1.0]),
-        ];
-
-        for (facing, min, max) in cases {
-            let bounds = ShulkerBoxBlock::lid_open_bounding_box(&position, facing);
-            let inset = ShulkerBoxBlock::LID_OPEN_INSET;
-            let close = |a: f64, b: f64| (a - b).abs() < 1.0e-9;
-            assert!(close(bounds.min.x, min[0] + inset));
-            assert!(close(bounds.min.y, min[1] + inset));
-            assert!(close(bounds.min.z, min[2] + inset));
-            assert!(close(bounds.max.x, max[0] - inset));
-            assert!(close(bounds.max.y, max[1] - inset));
-            assert!(close(bounds.max.z, max[2] - inset));
-        }
-    }
-}

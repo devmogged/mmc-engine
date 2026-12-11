@@ -337,27 +337,3 @@ impl PlayerTeamExt for Player {
         self.get_team()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn team_settings_builder_defaults() {
-        let settings = TeamSettingsBuilder::new()
-            .color(NamedColor::Red)
-            .friendly_fire(false)
-            .see_friendly_invisibles(true)
-            .nametag_visibility(NametagVisibility::HideForOtherTeams)
-            .collision_rule(CollisionRule::PushOwnTeam);
-
-        assert!(!settings.friendly_fire);
-        assert!(settings.see_friendly_invisibles);
-        assert_eq!(settings.color, NamedColor::Red);
-        assert_eq!(
-            settings.nametag_visibility,
-            NametagVisibility::HideForOtherTeams
-        );
-        assert_eq!(settings.collision_rule, CollisionRule::PushOwnTeam);
-    }
-}

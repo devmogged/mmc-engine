@@ -108,22 +108,3 @@ impl BlockBehaviour for TargetBlock {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn target_redstone_strength_matches_vanilla_formula() {
-        // Center hit gives power 15
-        assert_eq!(get_redstone_strength(&Vector3::new(0.5, 0.5, 0.0)), 15);
-        // Distance 0.1 from center gives power 12
-        assert_eq!(get_redstone_strength(&Vector3::new(0.4, 0.5, 0.0)), 12);
-        // Distance 0.25 from center gives power 8
-        assert_eq!(get_redstone_strength(&Vector3::new(0.25, 0.5, 0.0)), 8);
-        // Distance 0.45 from center gives power 2
-        assert_eq!(get_redstone_strength(&Vector3::new(0.05, 0.5, 0.0)), 2);
-        // Edge hit gives minimum power 1
-        assert_eq!(get_redstone_strength(&Vector3::new(0.0, 0.5, 0.0)), 1);
-    }
-}

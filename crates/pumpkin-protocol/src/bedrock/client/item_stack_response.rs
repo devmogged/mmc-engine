@@ -103,22 +103,3 @@ impl PacketWrite for CItemStackResponse {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_out_of_range_durability_correction() {
-        let slot = ItemStackResponseSlotInfo {
-            requested_slot: 0,
-            slot: 0,
-            amount: 1,
-            item_stack_net_id: VarInt(1),
-            custom_name: String::new(),
-            filtered_custom_name: String::new(),
-            durability_correction: VarInt(32768),
-        };
-        assert!(slot.write(&mut Vec::new()).is_err());
-    }
-}

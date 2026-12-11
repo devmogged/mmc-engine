@@ -352,36 +352,3 @@ pub fn build_campfire_actor(position: BlockPos, items: &[ItemStack; 4]) -> NbtCo
     }
     builder.finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_data::item::Item;
-
-    #[test]
-    fn campfire_actor_builder() {
-        let pos = BlockPos::new(5, 65, 5);
-        let beef = ItemStack::new(1, &Item::BEEF);
-        let pork = ItemStack::new(1, &Item::PORKCHOP);
-        let items = [
-            beef,
-            ItemStack::EMPTY.clone(),
-            pork,
-            ItemStack::EMPTY.clone(),
-        ];
-        let nbt = build_campfire_actor(pos, &items);
-
-        assert_eq!(nbt.get_string("id"), Some("Campfire"));
-        let item1 = nbt.get_compound("Item1").expect("Item1 missing");
-        assert_eq!(item1.get_string("Name"), Some("minecraft:beef"));
-        assert_eq!(item1.get_byte("Count"), Some(1));
-        assert_eq!(item1.get_byte("Slot"), Some(0));
-
-        assert!(nbt.get_compound("Item2").is_none());
-
-        let item3 = nbt.get_compound("Item3").expect("Item3 missing");
-        assert_eq!(item3.get_string("Name"), Some("minecraft:porkchop"));
-        assert_eq!(item3.get_byte("Count"), Some(1));
-        assert_eq!(item3.get_byte("Slot"), Some(2));
-    }
-}

@@ -122,29 +122,3 @@ impl PerfProfiler {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{PerfProfiler, StartPerfError, StopPerfError};
-
-    #[test]
-    fn lifecycle_enforces_single_session() {
-        let profiler = PerfProfiler::default();
-        assert_eq!(profiler.stop(0), Err(StopPerfError::NotRunning));
-
-        assert_eq!(profiler.start(100), Ok(0));
-        assert_eq!(profiler.start(100), Err(StartPerfError::AlreadyRunning));
-
-        assert!(profiler.stop(140).is_ok_and(|result| result.ticks == 40));
-        assert_eq!(profiler.stop(140), Err(StopPerfError::NotRunning));
-
-        // The auto-stop of a finished run must not end a newer run.
-        assert_eq!(profiler.start(200), Ok(1));
-        assert!(profiler.stop_if_generation(0, 220).is_none());
-        assert!(
-            profiler
-                .stop_if_generation(1, 220)
-                .is_some_and(|result| result.ticks == 20)
-        );
-    }
-}

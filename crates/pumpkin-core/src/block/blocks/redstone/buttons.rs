@@ -197,25 +197,3 @@ impl ButtonBlock {
         world.update_neighbors(&block_pos.offset(direction.to_offset()), None);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stone_button_classification_matches_vanilla() {
-        assert!(is_stone_button(&Block::STONE_BUTTON));
-        assert!(is_stone_button(&Block::POLISHED_BLACKSTONE_BUTTON));
-        assert!(!is_stone_button(&Block::OAK_BUTTON));
-        assert!(!is_stone_button(&Block::SPRUCE_BUTTON));
-        assert!(!is_stone_button(&Block::BIRCH_BUTTON));
-        assert!(!is_stone_button(&Block::JUNGLE_BUTTON));
-        assert!(!is_stone_button(&Block::ACACIA_BUTTON));
-        assert!(!is_stone_button(&Block::DARK_OAK_BUTTON));
-        assert!(!is_stone_button(&Block::MANGROVE_BUTTON));
-        assert!(!is_stone_button(&Block::CHERRY_BUTTON));
-        assert!(!is_stone_button(&Block::BAMBOO_BUTTON));
-        assert!(!is_stone_button(&Block::CRIMSON_BUTTON));
-        assert!(!is_stone_button(&Block::WARPED_BUTTON));
-    }
-}

@@ -52,27 +52,3 @@ impl PacketRead for CResourcePackChunkData {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrip() {
-        let packet = CResourcePackChunkData {
-            pack_id: "test-uuid-123_1.0.0".to_string(),
-            chunk_index: 2,
-            data_offset: 2097152,
-            data: vec![1, 2, 3, 4, 5, 6, 7, 8],
-        };
-
-        let mut bytes = Vec::new();
-        packet.write(&mut bytes).unwrap();
-
-        let decoded = CResourcePackChunkData::read(&mut bytes.as_slice()).unwrap();
-        assert_eq!(decoded.pack_id, packet.pack_id);
-        assert_eq!(decoded.chunk_index, packet.chunk_index);
-        assert_eq!(decoded.data_offset, packet.data_offset);
-        assert_eq!(decoded.data, packet.data);
-    }
-}

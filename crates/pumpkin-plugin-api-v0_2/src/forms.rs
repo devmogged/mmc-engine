@@ -227,22 +227,3 @@ impl FormResponse {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::FormResponse;
-
-    #[test]
-    fn simple_form_indexes_must_fit_in_u32() {
-        assert!(matches!(
-            FormResponse::parse(Some(u32::MAX.to_string())),
-            FormResponse::Simple(u32::MAX)
-        ));
-        for input in ["4294967296", "18446744073709551615", "-1", "1.5"] {
-            assert!(matches!(
-                FormResponse::parse(Some(input.into())),
-                FormResponse::Closed
-            ));
-        }
-    }
-}

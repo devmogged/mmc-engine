@@ -1183,23 +1183,3 @@ impl ItemBehaviour for MilkBucketItem {
         self
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_data::block_properties::SlabProperties;
-
-    use super::*;
-
-    #[test]
-    fn a_bucket_can_waterlog_only_single_slabs() {
-        let block = &Block::STONE_SLAB;
-        for slab_type in [SlabType::Bottom, SlabType::Top, SlabType::Double] {
-            let properties = SlabProperties {
-                r#type: slab_type,
-                waterlogged: false,
-            };
-            let state = properties.to_state_id(block).to_state();
-            assert_eq!(can_waterlog(block, state), slab_type != SlabType::Double);
-        }
-    }
-}

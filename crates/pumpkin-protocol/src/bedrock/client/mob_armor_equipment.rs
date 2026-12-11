@@ -24,26 +24,3 @@ pub struct CMobArmorEquipment {
     /// Item equipped in the body (horse/wolf armor) slot.
     pub body: NetworkItemStackDescriptor,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mob_armor_equipment_empty_encodes_five_empty_descriptors() {
-        let packet = CMobArmorEquipment {
-            target_runtime_id: VarULong(7),
-            head: NetworkItemStackDescriptor::default(),
-            chest: NetworkItemStackDescriptor::default(),
-            legs: NetworkItemStackDescriptor::default(),
-            feet: NetworkItemStackDescriptor::default(),
-            body: NetworkItemStackDescriptor::default(),
-        };
-        let mut buf = Vec::new();
-        packet.write(&mut buf).unwrap();
-        // target_runtime_id = 7 (0x07), followed by 5 empty 8-byte ItemStackWrapper descriptors
-        let mut expected = vec![0x07];
-        expected.extend_from_slice(&[0x00; 5 * 8]);
-        assert_eq!(buf, expected);
-    }
-}

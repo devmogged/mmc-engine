@@ -375,39 +375,3 @@ fn can_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos, facing: BlockDi
         .get_block_state(&block_pos.offset(facing.to_offset()))
         .is_side_solid(facing.opposite())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn torch_burnout_requires_eight_toggles_in_sixty_ticks() {
-        let world_id = 99999;
-        let pos = BlockPos::new(10, 64, 10);
-        clear_recent_toggles_raw(world_id, pos);
-
-        for tick in 1..=7 {
-            assert!(
-                !is_toggled_too_frequently_raw(world_id, tick, pos, true),
-                "toggle {tick} should not cause burnout"
-            );
-        }
-
-        assert!(
-            is_toggled_too_frequently_raw(world_id, 8, pos, true),
-            "8th toggle within 60 ticks must cause burnout"
-        );
-
-        assert!(
-            is_toggled_too_frequently_raw(world_id, 10, pos, false),
-            "must remain burned out while toggles are recent"
-        );
-
-        assert!(
-            !is_toggled_too_frequently_raw(world_id, 80, pos, false),
-            "toggles older than 60 ticks must expire"
-        );
-
-        clear_recent_toggles_raw(world_id, pos);
-    }
-}

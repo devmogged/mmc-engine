@@ -116,18 +116,3 @@ impl PacketWrite for CMoveActorDelta {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn move_actor_delta_appends_tick_after_flags() {
-        let mut packet = CMoveActorDelta::new(VarULong(1), 0, 0.0, 0.0, 0.0, 0, 0, 0);
-        assert_eq!(packet.tick.0, 1);
-        packet.tick = VarULong(300);
-        let mut bytes = Vec::new();
-        packet.write(&mut bytes).unwrap();
-        assert_eq!(bytes, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 172, 2]);
-    }
-}

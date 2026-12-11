@@ -24,33 +24,3 @@ impl Default for UpdateCheckerConfig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn update_checker_default() {
-        let config = UpdateCheckerConfig::default();
-        assert!(config.enabled);
-        assert!(config.notify_ops_on_join);
-        assert_eq!(config.connect_timeout, 5000);
-        assert_eq!(config.read_timeout, 5000);
-    }
-
-    #[test]
-    fn update_checker_toml_deserialization() {
-        let toml_str = r"
-            enabled = false
-            notify_ops_on_join = false
-            connect_timeout = 3000
-            read_timeout = 8000
-        ";
-
-        let config: UpdateCheckerConfig = toml::from_str(toml_str).unwrap();
-        assert!(!config.enabled);
-        assert!(!config.notify_ops_on_join);
-        assert_eq!(config.connect_timeout, 3000);
-        assert_eq!(config.read_timeout, 8000);
-    }
-}

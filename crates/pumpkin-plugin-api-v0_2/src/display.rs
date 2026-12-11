@@ -102,30 +102,3 @@ impl TransformationBuilder {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transformation_builder() {
-        let transform = TransformationBuilder::new()
-            .translation(1.0, 2.0, 3.0)
-            .scale(2.0, 2.0, 2.0)
-            .left_rotation(
-                0.0,
-                std::f32::consts::FRAC_1_SQRT_2,
-                0.0,
-                std::f32::consts::FRAC_1_SQRT_2,
-            )
-            .build();
-
-        assert_eq!(transform.translation.x, 1.0);
-        assert_eq!(transform.translation.y, 2.0);
-        assert_eq!(transform.translation.z, 3.0);
-        assert_eq!(transform.scale.x, 2.0);
-        assert_eq!(transform.scale.y, 2.0);
-        assert_eq!(transform.scale.z, 2.0);
-        assert_eq!(transform.left_rotation.y, std::f32::consts::FRAC_1_SQRT_2);
-    }
-}

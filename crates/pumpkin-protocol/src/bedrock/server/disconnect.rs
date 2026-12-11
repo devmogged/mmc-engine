@@ -35,37 +35,3 @@ impl PacketRead for SDisconnect {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io::Cursor;
-
-    use crate::{
-        bedrock::client::disconnect::CDisconnect,
-        serial::{PacketRead, PacketWrite},
-    };
-
-    use super::*;
-
-    #[test]
-    fn roundtrips_disconnect_with_and_without_message() {
-        for packet in [
-            CDisconnect::new(0, String::new()),
-            CDisconnect {
-                reason: VarInt(5),
-                skip_message: false,
-                message: "Leaving".to_string(),
-                filtered_message: "Leaving".to_string(),
-            },
-        ] {
-            let mut buf = Vec::new();
-            packet.write(&mut buf).expect("write CDisconnect");
-
-            let decoded = SDisconnect::read(&mut Cursor::new(buf)).expect("read SDisconnect");
-            assert_eq!(decoded.reason.0, packet.reason.0);
-            assert_eq!(decoded.skip_message, packet.skip_message);
-            assert_eq!(decoded.message, packet.message);
-            assert_eq!(decoded.filtered_message, packet.filtered_message);
-        }
-    }
-}

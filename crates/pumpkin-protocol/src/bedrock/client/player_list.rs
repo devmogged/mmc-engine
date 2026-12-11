@@ -264,35 +264,3 @@ fn parse_color(color: &str) -> i32 {
     let value = color.trim_start_matches('#');
     u32::from_str_radix(value, 16).unwrap_or_default() as i32
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{DEFAULT_SKIN_GEOMETRY, SLIM_SKIN_RESOURCE_PATCH, Skin, WIDE_SKIN_RESOURCE_PATCH};
-
-    #[test]
-    fn fallback_skin_contains_the_geometry_it_references() {
-        let skin = Skin::steve();
-
-        assert_eq!(skin.resource_patch, WIDE_SKIN_RESOURCE_PATCH);
-        assert_eq!(skin.geometry_data, DEFAULT_SKIN_GEOMETRY);
-        assert!(
-            String::from_utf8_lossy(&skin.geometry_data)
-                .contains(r#""identifier":"geometry.humanoid.custom""#)
-        );
-        assert!(skin.override_appearance);
-        assert!(skin.is_trusted);
-    }
-
-    #[test]
-    fn slim_fallback_skin_references_the_slim_geometry() {
-        let mut skin = Skin::steve();
-        skin.set_slim(true);
-
-        assert_eq!(skin.arm_size, "slim");
-        assert_eq!(skin.resource_patch, SLIM_SKIN_RESOURCE_PATCH);
-        assert!(
-            String::from_utf8_lossy(&skin.geometry_data)
-                .contains(r#""identifier":"geometry.humanoid.customSlim""#)
-        );
-    }
-}

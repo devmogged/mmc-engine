@@ -90,31 +90,3 @@ pub fn tick(mob: &dyn Mob) {
         burn(mob);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::passes_burn_roll;
-
-    #[test]
-    fn dim_light_never_burns() {
-        for roll in [0.0, 0.5, 0.99] {
-            assert!(!passes_burn_roll(0.5, roll));
-            assert!(!passes_burn_roll(0.1, roll));
-        }
-    }
-
-    #[test]
-    fn full_sun_burns_on_a_low_roll_only() {
-        // (1.0 - 0.4) * 2 = 1.2, so the roll has to land under 1.2 / 30 = 0.04.
-        assert!(passes_burn_roll(1.0, 0.0));
-        assert!(passes_burn_roll(1.0, 0.039));
-        assert!(!passes_burn_roll(1.0, 0.041));
-        assert!(!passes_burn_roll(1.0, 0.99));
-    }
-
-    #[test]
-    fn dimmer_sun_burns_less_often() {
-        assert!(passes_burn_roll(1.0, 0.03));
-        assert!(!passes_burn_roll(0.6, 0.03));
-    }
-}

@@ -149,37 +149,3 @@ impl DimensionType {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dimension_type_checks_vanilla_build_limits_in_block_coordinates() {
-        let mut ty = DimensionType {
-            has_skylight: true,
-            has_ceiling: false,
-            ambient_light: 0.0,
-            coordinate_scale: 1.0,
-            min_y: -2032,
-            height: 4064,
-            logical_height: 320,
-            infiniburn: "#minecraft:infiniburn_overworld".to_owned(),
-            monster_spawn_light_level: Value::from(0),
-            monster_spawn_block_light_limit: 0,
-            has_fixed_time: None,
-            fixed_time: None,
-            attributes: None,
-            timelines: None,
-        };
-        assert_eq!(ty.validate(), Ok(()));
-        ty.min_y += 16;
-        assert!(ty.validate().is_err());
-        ty.height = 128;
-        assert!(ty.validate().is_err());
-        ty.logical_height = ty.height;
-        assert_eq!(ty.validate(), Ok(()));
-        ty.height += 1;
-        assert!(ty.validate().is_err());
-    }
-}

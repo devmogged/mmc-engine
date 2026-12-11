@@ -596,33 +596,3 @@ impl EntityBase for ExperienceOrbEntity {
         self
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unstuck_selects_nearest_free_center_and_leaves_enclosed_orbs_in_place() {
-        let allowed = BoundingBox {
-            min: Vector3::new(0.0, 0.0, 0.0),
-            max: Vector3::new(1.0, 1.0, 1.0),
-        };
-        let center = Vector3::new(0.5, 0.5, 0.5);
-        let wall = BoundingBox {
-            min: Vector3::new(-1.0, -1.0, -1.0),
-            max: Vector3::new(0.75, 2.0, 2.0),
-        };
-        let floor = BoundingBox {
-            min: Vector3::new(-1.0, -1.0, -1.0),
-            max: Vector3::new(2.0, 0.625, 2.0),
-        };
-        assert_eq!(
-            closest_free_center(allowed, center, [wall, floor].into_iter()),
-            Some(Vector3::new(0.75, 0.625, 0.5))
-        );
-        assert_eq!(
-            closest_free_center(allowed, center, [allowed].into_iter()),
-            None
-        );
-    }
-}

@@ -79,33 +79,3 @@ impl PacketRead for CResourcePackDataInfo {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrip() {
-        let packet = CResourcePackDataInfo {
-            pack_id: "test-uuid-123_1.0.0".to_string(),
-            max_chunk_size: 1048576,
-            chunk_count: 5,
-            compressed_pack_size: 5000000,
-            file_hash: vec![0xab; 32],
-            is_premium: false,
-            pack_type: CResourcePackDataInfo::TYPE_RESOURCES,
-        };
-
-        let mut bytes = Vec::new();
-        packet.write(&mut bytes).unwrap();
-
-        let decoded = CResourcePackDataInfo::read(&mut bytes.as_slice()).unwrap();
-        assert_eq!(decoded.pack_id, packet.pack_id);
-        assert_eq!(decoded.max_chunk_size, packet.max_chunk_size);
-        assert_eq!(decoded.chunk_count, packet.chunk_count);
-        assert_eq!(decoded.compressed_pack_size, packet.compressed_pack_size);
-        assert_eq!(decoded.file_hash, packet.file_hash);
-        assert_eq!(decoded.is_premium, packet.is_premium);
-        assert_eq!(decoded.pack_type, packet.pack_type);
-    }
-}

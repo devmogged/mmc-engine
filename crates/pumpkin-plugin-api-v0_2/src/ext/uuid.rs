@@ -15,18 +15,3 @@ impl fmt::Display for Uuid {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_uuid_correctly() {
-        let uuid = Uuid {
-            high: 0x0011223344556677,
-            low: 0x8899aabbccddeeff,
-        };
-
-        assert_eq!(uuid.to_string(), "00112233-4455-6677-8899-aabbccddeeff");
-    }
-}

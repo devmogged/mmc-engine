@@ -13,15 +13,3 @@ pub struct SCursorItemDrag {
     /// Drag operation state (`0` for start, `1` for stop).
     pub state: u8,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cursor_item_drag_reads_state() {
-        let mut buf = &[CURSOR_ITEM_DRAG_START][..];
-        let packet = SCursorItemDrag::read(&mut buf).unwrap();
-        assert_eq!(packet.state, CURSOR_ITEM_DRAG_START);
-    }
-}

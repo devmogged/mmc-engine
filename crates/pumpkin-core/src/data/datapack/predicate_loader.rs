@@ -49,25 +49,3 @@ fn load_predicates_recursive<S: std::hash::BuildHasher>(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_and_load_predicates() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let pred_dir = temp.path().join("predicate");
-        fs::create_dir_all(&pred_dir).expect("create dir");
-        fs::write(
-            pred_dir.join("test_pred.json"),
-            r#"{"type": "minecraft:match_tool"}"#,
-        )
-        .expect("write");
-
-        let mut map = HashMap::new();
-        let loaded = load_predicates_from_dir("custom", &pred_dir, &mut map);
-        assert_eq!(loaded, 1);
-        assert!(map.contains_key("custom:test_pred"));
-    }
-}

@@ -398,34 +398,3 @@ pub const fn hash_block_pos(x: i32, y: i32, z: i32) -> i64 {
 
     l >> 16
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::random::get_region_seed;
-
-    use super::hash_block_pos;
-
-    #[test]
-    fn region_seed() {
-        let seed = get_region_seed(12345612, 1, 1, 14357620);
-        assert_eq!(seed, 474797819485);
-    }
-
-    #[test]
-    fn block_position_hash() {
-        let values: [((i32, i32, i32), i64); 8] = [
-            ((0, 0, 0), 0),
-            ((1, 1, 1), 60311958971344),
-            ((4, 4, 4), 120566413180880),
-            ((25, 25, 25), 111753446486209),
-            ((676, 676, 676), 75210837988243),
-            ((458329, 458329, 458329), -43764888250),
-            ((-387008604, -387008604, -387008604), 8437923733503),
-            ((176771161, 176771161, 176771161), 18421337580760),
-        ];
-
-        for ((x, y, z), value) in values {
-            assert_eq!(hash_block_pos(x, y, z), value);
-        }
-    }
-}

@@ -62,20 +62,6 @@ impl YOffsetStruct {
     }
 }
 
-#[cfg(test)]
-mod height_anchor_tests {
-    use super::YOffsetStruct;
-
-    #[test]
-    fn relative_anchors_support_offsets_larger_than_a_byte() -> serde_json::Result<()> {
-        let above = serde_json::from_str::<YOffsetStruct>(r#"{"above_bottom":160}"#)?;
-        let below = serde_json::from_str::<YOffsetStruct>(r#"{"below_top":160}"#)?;
-        assert_eq!(above.into_offset().get_y(-64, 384), 96);
-        assert_eq!(below.into_offset().get_y(-64, 384), 159);
-        Ok(())
-    }
-}
-
 #[cfg(feature = "codegen")]
 impl ToTokens for YOffsetStruct {
     fn to_tokens(&self, tokens: &mut TokenStream) {

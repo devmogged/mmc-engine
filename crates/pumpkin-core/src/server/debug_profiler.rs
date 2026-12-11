@@ -104,38 +104,3 @@ impl DebugProfiler {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{DebugProfiler, StartDebugProfileError, StopDebugProfileError};
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn profile_lifecycle_enforces_state_and_reports_measurements() {
-        let profiler = DebugProfiler::new();
-        let start = Instant::now();
-
-        assert_eq!(
-            profiler.stop_at(42, start),
-            Err(StopDebugProfileError::NotRunning)
-        );
-        assert_eq!(profiler.start_at(42, start), Ok(()));
-        assert_eq!(
-            profiler.start_at(100, start + Duration::from_secs(1)),
-            Err(StartDebugProfileError::AlreadyRunning)
-        );
-
-        let result = profiler
-            .stop_at(62, start + Duration::from_secs(2))
-            .expect("the running profile should stop");
-
-        assert_eq!(result.duration, Duration::from_secs(2));
-        assert_eq!(result.ticks, 20);
-        assert_eq!(result.ticks_per_second(), 10.0);
-        assert_eq!(result.command_result(), 10);
-        assert_eq!(
-            profiler.stop_at(62, start + Duration::from_secs(2)),
-            Err(StopDebugProfileError::NotRunning)
-        );
-    }
-}

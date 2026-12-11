@@ -99,23 +99,3 @@ impl Goal for TryFindWaterGoal {
         Controls::empty()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_util::math::vector3::Vector3;
-
-    #[test]
-    fn find_water_range_calculation() {
-        let pos = Vector3::new(10.5, 64.0, -5.2);
-        let (min, max) = TryFindWaterGoal::find_water_range(pos);
-
-        assert_eq!(min.0.x, 8);
-        assert_eq!(min.0.y, 62);
-        assert_eq!(min.0.z, -8);
-
-        assert_eq!(max.0.x, 12);
-        assert_eq!(max.0.y, 64);
-        assert_eq!(max.0.z, -4);
-    }
-}

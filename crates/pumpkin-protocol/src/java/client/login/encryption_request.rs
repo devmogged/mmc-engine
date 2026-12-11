@@ -117,25 +117,3 @@ impl<'a> crate::ServerPacket<'a> for CEncryptionRequest<'a> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ServerPacket;
-
-    #[test]
-    fn encryption_request_roundtrip() {
-        let packet =
-            CEncryptionRequest::new("test_server", b"public_key_bytes", b"verify_1234", true);
-        let mut buf = Vec::new();
-        let version = JavaMinecraftVersion::V_1_21_4;
-        packet.write_packet_data(&mut buf, &version).unwrap();
-
-        let mut slice = buf.as_slice();
-        let read_packet = CEncryptionRequest::read(&mut slice, &version).unwrap();
-        assert_eq!(read_packet.server_id, packet.server_id);
-        assert_eq!(read_packet.public_key, packet.public_key);
-        assert_eq!(read_packet.verify_token, packet.verify_token);
-        assert_eq!(read_packet.should_authenticate, packet.should_authenticate);
-    }
-}

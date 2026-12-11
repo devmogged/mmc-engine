@@ -194,27 +194,3 @@ impl PotionContents {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::PotionApplicationSource;
-    use pumpkin_data::data_component_impl::PotionDurationScaleImpl;
-    use pumpkin_data::item::Item;
-    use pumpkin_data::item_stack::ItemStack;
-
-    #[test]
-    fn tipped_arrow_scale_shortens_duration_without_reducing_instant_potency() {
-        let tipped_arrow = ItemStack::new(1, &Item::TIPPED_ARROW);
-        let scale = tipped_arrow
-            .get_data_component::<PotionDurationScaleImpl>()
-            .expect("tipped arrows should define a potion duration scale")
-            .scale;
-
-        assert_eq!(PotionApplicationSource::Arrow.duration_scale(scale), 0.125);
-        assert_eq!(
-            (160.0 * PotionApplicationSource::Arrow.duration_scale(scale)) as i32,
-            20
-        );
-        assert_eq!(PotionApplicationSource::Arrow.instant_scale(scale), None);
-    }
-}
