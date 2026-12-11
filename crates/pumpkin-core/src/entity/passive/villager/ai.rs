@@ -171,13 +171,6 @@ fn build_lazy_activity(mob: &dyn Mob, activity: Activity) -> Option<ActivityData
 }
 
 pub(super) fn make_brain(villager: &VillagerEntity, packed: &PackedMemories) -> Brain {
-    let profession = villager
-        .villager_data
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .profession_enum();
-    let is_baby = villager.get_mob_entity().living_entity.is_baby();
-
     const WORK_COND: &[(
         crate::entity::ai::brain::memory::MemoryModuleId,
         MemoryStatus,
@@ -221,6 +214,13 @@ pub(super) fn make_brain(villager: &VillagerEntity, packed: &PackedMemories) -> 
         meta(Activity::Raid, &[]),
         meta(Activity::Hide, &[]),
     ];
+
+    let profession = villager
+        .villager_data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .profession_enum();
+    let is_baby = villager.get_mob_entity().living_entity.is_baby();
 
     let mut brain = BrainProvider {
         memory_types: &[],
