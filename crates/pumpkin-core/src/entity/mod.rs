@@ -521,6 +521,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .and_then(|mob| mob.get_mob_entity().audited_reach(mob))
     }
 
+    /// True when this entity's next tick cannot read or mutate any other entity,
+    /// write any block, invoke global/plugin hooks, or participate in passengers/vehicles.
+    /// When every tickable entity is trivially isolated, `World::tick` can bypass
+    /// `entity_islands` planning entirely and tick them in parallel directly.
+    fn is_trivially_isolated(&self) -> bool {
+        false
+    }
+
     fn get_mob(&self) -> Option<&dyn mob::Mob> {
         None
     }
@@ -1882,7 +1890,6 @@ struct EntityCold {
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
-#[repr(C)]
 pub struct Entity {
     /// A unique identifier for the entity
     pub entity_id: i32,

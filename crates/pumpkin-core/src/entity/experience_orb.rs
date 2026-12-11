@@ -448,6 +448,12 @@ impl EntityBase for ExperienceOrbEntity {
     /// Vanilla `ExperienceOrb.doWaterSplashEffect` does nothing.
     fn do_water_splash_effect(&self, _caller: &dyn EntityBase) {}
 
+    fn is_trivially_isolated(&self) -> bool {
+        let entity = &self.entity;
+        let world = entity.world.load();
+        self.is_resting(&world) && !world.has_nearby_alive_player(entity.pos.load(), 8.5)
+    }
+
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();

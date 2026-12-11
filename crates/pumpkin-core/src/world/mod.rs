@@ -3174,7 +3174,26 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .should_plan(tickable.len());
-        let islands = if plan_islands {
+        let all_trivially_isolated = plan_islands
+            && !tickable.is_empty()
+            && if tickable.len() >= 256 {
+                tickable
+                    .par_iter()
+                    .all(|(entity, _)| entity.is_trivially_isolated())
+            } else {
+                tickable
+                    .iter()
+                    .all(|(entity, _)| entity.is_trivially_isolated())
+            };
+        let all_trivially_isolated = all_trivially_isolated
+            && self
+                .island_schedule
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record_plan(1);
+        let islands = if all_trivially_isolated {
+            None
+        } else if plan_islands {
             let islands = (|| {
                 let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
                     .par_chunks(256)
@@ -3306,7 +3325,25 @@ impl World {
             self.tick_snapshot_active.store(true, Ordering::Release);
             EntityTickSnapshotGuard { world: self }
         };
-        if let Some(islands) = islands {
+        if all_trivially_isolated {
+            let chunk_size =
+                (tickable.len() / (rayon::current_num_threads() * 4).clamp(16, 128)).max(1);
+            tickable.par_chunks(chunk_size).enumerate().for_each_init(
+                || self.enter_chunk_lookup_cache(),
+                |_cache, (chunk_idx, chunk)| {
+                    let base_index = chunk_idx * chunk_size;
+                    for (offset, (entity, _)) in chunk.iter().enumerate() {
+                        let base = entity.get_entity();
+                        if base.is_removed() {
+                            continue;
+                        }
+                        set_turn_order(base_index + offset);
+                        tick_entity(entity.as_ref(), server);
+                    }
+                    order::set_entity_order(None);
+                },
+            );
+        } else if let Some(islands) = islands {
             // A late switch to Peaceful can require removals with unbounded effects.
             // Skip the mob's turn. Other entities can still find, damage, or kill it
             // before the serial discard runs.

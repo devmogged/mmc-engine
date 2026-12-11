@@ -371,29 +371,30 @@ impl ItemEntity {
         from.item_count = (i16::from(from.item_count) - delta).clamp(0, i16::from(u8::MAX)) as u8;
     }
 
-    /// Vanilla `ItemEntity.isMergable`.
-    fn is_mergeable(&self) -> bool {
+    /// Vanilla `ItemEntity.isMergable`, returning the item's numeric id when mergeable
+    /// so `merge_with_neighbours` can skip `try_merge_with` for mismatched item types.
+    fn mergeable_item_id(&self) -> Option<u16> {
         let age = self.item_age.load(Ordering::Relaxed);
         if self.entity.removed.load(Ordering::SeqCst)
             || self.pickup_delay.load(Ordering::Relaxed) == INFINITE_PICKUP_DELAY
             || age == INFINITE_LIFETIME
             || age >= LIFETIME
         {
-            return false;
+            return None;
         }
         // Blocking is safe here, a skipped check would delay the merge by up to 40 ticks.
         let item_stack = self
             .item_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        item_stack.item_count < item_stack.get_max_stack_size()
+        (item_stack.item_count < item_stack.get_max_stack_size()).then_some(item_stack.item.id)
     }
 
     /// Vanilla `ItemEntity.mergeWithNeighbours`.
     fn merge_with_neighbours(&self) {
-        if !self.is_mergeable() {
+        let Some(self_item_id) = self.mergeable_item_id() else {
             return;
-        }
+        };
 
         let bounding_box =
             self.entity
@@ -405,7 +406,9 @@ impl ItemEntity {
             let Some(item) = other.get_item_entity() else {
                 return std::ops::ControlFlow::Continue(());
             };
-            if item.entity.entity_id == self.entity.entity_id || !item.is_mergeable() {
+            if item.entity.entity_id == self.entity.entity_id
+                || item.mergeable_item_id() != Some(self_item_id)
+            {
                 return std::ops::ControlFlow::Continue(());
             }
 
@@ -905,6 +908,25 @@ impl EntityBase for ItemEntity {
                 .get_player_by_uuid(uuid)
                 .map(|player| player as Arc<dyn EntityBase>)
         })
+    }
+
+    fn is_trivially_isolated(&self) -> bool {
+        let entity = &self.entity;
+        let world = entity.world.load();
+        if !self.is_resting(&world) {
+            return false;
+        }
+        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+        if next_tick % 40 == 0 {
+            return false;
+        }
+        let age = self.item_age.load(Relaxed);
+        if age != INFINITE_LIFETIME && age >= LIFETIME - 1 {
+            return false;
+        }
+        let y = entity.pos.load().y;
+        !self.item_tick.load().is_some_and(|hook| hook.applies(y))
+            && y >= f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
     }
 
     fn audited_reach(&self) -> Option<AuditedReach> {
