@@ -41,7 +41,7 @@ pub fn compress_append(input: &[u8], out: &mut Vec<u8>) -> Result<(), CompressEr
 }
 
 /// Releases pooled zstd compression contexts when chunk I/O and generation are idle.
-pub(crate) fn clear_compressor_pool() {
+pub fn clear_compressor_pool() {
     let mut pool = COMPRESSOR_POOL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
