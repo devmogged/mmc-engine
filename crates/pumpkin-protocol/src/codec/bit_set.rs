@@ -3,6 +3,7 @@ use std::io::Write;
 
 use crate::ReadingError;
 use crate::WritingError;
+use crate::codec::var_int::VarInt;
 use crate::ser::NetworkReadExt;
 use crate::ser::NetworkWriteExt;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -122,6 +123,22 @@ impl BitSet {
         write.write_slice(&bytes)
     }
 
+    /// Encodes a single-word bit set without allocating.
+    pub fn encode_word_with_version(
+        word: u64,
+        write: &mut impl Write,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        if *version < JavaMinecraftVersion::V_26_3 {
+            write.write_var_int(&VarInt(1))?;
+            return write.write_i64_be(word as i64);
+        }
+
+        let len = (u64::BITS - word.leading_zeros()).div_ceil(8);
+        write.write_var_int(&VarInt(len as i32))?;
+        write.write_slice(&word.to_le_bytes()[..len as usize])
+    }
+
     pub fn decode_with_version(
         read: &mut impl Read,
         version: &JavaMinecraftVersion,
@@ -141,5 +158,31 @@ impl BitSet {
             *word = i64::from_le_bytes(buf);
         }
         Ok(Self(array.into_boxed_slice()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_word_light_masks_follow_protocol_version() -> Result<(), Box<dyn std::error::Error>> {
+        let masks: [(JavaMinecraftVersion, u64, &[u8]); 3] = [
+            (JavaMinecraftVersion::V_26_3, 0x0102_0001, &[4, 1, 0, 2, 1]),
+            (JavaMinecraftVersion::V_26_3, 0, &[0]),
+            (
+                JavaMinecraftVersion::V_26_2,
+                0x0102_0001,
+                &[1, 0, 0, 0, 0, 1, 2, 0, 1],
+            ),
+        ];
+        for (version, word, expected) in masks {
+            let mut bytes = Vec::new();
+            BitSet::encode_word_with_version(word, &mut bytes, &version)?;
+            assert_eq!(bytes, expected);
+            let decoded = BitSet::decode_with_version(&mut bytes.as_slice(), &version)?;
+            assert_eq!(decoded.as_u64(), word);
+        }
+        Ok(())
     }
 }

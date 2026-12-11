@@ -3,6 +3,7 @@ use super::util::write_compound_nbt;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::codec::bit_set::BitSet;
 use pumpkin_protocol::codec::item_stack_seralizer::item_client_nbt;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::ser::NetworkWriteExt;
@@ -284,8 +285,7 @@ pub(crate) fn write_chunk_data_with_shapes(
             sky_light_empty_mask,
             block_light_empty_mask,
         ] {
-            write.write_var_int(&VarInt(1))?;
-            write.write_i64_be(mask as i64)?;
+            BitSet::encode_word_with_version(mask, &mut write, &version)?;
         }
 
         let light_data_size: VarInt = VarInt(LightContainer::ARRAY_SIZE as i32);
