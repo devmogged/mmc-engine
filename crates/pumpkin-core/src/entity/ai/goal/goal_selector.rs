@@ -6,7 +6,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BorrowKind {
@@ -31,7 +31,7 @@ struct RegisteredGoal {
     should_run_every_tick: AtomicBool,
     controls: AtomicCell<Controls>,
     goal: Mutex<GoalSlot>,
-    available: Condvar,
+    available: OnceLock<Box<Condvar>>,
 }
 
 struct BorrowedGoal<'a> {
@@ -50,8 +50,8 @@ impl Drop for BorrowedGoal<'_> {
         slot.borrowed = None;
         let has_waiters = slot.waiters > 0;
         drop(slot);
-        if has_waiters {
-            self.entry.available.notify_all();
+        if has_waiters && let Some(available) = self.entry.available.get() {
+            available.notify_all();
         }
     }
 }
@@ -80,6 +80,7 @@ impl RegisteredGoal {
             slot.waiters += 1;
             slot = self
                 .available
+                .get_or_init(|| Box::new(Condvar::new()))
                 .wait(slot)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slot.waiters -= 1;
@@ -109,6 +110,7 @@ impl RegisteredGoal {
                     slot.waiters += 1;
                     slot = self
                         .available
+                        .get_or_init(|| Box::new(Condvar::new()))
                         .wait(slot)
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     slot.waiters -= 1;
@@ -193,7 +195,7 @@ impl GoalSelector {
                 borrowed: None,
                 waiters: 0,
             }),
-            available: Condvar::new(),
+            available: OnceLock::new(),
         });
         let mut state = Self::lock(self);
         let goals = Arc::make_mut(&mut state.goals);

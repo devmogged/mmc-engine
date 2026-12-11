@@ -1889,6 +1889,71 @@ struct MultipartFrame {
     previous: Vec<(BoundingBox, f32)>,
 }
 
+/// Compact 4-byte reader/writer gate replacing 56-byte `std::sync::RwLock<()>`
+/// on every `Entity`. Readers use an atomic CAS fast path; exclusive writers
+/// are always non-blocking (`try_write`).
+struct CheckpointGate {
+    state: AtomicU32,
+}
+
+impl CheckpointGate {
+    const WRITER_BIT: u32 = 1 << 31;
+
+    const fn new() -> Self {
+        Self {
+            state: AtomicU32::new(0),
+        }
+    }
+
+    #[inline]
+    fn read(&self) -> CheckpointMutationGuard<'_> {
+        loop {
+            let cur = self.state.load(Ordering::Relaxed);
+            if cur & Self::WRITER_BIT != 0 {
+                std::thread::yield_now();
+                continue;
+            }
+            if self
+                .state
+                .compare_exchange_weak(cur, cur + 1, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return CheckpointMutationGuard { gate: self };
+            }
+        }
+    }
+
+    #[inline]
+    fn try_write(&self) -> Option<CheckpointExclusiveGuard<'_>> {
+        self.state
+            .compare_exchange(0, Self::WRITER_BIT, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| CheckpointExclusiveGuard { gate: self })
+    }
+}
+
+pub struct CheckpointMutationGuard<'a> {
+    gate: &'a CheckpointGate,
+}
+
+impl Drop for CheckpointMutationGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.gate.state.fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub struct CheckpointExclusiveGuard<'a> {
+    gate: &'a CheckpointGate,
+}
+
+impl Drop for CheckpointExclusiveGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.gate.state.store(0, Ordering::Release);
+    }
+}
+
 /// Cold optional entity state allocated lazily on first use.
 #[derive(Default)]
 struct EntityCold {
@@ -2097,7 +2162,7 @@ pub struct Entity {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Ordinary writers share this gate; a durable transfer takes it
     /// exclusively and must never wait for a participant while holding it.
-    checkpoint_mutation: std::sync::RwLock<()>,
+    checkpoint_mutation: CheckpointGate,
 }
 
 /// Entity bounds that keep the world's spatial queries current when written.
@@ -2420,7 +2485,7 @@ impl Entity {
             last_sent_pos: AtomicCell::new(position),
             last_sent_velocity: AtomicCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
-            checkpoint_mutation: std::sync::RwLock::new(()),
+            checkpoint_mutation: CheckpointGate::new(),
         }
     }
 
@@ -8159,18 +8224,16 @@ impl Entity {
     /// Acquire shared access for an ordinary mutation. Exclusive checkpoint
     /// acquisition is nonblocking, so nested shared mutation cannot wait on
     /// a queued exclusive writer.
-    pub fn checkpoint_mutation(&self) -> std::sync::RwLockReadGuard<'_, ()> {
-        self.checkpoint_mutation
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub fn checkpoint_mutation(&self) -> CheckpointMutationGuard<'_> {
+        self.checkpoint_mutation.read()
     }
 
     /// Lock order: world lifecycle gate, then participant mutation gates,
     /// then participant data/inventory locks, then the journal archive.
     /// Exclusive gates and data locks must be tried, never waited on: an
     /// ordinary mutation may already hold another participant's lock.
-    pub fn try_checkpoint_mutation(&self) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
-        self.checkpoint_mutation.try_write().ok()
+    pub fn try_checkpoint_mutation(&self) -> Option<CheckpointExclusiveGuard<'_>> {
+        self.checkpoint_mutation.try_write()
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: NbtTag) {
