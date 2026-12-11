@@ -3285,9 +3285,10 @@ impl World {
                 base.remove_leash();
             }
         };
-        let is_peaceful = self.level_info.load().difficulty == Difficulty::Peaceful;
-        let should_discard =
-            |index: usize| is_peaceful && despawns_in_peaceful(tickable[index].0.as_ref());
+        let should_discard = |index: usize| {
+            self.level_info.load().difficulty == Difficulty::Peaceful
+                && despawns_in_peaceful(tickable[index].0.as_ref())
+        };
         let tick_snapshot = {
             let lt = self
                 .level_time

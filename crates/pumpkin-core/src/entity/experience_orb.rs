@@ -304,18 +304,18 @@ impl ExperienceOrbEntity {
                 let nearest = entity.world.load().get_nearest_player(pos, 8.0, |player| {
                     !player.is_spectator() && !player.living_entity.is_dead_or_dying()
                 });
-                match nearest {
-                    Some(player) => {
-                        self.following_player.set(&player);
-                        Some(player)
-                    }
-                    None => {
+                nearest.map_or_else(
+                    || {
                         if had_target {
                             self.following_player.clear();
                         }
                         None
-                    }
-                }
+                    },
+                    |player| {
+                        self.following_player.set(&player);
+                        Some(player)
+                    },
+                )
             }
         };
         let Some(player) = target_player else {
