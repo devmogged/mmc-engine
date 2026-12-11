@@ -274,12 +274,28 @@ impl<P: LightProvider> LightPropagator<P> {
         self.propagate_with_bounds(cache, min_x, max_x, min_z, max_z);
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn propagate_with_bounds(
         &mut self,
         cache: &mut Cache,
         min_x: i32,
         max_x: i32,
+        min_z: i32,
+        max_z: i32,
+    ) {
+        let min_y = cache.bottom_y() as i32;
+        let max_y = min_y + cache.height() as i32;
+        self.propagate_with_box(cache, min_x, max_x, min_y, max_y, min_z, max_z);
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines)]
+    fn propagate_with_box(
+        &mut self,
+        cache: &mut Cache,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
         min_z: i32,
         max_z: i32,
     ) {
@@ -289,8 +305,13 @@ impl<P: LightProvider> LightPropagator<P> {
         let cache_x = cache.x;
         let cache_z = cache.z;
         let cache_size = cache.size;
-        let min_y = cache.bottom_y() as i32;
-        let max_y = min_y + cache.height() as i32;
+        let world_min_y = cache.bottom_y() as i32;
+        let world_max_y = world_min_y + cache.height() as i32;
+        let min_y = min_y.max(world_min_y);
+        let max_y = max_y.min(world_max_y);
+        if min_y >= max_y || min_x >= max_x || min_z >= max_z {
+            return;
+        }
 
         let size_x = (max_x - min_x).max(0) as usize;
         let size_z = (max_z - min_z).max(0) as usize;
@@ -307,7 +328,7 @@ impl<P: LightProvider> LightPropagator<P> {
             let px = pos.0.x;
             let py = pos.0.y;
             let pz = pos.0.z;
-            let current_light = if py < min_y || py >= max_y {
+            let current_light = if py < world_min_y || py >= world_max_y {
                 P::get_light(cache, pos)
             } else {
                 let p_rel_x = (px >> 4) - cache_x;
@@ -317,7 +338,7 @@ impl<P: LightProvider> LightPropagator<P> {
                     match &cache.chunks[p_chunk_idx] {
                         Chunk::Proto(c) => P::get_light_proto(
                             c,
-                            ((py - min_y) >> 4) as usize,
+                            ((py - world_min_y) >> 4) as usize,
                             (px & 15) as usize,
                             (py & 15) as usize,
                             (pz & 15) as usize,
@@ -344,11 +365,14 @@ impl<P: LightProvider> LightPropagator<P> {
                 let ny = neighbor_pos.0.y;
                 let nz = neighbor_pos.0.z;
 
-                if self.visited.is_visited(nx, ny, nz) {
-                    continue;
-                }
-
-                if ny < min_y || ny >= max_y {
+                if nx < min_x
+                    || nx >= max_x
+                    || nz < min_z
+                    || nz >= max_z
+                    || ny < min_y
+                    || ny >= max_y
+                    || self.visited.is_visited(nx, ny, nz)
+                {
                     continue;
                 }
 
@@ -362,7 +386,7 @@ impl<P: LightProvider> LightPropagator<P> {
                 let local_x = (nx & 15) as usize;
                 let local_z = (nz & 15) as usize;
 
-                let section_idx = ((ny - min_y) >> 4) as usize;
+                let section_idx = ((ny - world_min_y) >> 4) as usize;
                 let local_y = (ny & 15) as usize;
 
                 let max_possible = if current_light == 15 && dir == BlockDirection::Down {
@@ -377,7 +401,7 @@ impl<P: LightProvider> LightPropagator<P> {
                         if light >= max_possible {
                             continue;
                         }
-                        let local_y_proto = ny - min_y;
+                        let local_y_proto = ny - world_min_y;
                         let state_id =
                             c.get_block_state_raw(local_x as i32, local_y_proto, local_z as i32);
                         let op = if state_id == last_id {
@@ -423,6 +447,10 @@ impl<P: LightProvider> LightPropagator<P> {
                     }
                 };
 
+                if opacity >= 15 {
+                    self.visited.test_and_set(nx, ny, nz);
+                    continue;
+                }
                 let new_level = P::propagate_level(current_light, opacity, dir);
 
                 if new_level > neighbor_light {
@@ -530,6 +558,8 @@ impl BlockLightPropagator {
         let end_z = start_z + 18;
 
         let mut last_zero_id = BlockStateId::AIR;
+        let mut min_lum_y = max_y;
+        let mut max_lum_y = min_y;
         let min_cx = start_x >> 4;
         let max_cx = (end_x - 1) >> 4;
         let min_cz = start_z >> 4;
@@ -587,6 +617,8 @@ impl BlockLightPropagator {
                                         let local_y = (y & 15) as usize;
                                         c.light.block_light[section_idx]
                                             .set(local_x, local_y, local_z, emission);
+                                        min_lum_y = min_lum_y.min(y);
+                                        max_lum_y = max_lum_y.max(y);
                                         let pos = BlockPos(Vector3::new(x, y, z));
                                         self.queue.push_back(PropagationEntry {
                                             pos,
@@ -637,6 +669,8 @@ impl BlockLightPropagator {
                                         }
                                         light_engine.block_light[section_idx]
                                             .set(local_x, local_y, local_z, emission);
+                                        min_lum_y = min_lum_y.min(y);
+                                        max_lum_y = max_lum_y.max(y);
                                         let pos = BlockPos(Vector3::new(x, y, z));
                                         self.queue.push_back(PropagationEntry {
                                             pos,
@@ -651,7 +685,21 @@ impl BlockLightPropagator {
             }
         }
 
-        self.propagate(cache);
+        if !self.queue.is_empty() {
+            let cache_min_x = cache.x * 16;
+            let cache_min_z = cache.z * 16;
+            let cache_max_x = cache_min_x + cache.size * 16;
+            let cache_max_z = cache_min_z + cache.size * 16;
+            self.propagate_with_box(
+                cache,
+                (start_x - 14).max(cache_min_x),
+                (end_x + 14).min(cache_max_x),
+                (min_lum_y - 14).max(min_y),
+                (max_lum_y + 15).min(max_y),
+                (start_z - 14).max(cache_min_z),
+                (end_z + 14).min(cache_max_z),
+            );
+        }
     }
 }
 
@@ -845,6 +893,23 @@ impl SkyLightPropagator {
                     top_y.max(max_neighbor_top)
                 };
 
+                let get_col_light = |nx: i32, ny: i32, nz: i32, sec_idx: usize, ly: usize| -> u8 {
+                    let rx = (nx >> 4) - cache.x;
+                    let rz = (nz >> 4) - cache.z;
+                    if rx < 0 || rx >= cache.size || rz < 0 || rz >= cache.size {
+                        return 15;
+                    }
+                    let cidx = (rx * cache.size + rz) as usize;
+                    match &cache.chunks[cidx] {
+                        Chunk::Proto(c) => c
+                            .light
+                            .sky_light
+                            .get(sec_idx)
+                            .map_or(15, |s| s.get((nx & 15) as usize, ly, (nz & 15) as usize)),
+                        Chunk::Level(_) => get_sky_light(cache, BlockPos(Vector3::new(nx, ny, nz))),
+                    }
+                };
+
                 for y in (bottom_y..=max_check_y).rev() {
                     let pos = BlockPos(Vector3::new(x, y, z));
                     let section_idx = ((y - bottom_y) >> 4) as usize;
@@ -867,9 +932,29 @@ impl SkyLightPropagator {
                         continue;
                     }
 
-                    if is_proto || y == top_y || y < max_neighbor_top {
+                    if is_proto {
+                        // In a Proto chunk after the vertical column pass, Up has >= light
+                        // and Down already received the vertical pass value, so this cell
+                        // can only improve a horizontal neighbor with light < light - 1.
+                        let target = light - 1;
+                        let needs_prop = (lx > 0
+                            && get_col_light(x - 1, y, z, section_idx, local_y) < target)
+                            || (lx + 1 < 18
+                                && get_col_light(x + 1, y, z, section_idx, local_y) < target)
+                            || (lz > 0
+                                && get_col_light(x, y, z - 1, section_idx, local_y) < target)
+                            || (lz + 1 < 18
+                                && get_col_light(x, y, z + 1, section_idx, local_y) < target);
+                        if !needs_prop {
+                            continue;
+                        }
                         let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
-
+                        self.queue.push_back(PropagationEntry {
+                            pos,
+                            skip_direction: skip_dir,
+                        });
+                    } else if y == top_y || y < max_neighbor_top {
+                        let skip_dir = (y >= top_y).then_some(BlockDirection::Up);
                         self.queue.push_back(PropagationEntry {
                             pos,
                             skip_direction: skip_dir,
@@ -879,7 +964,15 @@ impl SkyLightPropagator {
             }
         }
 
-        self.propagate_with_bounds(cache, start_x, end_x, start_z, end_z);
+        self.propagate_with_box(
+            cache,
+            start_x,
+            end_x,
+            bottom_y,
+            max_top_y + 1,
+            start_z,
+            end_z,
+        );
     }
 }
 
