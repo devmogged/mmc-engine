@@ -88,6 +88,68 @@ impl<'a> LightChunkCache<'a> {
         Some(id.to_state())
     }
 
+    /// Reads the block light at `pos` and all 6 cardinal neighbors (in `BlockDirection::all()` order).
+    /// When `pos` is strictly inside a chunk (`1 <= lx <= 14 && 1 <= lz <= 14`), acquires
+    /// `chunk.light_engine.lock()` once instead of 7 times.
+    #[inline]
+    fn get_block_light_and_neighbors(
+        &mut self,
+        level: &Level,
+        pos: &BlockPos,
+        min_y: i32,
+        max_y: i32,
+    ) -> (Option<u8>, [Option<u8>; 6]) {
+        let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
+        let lx = rel.x as usize;
+        let lz = rel.z as usize;
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let Some(chunk) = self.get(level, chunk_pos) else {
+                return (None, [None; 6]);
+            };
+            let chunk_min_y = chunk.section.min_y;
+            let light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let read_at = |x: usize, y: i32, z: usize| -> Option<u8> {
+                if y < min_y || y >= max_y {
+                    return None;
+                }
+                let y_off = y - chunk_min_y;
+                if y_off < 0 {
+                    return None;
+                }
+                let sec = (y_off as usize) >> 4;
+                light
+                    .block_light
+                    .get(sec)
+                    .map(|s| s.get(x, (y_off as usize) & 15, z))
+            };
+            let center = read_at(lx, rel.y, lz);
+            let dirs = BlockDirection::all();
+            let mut neighbors = [None; 6];
+            for (i, dir) in dirs.iter().enumerate() {
+                let off = dir.to_offset();
+                neighbors[i] = read_at(
+                    (lx as i32 + off.x) as usize,
+                    rel.y + off.y,
+                    (lz as i32 + off.z) as usize,
+                );
+            }
+            return (center, neighbors);
+        }
+        let center = self.get_block_light(level, pos);
+        let dirs = BlockDirection::all();
+        let mut neighbors = [None; 6];
+        for (i, dir) in dirs.iter().enumerate() {
+            let npos = pos.offset(dir.to_offset());
+            if npos.0.y >= min_y && npos.0.y < max_y {
+                neighbors[i] = self.get_block_light(level, &npos);
+            }
+        }
+        (center, neighbors)
+    }
+
     #[inline]
     fn get_block_light(&mut self, level: &Level, pos: &BlockPos) -> Option<u8> {
         let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
@@ -609,14 +671,19 @@ impl DynamicLightEngine {
         light_level: u8,
         inc: &mut VecDeque<(BlockPos, u8)>,
     ) {
-        for dir in BlockDirection::all() {
-            let neighbor_pos = pos.offset(dir.to_offset());
-            if neighbor_pos.0.y < self.min_y || neighbor_pos.0.y >= self.max_y {
-                continue;
-            }
-            let Some(neighbor_light) = cache.get_block_light(level, &neighbor_pos) else {
+        if light_level <= 1 {
+            return;
+        }
+        let (_, neighbor_lights) =
+            cache.get_block_light_and_neighbors(level, pos, self.min_y, self.max_y);
+        for (i, dir) in BlockDirection::all().iter().enumerate() {
+            let Some(neighbor_light) = neighbor_lights[i] else {
                 continue;
             };
+            if neighbor_light + 1 >= light_level {
+                continue;
+            }
+            let neighbor_pos = pos.offset(dir.to_offset());
             let Some(neighbor_state) = cache.get_block_state(level, &neighbor_pos) else {
                 continue;
             };
@@ -640,21 +707,22 @@ impl DynamicLightEngine {
         dec: &mut VecDeque<(BlockPos, u8)>,
         inc: &mut VecDeque<(BlockPos, u8)>,
     ) {
-        let current_level = cache.get_block_light(level, pos).unwrap_or(0);
-        if current_level != 0 || removed_light_level == 0 {
+        if removed_light_level == 0 {
             return;
         }
-        for dir in BlockDirection::all() {
-            let neighbor_pos = pos.offset(dir.to_offset());
-            if neighbor_pos.0.y < self.min_y || neighbor_pos.0.y >= self.max_y {
-                continue;
-            }
-            let Some(neighbor_light) = cache.get_block_light(level, &neighbor_pos) else {
+        let (center_light, neighbor_lights) =
+            cache.get_block_light_and_neighbors(level, pos, self.min_y, self.max_y);
+        if center_light.unwrap_or(0) != 0 {
+            return;
+        }
+        for (i, dir) in BlockDirection::all().iter().enumerate() {
+            let Some(neighbor_light) = neighbor_lights[i] else {
                 continue;
             };
             if neighbor_light == 0 {
                 continue;
             }
+            let neighbor_pos = pos.offset(dir.to_offset());
             let Some(neighbor_state) = cache.get_block_state(level, &neighbor_pos) else {
                 continue;
             };
@@ -695,7 +763,9 @@ impl DynamicLightEngine {
             LightingEngineConfig::Default => {}
         }
 
-        let Some(current_light) = cache.get_block_light(level, &pos) else {
+        let (Some(current_light), neighbor_lights) =
+            cache.get_block_light_and_neighbors(level, &pos, self.min_y, self.max_y)
+        else {
             return;
         };
         let Some(block_state) = cache.get_block_state(level, &pos) else {
@@ -712,15 +782,11 @@ impl DynamicLightEngine {
         }
 
         if expected_light >= current_light {
-            for dir in BlockDirection::all() {
-                let neighbor_pos = pos.offset(dir.to_offset());
-                if neighbor_pos.0.y < self.min_y || neighbor_pos.0.y >= self.max_y {
-                    continue;
-                }
-                if let Some(neighbor_light) = cache.get_block_light(level, &neighbor_pos)
+            for (i, dir) in BlockDirection::all().iter().enumerate() {
+                if let Some(neighbor_light) = neighbor_lights[i]
                     && neighbor_light > expected_light + 1
                 {
-                    inc.push_back((neighbor_pos, neighbor_light));
+                    inc.push_back((pos.offset(dir.to_offset()), neighbor_light));
                 }
             }
         }

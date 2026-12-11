@@ -317,6 +317,14 @@ pub enum PalettedContainer<V: Hash + Eq + Copy + Default, const DIM: usize> {
 }
 
 impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> {
+    #[inline]
+    pub fn any_palette_entry(&self, mut f: impl FnMut(V) -> bool) -> bool {
+        match self {
+            Self::Homogeneous(v) => f(*v),
+            Self::Heterogeneous(data) => data.palette.iter().copied().any(f),
+        }
+    }
+
     pub const SIZE: usize = DIM;
     pub const VOLUME: usize = DIM * DIM * DIM;
 

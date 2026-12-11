@@ -304,7 +304,30 @@ impl<P: LightProvider> LightPropagator<P> {
         while let Some(entry) = self.queue.pop_front() {
             let pos = entry.pos;
 
-            let current_light = P::get_light(cache, pos);
+            let px = pos.0.x;
+            let py = pos.0.y;
+            let pz = pos.0.z;
+            let current_light = if py < min_y || py >= max_y {
+                P::get_light(cache, pos)
+            } else {
+                let p_rel_x = (px >> 4) - cache_x;
+                let p_rel_z = (pz >> 4) - cache_z;
+                if p_rel_x >= 0 && p_rel_x < cache_size && p_rel_z >= 0 && p_rel_z < cache_size {
+                    let p_chunk_idx = (p_rel_x * cache_size + p_rel_z) as usize;
+                    match &cache.chunks[p_chunk_idx] {
+                        Chunk::Proto(c) => P::get_light_proto(
+                            c,
+                            ((py - min_y) >> 4) as usize,
+                            (px & 15) as usize,
+                            (py & 15) as usize,
+                            (pz & 15) as usize,
+                        ),
+                        Chunk::Level(_) => P::get_light(cache, pos),
+                    }
+                } else {
+                    P::get_light(cache, pos)
+                }
+            };
             if current_light <= 1 {
                 continue;
             }
@@ -492,6 +515,7 @@ impl<P: LightProvider> Default for LightPropagator<P> {
 }
 
 impl BlockLightPropagator {
+    #[expect(clippy::too_many_lines)]
     pub fn propagate_light(&mut self, cache: &mut Cache) {
         self.clear();
 
@@ -506,50 +530,71 @@ impl BlockLightPropagator {
         let end_z = start_z + 18;
 
         let mut last_zero_id = BlockStateId::AIR;
+        let min_cx = start_x >> 4;
+        let max_cx = (end_x - 1) >> 4;
+        let min_cz = start_z >> 4;
+        let max_cz = (end_z - 1) >> 4;
 
-        for z in start_z..end_z {
-            let rel_z = (z >> 4) - cache.z;
-            let local_z = (z & 15) as usize;
+        for cz in min_cz..=max_cz {
+            let rel_z = cz - cache.z;
+            if rel_z < 0 || rel_z >= cache.size {
+                continue;
+            }
+            let z_lo = start_z.max(cz * 16);
+            let z_hi = end_z.min((cz + 1) * 16);
 
-            for x in start_x..end_x {
-                let rel_x = (x >> 4) - cache.x;
-                if rel_x < 0 || rel_x >= cache.size || rel_z < 0 || rel_z >= cache.size {
+            for cx in min_cx..=max_cx {
+                let rel_x = cx - cache.x;
+                if rel_x < 0 || rel_x >= cache.size {
                     continue;
                 }
+                let x_lo = start_x.max(cx * 16);
+                let x_hi = end_x.min((cx + 1) * 16);
                 let chunk_idx = (rel_x * cache.size + rel_z) as usize;
-                let local_x = (x & 15) as usize;
 
                 match &mut cache.chunks[chunk_idx] {
                     Chunk::Proto(c) => {
-                        let col_top = c
-                            .top_block_height_exclusive(local_x as i32, local_z as i32)
-                            .min(max_y);
-                        for y in min_y..col_top {
-                            let local_y_proto = y - min_y;
-                            let state_id = c.get_block_state_raw(
-                                local_x as i32,
-                                local_y_proto,
-                                local_z as i32,
-                            );
-                            if state_id == BlockStateId::AIR || state_id == last_zero_id {
+                        let num_sections = c.num_sections().min(c.light.block_light.len());
+                        for section_idx in 0..num_sections {
+                            if !c.section_has_luminance(section_idx) {
                                 continue;
                             }
-                            let emission = state_id.to_state().luminance;
-                            if emission == 0 {
-                                last_zero_id = state_id;
-                                continue;
+                            let sec_y0 = min_y + (section_idx as i32) * 16;
+                            let sec_y1 = (sec_y0 + 16).min(max_y);
+                            for z in z_lo..z_hi {
+                                let local_z = (z & 15) as usize;
+                                for x in x_lo..x_hi {
+                                    let local_x = (x & 15) as usize;
+                                    let col_top = c
+                                        .top_block_height_exclusive(local_x as i32, local_z as i32)
+                                        .min(sec_y1);
+                                    for y in sec_y0..col_top {
+                                        let local_y_proto = y - min_y;
+                                        let state_id = c.get_block_state_raw(
+                                            local_x as i32,
+                                            local_y_proto,
+                                            local_z as i32,
+                                        );
+                                        if state_id == BlockStateId::AIR || state_id == last_zero_id
+                                        {
+                                            continue;
+                                        }
+                                        let emission = state_id.to_state().luminance;
+                                        if emission == 0 {
+                                            last_zero_id = state_id;
+                                            continue;
+                                        }
+                                        let local_y = (y & 15) as usize;
+                                        c.light.block_light[section_idx]
+                                            .set(local_x, local_y, local_z, emission);
+                                        let pos = BlockPos(Vector3::new(x, y, z));
+                                        self.queue.push_back(PropagationEntry {
+                                            pos,
+                                            skip_direction: None,
+                                        });
+                                    }
+                                }
                             }
-                            let section_idx = (local_y_proto >> 4) as usize;
-                            let local_y = (y & 15) as usize;
-                            if section_idx < c.light.block_light.len() {
-                                c.light.block_light[section_idx]
-                                    .set(local_x, local_y, local_z, emission);
-                            }
-                            let pos = BlockPos(Vector3::new(x, y, z));
-                            self.queue.push_back(PropagationEntry {
-                                pos,
-                                skip_direction: None,
-                            });
                         }
                     }
                     Chunk::Level(lvl) => {
@@ -557,30 +602,49 @@ impl BlockLightPropagator {
                             .light_engine
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        for y in min_y..max_y {
-                            let state_id = lvl
-                                .section
-                                .get_block_absolute_y(local_x, y, local_z)
-                                .unwrap_or(BlockStateId::AIR);
-                            if state_id == BlockStateId::AIR || state_id == last_zero_id {
+                        let block_sections = lvl
+                            .section
+                            .block_sections
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let num_sections = block_sections.len().min(light_engine.block_light.len());
+                        for section_idx in 0..num_sections {
+                            let palette = &block_sections[section_idx];
+                            if !palette.any_palette_entry(|id| id.to_state().luminance > 0) {
                                 continue;
                             }
-                            let emission = state_id.to_state().luminance;
-                            if emission == 0 {
-                                last_zero_id = state_id;
+                            let sec_y0 = lvl.section.min_y + (section_idx as i32) * 16;
+                            let sec_y1 = (sec_y0 + 16).min(max_y);
+                            let y_start = sec_y0.max(min_y);
+                            if y_start >= sec_y1 {
                                 continue;
                             }
-                            let section_idx = ((y - min_y) >> 4) as usize;
-                            let local_y = (y & 15) as usize;
-                            if section_idx < light_engine.block_light.len() {
-                                light_engine.block_light[section_idx]
-                                    .set(local_x, local_y, local_z, emission);
+                            for z in z_lo..z_hi {
+                                let local_z = (z & 15) as usize;
+                                for x in x_lo..x_hi {
+                                    let local_x = (x & 15) as usize;
+                                    for y in y_start..sec_y1 {
+                                        let local_y = (y - sec_y0) as usize;
+                                        let state_id = palette.get(local_x, local_y, local_z);
+                                        if state_id == BlockStateId::AIR || state_id == last_zero_id
+                                        {
+                                            continue;
+                                        }
+                                        let emission = state_id.to_state().luminance;
+                                        if emission == 0 {
+                                            last_zero_id = state_id;
+                                            continue;
+                                        }
+                                        light_engine.block_light[section_idx]
+                                            .set(local_x, local_y, local_z, emission);
+                                        let pos = BlockPos(Vector3::new(x, y, z));
+                                        self.queue.push_back(PropagationEntry {
+                                            pos,
+                                            skip_direction: None,
+                                        });
+                                    }
+                                }
                             }
-                            let pos = BlockPos(Vector3::new(x, y, z));
-                            self.queue.push_back(PropagationEntry {
-                                pos,
-                                skip_direction: None,
-                            });
                         }
                     }
                 }
