@@ -1875,6 +1875,7 @@ impl ProtoChunk {
                     top_block
                 };
 
+                let mut top_block = top_block;
                 let this_biome = check_column_biome.then(|| {
                     let Some(id) = self.get_terrain_gen_biome_id_from_neighborhood(
                         surface_biomes,
@@ -1888,11 +1889,10 @@ impl ProtoChunk {
                         terrain_cache
                             .terrain_builder
                             .place_badlands_pillar(self, x, z, top_block);
+                        top_block = self.top_block_height_exclusive(local_x, local_z);
                     }
                     id
                 });
-
-                let top_block = self.top_block_height_exclusive(local_x, local_z);
 
                 context.init_horizontal(x, z);
 
@@ -2042,11 +2042,14 @@ impl ProtoChunk {
         // Vanilla gathers every biome stored in the 3x3 chunk neighborhood before selecting the
         // globally ordered feature set.
         let mut possible_biomes = Vec::new();
+        let mut seen_biomes = [false; 256];
         for chunk_x in center_x - 1..=center_x + 1 {
             for chunk_z in center_z - 1..=center_z + 1 {
                 if let Some(chunk) = cache.get_chunk(chunk_x, chunk_z) {
                     for &biome_id in &chunk.flat_biome_map {
-                        if !possible_biomes.contains(&biome_id) {
+                        let slot = &mut seen_biomes[usize::from(biome_id)];
+                        if !*slot {
+                            *slot = true;
                             possible_biomes.push(biome_id);
                         }
                     }

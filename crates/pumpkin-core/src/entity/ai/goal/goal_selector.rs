@@ -28,6 +28,7 @@ struct RegisteredGoal {
     priority: u8,
     registered: AtomicBool,
     running: AtomicBool,
+    should_run_every_tick: AtomicBool,
     controls: AtomicCell<Controls>,
     goal: Mutex<GoalSlot>,
     available: Condvar,
@@ -185,6 +186,7 @@ impl GoalSelector {
             priority,
             registered: AtomicBool::new(true),
             running: AtomicBool::new(false),
+            should_run_every_tick: AtomicBool::new(goal.should_run_every_tick()),
             controls: AtomicCell::new(goal.controls()),
             goal: Mutex::new(GoalSlot {
                 value: Some(goal),
@@ -381,6 +383,9 @@ impl GoalSelector {
                 }
                 let result = callback(goal);
                 entry.controls.store(goal.controls());
+                entry
+                    .should_run_every_tick
+                    .store(goal.should_run_every_tick(), Relaxed);
                 entry.running.store(goal.running, Relaxed);
                 result
             })
@@ -400,12 +405,19 @@ impl GoalSelector {
     }
 
     fn can_replace_all(selector: &Self, entry: &RegisteredGoal, mob: &dyn Mob) -> bool {
+        let controls = entry.controls.load();
+        if controls.is_empty() {
+            return entry.registered.load(Relaxed) && !entry.running.load(Relaxed);
+        }
         let owners = {
             let state = Self::lock(selector);
             if !Self::candidate(entry, state.disabled_controls.load()) {
                 return false;
             }
             let controls = entry.controls.load();
+            if controls.is_empty() {
+                return true;
+            }
             let mut owners: [Option<Arc<RegisteredGoal>>; 4] = [None, None, None, None];
             for control in Controls::ITER {
                 if !controls.get(control) {
@@ -449,26 +461,33 @@ impl GoalSelector {
         {
             return false;
         }
-        for control in Controls::ITER {
-            let owner = {
-                let state = Self::lock(selector);
-                if !Self::candidate(entry, state.disabled_controls.load()) {
-                    break;
-                }
-                if !entry.controls.load().get(control) {
+        let controls = entry.controls.load();
+        let can_start = if controls.is_empty() {
+            entry.registered.load(Relaxed) && !entry.running.load(Relaxed)
+        } else {
+            for control in Controls::ITER {
+                if !controls.get(control) {
                     continue;
                 }
-                state.goals_by_control[control.idx()].clone()
-            };
-            if let Some(owner) = owner {
-                Self::call(selector, &owner, mob, Some(false), |goal| goal.stop(mob));
+                let owner = {
+                    let state = Self::lock(selector);
+                    if !Self::candidate(entry, state.disabled_controls.load()) {
+                        break;
+                    }
+                    if !entry.controls.load().get(control) {
+                        continue;
+                    }
+                    state.goals_by_control[control.idx()].clone()
+                };
+                if let Some(owner) = owner {
+                    Self::call(selector, &owner, mob, Some(false), |goal| goal.stop(mob));
+                }
             }
-        }
-        let can_start = {
             let mut state = Self::lock(selector);
             if Self::candidate(entry, state.disabled_controls.load()) {
+                let live_controls = entry.controls.load();
                 for control in Controls::ITER {
-                    if entry.controls.load().get(control) {
+                    if live_controls.get(control) {
                         state.goals_by_control[control.idx()] = Some(entry.clone());
                     }
                 }
@@ -551,7 +570,10 @@ impl GoalSelector {
             }
         }
         for entry in entries.iter() {
-            if !entry.registered.load(Relaxed) || entry.running.load(Relaxed) {
+            if !entry.registered.load(Relaxed)
+                || entry.running.load(Relaxed)
+                || Self::uses_any(entry.controls.load(), disabled.load())
+            {
                 continue;
             }
             Self::start_candidate(selector, entry, mob);
@@ -581,7 +603,7 @@ impl GoalSelector {
         tick_all: bool,
     ) {
         for entry in entries {
-            if entry.is_running() {
+            if entry.is_running() && (tick_all || entry.should_run_every_tick.load(Relaxed)) {
                 Self::call(selector, entry, mob, None, |goal| {
                     if goal.running && (tick_all || goal.should_run_every_tick()) {
                         goal.tick(mob);

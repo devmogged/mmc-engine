@@ -522,8 +522,7 @@ impl HostEntity for PluginHostState {
 
     fn get_scoreboard_tags(&mut self, entity: Resource<Entity>) -> wasmtime::Result<Vec<String>> {
         let entity = self.get(&entity)?;
-        let tags = entity.get_entity().scoreboard_tags.lock_ignore_poison();
-        Ok(tags.iter().cloned().collect())
+        Ok(entity.get_entity().scoreboard_tags_snapshot())
     }
 
     fn has_scoreboard_tag(
@@ -532,8 +531,7 @@ impl HostEntity for PluginHostState {
         tag: String,
     ) -> wasmtime::Result<bool> {
         let entity = self.get(&entity)?;
-        let tags = entity.get_entity().scoreboard_tags.lock_ignore_poison();
-        Ok(tags.contains(&tag))
+        Ok(entity.get_entity().has_scoreboard_tag(&tag))
     }
 
     fn get_ticks_lived(&mut self, entity: Resource<Entity>) -> wasmtime::Result<i32> {
