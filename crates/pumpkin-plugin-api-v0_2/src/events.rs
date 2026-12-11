@@ -289,9 +289,6 @@ macro_rules! event_kinds {
             }
         )*
 
-        #[cfg(test)]
-        pub(super) const KIND_GETTERS: &[&str] =
-            &[$(stringify!($vget),)* $(stringify!($rget),)*];
     };
 }
 

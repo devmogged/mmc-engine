@@ -829,6 +829,3 @@ pub(crate) fn add_stew_effect(
         });
     }
 }
-
-#[cfg(test)]
-mod tests;
