@@ -296,11 +296,11 @@ pub struct MobEntity {
     // Opt-in species initialize their brain before exposing the mob.
     pub(in crate::entity) use_brain_attack_target: bool,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
-    pub sensing: std::sync::Mutex<Sensing>,
+    pub sensing: Sensing,
     pub move_control: std::sync::Mutex<Box<dyn MoveControlTrait>>,
-    pub jump_control: std::sync::Mutex<JumpControl>,
+    pub jump_control: JumpControl,
     pub body_rotation_control: std::sync::Mutex<BodyRotationControl>,
-    brain: std::sync::Mutex<Option<Brain>>,
+    brain: std::sync::Mutex<Option<Box<Brain>>>,
     /// Lock-free mirror of `JOB_SITE` memory so `PoiCompetitorScan` skips locking neighbors' brains.
     pub(crate) cached_job_site: AtomicCell<Option<crate::entity::ai::brain::memory::GlobalPos>>,
     /// Lock-free mirror of `POTENTIAL_JOB_SITE` presence for `YieldJobSite`.
@@ -549,9 +549,9 @@ impl MobEntity {
             target: std::sync::Mutex::new(None),
             use_brain_attack_target: false,
             look_control: std::sync::Mutex::new(Box::new(LookControl::default())),
-            sensing: std::sync::Mutex::new(Sensing::default()),
+            sensing: Sensing::default(),
             move_control: std::sync::Mutex::new(Box::new(MoveControl::default())),
-            jump_control: std::sync::Mutex::new(JumpControl::default()),
+            jump_control: JumpControl::default(),
             body_rotation_control: std::sync::Mutex::new(BodyRotationControl::default()),
             brain: std::sync::Mutex::new(None),
             cached_job_site: AtomicCell::new(None),
@@ -792,10 +792,7 @@ impl MobEntity {
             self.process_navigation_updates();
         }
 
-        self.sensing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick();
+        self.sensing.tick();
 
         if (tick_count + entity_id) % 2 != 0 && tick_count > 1 {
             GoalSelector::tick_goals(&self.target_selector, mob, false);
@@ -879,10 +876,7 @@ impl MobEntity {
             look_control.tick(mob);
         }
 
-        self.jump_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick(mob);
+        self.jump_control.tick(mob);
     }
 
     fn update_control_flags(&self, mob: &dyn Mob) {
@@ -1117,7 +1111,8 @@ impl MobEntity {
                 .brain
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let brain = slot.get_or_insert_with(|| mob.make_brain(&PackedMemories::empty()));
+            let brain =
+                slot.get_or_insert_with(|| Box::new(mob.make_brain(&PackedMemories::empty())));
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
             }
@@ -1135,7 +1130,7 @@ impl MobEntity {
         *self
             .brain
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(brain);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(brain));
         self.process_brain_memory_clear();
     }
 
@@ -1191,7 +1186,7 @@ impl MobEntity {
                 self.brain
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(owns_effects)
             });
             let next = self.with_brain(mob, |brain| {
@@ -2165,8 +2160,6 @@ pub trait Mob: EntityBase + Send + Sync {
         let mob_entity = self.get_mob_entity();
         mob_entity
             .sensing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .has_line_of_sight(&mob_entity.living_entity.entity, target)
     }
 

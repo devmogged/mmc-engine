@@ -35,12 +35,7 @@ impl Behavior for Swim {
 
     fn tick(&mut self, tick: &mut BrainTick<'_>) {
         if tick.mob.get_random().random::<f32>() < self.chance {
-            tick.mob
-                .get_mob_entity()
-                .jump_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .jump();
+            tick.mob.get_mob_entity().jump_control.jump();
         }
     }
 

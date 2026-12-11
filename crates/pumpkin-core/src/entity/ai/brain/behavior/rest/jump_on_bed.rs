@@ -104,12 +104,7 @@ impl Behavior for JumpOnBed {
         } else if self.remaining_cooldown_until_next_jump > 0 {
             self.remaining_cooldown_until_next_jump -= 1;
         } else if on_bed_surface(tick) {
-            tick.mob
-                .get_mob_entity()
-                .jump_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .jump();
+            tick.mob.get_mob_entity().jump_control.jump();
             self.remaining_jumps = jumps_after_jump(self.remaining_jumps);
             self.remaining_cooldown_until_next_jump = COOLDOWN_BETWEEN_JUMPS;
         }
