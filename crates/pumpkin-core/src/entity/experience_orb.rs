@@ -336,39 +336,54 @@ impl ExperienceOrbEntity {
     }
 
     #[inline]
-    fn can_rest(&self, world: &World) -> bool {
+    fn can_rest_pos(&self, world: &World) -> Option<Vector3<f64>> {
         let entity = &self.entity;
+        if !entity.on_ground.load(Ordering::Relaxed)
+            || entity.removed.load(Ordering::Relaxed)
+            || entity.no_physics.load(Ordering::Relaxed)
+            || entity.first_tick.load(Ordering::Relaxed)
+            || world.collidable_entity_count.load(Ordering::Relaxed) != 0
+            || entity.yaw.load().to_bits() != entity.last_yaw.load().to_bits()
+            || entity.touching_water.load(Ordering::Relaxed)
+            || entity.touching_lava.load(Ordering::Relaxed)
+            || entity.touching_native_fluid.load(Ordering::Relaxed)
+            || entity.is_in_powder_snow.load(Ordering::Relaxed)
+            || entity.was_in_powder_snow.load(Ordering::Relaxed)
+            || entity.fire_ticks.load(Ordering::Relaxed) > 0
+            || entity.has_visual_fire.load(Ordering::Relaxed)
+            || (entity.flags.load(Ordering::Relaxed) & 1) != 0
+            || entity.has_portal_manager.load(Ordering::Relaxed)
+            || entity.portal_cooldown.load(Ordering::Relaxed) != 0
+            || entity.riding_cooldown.load(Ordering::Relaxed) != 0
+            || entity.has_vehicle_flag.load(Ordering::Relaxed)
+            || entity.has_passengers_flag.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        if entity.velocity.load() != Vector3::default()
+            || entity.movement_multiplier.load() != Vector3::default()
+        {
+            return None;
+        }
         let pos = entity.pos.load();
-        entity.on_ground.load(Ordering::Relaxed)
-            && !entity.no_physics.load(Ordering::Relaxed)
-            && !entity.first_tick.load(Ordering::Relaxed)
-            && entity.velocity.load() == Vector3::default()
-            && pos == entity.last_pos.load()
-            && entity.yaw.load().to_bits() == entity.last_yaw.load().to_bits()
-            && !entity.touching_water.load(Ordering::Relaxed)
-            && !entity.touching_lava.load(Ordering::Relaxed)
-            && !entity.touching_native_fluid.load(Ordering::Relaxed)
-            && !entity.is_in_powder_snow.load(Ordering::Relaxed)
-            && !entity.was_in_powder_snow.load(Ordering::Relaxed)
-            && entity.fire_ticks.load(Ordering::Relaxed) <= 0
-            && !entity.has_visual_fire.load(Ordering::Relaxed)
-            && (entity.flags.load(Ordering::Relaxed) & 1) == 0
-            && !entity.has_portal_manager.load(Ordering::Relaxed)
-            && entity.portal_cooldown.load(Ordering::Relaxed) == 0
-            && entity.riding_cooldown.load(Ordering::Relaxed) == 0
-            && !entity.has_vehicle_flag.load(Ordering::Relaxed)
-            && !entity.has_passengers_flag.load(Ordering::Relaxed)
-            && entity.movement_multiplier.load() == Vector3::default()
-            && pos.y >= f64::from(world.get_bottom_y()) - 64.0
-            && world.collidable_entity_count.load(Ordering::Relaxed) == 0
-            && !entity.removed.load(Ordering::Relaxed)
+        (pos == entity.last_pos.load() && pos.y >= f64::from(world.get_bottom_y()) - 64.0)
+            .then_some(pos)
     }
 
     #[inline]
-    fn is_resting(&self, world: &World) -> bool {
-        self.resting_block_gen.load(Ordering::Relaxed)
+    fn can_rest(&self, world: &World) -> bool {
+        self.can_rest_pos(world).is_some()
+    }
+
+    #[inline]
+    fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
+        if self.resting_block_gen.load(Ordering::Relaxed)
             == world.block_change_gen.load(Ordering::Relaxed)
-            && self.can_rest(world)
+        {
+            self.can_rest_pos(world)
+        } else {
+            None
+        }
     }
 
     const fn round_to_orb_size(value: u32) -> u32 {
@@ -449,15 +464,21 @@ impl EntityBase for ExperienceOrbEntity {
     fn do_water_splash_effect(&self, _caller: &dyn EntityBase) {}
 
     fn is_trivially_isolated(&self) -> bool {
-        let entity = &self.entity;
-        let world = entity.world.load();
-        self.is_resting(&world) && !world.has_nearby_alive_player(entity.pos.load(), 8.5)
+        if self.resting_block_gen.load(Ordering::Relaxed) == u64::MAX {
+            return false;
+        }
+        let world = self.entity.world.load();
+        self.resting_pos(&world)
+            .is_some_and(|pos| !world.has_nearby_alive_player(pos, 8.5))
     }
 
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();
-        if self.is_resting(&world) && !world.has_nearby_alive_player(entity.pos.load(), 8.5) {
+        if self
+            .resting_pos(&world)
+            .is_some_and(|pos| !world.has_nearby_alive_player(pos, 8.5))
+        {
             return Some(AuditedReach {
                 bounding_box: entity.bounding_box.load(),
                 motion: (0.0, 0.0),
@@ -550,6 +571,7 @@ impl EntityBase for ExperienceOrbEntity {
             self.follow_nearby_player();
             followed = true;
             if entity.velocity.load() == Vector3::default() {
+                entity.tick_count.fetch_add(1, Ordering::Relaxed);
                 let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
                 if age >= 6000 {
                     entity.remove();
