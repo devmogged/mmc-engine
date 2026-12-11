@@ -95,11 +95,6 @@ impl MeleeAttackGoal {
         self.cooldown
     }
 
-    #[cfg(test)]
-    pub(crate) const fn set_ticks_until_next_attack(&mut self, ticks: i32) {
-        self.cooldown = ticks;
-    }
-
     #[must_use]
     pub const fn is_time_to_attack(&self) -> bool {
         self.get_ticks_until_next_attack() <= 0

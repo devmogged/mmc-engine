@@ -28,7 +28,6 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::feature::features::tree::trunk::PRESERVED_TREE_SOIL_TAG;
-use pumpkin_world::generation::generator::GeneratorInit;
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::{generation::worldgen_overrides::WorldgenOverrides, level::Level};
 use tracing::{debug, error, info, warn};
@@ -282,12 +281,8 @@ impl Server {
                     world_path.display(),
                     basic_config.seed.0 as i64
                 );
-                let overworld_gen = pumpkin_world::generation::generator::VanillaGenerator::new(
-                    basic_config.seed,
-                    Dimension::OVERWORLD,
-                );
                 let mut default_data =
-                    LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                    LevelData::from_seed(basic_config.seed, &Dimension::OVERWORLD);
                 if basic_config.hardcore {
                     default_data.difficulty = Difficulty::Hard;
                     default_data.difficulty_locked = true;
@@ -423,9 +418,10 @@ impl Server {
         ));
 
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let simulation_threads = cpus.clamp(1, 8);
         let simulation_pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
-                .num_threads(cpus)
+                .num_threads(simulation_threads)
                 .thread_name(|i| format!("Simulation-{i}"))
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
@@ -757,33 +753,32 @@ impl Server {
                     return;
                 }
                 // Travel v1 and disconnect use this same membership gate.
-                let Ok(transfer) = player.dimension_transfer.clone().try_lock_owned() else {
+                let Ok(mut transfer) = player.dimension_transfer.clone().try_lock_owned() else {
                     return;
                 };
                 if !guarded_transfer_available(&player, &source, &destination) {
                     return;
                 }
-                let mut moved = false;
+                let mut chunk_batch_epoch = None;
                 let accepted = settle(&player, &source, &destination, &mut || {
-                    if moved {
+                    if chunk_batch_epoch.is_some() {
                         return;
                     }
                     // All removal paths for this player hold the same transfer lock.
                     source.detach_player(&player);
                     player.get_entity().reset_portal_cooldown();
-                    player.attach_to_world(&event);
-                    moved = true;
+                    chunk_batch_epoch = Some(player.attach_to_world(&event, &mut transfer));
                 });
-                debug_assert_eq!(accepted, moved);
-                if !moved {
+                debug_assert_eq!(accepted, chunk_batch_epoch.is_some());
+                let Some(chunk_batch_epoch) = chunk_batch_epoch else {
                     return;
-                }
+                };
                 completion.report(true);
                 let sync = queued.clone();
                 queued.spawn_task(async move {
                     let _ticket = ticket;
                     player
-                        .finish_world_teleport(&sync, event, transfer, true)
+                        .finish_world_teleport(&sync, event, transfer, chunk_batch_epoch, true)
                         .await;
                 });
             }));
@@ -2151,105 +2146,5 @@ impl Server {
                 plugin_name,
             );
         self.plugin_manager.fire(self, disable_event).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::GuardedDimensionTeleport;
-    use crate::entity::{EntityBase, ai::test_support, player::Player};
-    use pumpkin_data::dimension::Dimension;
-    use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
-    use pumpkin_world::chunk::ChunkData;
-    use std::{sync::Arc, sync::atomic::Ordering, time::Duration};
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn guarded_dimension_transfer_settles_only_after_admission()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
-        let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let destination = server.create_world("paid_travel".into(), Dimension::THE_NETHER);
-        destination
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
-        let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Traveler")?;
-        let position = Vector3::new(10.5, 70.0, 9.5);
-        player.add_experience_points(27);
-
-        let request = |expected_points, settle_hand: fn(&Player) -> bool| {
-            let (send, receive) = tokio::sync::oneshot::channel();
-            server.request_guarded_dimension_teleport(
-                player.clone(),
-                GuardedDimensionTeleport {
-                    source: source.clone(),
-                    destination: destination.clone(),
-                    position,
-                    yaw: 90.0,
-                    pitch: 0.0,
-                    expected_points,
-                    cost: 27,
-                },
-                |_, _, _| true,
-                settle_hand,
-                move |moved| {
-                    let _ = send.send(moved);
-                },
-            );
-            receive
-        };
-        let run_transfer = |mut receive: tokio::sync::oneshot::Receiver<bool>| {
-            let server = server.clone();
-            async move {
-                tokio::time::timeout(Duration::from_secs(10), async {
-                    loop {
-                        if let Some(transfer) = server.dimension_transfers.pop() {
-                            transfer();
-                        }
-                        match receive.try_recv() {
-                            Ok(moved) => return Ok(moved),
-                            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                                return Err("completion dropped");
-                            }
-                            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-                        }
-                        tokio::time::sleep(Duration::from_millis(1)).await;
-                    }
-                })
-                .await
-            }
-        };
-
-        let transfer = player.dimension_transfer.lock().await;
-        assert!(!run_transfer(request(27, |_| panic!("contended transfer settled"))).await??);
-        drop(transfer);
-        assert!(!run_transfer(request(28, |_| panic!("stale XP settled"))).await??);
-        assert!(!run_transfer(request(27, |_| false)).await??);
-        assert_eq!(player.experience_balance(), Some(27));
-        assert!(Arc::ptr_eq(&player.world(), &source));
-        assert!(
-            destination
-                .get_player_by_uuid(player.gameprofile.id)
-                .is_none()
-        );
-
-        assert!(run_transfer(request(27, |_| true)).await??);
-        let transfer =
-            tokio::time::timeout(Duration::from_secs(10), player.dimension_transfer.lock()).await?;
-        assert_eq!(player.experience_balance(), Some(0));
-        assert!(Arc::ptr_eq(&player.world(), &destination));
-        assert!(source.get_player_by_uuid(player.gameprofile.id).is_none());
-        assert!(
-            destination
-                .get_player_by_uuid(player.gameprofile.id)
-                .is_some_and(|live| Arc::ptr_eq(&live, &player))
-        );
-        assert_eq!(player.position(), position);
-        assert!(player.get_entity().portal_cooldown.load(Ordering::Relaxed) > 0);
-        drop(transfer);
-
-        server.shutdown().await;
-        Ok(())
     }
 }

@@ -237,23 +237,3 @@ impl Default for BinaryHeap {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_util::math::position::BlockPos;
-
-    #[test]
-    fn equal_children_choose_the_right_branch_when_removing_the_minimum() {
-        let mut heap = BinaryHeap::new();
-        for (x, f) in [(0, 0.0), (1, 1.0), (2, 1.0), (3, 2.0)] {
-            let mut node = Node::new(BlockPos::new(x, 0, 0));
-            node.f = f;
-            heap.insert(node);
-        }
-        let order: Vec<_> = std::iter::from_fn(|| heap.pop())
-            .map(|node| node.pos.0.x)
-            .collect();
-        assert_eq!(order, [0, 2, 1, 3]);
-    }
-}

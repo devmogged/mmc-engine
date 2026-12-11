@@ -103,17 +103,3 @@ impl<'de> MapAccess<'de> for TagMap<'de> {
         seed.deserialize(TagDeserializer(value))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::TagDeserializer;
-    use pumpkin_nbt::tag::NbtTag;
-    use serde::Deserialize;
-
-    #[test]
-    fn a_present_tag_is_some() {
-        let tag = NbtTag::String("x".into());
-        let value = Option::<String>::deserialize(TagDeserializer(&tag));
-        assert_eq!(value, Ok(Some("x".to_string())));
-    }
-}

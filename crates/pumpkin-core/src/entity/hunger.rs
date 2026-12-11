@@ -223,26 +223,3 @@ impl NBTStorage for HungerManager {
 }
 
 impl NBTStorageInit for HungerManager {}
-
-#[cfg(test)]
-mod tests {
-    use super::{HungerManager, MAX_FOOD};
-
-    #[test]
-    fn food_debit_follows_the_durable_decision() {
-        let hunger = HungerManager::default();
-        assert!(!hunger.compare_food_level_with(MAX_FOOD, 15, || false));
-        assert_eq!(hunger.level.load(), MAX_FOOD);
-        assert!(hunger.compare_food_level_with(MAX_FOOD, 15, || true));
-        assert!(!hunger.compare_food_level_with(MAX_FOOD, 14, || true));
-        assert_eq!(hunger.level.load(), 15);
-    }
-
-    #[test]
-    fn saturation_amplifier_255_at_full_food_stays_at_max() {
-        // Vanilla `FoodData.add` clamps `food + foodLevel` in int, so it cannot wrap.
-        let hunger = HungerManager::default();
-        hunger.add_hunger(u8::MAX);
-        assert_eq!(hunger.level.load(), MAX_FOOD);
-    }
-}

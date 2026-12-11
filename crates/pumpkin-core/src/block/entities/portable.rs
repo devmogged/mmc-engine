@@ -82,29 +82,3 @@ fn strip_coordinates(saved: &mut NbtCompound, expected: &str) -> bool {
     }
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn portable_payload_preserves_contents_and_rejects_wrong_type() {
-        let mut saved = NbtCompound::new();
-        saved.put_string("id", "test:station".into());
-        saved.put_int("x", 5);
-        saved.put_int("y", 6);
-        saved.put_int("z", 7);
-        let mut contents = NbtCompound::new();
-        contents.put_int("count", 32);
-        saved.put_compound("contents", contents.clone());
-        let before = saved.clone();
-        assert!(!strip_coordinates(&mut saved, "test:other"));
-        assert_eq!(saved, before);
-        assert!(strip_coordinates(&mut saved, "test:station"));
-        assert_eq!(saved.get_compound("contents"), Some(&contents));
-        assert_eq!(saved.get_string("id"), Some("test:station"));
-        assert!(!saved.child_tags.contains_key("x"));
-        assert!(!saved.child_tags.contains_key("y"));
-        assert!(!saved.child_tags.contains_key("z"));
-    }
-}

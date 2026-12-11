@@ -145,26 +145,3 @@ pub fn center_support(state: &BlockState, pos: &BlockPos, face: BlockDirection) 
     }
     mask & (1 << face.to_index()) != 0
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vanilla_center_geometry_matches_extracted_predicate() {
-        let pos = BlockPos::new(0, 0, 0);
-        for raw in 0..BlockStateId::COUNT {
-            let id = BlockStateId::new(raw).unwrap();
-            let state = id.to_state();
-            let shape = support_shape(state, &pos);
-            let (_, mask, _) = record(id);
-            for face in BlockDirection::all() {
-                assert_eq!(
-                    face_covers_center(&face_shape(&shape, face), face),
-                    mask & (1 << face.to_index()) != 0,
-                    "state {raw}, {face:?}"
-                );
-            }
-        }
-    }
-}

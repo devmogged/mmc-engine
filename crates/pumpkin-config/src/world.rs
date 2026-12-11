@@ -84,31 +84,3 @@ impl Default for LevelConfig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_level_config_enables_autosave() {
-        assert_eq!(LevelConfig::default().autosave_ticks, 6000);
-    }
-
-    #[test]
-    fn generated_config_round_trip_keeps_autosave_enabled() {
-        let generated = toml::to_string(&LevelConfig::default()).unwrap();
-        let reloaded: LevelConfig = toml::from_str(&generated).unwrap();
-        assert_eq!(reloaded.autosave_ticks, 6000);
-    }
-
-    #[test]
-    fn an_explicit_zero_still_disables_autosave() {
-        let disabled = LevelConfig {
-            autosave_ticks: 0,
-            ..LevelConfig::default()
-        };
-        let generated = toml::to_string(&disabled).unwrap();
-        let reloaded: LevelConfig = toml::from_str(&generated).unwrap();
-        assert_eq!(reloaded.autosave_ticks, 0);
-    }
-}

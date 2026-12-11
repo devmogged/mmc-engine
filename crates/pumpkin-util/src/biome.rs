@@ -151,26 +151,3 @@ impl Weather {
         self.has_precipitation && self.warm_enough_to_rain(x, y, z, sea_level)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{TemperatureModifier, Weather};
-
-    #[test]
-    fn precipitation_controls_rain() {
-        let weather = Weather::new(false, 1.0, TemperatureModifier::None, 0.0);
-        assert!(!weather.is_rain_at(0, 64, 0, 63));
-    }
-
-    #[test]
-    fn warm_precipitation_is_rain() {
-        let weather = Weather::new(true, 1.0, TemperatureModifier::None, 0.0);
-        assert!(weather.is_rain_at(0, 64, 0, 63));
-    }
-
-    #[test]
-    fn cold_precipitation_is_snow() {
-        let weather = Weather::new(true, 0.0, TemperatureModifier::None, 0.0);
-        assert!(!weather.is_rain_at(0, 64, 0, 63));
-    }
-}

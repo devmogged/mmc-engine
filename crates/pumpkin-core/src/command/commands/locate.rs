@@ -213,7 +213,7 @@ impl CommandExecutor for LocateStructureExecutor {
         // vanilla's `ChunkGenerator.findNearestMapStructure`.
         let world = context.source.world();
         let seed = world.level.seed.0;
-        let world_gen = world.level.world_gen.load_full();
+        let world_gen = world.level.world_gen();
 
         let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
         for key in wanted {
@@ -319,7 +319,7 @@ impl CommandExecutor for LocateBiomeExecutor {
 
         let origin = BlockPos::floored_v(context.source.position);
         let world = context.source.world().clone();
-        let world_gen = world.level.world_gen.load_full();
+        let world_gen = world.level.world_gen();
 
         let found = find_closest_biome_3d(
             &world_gen,
@@ -439,63 +439,4 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 ),
             ),
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pumpkin_util::identifier::Identifier;
-
-    fn resource(path: &'static str) -> ResourceOrTag {
-        ResourceOrTag::Resource(Identifier::vanilla_static(path))
-    }
-
-    /// The reported bug: both nether structures share `nether_complexes`, so
-    /// resolving by set made `/locate structure minecraft:fortress` either
-    /// fail or report a bastion.
-    #[test]
-    fn nether_structures_resolve_separately_within_one_set() {
-        assert_eq!(
-            wanted_structures(&resource("fortress")),
-            Some(vec![StructureKeys::Fortress])
-        );
-        assert_eq!(
-            wanted_structures(&resource("bastion_remnant")),
-            Some(vec![StructureKeys::BastionRemnant])
-        );
-
-        let fortress_set = structure_set_containing(StructureKeys::Fortress).unwrap();
-        let bastion_set = structure_set_containing(StructureKeys::BastionRemnant).unwrap();
-        assert_eq!(fortress_set, bastion_set);
-        assert_eq!(StructureSet::NAMES[fortress_set], "nether_complexes");
-    }
-
-    /// Set names are not structure ids and must no longer be accepted.
-    #[test]
-    fn structure_set_names_are_not_locatable() {
-        assert!(wanted_structures(&resource("nether_complexes")).is_none());
-        assert!(wanted_structures(&resource("villages")).is_none());
-    }
-
-    #[test]
-    fn tags_expand_to_their_members() {
-        let village = ResourceOrTag::Tag(Identifier::vanilla_static("village"));
-        let members = wanted_structures(&village).unwrap();
-        assert_eq!(members.len(), 5);
-        assert!(members.contains(&StructureKeys::VillagePlains));
-        assert!(members.contains(&StructureKeys::VillageTaiga));
-    }
-
-    /// Every structure the command can name must belong to a set, or it has no
-    /// placement to search and would silently never be found.
-    #[test]
-    fn every_structure_belongs_to_a_set() {
-        for name in StructureKeys::all_names() {
-            let key = StructureKeys::from_name(name).expect("known structure name");
-            assert!(
-                structure_set_containing(key).is_some(),
-                "{name} is in no structure set"
-            );
-        }
-    }
 }

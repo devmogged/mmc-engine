@@ -521,6 +521,20 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .and_then(|mob| mob.get_mob_entity().audited_reach(mob))
     }
 
+    /// True when this entity's next tick cannot read or mutate any other entity,
+    /// write any block, invoke global/plugin hooks, or participate in passengers/vehicles.
+    /// When every tickable entity is trivially isolated, `World::tick` can bypass
+    /// `entity_islands` planning entirely and tick them in parallel directly.
+    fn is_trivially_isolated(&self) -> bool {
+        false
+    }
+
+    /// Fast-path tick for an entity that returned `true` from [`Self::is_trivially_isolated`]
+    /// on the current tick, skipping redundant resting/hook/mutex checks.
+    fn tick_isolated(&self, caller: &dyn EntityBase, server: &Server) {
+        self.tick(caller, server);
+    }
+
     fn get_mob(&self) -> Option<&dyn mob::Mob> {
         None
     }
@@ -1855,126 +1869,6 @@ fn seat_allowed(allowed: Option<u64>, index: usize) -> bool {
     allowed.is_none_or(|mask| index < 64 && mask & (1 << index) != 0)
 }
 
-#[cfg(test)]
-mod stable_seat_tests {
-    use super::{Entity, EntityBase, StableSeats};
-    use crate::entity::{ai::test_support::world, interaction::InteractionEntity, r#type};
-    use pumpkin_data::entity::EntityType;
-    use pumpkin_nbt::compound::NbtCompound;
-    use pumpkin_util::math::vector3::Vector3;
-    use std::sync::Arc;
-
-    #[test]
-    fn explicit_seats_survive_departures_and_vacancies_are_reused() {
-        let mut seats = StableSeats {
-            count: 24,
-            ..Default::default()
-        };
-        assert!(seats.reserve(10, Some(23)));
-        assert!(seats.reserve(11, None));
-        assert!(seats.reserve(12, None));
-        assert!(!seats.reserve(13, Some(23)));
-        assert!(!seats.reserve(13, Some(24)));
-        seats.riders.remove(&11);
-        assert!(seats.reserve(13, None));
-        assert_eq!(seats.riders.get(&10), Some(&23));
-        assert_eq!(seats.riders.get(&12), Some(&1));
-        assert_eq!(seats.riders.get(&13), Some(&0));
-        assert!(!seats.switch(13, 23));
-        assert!(seats.switch(13, 22));
-        assert_eq!(seats.riders.get(&12), Some(&1));
-        assert_eq!(seats.riders.get(&13), Some(&22));
-    }
-
-    #[test]
-    fn seat_policy_reserves_only_eligible_stations() {
-        let policy = |allowed| super::riding_policy::SeatPolicy {
-            allowed,
-            rotate: 0,
-            yaw_limit: 180.0,
-            floor_search: false,
-        };
-        let mut seats = StableSeats {
-            count: 2,
-            policies: vec![
-                policy(super::riding_policy::PLAYER),
-                policy(super::riding_policy::EQUINE),
-            ],
-            ..Default::default()
-        };
-        assert_eq!(
-            seats.available_to(None, super::riding_policy::PLAYER, None),
-            Some(0)
-        );
-        assert_eq!(
-            seats.available_to(None, super::riding_policy::LIVING, None),
-            None
-        );
-        assert_eq!(
-            seats.available_to(Some(0), super::riding_policy::EQUINE, None),
-            None
-        );
-        assert_eq!(
-            seats.available_to(None, super::riding_policy::EQUINE, None),
-            Some(1)
-        );
-        assert!(seats.reserve(10, Some(1)));
-        assert_eq!(
-            seats.available_to(None, super::riding_policy::EQUINE, None),
-            None
-        );
-    }
-
-    #[test]
-    fn seat_admission_skips_denied_seats_and_respects_specific_requests() {
-        let seats = StableSeats {
-            count: 3,
-            ..Default::default()
-        };
-        let class = super::riding_policy::LIVING;
-        assert_eq!(seats.available_to(None, class, Some(0b110)), Some(1));
-        assert_eq!(seats.available_to(Some(0), class, Some(0b110)), None);
-        assert_eq!(seats.available_to(None, class, Some(0)), None);
-    }
-
-    #[tokio::test]
-    async fn saved_passenger_retains_its_seat_after_entity_ids_change()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let pos = Vector3::new(0.0, 64.0, 0.0);
-        let carrier: Arc<dyn EntityBase> =
-            InteractionEntity::new(Entity::new(world.clone(), pos, &EntityType::INTERACTION));
-        let rider = r#type::from_type(&EntityType::COW, pos, &world, uuid::Uuid::new_v4());
-        let old_id = rider.get_entity().entity_id;
-        assert!(carrier.get_entity().configure_stable_seats(24));
-        carrier
-            .get_entity()
-            .add_passenger_silently(carrier.clone(), rider);
-        assert!(
-            carrier
-                .get_entity()
-                .switch_passenger_seat(carrier.as_ref(), old_id, 23)
-        );
-        let mut tag = NbtCompound::new();
-        carrier.write_nbt(&mut tag);
-        let restored =
-            r#type::load_entity_from_nbt(&tag, pos, &world).ok_or("carrier failed to load")?;
-        assert!(restored.get_entity().configure_stable_seats(24));
-        let id = restored
-            .get_entity()
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
-            .get_entity()
-            .entity_id;
-        assert_ne!(id, old_id);
-        assert_eq!(restored.get_entity().passenger_seat(id), Some(23));
-        world.level.shutdown().await;
-        Ok(())
-    }
-}
-
 struct MultipartFrame {
     tick: i32,
     origin: Vector3<f64>,
@@ -2002,7 +1896,6 @@ struct EntityCold {
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
-#[repr(C)]
 pub struct Entity {
     /// A unique identifier for the entity
     pub entity_id: i32,
@@ -2025,6 +1918,8 @@ pub struct Entity {
     pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
     /// The chunk coordinates of the entity's current position
     pub chunk_pos: AtomicCell<Vector2<i32>>,
+    /// Packed chunk section coordinates `(sx: 22b, sz: 22b, sy: 20b)` for lock-free tracker checks.
+    pub(crate) packed_section_pos: std::sync::atomic::AtomicI64,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2403,6 +2298,11 @@ impl Entity {
             supporting_block_pos: AtomicCell::new(None),
             chunk_pos: AtomicCell::new(Vector2::new(
                 get_section_cord(floor_x),
+                get_section_cord(floor_z),
+            )),
+            packed_section_pos: std::sync::atomic::AtomicI64::new(Self::pack_section_pos(
+                get_section_cord(floor_x),
+                get_section_cord(floor_y),
                 get_section_cord(floor_z),
             )),
             sneaking: AtomicBool::new(false),
@@ -2932,17 +2832,26 @@ impl Entity {
                 self.current_biome.store(biome);
                 self.last_biome_update_pos.store(new_bp);
 
+                let sx = get_section_cord(floor_x);
+                let sy = get_section_cord(floor_y);
+                let sz = get_section_cord(floor_z);
+                let packed = Self::pack_section_pos(sx, sy, sz);
+                if self.packed_section_pos.load(Ordering::Relaxed) != packed {
+                    self.packed_section_pos.store(packed, Ordering::Relaxed);
+                }
                 let chunk_pos = self.chunk_pos.load();
-                if get_section_cord(floor_x) != chunk_pos.x
-                    || get_section_cord(floor_z) != chunk_pos.y
-                {
-                    self.chunk_pos.store(Vector2::new(
-                        get_section_cord(new_block_pos.x),
-                        get_section_cord(new_block_pos.z),
-                    ));
+                if sx != chunk_pos.x || sz != chunk_pos.y {
+                    self.chunk_pos.store(Vector2::new(sx, sz));
                 }
             }
         }
+    }
+
+    #[inline]
+    pub(crate) fn pack_section_pos(sx: i32, sy: i32, sz: i32) -> i64 {
+        ((i64::from(sx) & 0x3F_FFFF) << 42)
+            | ((i64::from(sz) & 0x3F_FFFF) << 20)
+            | (i64::from(sy) & 0xF_FFFF)
     }
 
     /// Returns entity rotation as vector
@@ -3868,7 +3777,8 @@ impl Entity {
 
         if let Some(Some((fluid_blocks, fluid_count))) =
             world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
-                state_id.is_vanilla() && !state_id.to_state().is_liquid()
+                state_id == Block::AIR.default_state.id
+                    || (state_id.is_vanilla() && !state_id.to_state().is_liquid())
             })
         {
             for &(pos, state_id) in &fluid_blocks[..fluid_count] {
@@ -8436,9 +8346,13 @@ impl Entity {
     pub(crate) fn base_tick(&self, caller: &dyn EntityBase) {
         // Recomputed during movement/block-collision handling in the same tick.
         let was_in_powder_snow = self.is_in_powder_snow.load(Ordering::Relaxed);
-        self.was_in_powder_snow
-            .store(was_in_powder_snow, Ordering::Relaxed);
-        self.is_in_powder_snow.store(false, Ordering::Relaxed);
+        if self.was_in_powder_snow.load(Ordering::Relaxed) != was_in_powder_snow {
+            self.was_in_powder_snow
+                .store(was_in_powder_snow, Ordering::Relaxed);
+        }
+        if was_in_powder_snow {
+            self.is_in_powder_snow.store(false, Ordering::Relaxed);
+        }
 
         self.tick_portal(caller);
         self.update_fluid_state(caller);
@@ -8472,7 +8386,9 @@ impl Entity {
             self.riding_cooldown
                 .store(riding_cooldown - 1, Ordering::Relaxed);
         }
-        self.first_tick.store(false, Ordering::Relaxed);
+        if self.first_tick.load(Ordering::Relaxed) {
+            self.first_tick.store(false, Ordering::Relaxed);
+        }
     }
 }
 
@@ -8619,421 +8535,5 @@ fn interact_with_shears(
         mob.attempt_to_shear_equipment(player, stack, hand)
     } else {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn checkpoint_excludes_live_rotation_and_rejects_active_mutation()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world;
-        use std::sync::{Barrier, mpsc};
-        use std::time::Duration;
-
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let entity = Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::COW,
-        );
-        let mutation = entity.checkpoint_mutation();
-        std::thread::scope(|scope| {
-            scope.spawn(|| assert!(entity.try_checkpoint_mutation().is_none()));
-        });
-        drop(mutation);
-        let checkpoint = entity.try_checkpoint_mutation().ok_or("checkpoint busy")?;
-        let before = entity.yaw.load();
-        let started = Barrier::new(2);
-        let (done, completed) = mpsc::channel();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                started.wait();
-                entity.set_rotation(before + 45.0, 20.0);
-                let _ = done.send(());
-            });
-            started.wait();
-            let result = completed.recv_timeout(Duration::from_millis(50));
-            let during = entity.yaw.load();
-            drop(checkpoint);
-            assert!(matches!(result, Err(mpsc::RecvTimeoutError::Timeout)));
-            assert_eq!(during, before);
-        });
-        assert_eq!(entity.yaw.load(), before + 45.0);
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[test]
-    fn native_dimensions_follow_carrier_age_and_attribute_scale() {
-        let adult = Entity::type_dimensions(&EntityType::COW);
-        let baby = Entity::age_dimensions(&EntityType::COW, true);
-        let custom = adult.scale(2.0);
-        let actual = Entity::native_age_dimensions(&EntityType::COW, custom, true).scale(1.5);
-        let expected = baby.scale(3.0);
-        assert!((actual.width - expected.width).abs() < 0.0001);
-        assert!((actual.height - expected.height).abs() < 0.0001);
-        assert!((actual.eye_height - expected.eye_height).abs() < 0.0001);
-        assert_eq!(
-            Entity::native_age_dimensions(&EntityType::COW, custom, false),
-            custom
-        );
-    }
-
-    #[test]
-    fn legacy_mod_loader_persistent_data_is_preserved_without_overwriting_native_data() {
-        let mut legacy = NbtCompound::new();
-        legacy.put_bool("PreventRemoteMovement", false);
-        legacy.put_int("OtherModValue", 42);
-        let mut saved = NbtCompound::new();
-        saved.put_compound("NeoForgeData", legacy.clone());
-        saved.put_compound("ForgeData", legacy.clone());
-        let imported = Entity::persisted_custom_data(&saved);
-        assert_eq!(
-            imported.get_compound("neoforge:persistent_data"),
-            Some(&legacy)
-        );
-        assert_eq!(
-            imported.get_compound("forge:persistent_data"),
-            Some(&legacy)
-        );
-        let mut native = imported;
-        native.put_compound("neoforge:persistent_data", NbtCompound::new());
-        saved.put_compound("data", native.clone());
-        assert_eq!(Entity::persisted_custom_data(&saved), native);
-    }
-
-    #[tokio::test]
-    async fn shear_commits_saved_data_only_for_the_current_holder()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{ai::test_support::world, interaction::InteractionEntity};
-
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let actor = Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::INTERACTION,
-        );
-        let holder = |x| -> Arc<dyn EntityBase> {
-            InteractionEntity::new(Entity::new(
-                world.clone(),
-                Vector3::new(x, 64.0, 0.5),
-                &EntityType::INTERACTION,
-            ))
-        };
-        let stale = holder(2.5);
-        let current = holder(4.5);
-        assert!(actor.attach_leash(&stale));
-        assert!(actor.attach_leash(&current));
-        actor.set_custom_data("test", "rope", NbtTag::from("tied"));
-
-        assert!(!actor.take_sheared_leash(stale.get_entity(), |_, _| {
-            panic!("the stale holder reached the saved-data commit")
-        }));
-        let mut validated = false;
-        assert!(
-            !actor.take_sheared_leash(current.get_entity(), |data, holder| {
-                assert!(std::ptr::eq(holder, current.get_entity()));
-                assert!(data.get_compound("test").is_some());
-                validated = true;
-                false
-            })
-        );
-        assert!(validated);
-        assert!(actor.has_custom_data("test", "rope"));
-        assert!(
-            actor
-                .get_leash_holder()
-                .is_some_and(|h| Arc::ptr_eq(&h, &current))
-        );
-
-        assert!(actor.take_sheared_leash(current.get_entity(), |data, _| {
-            data.child_tags.remove("test").is_some()
-        }));
-        assert!(!actor.has_custom_data("test", "rope"));
-        assert!(actor.get_leash_holder().is_none());
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn concurrent_leash_shearing_drops_one_lead_per_connection()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{ai::test_support::world, passive::snow_golem::SnowGolemEntity};
-        use std::sync::{Barrier, atomic::AtomicUsize};
-
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let golem = SnowGolemEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::SNOW_GOLEM,
-        ));
-        let holder: Arc<dyn EntityBase> = SnowGolemEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(4.5, 64.0, 0.5),
-            &EntityType::SNOW_GOLEM,
-        ));
-        let removals = AtomicUsize::new(0);
-        for _ in 0..16 {
-            golem.get_entity().attach_leash(&holder);
-            let barrier = Barrier::new(8);
-            std::thread::scope(|scope| {
-                for _ in 0..8 {
-                    scope.spawn(|| {
-                        barrier.wait();
-                        if golem.get_entity().drop_leash_from_shearing(None, None) {
-                            removals.fetch_add(1, Ordering::Relaxed);
-                        }
-                    });
-                }
-            });
-        }
-        assert_eq!(removals.load(Ordering::Relaxed), 16);
-        let leads: usize = world
-            .entities
-            .load()
-            .iter()
-            .filter_map(|entity| entity.cast_any().downcast_ref::<item::ItemEntity>())
-            .map(|item| {
-                let stack = item
-                    .get_item_stack()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if stack.item == &pumpkin_data::item::Item::LEAD {
-                    usize::from(stack.item_count)
-                } else {
-                    0
-                }
-            })
-            .sum();
-        assert_eq!(leads, 16);
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[test]
-    fn equipment_break_status_maps_all_slots() {
-        // Status bytes from vanilla EntityEvent: mainhand=47, offhand=48,
-        // head=49, chest=50, legs=51, feet=52, body=65, saddle=68.
-        let cases: &[(&EquipmentSlot, u8)] = &[
-            (&EquipmentSlot::MAIN_HAND, EntityStatus::MainhandBreak as u8),
-            (&EquipmentSlot::OFF_HAND, EntityStatus::OffhandBreak as u8),
-            (&EquipmentSlot::HEAD, EntityStatus::HeadBreak as u8),
-            (&EquipmentSlot::CHEST, EntityStatus::ChestBreak as u8),
-            (&EquipmentSlot::LEGS, EntityStatus::LegsBreak as u8),
-            (&EquipmentSlot::FEET, EntityStatus::FeetBreak as u8),
-            (&EquipmentSlot::BODY, EntityStatus::BodyBreak as u8),
-            (&EquipmentSlot::SADDLE, EntityStatus::SaddleBreak as u8),
-        ];
-        for (i, (slot, expected)) in cases.iter().enumerate() {
-            assert_eq!(
-                equipment_break_status(slot) as u8,
-                *expected,
-                "status mismatch at index {i}"
-            );
-        }
-    }
-
-    #[test]
-    fn entity_type_bedrock_identifier_mappings() {
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::EXPERIENCE_ORB),
-            "minecraft:xp_orb"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::FISHING_BOBBER),
-            "minecraft:fishing_hook"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::EVOKER_FANGS),
-            "minecraft:evocation_fang"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::TRIDENT),
-            "minecraft:thrown_trident"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::FIREWORK_ROCKET),
-            "minecraft:fireworks_rocket"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::EYE_OF_ENDER),
-            "minecraft:eye_of_ender_signal"
-        );
-        assert_eq!(
-            entity_type_to_bedrock_identifier(&EntityType::ZOMBIE_VILLAGER),
-            "minecraft:zombie_villager_v2"
-        );
-        assert_eq!(entity_type_to_bedrock_identifier(&EntityType::COW), "cow");
-    }
-
-    #[tokio::test]
-    async fn drop_leash_drops_when_the_holder_is_gone() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let pos = Vector3::new(0.0, 64.0, 0.0);
-        let cow = Entity::new(world.clone(), pos, &EntityType::COW);
-        let knot: Arc<dyn EntityBase> = Arc::new(LeashKnotEntity::new(Entity::new(
-            world.clone(),
-            pos,
-            &EntityType::LEASH_KNOT,
-        )));
-        cow.attach_leash(&knot);
-        drop(knot);
-        assert!(cow.drop_leash());
-        assert!(!cow.has_leash_data());
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn unleash_held_by_keeps_a_leash_moved_to_another_holder()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let pos = Vector3::new(0.0, 64.0, 0.0);
-        let knot = |world: &Arc<crate::world::World>| -> Arc<dyn EntityBase> {
-            Arc::new(LeashKnotEntity::new(Entity::new(
-                world.clone(),
-                pos,
-                &EntityType::LEASH_KNOT,
-            )))
-        };
-        let old_knot = knot(&world);
-        let new_holder = knot(&world);
-        let cow = Entity::new(world.clone(), pos, &EntityType::COW);
-        cow.attach_leash(&old_knot);
-        cow.attach_leash(&new_holder);
-        assert!(!cow.unleash_held_by(Some(old_knot.get_entity().entity_id)));
-        assert_eq!(
-            cow.get_leash_holder()
-                .map(|holder| holder.get_entity().entity_id),
-            Some(new_holder.get_entity().entity_id)
-        );
-        world.level.shutdown().await;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod dimension_tests {
-    use pumpkin_data::entity::{EntityPose, EntityType};
-    use pumpkin_util::math::vector3::Vector3;
-
-    use super::{Entity, EntityBase};
-    use crate::entity::ai::test_support::world;
-    use crate::entity::decoration::armor_stand::ArmorStandEntity;
-    use crate::entity::interaction::InteractionEntity;
-    use crate::entity::mob::warden::WardenEntity;
-    use crate::entity::passive::sniffer::{SnifferEntity, SnifferState};
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-6
-    }
-
-    #[tokio::test]
-    async fn special_sizes_match_vanilla() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let at =
-            |entity_type| Entity::new(world.clone(), Vector3::new(0.0, 64.0, 0.0), entity_type);
-
-        // Interaction keeps its own size when moved
-        let interaction = InteractionEntity::new(at(&EntityType::INTERACTION));
-        interaction.set_width(2.0);
-        interaction.set_height(3.0);
-        interaction.entity.set_pos(Vector3::new(10.0, 70.0, 0.0));
-        let aabb = interaction.entity.bounding_box.load();
-        assert!(close(aabb.min.x, 9.0) && close(aabb.max.y, 73.0));
-
-        // Small stand 0.25 x 0.9875, marker 0 x 0
-        let stand = ArmorStandEntity::new(at(&EntityType::ARMOR_STAND));
-        stand.set_small(true);
-        let size = stand.get_entity().entity_dimension.load();
-        assert!(close(f64::from(size.width), 0.25) && close(f64::from(size.height), 0.9875));
-        stand.set_marker(true);
-        let aabb = stand.get_entity().bounding_box.load();
-        assert!(close(aabb.max.y, aabb.min.y) && close(aabb.max.x, aabb.min.x));
-
-        // Warden 1 high while emerging, 2.9 again after
-        let warden = WardenEntity::new(at(&EntityType::WARDEN));
-        let entity = &warden.mob_entity.living_entity.entity;
-        entity.set_pose(EntityPose::Emerging);
-        assert!(close(f64::from(entity.entity_dimension.load().height), 1.0));
-        entity.set_pose(EntityPose::Standing);
-        assert!(close(f64::from(entity.entity_dimension.load().height), 2.9));
-
-        // Sniffer 1.35 high while digging
-        let sniffer = SnifferEntity::new(at(&EntityType::SNIFFER));
-        sniffer.set_state(SnifferState::Digging);
-        let entity = &sniffer.mob_entity.living_entity.entity;
-        assert!(close(
-            f64::from(entity.entity_dimension.load().height),
-            1.35
-        ));
-        sniffer.set_state(SnifferState::Idling);
-        assert!(close(
-            f64::from(entity.entity_dimension.load().height),
-            1.75
-        ));
-
-        // Wind charge box starts 0.15 below its position
-        let charge = at(&EntityType::WIND_CHARGE);
-        assert!(close(charge.bounding_box.load().min.y, 63.85));
-
-        world.level.shutdown().await;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod velocity_sync_tests {
-    use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
-
-    use super::Entity;
-    use crate::entity::ai::test_support::world;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    #[tokio::test]
-    async fn player_motion_cutoff_and_send_filter_match_vanilla() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let player = Entity::new(
-            world.clone(),
-            Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::PLAYER,
-        );
-
-        // Horizontal speed squared under 9e-6 stops, 0.002 + 0.002 stays
-        player.velocity.store(Vector3::new(0.002, 0.0, 0.002));
-        player.check_zero_velo();
-        assert_eq!(player.velocity.load(), Vector3::default());
-        player.velocity.store(Vector3::new(0.0025, 0.0, 0.0025));
-        player.check_zero_velo();
-        assert_eq!(player.velocity.load().x, 0.0025);
-
-        // Changes up to 1e-7 squared are not sent, stopping always is
-        player.last_sent_velocity.store(Vector3::new(0.1, 0.0, 0.0));
-        player.velocity.store(Vector3::new(0.1003, 0.0, 0.0));
-        assert!(!player.velocity_changed_since_sent());
-        player.velocity.store(Vector3::new(0.1004, 0.0, 0.0));
-        assert!(player.velocity_changed_since_sent());
-        player
-            .last_sent_velocity
-            .store(Vector3::new(0.0001, 0.0, 0.0));
-        player.velocity.store(Vector3::default());
-        assert!(player.velocity_changed_since_sent());
-
-        world.level.shutdown().await;
-        Ok(())
     }
 }

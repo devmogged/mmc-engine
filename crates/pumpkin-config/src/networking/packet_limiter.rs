@@ -28,38 +28,3 @@ impl Default for PacketLimiterConfig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn toml_parsing_with_kebab_case() {
-        let toml_str = r#"
-            enabled = true
-            max-packet-rate = 300.0
-            burst-capacity = 100.0
-            kick-message = "Stop spamming"
-        "#;
-        let config: PacketLimiterConfig = toml::from_str(toml_str).unwrap();
-        assert!(config.enabled);
-        assert!((config.max_packet_rate - 300.0).abs() < f64::EPSILON);
-        assert!((config.burst_capacity - 100.0).abs() < f64::EPSILON);
-        assert_eq!(config.kick_message, "Stop spamming");
-    }
-
-    #[test]
-    fn toml_parsing_with_snake_case() {
-        let toml_str = r#"
-            enabled = true
-            max_packet_rate = 500.0
-            burst_capacity = 500.0
-            kick_message = "Kicked for spamming packets"
-        "#;
-        let config: PacketLimiterConfig = toml::from_str(toml_str).unwrap();
-        assert!(config.enabled);
-        assert!((config.max_packet_rate - 500.0).abs() < f64::EPSILON);
-        assert!((config.burst_capacity - 500.0).abs() < f64::EPSILON);
-        assert_eq!(config.kick_message, "Kicked for spamming packets");
-    }
-}

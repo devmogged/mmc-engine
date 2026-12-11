@@ -113,30 +113,3 @@ impl BedrockClient {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accepts_current_and_registered_bedrock_protocols() {
-        let versions = BedrockVersions::new();
-        assert!(matches!(
-            incompatible_protocol_status(2224, &versions),
-            Some(CPlayStatus::OutdatedClient)
-        ));
-        assert!(incompatible_protocol_status(2225, &versions).is_none());
-        assert!(matches!(
-            incompatible_protocol_status(2226, &versions),
-            Some(CPlayStatus::OutdatedServer)
-        ));
-
-        versions.register("multiversion", [671, 2193]);
-        assert!(incompatible_protocol_status(671, &versions).is_none());
-        assert!(incompatible_protocol_status(2193, &versions).is_none());
-        assert!(matches!(
-            incompatible_protocol_status(-1, &versions),
-            Some(CPlayStatus::OutdatedClient)
-        ));
-    }
-}

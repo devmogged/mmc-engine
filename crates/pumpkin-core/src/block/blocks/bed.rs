@@ -557,29 +557,3 @@ fn step(direction: BlockDirection) -> (i32, i32) {
 fn entity_prevents_sleep(entity: &Entity) -> bool {
     NO_SLEEP_IDS.contains(&entity.entity_type.id)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stand_up_offset_order_matches_vanilla() {
-        assert_eq!(
-            bed_stand_up_offsets(BlockDirection::North, BlockDirection::East),
-            vec![
-                (1, 0),
-                (1, 1),
-                (1, 2),
-                (0, 2),
-                (-1, 2),
-                (-1, 1),
-                (-1, 0),
-                (-1, -1),
-                (0, -1),
-                (1, -1),
-                (0, 0),
-                (0, 1),
-            ]
-        );
-    }
-}

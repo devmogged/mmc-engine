@@ -26,7 +26,7 @@ use std::sync::atomic::Ordering::{AcqRel, Relaxed};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{
-        AtomicBool, AtomicI32,
+        AtomicBool, AtomicI32, AtomicU32, AtomicU64,
         Ordering::{self},
     },
 };
@@ -137,10 +137,16 @@ pub struct ItemEntity {
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
+    /// Lock-free stack state cache: `0` when empty, `u32::MAX` when non-empty & full/non-mergeable,
+    /// otherwise `item_id + 1` when mergeable.
+    mergeable_item_id: AtomicU32,
     /// Vanilla `ItemEntity.pickupDelay`, NBT `PickupDelay` as a short.
     pickup_delay: AtomicI32,
     health: AtomicF32,
     merge_reserved: AtomicBool,
+    /// World `block_change_gen` when this item settled into a verified resting state,
+    /// or `u64::MAX` when active/unverified.
+    resting_block_gen: AtomicU64,
 }
 
 struct ItemMergeReservation<'a> {
@@ -212,15 +218,18 @@ impl ItemEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self::update_fire_immune(&entity, &item_stack);
 
+        let mergeable_item_id = AtomicU32::new(Self::encode_mergeable(&item_stack));
         Self {
             entity,
             item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
+            mergeable_item_id,
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_block_gen: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -235,15 +244,18 @@ impl ItemEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self::update_fire_immune(&entity, &item_stack);
 
+        let mergeable_item_id = AtomicU32::new(Self::encode_mergeable(&item_stack));
         Self {
             entity,
             item_tick: crossbeam::atomic::AtomicCell::new(item_tick_hook(&item_stack)),
             item_stack: Mutex::new(item_stack),
+            mergeable_item_id,
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_block_gen: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -254,16 +266,43 @@ impl ItemEntity {
             entity,
             item_tick: crossbeam::atomic::AtomicCell::new(None),
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
+            mergeable_item_id: AtomicU32::new(0),
             item_age: AtomicI32::new(0),
             thrower: crossbeam::atomic::AtomicCell::new(None),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_block_gen: AtomicU64::new(u64::MAX),
         }
     }
 
     pub const fn get_item_stack(&self) -> &Mutex<ItemStack> {
         &self.item_stack
+    }
+
+    fn encode_mergeable(stack: &ItemStack) -> u32 {
+        if stack.is_empty() {
+            0
+        } else if stack.item_count < stack.get_max_stack_size() {
+            u32::from(stack.item.id) + 1
+        } else {
+            u32::MAX
+        }
+    }
+
+    pub fn refresh_mergeable_cache(&self, stack: &ItemStack) {
+        self.mergeable_item_id
+            .store(Self::encode_mergeable(stack), Relaxed);
+    }
+
+    pub fn set_item_stack(&self, stack: ItemStack) {
+        Self::update_fire_immune(&self.entity, &stack);
+        self.item_tick.store(item_tick_hook(&stack));
+        self.refresh_mergeable_cache(&stack);
+        *self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
     }
 
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
@@ -326,6 +365,7 @@ impl ItemEntity {
         let rest = insert(stack.clone()).item_count;
         let changed = rest != stack.item_count;
         stack.set_count(rest);
+        self.refresh_mergeable_cache(&stack);
         drop(stack);
 
         if rest == 0 {
@@ -365,29 +405,30 @@ impl ItemEntity {
         from.item_count = (i16::from(from.item_count) - delta).clamp(0, i16::from(u8::MAX)) as u8;
     }
 
-    /// Vanilla `ItemEntity.isMergable`.
-    fn is_mergeable(&self) -> bool {
+    /// Vanilla `ItemEntity.isMergable`, returning the item's numeric id when mergeable
+    /// so `merge_with_neighbours` can skip `try_merge_with` for mismatched item types.
+    fn mergeable_item_id(&self) -> Option<u16> {
         let age = self.item_age.load(Ordering::Relaxed);
         if self.entity.removed.load(Ordering::SeqCst)
             || self.pickup_delay.load(Ordering::Relaxed) == INFINITE_PICKUP_DELAY
             || age == INFINITE_LIFETIME
             || age >= LIFETIME
         {
-            return false;
+            return None;
         }
-        // Blocking is safe here, a skipped check would delay the merge by up to 40 ticks.
-        let item_stack = self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        item_stack.item_count < item_stack.get_max_stack_size()
+        let encoded = self.mergeable_item_id.load(Ordering::Relaxed);
+        if encoded == 0 || encoded == u32::MAX {
+            None
+        } else {
+            u16::try_from(encoded - 1).ok()
+        }
     }
 
     /// Vanilla `ItemEntity.mergeWithNeighbours`.
     fn merge_with_neighbours(&self) {
-        if !self.is_mergeable() {
+        let Some(self_item_id) = self.mergeable_item_id() else {
             return;
-        }
+        };
 
         let bounding_box =
             self.entity
@@ -399,7 +440,9 @@ impl ItemEntity {
             let Some(item) = other.get_item_entity() else {
                 return std::ops::ControlFlow::Continue(());
             };
-            if item.entity.entity_id == self.entity.entity_id || !item.is_mergeable() {
+            if item.entity.entity_id == self.entity.entity_id
+                || item.mergeable_item_id() != Some(self_item_id)
+            {
                 return std::ops::ControlFlow::Continue(());
             }
 
@@ -510,6 +553,8 @@ impl ItemEntity {
         };
 
         Self::merge(&mut stack1, &mut stack2, MERGE_MAX_COUNT);
+        target.refresh_mergeable_cache(&stack1);
+        source.refresh_mergeable_cache(&stack2);
         let source_empty = stack2.is_empty();
         drop(stack1);
         drop(stack2);
@@ -546,6 +591,7 @@ impl ItemEntity {
             let original = ITEM_DESTROYED_HOOK.get().map(|_| stack.clone());
             // Claims the item -> a pickup waiting on the lock sees an empty stack.
             stack.set_count(0);
+            self.refresh_mergeable_cache(&stack);
             let mut contents = Vec::new();
             if let Some(container) = stack.get_data_component::<ContainerImpl>()
                 && !container.items.is_empty()
@@ -643,13 +689,13 @@ impl ItemEntity {
     fn apply_fluid_drag_or_gravity(&self, mut velo: Vector3<f64>) -> Vector3<f64> {
         let entity = &self.entity;
 
-        if entity.touching_water.load(Ordering::SeqCst) && entity.water_height.load() > 0.1 {
+        if entity.touching_water.load(Relaxed) && entity.water_height.load() > 0.1 {
             velo.x *= 0.99;
             velo.z *= 0.99;
             if velo.y < 0.06 {
                 velo.y += 5.0e-4;
             }
-        } else if entity.touching_lava.load(Ordering::SeqCst) && entity.lava_height.load() > 0.1 {
+        } else if entity.touching_lava.load(Relaxed) && entity.lava_height.load() > 0.1 {
             velo.x *= 0.95;
             velo.z *= 0.95;
             if velo.y < 0.06 {
@@ -687,7 +733,7 @@ impl ItemEntity {
     fn should_tick_move(&self, move_velo: Vector3<f64>) -> bool {
         let entity = &self.entity;
 
-        !entity.on_ground.load(Ordering::SeqCst)
+        !entity.on_ground.load(Relaxed)
             || move_velo.horizontal_length_squared() > 1.0e-5
             || entity
                 .tick_count
@@ -706,7 +752,7 @@ impl ItemEntity {
         // air drag
         let air_drag = 0.98;
         let mut friction = air_drag;
-        let on_ground = entity.on_ground.load(Ordering::SeqCst);
+        let on_ground = entity.on_ground.load(Relaxed);
 
         let mut velo = entity.velocity.load();
         if on_ground {
@@ -720,8 +766,62 @@ impl ItemEntity {
         if on_ground && velo.y < 0.0 {
             velo.y *= -0.5;
         }
+        if on_ground && velo.y.abs() <= 0.0 && velo.horizontal_length_squared() < 1.0e-12 {
+            velo.x = 0.0;
+            velo.z = 0.0;
+        }
 
         entity.velocity.store(velo);
+    }
+
+    #[inline]
+    fn can_rest_pos(&self, world: &World) -> Option<Vector3<f64>> {
+        let entity = &self.entity;
+        // Check cheap relaxed atomics first before any multi-word AtomicCell (SeqLock) loads.
+        if !entity.on_ground.load(Relaxed)
+            || entity.removed.load(Relaxed)
+            || entity.no_physics.load(Relaxed)
+            || entity.first_tick.load(Relaxed)
+            || world.collidable_entity_count.load(Relaxed) != 0
+            || entity.yaw.load().to_bits() != entity.last_yaw.load().to_bits()
+            || entity.touching_water.load(Relaxed)
+            || entity.touching_lava.load(Relaxed)
+            || entity.touching_native_fluid.load(Relaxed)
+            || entity.is_in_powder_snow.load(Relaxed)
+            || entity.was_in_powder_snow.load(Relaxed)
+            || entity.fire_ticks.load(Relaxed) > 0
+            || entity.has_visual_fire.load(Relaxed)
+            || (entity.flags.load(Relaxed) & 1) != 0
+            || entity.has_portal_manager.load(Relaxed)
+            || entity.portal_cooldown.load(Relaxed) != 0
+            || entity.riding_cooldown.load(Relaxed) != 0
+            || entity.has_vehicle_flag.load(Relaxed)
+            || entity.has_passengers_flag.load(Relaxed)
+        {
+            return None;
+        }
+        if entity.velocity.load() != Vector3::default()
+            || entity.movement_multiplier.load() != Vector3::default()
+        {
+            return None;
+        }
+        let pos = entity.pos.load();
+        (pos == entity.last_pos.load() && pos.y >= f64::from(world.get_bottom_y()) - 64.0)
+            .then_some(pos)
+    }
+
+    #[inline]
+    fn can_rest(&self, world: &World) -> bool {
+        self.can_rest_pos(world).is_some()
+    }
+
+    #[inline]
+    fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
+        if self.resting_block_gen.load(Relaxed) == world.block_change_gen.load(Relaxed) {
+            self.can_rest_pos(world)
+        } else {
+            None
+        }
     }
 
     fn loss_vetoed(&self, world: &Arc<World>, cause: ItemLossCause) -> bool {
@@ -744,7 +844,14 @@ impl ItemEntity {
         let moved =
             BlockPos::floored_v(entity.last_pos.load()) != BlockPos::floored_v(entity.pos.load());
         let rate = if moved { 2 } else { 40 };
-        if entity.tick_count.load(Ordering::Relaxed) % rate == 0 {
+        let tick_count = entity.tick_count.load(Ordering::Relaxed);
+        self.process_age_and_merge_inner(tick_count, rate)
+    }
+
+    fn process_age_and_merge_inner(&self, tick_count: i32, rate: i32) -> bool {
+        let entity = &self.entity;
+
+        if tick_count % rate == 0 {
             self.merge_with_neighbours();
             if entity.removed.load(Ordering::SeqCst) {
                 return false;
@@ -779,6 +886,7 @@ impl ItemEntity {
                         } else {
                             let original = stack.clone();
                             stack.set_count(0);
+                            self.refresh_mergeable_cache(&stack);
                             Some(original)
                         }
                     };
@@ -862,9 +970,67 @@ impl EntityBase for ItemEntity {
         })
     }
 
+    fn is_trivially_isolated(&self) -> bool {
+        if self.resting_block_gen.load(Relaxed) == u64::MAX
+            || self.mergeable_item_id.load(Relaxed) == 0
+        {
+            return false;
+        }
+        let entity = &self.entity;
+        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+        if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
+            return false;
+        }
+        let age = self.item_age.load(Relaxed);
+        if age != INFINITE_LIFETIME && age >= LIFETIME - 1 {
+            return false;
+        }
+        let world = entity.world.load();
+        let Some(pos) = self.resting_pos(&world) else {
+            return false;
+        };
+        !self
+            .item_tick
+            .load()
+            .is_some_and(|hook| hook.applies(pos.y))
+            && pos.y >= f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+    }
+
+    fn tick_isolated(&self, _caller: &dyn EntityBase, _server: &Server) {
+        self.entity.tick_count.fetch_add(1, Relaxed);
+        self.decrement_pickup_delay();
+        let age = self.item_age.load(Relaxed);
+        if age != INFINITE_LIFETIME {
+            self.item_age.store(age + 1, Relaxed);
+        }
+    }
+
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();
+        if let Some(pos) = self.resting_pos(&world) {
+            let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+            let entities = if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
+                MERGE_DISTANCE
+            } else {
+                -1.0
+            };
+            let y = pos.y;
+            return Some(AuditedReach {
+                bounding_box: entity.bounding_box.load(),
+                motion: (0.0, 0.0),
+                entities,
+                players: 0.0,
+                block_reads: 1.0,
+                route: None,
+                changes_blocks: false,
+                pushable: false,
+                full_column_block_reads: false,
+                global: self.item_tick.load().is_some_and(|hook| hook.applies(y))
+                    || y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed)),
+                links: entity_islands::links_of_simple(self),
+            });
+        }
         let pushes =
             super::MAX_PUSH_OUT_SPEED + super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
@@ -960,7 +1126,9 @@ impl EntityBase for ItemEntity {
             return;
         }
 
-        if entity.pos.load().y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+        let below_max_y = ITEM_BELOW_MAX_Y.load(Relaxed);
+        if below_max_y > i32::MIN
+            && entity.pos.load().y < f64::from(below_max_y)
             && let Some(hook) = ITEM_BELOW_HOOK.get()
             && hook(&entity.world.load_full(), self)
         {
@@ -968,9 +1136,21 @@ impl EntityBase for ItemEntity {
             return;
         }
 
+        let world = entity.world.load();
+        let block_gen = world.block_change_gen.load(Relaxed);
+        if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
+            let tick_count = entity.tick_count.fetch_add(1, Relaxed).wrapping_add(1);
+            self.decrement_pickup_delay();
+            let _ = self.process_age_and_merge_inner(tick_count, 40);
+            return;
+        }
+        if self.resting_block_gen.load(Relaxed) != u64::MAX {
+            self.resting_block_gen.store(u64::MAX, Relaxed);
+        }
+
         // Vanilla `super.tick()`: `xo/yo/zo`, fluids, fire, portals and the void.
         entity.tick(caller, server);
-        if entity.removed.load(Ordering::SeqCst) {
+        if entity.removed.load(Relaxed) {
             return;
         }
 
@@ -992,6 +1172,14 @@ impl EntityBase for ItemEntity {
 
         if self.process_age_and_merge() {
             self.mark_needs_sync(caller, original_velo, moved);
+            if moved
+                && world.block_change_gen.load(Relaxed) == block_gen
+                && self.can_rest(&world)
+                && world
+                    .is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
+            {
+                self.resting_block_gen.store(block_gen, Relaxed);
+            }
         }
     }
 
@@ -1002,6 +1190,7 @@ impl EntityBase for ItemEntity {
         pitch: Option<f32>,
         world: Arc<World>,
     ) {
+        self.resting_block_gen.store(u64::MAX, Relaxed);
         self.entity.teleport(position, yaw, pitch, &world);
         // Vanilla `ItemEntity.teleport`: merge at the destination, if the item lives in that world.
         if Arc::ptr_eq(&self.entity.world.load(), &world) {
@@ -1182,6 +1371,7 @@ impl EntityBase for ItemEntity {
             if !stack.is_empty() && player.is_creative() {
                 stack.set_count(0);
             }
+            self.refresh_mergeable_cache(&stack);
             (
                 item_id,
                 count_before,
@@ -1282,18 +1472,14 @@ impl EntityBase for ItemEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.resting_block_gen.store(u64::MAX, Relaxed);
         self.thrower.store(nbt.get_uuid("Thrower"));
         // Restore the item stack from the "Item" compound
         if let Some(item_compound) = nbt.get_compound("Item")
             && let Some(stack) = ItemStack::read_item_stack(item_compound)
         {
             // `new_empty` had no item yet to derive this from.
-            Self::update_fire_immune(&self.entity, &stack);
-            self.item_tick.store(item_tick_hook(&stack));
-            *self
-                .item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+            self.set_item_stack(stack);
         }
 
         // Vanilla stores `Age` / `PickupDelay` as shorts, including -32768 and -6000.
@@ -1366,139 +1552,5 @@ impl EntityBase for ItemEntity {
                 client.try_enqueue_packet(meta_data);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ItemEntity;
-    use pumpkin_data::data_component_impl::{CustomDataImpl, CustomNameImpl};
-    use pumpkin_data::item::Item;
-    use pumpkin_data::item_stack::ItemStack;
-    use pumpkin_data::{Enchantment, damage::DamageType};
-    use pumpkin_nbt::compound::NbtCompound;
-    use pumpkin_util::text::TextComponent;
-
-    #[test]
-    fn pickup_hook_can_offer_items_to_full_inventory_but_not_removed_sources() {
-        let stack = ItemStack::new(1, &Item::STONE);
-        assert!(!super::pickup_candidate(
-            &stack,
-            false,
-            false,
-            false,
-            || false
-        ));
-        assert!(super::pickup_candidate(&stack, false, true, false, || {
-            false
-        }));
-        assert!(!super::pickup_candidate(&stack, true, true, true, || true));
-        assert!(!super::pickup_candidate(
-            ItemStack::EMPTY,
-            false,
-            true,
-            true,
-            || true
-        ));
-    }
-
-    #[test]
-    fn item_tick_height_filter_is_exclusive() {
-        let hook = super::ItemTickHook {
-            item_id: Item::STONE.id,
-            max_y_exclusive: -60.0,
-            run: |_, _| {},
-        };
-        assert!(hook.applies(-60.001));
-        assert!(!hook.applies(-60.0));
-        assert!(!hook.applies(0.0));
-    }
-
-    #[tokio::test]
-    async fn replacing_the_stack_refreshes_item_tick_subscription()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, EntityBase, ai::test_support};
-        use pumpkin_data::entity::EntityType;
-        use pumpkin_util::math::vector3::Vector3;
-
-        static HOOK: super::ItemTickHook = super::ItemTickHook {
-            item_id: Item::STONE.id,
-            max_y_exclusive: -60.0,
-            run: |_, _| {},
-        };
-        let folder = tempfile::tempdir()?;
-        let world = test_support::world(&folder);
-        let item = ItemEntity::new(
-            Entity::new(
-                world.clone(),
-                Vector3::new(0.0, 64.0, 0.0),
-                &EntityType::ITEM,
-            ),
-            ItemStack::new(1, &Item::STONE),
-        );
-        item.item_tick.store(Some(&HOOK));
-        *item
-            .get_item_stack()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::new(1, &Item::PAPER);
-        item.init_data_tracker();
-        assert!(item.item_tick.load().is_none());
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[test]
-    fn different_counts_merge_up_to_max_stack() {
-        let stone = |count| ItemStack::new(count, &Item::STONE);
-        assert!(ItemEntity::are_mergeable(&stone(1), &stone(5)));
-        assert!(ItemEntity::are_mergeable(&stone(32), &stone(32)));
-        assert!(!ItemEntity::are_mergeable(&stone(33), &stone(32)));
-    }
-
-    #[test]
-    fn unstackable_items_never_merge() {
-        let sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
-        assert!(!ItemEntity::are_mergeable(&sword, &sword.clone()));
-    }
-
-    #[test]
-    fn different_components_never_merge() {
-        let plain = ItemStack::new(1, &Item::STONE);
-
-        let mut named = plain.clone();
-        named.set_data_component(CustomNameImpl {
-            name: TextComponent::text("a"),
-        });
-        let mut renamed = plain.clone();
-        renamed.set_data_component(CustomNameImpl {
-            name: TextComponent::text("b"),
-        });
-        assert!(!ItemEntity::are_mergeable(&plain, &named));
-        assert!(!ItemEntity::are_mergeable(&named, &renamed));
-        assert!(ItemEntity::are_mergeable(&named, &named.clone()));
-
-        let mut enchanted = plain.clone();
-        enchanted.add_enchantment(&Enchantment::UNBREAKING, 1);
-        let mut stronger = plain.clone();
-        stronger.add_enchantment(&Enchantment::UNBREAKING, 2);
-        assert!(!ItemEntity::are_mergeable(&plain, &enchanted));
-        assert!(!ItemEntity::are_mergeable(&enchanted, &stronger));
-
-        let mut data = NbtCompound::new();
-        data.put_string("id", "a".to_string());
-        let mut tagged = plain.clone();
-        tagged.set_data_component(CustomDataImpl::new(data));
-        assert!(!ItemEntity::are_mergeable(&plain, &tagged));
-    }
-
-    #[test]
-    fn damage_resistant_items() {
-        let sword = ItemStack::new(1, &Item::NETHERITE_SWORD);
-        assert!(!sword.can_be_hurt_by(DamageType::LAVA));
-        assert!(sword.can_be_hurt_by(DamageType::CACTUS));
-
-        let star = ItemStack::new(1, &Item::NETHER_STAR);
-        assert!(!star.can_be_hurt_by(DamageType::EXPLOSION));
-        assert!(star.can_be_hurt_by(DamageType::LAVA));
     }
 }

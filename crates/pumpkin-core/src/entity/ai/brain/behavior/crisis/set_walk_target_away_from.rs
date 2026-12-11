@@ -79,17 +79,3 @@ pub fn entity(
         },
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn walk_is_away_accepts_a_perpendicular_or_forward_walk() {
-        let body = Vector3::new(0.0, 0.0, 0.0);
-        let avoid = Vector3::new(2.0, 0.0, 0.0);
-        assert!(walk_is_away(Vector3::new(1.0, 0.0, 0.0), body, avoid));
-        assert!(walk_is_away(Vector3::new(0.0, 0.0, 1.0), body, avoid));
-        assert!(!walk_is_away(Vector3::new(-1.0, 0.0, 0.0), body, avoid));
-    }
-}

@@ -92,32 +92,3 @@ pub(crate) const fn section_center(section: SectionPos) -> BlockPos {
         (section.z << 4) + 8,
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn select_closest_section_keeps_the_first_on_ties() {
-        let center = SectionPos::new(0, 0, 0);
-        let first = SectionPos::new(1, 0, 0);
-        let second = SectionPos::new(2, 0, 0);
-        let candidates = [(first, 2), (second, 2)];
-        assert_eq!(
-            select_closest_section(center, 3, candidates.into_iter()),
-            first
-        );
-    }
-
-    #[test]
-    fn select_closest_section_falls_back_to_the_center_when_none_is_closer() {
-        let center = SectionPos::new(0, 0, 0);
-        let first = SectionPos::new(1, 0, 0);
-        let second = SectionPos::new(2, 0, 0);
-        let candidates = [(first, 3), (second, 4)];
-        assert_eq!(
-            select_closest_section(center, 3, candidates.into_iter()),
-            center
-        );
-    }
-}

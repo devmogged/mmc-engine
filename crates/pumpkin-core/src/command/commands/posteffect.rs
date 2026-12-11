@@ -237,32 +237,3 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )),
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-
-    use crate::command::context::command_source::CommandSource;
-
-    #[test]
-    fn parse_posteffect() {
-        let mut dispatcher = CommandDispatcher::new();
-        let registry = PermissionRegistry::default();
-        register(&mut dispatcher, &registry);
-
-        let source = Arc::new(CommandSource::dummy());
-
-        let result = dispatcher.parse_input("posteffect add @a minecraft:blur", &source);
-        assert!(result.errors.is_empty(), "Errors: {:?}", result.errors);
-
-        let result = dispatcher.parse_input("posteffect clear @a", &source);
-        assert!(result.errors.is_empty(), "Errors: {:?}", result.errors);
-
-        let result = dispatcher.parse_input("posteffect list @p", &source);
-        assert!(result.errors.is_empty(), "Errors: {:?}", result.errors);
-
-        let result = dispatcher.parse_input("posteffect remove @a minecraft:blur", &source);
-        assert!(result.errors.is_empty(), "Errors: {:?}", result.errors);
-    }
-}

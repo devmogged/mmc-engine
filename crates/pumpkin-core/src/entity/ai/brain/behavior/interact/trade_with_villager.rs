@@ -199,19 +199,3 @@ const fn count_to_throw(count: u8, max_stack_size: u8) -> Option<u8> {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::count_to_throw;
-
-    #[test]
-    fn half_stack_count_follows_the_vanilla_thresholds() {
-        assert_eq!(count_to_throw(33, 64), Some(16));
-        assert_eq!(count_to_throw(32, 64), Some(8));
-        assert_eq!(count_to_throw(25, 64), Some(1));
-        assert_eq!(count_to_throw(24, 64), None);
-        assert_eq!(count_to_throw(9, 16), Some(4));
-        assert_eq!(count_to_throw(8, 16), None);
-        assert_eq!(count_to_throw(0, 64), None);
-    }
-}

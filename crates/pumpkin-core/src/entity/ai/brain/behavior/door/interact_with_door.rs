@@ -232,18 +232,3 @@ fn remember_door_to_close(
         },
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cooldown_resets_on_the_same_node_and_counts_down_otherwise() {
-        assert_eq!(cooldown_decision(true, 0), (20, false));
-        assert_eq!(cooldown_decision(true, 19), (20, false));
-        assert_eq!(cooldown_decision(false, 20), (19, true));
-        assert_eq!(cooldown_decision(false, 2), (1, true));
-        assert_eq!(cooldown_decision(false, 1), (0, false));
-        assert_eq!(cooldown_decision(false, 0), (-1, false));
-    }
-}

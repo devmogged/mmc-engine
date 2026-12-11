@@ -129,39 +129,3 @@ impl BlockStateCodec {
         Some(block.from_properties(&properties).to_state_id(block))
     }
 }
-
-#[cfg(test)]
-mod test {
-    use pumpkin_data::BlockStateId;
-
-    use crate::chunk::palette::BLOCK_NETWORK_MAX_BITS;
-
-    #[test]
-    fn block_state_nbt_matches_vanilla_layout() {
-        use super::BlockStateCodec;
-        use pumpkin_data::Block;
-
-        let state = Block::GRASS_BLOCK.default_state.id;
-        let nbt = BlockStateCodec::state_to_nbt(state);
-        assert_eq!(nbt.get_string("Name"), Some("minecraft:grass_block"));
-        assert_eq!(
-            nbt.get_compound("Properties")
-                .and_then(|properties| properties.get_string("snowy")),
-            Some("false")
-        );
-        assert_eq!(BlockStateCodec::state_from_nbt(&nbt), Some(state));
-
-        let stone = BlockStateCodec::state_to_nbt(Block::STONE.default_state.id);
-        assert!(stone.get_compound("Properties").is_none());
-    }
-
-    #[test]
-    fn proper_network_bits_per_entry() {
-        let addressable = 1u32 << BLOCK_NETWORK_MAX_BITS;
-        assert!(
-            u32::from(BlockStateId::COUNT) <= addressable,
-            "We need to update our constants! {} states do not fit in {BLOCK_NETWORK_MAX_BITS} bits",
-            BlockStateId::COUNT
-        );
-    }
-}

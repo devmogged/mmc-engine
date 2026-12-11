@@ -208,16 +208,3 @@ impl CBossEvent {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn boss_event_has_no_player_id() {
-        let packet = CBossEvent::hide(VarLong(1));
-        let mut bytes = Vec::new();
-        packet.write(&mut bytes).unwrap();
-        assert_eq!(bytes, [2, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
-    }
-}

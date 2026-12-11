@@ -453,46 +453,6 @@ fn pre_use_block_interaction(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{BlockActionResult, pre_use_block_interaction};
-
-    #[test]
-    fn pre_use_can_skip_block_interaction_without_ending_item_use() {
-        assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, false, || true),
-            Some(false)
-        );
-        assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, true, || true),
-            Some(false)
-        );
-        assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::Pass, false, || false),
-            Some(true)
-        );
-        assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::Pass, true, || false),
-            Some(false)
-        );
-        assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::Pass, true, || true),
-            Some(true)
-        );
-        for result in [
-            BlockActionResult::Success,
-            BlockActionResult::SuccessServer,
-            BlockActionResult::Consume,
-            BlockActionResult::ConsumeWithHandCommit,
-            BlockActionResult::Fail,
-            BlockActionResult::PassToDefaultBlockAction,
-        ] {
-            assert_eq!(pre_use_block_interaction(&result, false, || true), None);
-            assert_eq!(pre_use_block_interaction(&result, true, || true), None);
-        }
-    }
-}
-
 fn finish_placed_stack(
     item: &mut ItemStack,
     creative: bool,

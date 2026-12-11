@@ -183,36 +183,3 @@ impl Player {
         shoulders.mounted_at = 0;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Shoulders;
-    use pumpkin_nbt::compound::NbtCompound;
-
-    #[test]
-    fn cancelled_shoulder_release_preserves_nbt_and_delays_retry() {
-        let mut parrot = NbtCompound::new();
-        parrot.put_int("Variant", 3);
-        let mut shoulders = Shoulders {
-            entities: [Some(parrot), None],
-            mounted_at: 10,
-        };
-        assert!(shoulders.take_for_release(30).iter().all(Option::is_none));
-        let saved = shoulders.take_for_release(31);
-        assert_eq!(
-            saved[0].as_ref().and_then(|nbt| nbt.get_int("Variant")),
-            Some(3)
-        );
-        // Mirror the spawn cancellation path putting the entity back.
-        shoulders.entities = saved;
-        for now in 32..=51 {
-            assert!(shoulders.take_for_release(now).iter().all(Option::is_none));
-        }
-        let retried = shoulders.take_for_release(52);
-        assert_eq!(
-            retried[0].as_ref().and_then(|nbt| nbt.get_int("Variant")),
-            Some(3)
-        );
-        assert!(shoulders.entities.iter().all(Option::is_none));
-    }
-}

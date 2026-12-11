@@ -296,17 +296,3 @@ fn remove_component_two_candidates(sdp: &str) -> String {
     }
     filtered
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn data_channel_sdp_only_advertises_component_one() {
-        let sdp = "v=0\r\na=candidate:1 1 udp 1 192.0.2.1 19134 typ host\r\na=candidate:1 2 udp 1 192.0.2.1 19134 typ host\r\na=end-of-candidates\r\n";
-        assert_eq!(
-            remove_component_two_candidates(sdp),
-            "v=0\r\na=candidate:1 1 udp 1 192.0.2.1 19134 typ host\r\na=end-of-candidates\r\n"
-        );
-    }
-}

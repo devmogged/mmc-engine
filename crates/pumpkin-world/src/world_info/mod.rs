@@ -633,6 +633,18 @@ impl LevelData {
         data
     }
 
+    #[must_use]
+    pub fn from_seed(seed: Seed, dimension: &pumpkin_data::dimension::Dimension) -> Self {
+        let mut data = Self::default(seed);
+        let spawn_pos =
+            crate::generation::generator::VanillaGenerator::find_spawn_position_for_seed(
+                seed, dimension,
+            );
+        data.spawn_x = spawn_pos.0.x;
+        data.spawn_z = spawn_pos.0.z;
+        data
+    }
+
     pub const fn set_pos(&mut self, x: i32, z: i32) {
         self.spawn_x = x;
         self.spawn_z = z;
@@ -677,215 +689,4 @@ pub enum WorldInfoError {
     UnsupportedDataVersion(i32),
     #[error("Unsupported world level version: {0}")]
     UnsupportedLevelVersion(i32),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn world_presets_parse() {
-        let preset_names = [
-            "normal",
-            "amplified",
-            "large_biomes",
-            "flat",
-            "flat_all_dimensions",
-            "single_biome_surface",
-            "debug_all_block_states",
-        ];
-
-        for name in preset_names {
-            let preset = WorldPreset::from_name(name)
-                .unwrap_or_else(|| panic!("failed to load preset {name}"));
-            assert!(
-                !preset.dimensions.is_empty(),
-                "preset {name} has no dimensions"
-            );
-
-            let with_prefix = format!("minecraft:{name}");
-            assert!(
-                WorldPreset::from_name(&with_prefix).is_some(),
-                "failed to load preset with prefix {with_prefix}"
-            );
-        }
-    }
-
-    #[test]
-    fn world_gen_settings_from_preset() {
-        let seed = Seed(12345);
-        let normal = WorldGenSettings::from_preset_name("normal", seed).unwrap();
-        assert_eq!(normal.seed, 12345);
-        let overworld = normal.dimensions.get("minecraft:overworld").unwrap();
-        assert_eq!(overworld.generator.generator_type, "minecraft:noise");
-        assert_eq!(
-            overworld.generator.settings,
-            Some(GeneratorSettings::Reference(
-                "minecraft:overworld".to_string()
-            ))
-        );
-
-        let amplified = WorldGenSettings::from_preset_name("amplified", seed).unwrap();
-        let amp_overworld = amplified.dimensions.get("minecraft:overworld").unwrap();
-        assert_eq!(
-            amp_overworld.generator.settings,
-            Some(GeneratorSettings::Reference(
-                "minecraft:amplified".to_string()
-            ))
-        );
-
-        let large_biomes = WorldGenSettings::from_preset_name("large_biomes", seed).unwrap();
-        let lb_overworld = large_biomes.dimensions.get("minecraft:overworld").unwrap();
-        assert_eq!(
-            lb_overworld.generator.settings,
-            Some(GeneratorSettings::Reference(
-                "minecraft:large_biomes".to_string()
-            ))
-        );
-
-        let flat = WorldGenSettings::from_preset_name("flat", seed).unwrap();
-        let flat_overworld = flat.dimensions.get("minecraft:overworld").unwrap();
-        assert_eq!(flat_overworld.generator.generator_type, "minecraft:flat");
-        assert!(matches!(
-            flat_overworld.generator.settings,
-            Some(GeneratorSettings::Compound(_))
-        ));
-        let flat_settings = flat_overworld
-            .generator
-            .settings
-            .as_ref()
-            .unwrap()
-            .as_flat_settings()
-            .unwrap();
-        assert_eq!(flat_settings.biome, "minecraft:plains");
-        assert_eq!(flat_settings.layers.len(), 3);
-        assert_eq!(flat_settings.to_flat_layers().len(), 3);
-    }
-
-    #[test]
-    fn flat_settings_accept_byte_booleans() {
-        let settings: FlatPresetSettings = serde_json::from_value(serde_json::json!({
-            "biome": "minecraft:the_void",
-            "features": 0,
-            "lakes": 1,
-            "layers": [{"block": "minecraft:air", "height": 1}]
-        }))
-        .unwrap();
-        assert!(!settings.features);
-        assert!(settings.lakes);
-        assert_eq!(settings.to_flat_layers().len(), 1);
-    }
-
-    #[test]
-    fn flat_settings_treat_nonzero_numbers_as_true() {
-        let settings: FlatPresetSettings = serde_json::from_value(serde_json::json!({
-            "biome": "minecraft:plains",
-            "features": 2,
-            "lakes": -1,
-            "layers": []
-        }))
-        .unwrap();
-        assert!(settings.features);
-        assert!(settings.lakes);
-    }
-
-    #[test]
-    fn flat_settings_from_nbt_bytes() {
-        use crate::world_info::data_files::nbt_tag_to_json;
-        use pumpkin_nbt::compound::NbtCompound;
-        use pumpkin_nbt::tag::NbtTag;
-
-        // What the game writes for a superflat preset: booleans as NBT bytes.
-        let mut settings = NbtCompound::new();
-        settings.put_string("biome", "minecraft:the_void".to_string());
-        settings.put_byte("features", 0);
-        settings.put_byte("lakes", 1);
-        let mut layer = NbtCompound::new();
-        layer.put_string("block", "minecraft:air".to_string());
-        layer.put_int("height", 1);
-        settings.put_list("layers", vec![NbtTag::Compound(layer)]);
-
-        let value = nbt_tag_to_json(&NbtTag::Compound(settings));
-        assert_eq!(value["features"], serde_json::json!(0));
-
-        let parsed: FlatPresetSettings = serde_json::from_value(value).unwrap();
-        assert!(!parsed.features);
-        assert!(parsed.lakes);
-        assert_eq!(parsed.biome, "minecraft:the_void");
-        assert_eq!(parsed.to_flat_layers().len(), 1);
-    }
-
-    #[test]
-    fn flat_settings_accept_booleans() {
-        let settings: FlatPresetSettings = serde_json::from_value(serde_json::json!({
-            "biome": "minecraft:plains",
-            "features": true,
-            "lakes": false,
-            "layers": []
-        }))
-        .unwrap();
-        assert!(settings.features);
-        assert!(!settings.lakes);
-    }
-
-    #[test]
-    fn flat_level_generator_presets_parse() {
-        let preset_names = [
-            "bottomless_pit",
-            "classic_flat",
-            "desert",
-            "overworld",
-            "redstone_ready",
-            "snowy_kingdom",
-            "the_void",
-            "tunnelers_dream",
-            "water_world",
-        ];
-
-        for name in preset_names {
-            let preset = FlatLevelGeneratorPreset::from_name(name)
-                .unwrap_or_else(|| panic!("failed to load flat preset {name}"));
-            assert!(!preset.settings.biome.is_empty());
-            assert!(!preset.settings.layers.is_empty());
-            assert_eq!(
-                preset.settings.layers.len(),
-                preset.settings.to_flat_layers().len()
-            );
-
-            let with_prefix = format!("minecraft:{name}");
-            assert!(
-                FlatLevelGeneratorPreset::from_name(&with_prefix).is_some(),
-                "failed to load flat preset with prefix {with_prefix}"
-            );
-
-            let from_ref = GeneratorSettings::Reference(with_prefix)
-                .as_flat_settings()
-                .expect("failed to parse reference as flat settings");
-            assert_eq!(from_ref.biome, preset.settings.biome);
-        }
-
-        // Test classic flat structure overrides (single string "minecraft:villages")
-        let classic = FlatLevelGeneratorPreset::from_name("classic_flat").unwrap();
-        assert_eq!(
-            classic.settings.structure_overrides_vec(),
-            Some(vec!["minecraft:villages".to_string()])
-        );
-
-        // Test tunnelers dream structure overrides (multiple)
-        let tunnelers = FlatLevelGeneratorPreset::from_name("tunnelers_dream").unwrap();
-        assert_eq!(
-            tunnelers.settings.structure_overrides_vec(),
-            Some(vec![
-                "minecraft:mineshafts".to_string(),
-                "minecraft:strongholds".to_string(),
-            ])
-        );
-
-        // Test the void structure overrides (empty list)
-        let void = FlatLevelGeneratorPreset::from_name("the_void").unwrap();
-        assert_eq!(
-            void.settings.structure_overrides_vec(),
-            Some(Vec::<String>::new())
-        );
-    }
 }

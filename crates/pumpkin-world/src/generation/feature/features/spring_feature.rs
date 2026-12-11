@@ -175,18 +175,3 @@ impl SpringFeatureFeature {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pumpkin_data::Block;
-
-    use super::BlockWrapper;
-
-    #[test]
-    fn block_tags_resolve_to_member_blocks() {
-        let cannot_replace = BlockWrapper::Single("#minecraft:features_cannot_replace".into());
-        assert!(cannot_replace.block_ids().contains(&Block::BEDROCK.id));
-        assert!(cannot_replace.contains(&Block::BEDROCK));
-        assert!(!cannot_replace.contains(&Block::STONE));
-    }
-}

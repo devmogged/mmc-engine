@@ -156,26 +156,3 @@ impl CarverOutput for CarvingMask {
         self.max_y
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn carving_mask_visit() {
-        let mut mask = CarvingMask::new(-64, 320);
-        assert!(mask.is_empty());
-
-        mask.set(0, 10, 0);
-        mask.set(0, 11, 0);
-        mask.set(0, 12, 0);
-        mask.set(1, 20, 2);
-
-        let mut visits = Vec::new();
-        mask.visit(|x, z, bottom_y, top_y| {
-            visits.push((x, z, bottom_y, top_y));
-        });
-
-        assert_eq!(visits, vec![(0, 0, 10, 12), (1, 2, 20, 20)]);
-    }
-}

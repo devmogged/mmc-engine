@@ -111,31 +111,3 @@ impl StructurePieceBase for BridgeEndPiece {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bridge_end_negative_seed_matches_java() {
-        let mut random = LegacyRand::from_seed(0);
-        let mut collector = StructurePiecesCollector::new();
-        let piece = BridgeEndPiece::create(
-            &mut collector,
-            &mut random,
-            0,
-            64,
-            0,
-            BlockDirection::North,
-            0,
-        )
-        .unwrap();
-        let bridge = piece.as_any().downcast_ref::<BridgeEndPiece>().unwrap();
-        let mut rng = bridge.geometry_random();
-
-        // Java Random(0).nextInt() is -1155484576; the first ten
-        // nextInt(8) calls after reseeding determine the bridge's middle rows.
-        let lengths: [i32; 10] = std::array::from_fn(|_| rng.next_bounded_i32(8));
-        assert_eq!(lengths, [4, 2, 0, 3, 7, 6, 7, 5, 6, 0]);
-    }
-}

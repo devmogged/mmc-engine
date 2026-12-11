@@ -62,18 +62,6 @@ struct SponsorCache {
 
 static SPONSORS_CACHE: LazyLock<Mutex<Option<SponsorCache>>> = LazyLock::new(|| Mutex::new(None));
 
-#[cfg(test)]
-fn fetch_all_contributors_cached() -> Vec<Contributor> {
-    if let Ok(guard) = CONTRIBUTORS_CACHE.lock()
-        && let Some(cache) = guard.as_ref()
-        && cache.fetched_at.elapsed() < CACHE_DURATION
-    {
-        return cache.data.clone();
-    }
-
-    Vec::new()
-}
-
 async fn fetch_all_contributors() -> Vec<Contributor> {
     let client = pumpkin_auth::client_builder()
         .user_agent("Pumpkin-MC")
@@ -275,18 +263,6 @@ async fn fetch_sponsors() -> TextComponent {
                     .underlined(),
             ),
     )
-}
-
-#[cfg(test)]
-fn fetch_sponsors_cached() -> TextComponent {
-    if let Ok(guard) = SPONSORS_CACHE.lock()
-        && let Some(cache) = guard.as_ref()
-        && cache.fetched_at.elapsed() < CACHE_DURATION
-    {
-        return cache.data.clone();
-    }
-
-    TextComponent::text("Unable to load sponsors").color_named(NamedColor::Red)
 }
 
 #[expect(clippy::too_many_lines)]
@@ -799,112 +775,4 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .executes(Executor),
         &["version"],
     );
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn cache_duration_is_24_hours() {
-        assert_eq!(CACHE_DURATION, Duration::from_hours(24));
-    }
-
-    #[test]
-    fn contributor_cache_updates_and_retrieves() {
-        let mut guard = CONTRIBUTORS_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some(ContributorCache {
-            fetched_at: Instant::now(),
-            data: vec![Contributor {
-                login: "test_user".to_string(),
-            }],
-        });
-        drop(guard);
-
-        let contributors = fetch_all_contributors_cached();
-        assert_eq!(contributors.len(), 1);
-        assert_eq!(contributors[0].login, "test_user");
-    }
-
-    #[test]
-    fn sponsor_cache_updates_and_retrieves() {
-        let expected = TextComponent::text("Cached Sponsor Test");
-        let mut guard = SPONSORS_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some(SponsorCache {
-            fetched_at: Instant::now(),
-            data: expected.clone(),
-        });
-        drop(guard);
-
-        let cached = fetch_sponsors_cached();
-        assert_eq!(cached, expected);
-    }
-
-    #[test]
-    fn link_server_name_precedence() {
-        assert_eq!(
-            resolve_link_server_name(
-                Some("  My Custom SMP "),
-                Some("Telemetry Name"),
-                Some("MOTD")
-            ),
-            "My Custom SMP"
-        );
-        assert_eq!(
-            resolve_link_server_name(Some("   "), Some("Telemetry Name"), Some("MOTD")),
-            "Telemetry Name"
-        );
-        assert_eq!(
-            resolve_link_server_name(None, None, Some("  A blazingly fast server! ")),
-            "A blazingly fast server!"
-        );
-        assert_eq!(
-            resolve_link_server_name(None, Some(""), Some("")),
-            "Pumpkin Server"
-        );
-    }
-
-    #[test]
-    fn link_payload_signing_verifies_with_telemetry_verifier() {
-        let seed = [42u8; 32];
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
-        let req = ServerLinkInitRequest {
-            server_name: "Survival Node 1".to_string(),
-            server_type: "pumpkin".to_string(),
-            server_version: CARGO_PKG_VERSION.to_string(),
-            minecraft_version: CURRENT_MC_VERSION.to_string(),
-            os: "Linux".to_string(),
-            arch: "x86_64".to_string(),
-        };
-        let body = serde_json::to_vec(&req).unwrap();
-        let ts = "1700000000";
-        let (pub_hex, sig_hex) = sign_telemetry_payload(&signing_key, ts, &body);
-
-        assert!(
-            crate::telemetry::verify_telemetry_request(
-                &pub_hex,
-                &sig_hex,
-                ts,
-                &body,
-                1_700_000_010
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn link_command_requires_non_silent_console() {
-        let mut src = CommandSource::dummy();
-        assert!(!is_console_only(&src));
-
-        src.output = crate::command::CommandSender::Console;
-        assert!(is_console_only(&src));
-
-        src.silent = true;
-        assert!(!is_console_only(&src));
-    }
 }

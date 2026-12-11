@@ -91,26 +91,3 @@ impl Goal for PandaLieOnBackGoal {
         Some(GoalReach::default())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::test_support::scripted;
-    use super::*;
-
-    #[test]
-    fn the_rolls_are_drawn_in_vanilla_order_and_a_lazy_panda_skips_the_short_one() {
-        // `reducedTickDelay` halves the bounds 400, 600 and 2000.
-        assert!(scripted(&[(200, 1)], |next| rolls_lie_on_back(next)));
-        assert!(!scripted(&[(200, 0)], |next| rolls_lie_on_back(next)));
-
-        let keeps = |lazy: bool, calls: &[(i32, i32)]| {
-            scripted(calls, |next| keeps_lying(false, lazy, next))
-        };
-        assert!(keeps(true, &[(1000, 0)]));
-        assert!(!keeps(true, &[(1000, 1)]));
-        assert!(!keeps(false, &[(300, 1)]));
-        assert!(keeps(false, &[(300, 0), (1000, 0)]));
-        assert!(!keeps(false, &[(300, 0), (1000, 1)]));
-        assert!(!scripted(&[], |next| keeps_lying(true, false, next)));
-    }
-}

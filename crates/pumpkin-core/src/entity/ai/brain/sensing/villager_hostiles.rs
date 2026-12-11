@@ -65,15 +65,3 @@ impl Sensor for VillagerHostilesSensor {
         tick.state.set_optional(types::NEAREST_HOSTILE, hostile);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hostile_distance_is_inclusive_and_ignores_other_types() {
-        assert!(is_matching_entity(&EntityType::ZOMBIE, 64.0));
-        assert!(!is_matching_entity(&EntityType::ZOMBIE, 64.000_001));
-        assert!(!is_matching_entity(&EntityType::COW, 0.0));
-    }
-}

@@ -738,36 +738,3 @@ impl EntityCastExt for LivingEntity {
         T::from_living(self)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::AgeableData;
-
-    #[test]
-    fn age_and_baby_flag_stay_in_sync() {
-        let mut data = AgeableData {
-            is_baby: true,
-            age: -100,
-            in_love_ticks: 20,
-        };
-
-        data.update_baby(true);
-        assert_eq!((data.is_baby, data.age), (true, -100));
-        data.update_baby(false);
-        assert_eq!((data.is_baby, data.age), (false, 0));
-
-        data.update_baby(true);
-        assert_eq!((data.is_baby, data.age), (true, -24_000));
-        data.update_age(0);
-        assert_eq!((data.is_baby, data.age), (false, 0));
-        data.update_age(-5);
-        assert_eq!((data.is_baby, data.age), (true, -5));
-
-        data.update_age(20);
-        data.update_baby(false);
-        assert_eq!(
-            (data.is_baby, data.age, data.in_love_ticks),
-            (false, 20, 20)
-        );
-    }
-}

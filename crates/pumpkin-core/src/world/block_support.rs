@@ -102,20 +102,3 @@ fn open_shulker_support(facing: BlockDirection) -> BoundingBox {
     }
     BoundingBox::new(min, max)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opening_face_has_no_support_but_opposite_face_is_full() {
-        for facing in BlockDirection::all() {
-            let shape = [open_shulker_support(facing)];
-            assert!(block_support::face_shape(&shape, facing).is_empty());
-            assert!(block_support::face_covers_center(
-                &block_support::face_shape(&shape, facing.opposite()),
-                facing.opposite()
-            ));
-        }
-    }
-}

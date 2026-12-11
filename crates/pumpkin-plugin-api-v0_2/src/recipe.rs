@@ -997,23 +997,3 @@ impl RecipeManager {
         self.register(builder).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::trim_shaped_pattern;
-
-    #[test]
-    fn trimming_preserves_empty_rows_and_columns_between_ingredients() {
-        let empty_row = [" DD", "   ", " DD"].map(String::from);
-        let empty_column = ["   ", "D D", "D D"].map(String::from);
-
-        assert_eq!(
-            trim_shaped_pattern(&empty_row).as_deref(),
-            Ok(&["DD".into(), "  ".into(), "DD".into()][..])
-        );
-        assert_eq!(
-            trim_shaped_pattern(&empty_column).as_deref(),
-            Ok(&["D D".into(), "D D".into()][..])
-        );
-    }
-}

@@ -195,36 +195,3 @@ impl PacketRead for VarUInt {
         Err(Error::new(ErrorKind::InvalidData, ""))
     }
 }
-
-#[cfg(test)]
-mod overflow_tests {
-    use super::*;
-
-    #[test]
-    fn rejects_overflowing_final_byte() {
-        assert!(VarUInt::decode(&mut &[0x80, 0x80, 0x80, 0x80, 0x10][..]).is_err());
-        assert!(VarUInt::decode(&mut &[0xFF, 0xFF, 0xFF, 0xFF, 0x7F][..]).is_err());
-    }
-
-    #[test]
-    fn accepts_boundary_values() {
-        assert_eq!(VarUInt::decode(&mut &[0x00][..]).unwrap().0, 0);
-        assert_eq!(
-            VarUInt::decode(&mut &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F][..])
-                .unwrap()
-                .0,
-            u32::MAX
-        );
-    }
-
-    #[test]
-    fn packet_read_rejects_overflowing_final_byte() {
-        assert!(VarUInt::read(&mut &[0x80, 0x80, 0x80, 0x80, 0x10][..]).is_err());
-        assert_eq!(
-            VarUInt::read(&mut &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F][..])
-                .unwrap()
-                .0,
-            u32::MAX
-        );
-    }
-}

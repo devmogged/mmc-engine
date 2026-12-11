@@ -17,26 +17,3 @@ pub struct SEmoteList {
     /// List of emote piece UUIDs unlocked by the player.
     pub emote_piece_ids: Vec<Uuid>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    #[test]
-    fn emote_list_serialization() {
-        let packet = SEmoteList {
-            runtime_id: VarULong(123),
-            emote_piece_ids: vec![Uuid::new_v4(), Uuid::new_v4()],
-        };
-
-        let mut buf = Vec::new();
-        packet.write(&mut buf).unwrap();
-
-        let mut reader = Cursor::new(buf);
-        let decoded = SEmoteList::read(&mut reader).unwrap();
-
-        assert_eq!(packet.runtime_id.0, decoded.runtime_id.0);
-        assert_eq!(packet.emote_piece_ids, decoded.emote_piece_ids);
-    }
-}

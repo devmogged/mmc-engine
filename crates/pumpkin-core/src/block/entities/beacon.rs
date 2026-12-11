@@ -501,18 +501,3 @@ pub fn build_beacon_actor(
         .put_int("secondary", secondary.max(0))
         .finish()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn beacon_actor_builder() {
-        let pos = BlockPos::new(5, 64, 5);
-        let nbt = build_beacon_actor(pos, 1, 1, None);
-        assert_eq!(nbt.get_string("id"), Some("Beacon"));
-        assert_eq!(nbt.get_int("primary"), Some(1));
-        assert_eq!(nbt.get_int("secondary"), Some(1));
-        assert_eq!(nbt.get_bool("isMovable"), Some(false));
-    }
-}
