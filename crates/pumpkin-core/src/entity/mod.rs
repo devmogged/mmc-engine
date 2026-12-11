@@ -1912,6 +1912,8 @@ pub struct Entity {
     pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
     /// The chunk coordinates of the entity's current position
     pub chunk_pos: AtomicCell<Vector2<i32>>,
+    /// Packed chunk section coordinates `(sx: 22b, sz: 22b, sy: 20b)` for lock-free tracker checks.
+    pub(crate) packed_section_pos: std::sync::atomic::AtomicI64,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2290,6 +2292,11 @@ impl Entity {
             supporting_block_pos: AtomicCell::new(None),
             chunk_pos: AtomicCell::new(Vector2::new(
                 get_section_cord(floor_x),
+                get_section_cord(floor_z),
+            )),
+            packed_section_pos: std::sync::atomic::AtomicI64::new(Self::pack_section_pos(
+                get_section_cord(floor_x),
+                get_section_cord(floor_y),
                 get_section_cord(floor_z),
             )),
             sneaking: AtomicBool::new(false),
@@ -2819,17 +2826,26 @@ impl Entity {
                 self.current_biome.store(biome);
                 self.last_biome_update_pos.store(new_bp);
 
+                let sx = get_section_cord(floor_x);
+                let sy = get_section_cord(floor_y);
+                let sz = get_section_cord(floor_z);
+                let packed = Self::pack_section_pos(sx, sy, sz);
+                if self.packed_section_pos.load(Ordering::Relaxed) != packed {
+                    self.packed_section_pos.store(packed, Ordering::Relaxed);
+                }
                 let chunk_pos = self.chunk_pos.load();
-                if get_section_cord(floor_x) != chunk_pos.x
-                    || get_section_cord(floor_z) != chunk_pos.y
-                {
-                    self.chunk_pos.store(Vector2::new(
-                        get_section_cord(new_block_pos.x),
-                        get_section_cord(new_block_pos.z),
-                    ));
+                if sx != chunk_pos.x || sz != chunk_pos.y {
+                    self.chunk_pos.store(Vector2::new(sx, sz));
                 }
             }
         }
+    }
+
+    #[inline]
+    pub(crate) const fn pack_section_pos(sx: i32, sy: i32, sz: i32) -> i64 {
+        ((i64::from(sx) & 0x3F_FFFF) << 42)
+            | ((i64::from(sz) & 0x3F_FFFF) << 20)
+            | (i64::from(sy) & 0xF_FFFF)
     }
 
     /// Returns entity rotation as vector
