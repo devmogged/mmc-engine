@@ -134,7 +134,13 @@ struct GoalRegistry {
         reason = "Arc::make_mut grows and retains registrations in place."
     )]
     goals: Arc<Vec<Arc<RegisteredGoal>>>,
-    disabled_controls: Arc<AtomicCell<Controls>>,
+}
+
+#[derive(Default)]
+struct GoalSelectorInner {
+    registry: Mutex<GoalRegistry>,
+    execution: Mutex<()>,
+    generation: AtomicU64,
 }
 
 impl GoalRegistry {
@@ -150,10 +156,9 @@ impl GoalRegistry {
 /// Owns registrations and completes lifecycle callbacks outside the registry lock.
 #[derive(Default)]
 pub struct GoalSelector {
-    registry: Mutex<GoalRegistry>,
-    execution: Mutex<()>,
+    inner: OnceLock<Box<GoalSelectorInner>>,
     has_goals: AtomicBool,
-    generation: AtomicU64,
+    disabled_controls: AtomicCell<Controls>,
 }
 
 impl GoalSelector {
@@ -197,7 +202,8 @@ impl GoalSelector {
             }),
             available: OnceLock::new(),
         });
-        let mut state = Self::lock(self);
+        let inner = self.inner_or_init();
+        let mut state = Self::lock_inner(inner);
         let goals = Arc::make_mut(&mut state.goals);
         let index = if before_native {
             goals
@@ -208,7 +214,7 @@ impl GoalSelector {
         };
         goals.insert(index.unwrap_or(goals.len()), entry);
         self.has_goals.store(true, Release);
-        self.generation.fetch_add(1, Release);
+        inner.generation.fetch_add(1, Release);
     }
 
     pub fn remove_goal<G: Goal + 'static>(&self, mob: &dyn Mob) {
@@ -257,7 +263,10 @@ impl GoalSelector {
 
     /// Copies registered mod goal states without borrowing or invoking their callbacks.
     pub fn debug_goals(&self) -> Vec<(u64, u8, bool, Controls)> {
-        Self::snapshot(self)
+        let Some(inner) = self.inner.get() else {
+            return Vec::new();
+        };
+        Self::snapshot_inner(inner)
             .iter()
             .filter_map(|entry| {
                 let key = entry.debug_key?;
@@ -278,7 +287,10 @@ impl GoalSelector {
         &self,
         mut matches: impl FnMut(&RegisteredGoal) -> bool,
     ) -> Vec<Arc<RegisteredGoal>> {
-        let mut registry = Self::lock(self);
+        let Some(inner) = self.inner.get() else {
+            return Vec::new();
+        };
+        let mut registry = Self::lock_inner(inner);
         let mut retired = Vec::new();
         Arc::make_mut(&mut registry.goals).retain(|entry| {
             if !matches(entry) {
@@ -292,7 +304,7 @@ impl GoalSelector {
         registry.release_controls(|entry| entry.registered.load(Relaxed));
         self.has_goals.store(!registry.goals.is_empty(), Release);
         if !retired.is_empty() {
-            self.generation.fetch_add(1, Release);
+            inner.generation.fetch_add(1, Release);
         }
         retired
     }
@@ -302,19 +314,29 @@ impl GoalSelector {
         controls.intersects(disabled)
     }
 
-    fn lock(selector: &Self) -> MutexGuard<'_, GoalRegistry> {
-        selector
+    #[inline]
+    fn inner_or_init(&self) -> &GoalSelectorInner {
+        self.inner
+            .get_or_init(|| Box::new(GoalSelectorInner::default()))
+    }
+
+    fn lock_inner(inner: &GoalSelectorInner) -> MutexGuard<'_, GoalRegistry> {
+        inner
             .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock(selector: &Self) -> MutexGuard<'_, GoalRegistry> {
+        Self::lock_inner(selector.inner_or_init())
     }
 
     #[expect(
         clippy::rc_buffer,
         reason = "Snapshots share the growable registration list."
     )]
-    fn snapshot(selector: &Self) -> Arc<Vec<Arc<RegisteredGoal>>> {
-        Self::lock(selector).goals.clone()
+    fn snapshot_inner(inner: &GoalSelectorInner) -> Arc<Vec<Arc<RegisteredGoal>>> {
+        Self::lock_inner(inner).goals.clone()
     }
 
     /// Adds the reach of every registered goal; `None` if one is unaudited or busy.
@@ -326,7 +348,10 @@ impl GoalSelector {
         if !selector.has_goals.load(Acquire) {
             return Some(());
         }
-        for entry in Self::snapshot(selector).iter() {
+        let Some(inner) = selector.inner.get() else {
+            return Some(());
+        };
+        for entry in Self::snapshot_inner(inner).iter() {
             if !entry.registered.load(Relaxed) {
                 continue;
             }
@@ -367,7 +392,7 @@ impl GoalSelector {
             && match running {
                 Some(true) => {
                     let state = Self::lock(selector);
-                    Self::candidate(entry, state.disabled_controls.load())
+                    Self::candidate(entry, selector.disabled_controls.load())
                         && Controls::ITER.into_iter().all(|control| {
                             !entry.controls.load().get(control)
                                 || state.goals_by_control[control.idx()]
@@ -413,7 +438,7 @@ impl GoalSelector {
         }
         let owners = {
             let state = Self::lock(selector);
-            if !Self::candidate(entry, state.disabled_controls.load()) {
+            if !Self::candidate(entry, selector.disabled_controls.load()) {
                 return false;
             }
             let controls = entry.controls.load();
@@ -441,7 +466,7 @@ impl GoalSelector {
             if let Some(owner) = &owners[control.idx()] {
                 let can_stop = Self::call(selector, owner, mob, None, |goal| goal.can_stop());
                 let state = Self::lock(selector);
-                if !Self::candidate(entry, state.disabled_controls.load()) {
+                if !Self::candidate(entry, selector.disabled_controls.load()) {
                     return false;
                 }
                 if state.goals_by_control[control.idx()]
@@ -473,7 +498,7 @@ impl GoalSelector {
                 }
                 let owner = {
                     let state = Self::lock(selector);
-                    if !Self::candidate(entry, state.disabled_controls.load()) {
+                    if !Self::candidate(entry, selector.disabled_controls.load()) {
                         break;
                     }
                     if !entry.controls.load().get(control) {
@@ -486,7 +511,7 @@ impl GoalSelector {
                 }
             }
             let mut state = Self::lock(selector);
-            if Self::candidate(entry, state.disabled_controls.load()) {
+            if Self::candidate(entry, selector.disabled_controls.load()) {
                 let live_controls = entry.controls.load();
                 for control in Controls::ITER {
                     if live_controls.get(control) {
@@ -513,12 +538,15 @@ impl GoalSelector {
         {
             return false;
         }
-        let _execution = match self.execution.try_lock() {
+        let Some(inner) = self.inner.get() else {
+            return false;
+        };
+        let _execution = match inner.execution.try_lock() {
             Ok(execution) => execution,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
             Err(TryLockError::WouldBlock) => return false,
         };
-        Self::snapshot(self).iter().any(|entry| {
+        Self::snapshot_inner(inner).iter().any(|entry| {
             entry.managed
                 && entry.debug_key == Some(key)
                 && entry.controls.load() == Controls::TARGET
@@ -531,28 +559,27 @@ impl GoalSelector {
         if !selector.has_goals.load(Acquire) {
             return;
         }
-        let _execution = selector
+        let Some(inner) = selector.inner.get() else {
+            return;
+        };
+        let _execution = inner
             .execution
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (disabled, mut entries, mut snapshot_gen) = {
-            let mut state = Self::lock(selector);
+        let (mut entries, mut snapshot_gen) = {
+            let mut state = Self::lock_inner(inner);
             if state.goals.is_empty() {
                 return;
             }
             // Goals displaced by `start_candidate` keep their other controls until this release,
             // which vanilla's `GoalSelector.tick` runs every pass.
             state.release_controls(RegisteredGoal::is_running);
-            (
-                state.disabled_controls.clone(),
-                state.goals.clone(),
-                selector.generation.load(Acquire),
-            )
+            (state.goals.clone(), inner.generation.load(Acquire))
         };
         let mut any_stopped = false;
         for entry in entries.iter() {
             if entry.is_running()
-                && (Self::uses_any(entry.controls.load(), disabled.load())
+                && (Self::uses_any(entry.controls.load(), selector.disabled_controls.load())
                     || Self::call(selector, entry, mob, None, |goal| goal.should_continue(mob))
                         == Some(false))
             {
@@ -560,9 +587,9 @@ impl GoalSelector {
                 any_stopped = true;
             }
         }
-        let current_gen = selector.generation.load(Acquire);
+        let current_gen = inner.generation.load(Acquire);
         if any_stopped || current_gen != snapshot_gen {
-            let mut state = Self::lock(selector);
+            let mut state = Self::lock_inner(inner);
             if any_stopped {
                 state.release_controls(RegisteredGoal::is_running);
             }
@@ -574,14 +601,14 @@ impl GoalSelector {
         for entry in entries.iter() {
             if !entry.registered.load(Relaxed)
                 || entry.running.load(Relaxed)
-                || Self::uses_any(entry.controls.load(), disabled.load())
+                || Self::uses_any(entry.controls.load(), selector.disabled_controls.load())
             {
                 continue;
             }
             Self::start_candidate(selector, entry, mob);
         }
-        if selector.generation.load(Acquire) != snapshot_gen {
-            entries = Self::snapshot(selector);
+        if inner.generation.load(Acquire) != snapshot_gen {
+            entries = Self::snapshot_inner(inner);
         }
         Self::tick_running_entries(selector, &entries, mob, true);
     }
@@ -590,11 +617,14 @@ impl GoalSelector {
         if !selector.has_goals.load(Acquire) {
             return;
         }
-        let _execution = selector
+        let Some(inner) = selector.inner.get() else {
+            return;
+        };
+        let _execution = inner
             .execution
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entries = Self::snapshot(selector);
+        let entries = Self::snapshot_inner(inner);
         Self::tick_running_entries(selector, &entries, mob, tick_all);
     }
 
@@ -620,8 +650,11 @@ impl GoalSelector {
         if !self.has_goals.load(Acquire) {
             return false;
         }
+        let Some(inner) = self.inner.get() else {
+            return false;
+        };
         let type_id = TypeId::of::<G>();
-        Self::lock(self)
+        Self::lock_inner(inner)
             .goals
             .iter()
             .any(|entry| entry.type_id == type_id && entry.running.load(Relaxed))
@@ -641,9 +674,17 @@ impl GoalSelector {
     }
 
     pub fn set_control_enabled(&self, control: Controls, enabled: bool) {
-        let registry = Self::lock(self);
-        let mut disabled = registry.disabled_controls.load();
-        disabled.set(control, !enabled);
-        registry.disabled_controls.store(disabled);
+        let mut current = self.disabled_controls.load();
+        loop {
+            let mut next = current;
+            next.set(control, !enabled);
+            if next == current {
+                return;
+            }
+            match self.disabled_controls.compare_exchange(current, next) {
+                Ok(_) => return,
+                Err(observed) => current = observed,
+            }
+        }
     }
 }
