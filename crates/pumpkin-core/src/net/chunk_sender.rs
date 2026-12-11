@@ -119,7 +119,7 @@ struct AwaitingDelivery {
 #[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
-    pub(crate) waiting_for_world_change: bool,
+    world_change_epoch: Option<u32>,
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
@@ -152,7 +152,7 @@ impl ChunkSender {
     pub fn new() -> Self {
         Self {
             pending_chunks: FxHashSet::default(),
-            waiting_for_world_change: false,
+            world_change_epoch: None,
             sent_chunks: FxHashSet::default(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
@@ -176,6 +176,21 @@ impl ChunkSender {
         self.park_queue.clear();
         self.in_flight_batches = 0;
         self.send_quota = 0.0;
+    }
+
+    #[must_use]
+    pub(crate) const fn is_waiting_for_world_change(&self) -> bool {
+        self.world_change_epoch.is_some()
+    }
+
+    pub(crate) const fn suspend_for_world_change(&mut self, epoch: u32) {
+        self.world_change_epoch = Some(epoch);
+    }
+
+    pub(crate) fn resume_after_world_change(&mut self, epoch: u32) {
+        if self.world_change_epoch == Some(epoch) {
+            self.world_change_epoch = None;
+        }
     }
 
     #[must_use]
@@ -446,7 +461,7 @@ impl ChunkSender {
         epoch: u32,
         version: JavaMinecraftVersion,
     ) -> Option<PreparedBatch> {
-        if self.waiting_for_world_change {
+        if self.world_change_epoch.is_some() {
             return None;
         }
         self.batch_tick += 1;
