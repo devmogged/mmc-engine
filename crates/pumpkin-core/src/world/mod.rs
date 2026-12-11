@@ -481,6 +481,16 @@ fn partition_block_tick_islands(
     partition_positions_into_islands(ticks.len(), |i| ticks[i].position)
 }
 
+enum EntityTickPlan {
+    Serial,
+    Full(entity_islands::Islands),
+    Split {
+        isolated: Vec<usize>,
+        active_indices: Vec<usize>,
+        active_islands: Option<entity_islands::Islands>,
+    },
+}
+
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     let base = entity.get_entity();
     let mutation = base.checkpoint_mutation();
@@ -3174,114 +3184,267 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .should_plan(tickable.len());
-        let all_trivially_isolated = plan_islands
-            && !tickable.is_empty()
-            && if tickable.len() >= 256 {
-                tickable
+        let tick_plan = if plan_islands && !tickable.is_empty() {
+            let (mut isolated_indices, mut active_indices) = if tickable.len() >= 256 {
+                let flags: Vec<bool> = tickable
                     .par_iter()
-                    .all(|(entity, _)| entity.is_trivially_isolated())
-            } else {
-                tickable
-                    .iter()
-                    .all(|(entity, _)| entity.is_trivially_isolated())
-            };
-        let all_trivially_isolated = all_trivially_isolated
-            && self
-                .island_schedule
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .record_plan(1);
-        let islands = if all_trivially_isolated {
-            None
-        } else if plan_islands {
-            let islands = (|| {
-                let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
-                    .par_chunks(256)
-                    .map_init(
-                        || {
-                            (
-                                self.enter_chunk_lookup_cache(),
-                                entity_islands::ContactSectionCacheGuard::enter(),
-                            )
-                        },
-                        |_guards, chunk| {
-                            let mut reps = Vec::with_capacity(chunk.len());
-                            let mut checks = Vec::with_capacity(chunk.len());
-                            for (entity, _) in chunk {
-                                let report = entity_islands::EntityReach::of(
-                                    entity.as_ref(),
-                                    islands_config,
-                                );
-                                let check = report.block_write_check(entity.as_ref());
-                                reps.push(report);
-                                checks.push(check);
-                            }
-                            (reps, checks)
-                        },
-                    )
+                    .map(|(entity, _)| entity.is_trivially_isolated())
                     .collect();
-                let mut reports = Vec::with_capacity(tickable.len());
-                let mut block_write_checks = Vec::with_capacity(tickable.len());
-                for (reps, checks) in chunk_pairs {
-                    reports.extend(reps);
-                    block_write_checks.extend(checks);
-                }
-                let (mut reaches, mut flags) =
-                    entity_islands::resolve_with_flags(reports, islands_config)?;
-                if flags.has_block_writes {
-                    let _chunk_cache = self.enter_chunk_lookup_cache();
-                    flags.has_block_writes = entity_islands::prune_block_writes(
-                        self,
-                        &mut reaches,
-                        &block_write_checks,
-                    )?;
-                }
-                let ids: Vec<i32> = if cfg!(debug_assertions) || flags.has_links {
-                    if tickable.len() >= 32_768 {
-                        tickable
-                            .par_iter()
-                            .map(|(entity, _)| entity.get_entity().entity_id)
-                            .collect()
+                let mut iso = Vec::new();
+                let mut act = Vec::new();
+                for (i, is_iso) in flags.into_iter().enumerate() {
+                    if is_iso {
+                        iso.push(i);
                     } else {
-                        tickable
-                            .iter()
-                            .map(|(entity, _)| entity.get_entity().entity_id)
-                            .collect()
+                        act.push(i);
+                    }
+                }
+                (iso, act)
+            } else {
+                let mut iso = Vec::new();
+                let mut act = Vec::new();
+                for (i, (entity, _)) in tickable.iter().enumerate() {
+                    if entity.is_trivially_isolated() {
+                        iso.push(i);
+                    } else {
+                        act.push(i);
+                    }
+                }
+                (iso, act)
+            };
+
+            if active_indices.is_empty() {
+                let parallel = self
+                    .island_schedule
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .record_plan(1);
+                if parallel {
+                    EntityTickPlan::Split {
+                        isolated: isolated_indices,
+                        active_indices: Vec::new(),
+                        active_islands: None,
                     }
                 } else {
-                    Vec::new()
-                };
-                // Includes the vehicle, like the pickup area.
-                let player_bodies: Vec<_> = players
-                    .iter()
-                    .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
-                    .collect();
-                let mut islands = entity_islands::partition_reaches(
-                    &ids,
-                    &reaches,
-                    &idle_entities,
-                    &player_bodies,
-                    flags,
-                )?;
-                islands.coalesce((rayon::current_num_threads() * 4).clamp(16, 128));
-                // Start the largest islands first when island count is small enough to matter.
-                if islands.len() <= 512 {
-                    islands.sort_by_len_desc();
+                    EntityTickPlan::Serial
                 }
-                Some(islands)
-            })();
-            let parallel = self
-                .island_schedule
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .record_plan(
-                    islands
-                        .as_ref()
-                        .map_or(tickable.len(), entity_islands::Islands::max_island_len),
-                );
-            islands.filter(|_| parallel)
+            } else if isolated_indices.len() >= 128 && active_indices.len() * 4 <= tickable.len() {
+                let split_result = (|| {
+                    let mut reports = Vec::with_capacity(active_indices.len());
+                    let mut block_write_checks = Vec::with_capacity(active_indices.len());
+                    {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
+                        for &idx in &active_indices {
+                            let entity = tickable[idx].0.as_ref();
+                            let report = entity_islands::EntityReach::of(entity, islands_config);
+                            let check = report.block_write_check(entity);
+                            reports.push(report);
+                            block_write_checks.push(check);
+                        }
+                    }
+                    let (mut reaches, mut flags) =
+                        entity_islands::resolve_with_flags(reports, islands_config)?;
+                    if flags.has_block_writes {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        flags.has_block_writes = entity_islands::prune_block_writes(
+                            self,
+                            &mut reaches,
+                            &block_write_checks,
+                        )?;
+                    }
+                    let mut hazard_boxes = Vec::new();
+                    let mut hazard_union: Option<BoundingBox> = None;
+                    let mut push_hazard = |bb: BoundingBox| {
+                        hazard_boxes.push(bb);
+                        hazard_union = Some(hazard_union.map_or(bb, |u| BoundingBox {
+                            min: Vector3::new(
+                                u.min.x.min(bb.min.x),
+                                u.min.y.min(bb.min.y),
+                                u.min.z.min(bb.min.z),
+                            ),
+                            max: Vector3::new(
+                                u.max.x.max(bb.max.x),
+                                u.max.y.max(bb.max.y),
+                                u.max.z.max(bb.max.z),
+                            ),
+                        }));
+                    };
+                    let mut linked_ids: FxHashSet<i32> = FxHashSet::default();
+                    for reach in &reaches {
+                        if reach.reads_entities {
+                            push_hazard(reach.entities);
+                        }
+                        if let Some(bw) = reach.block_writes {
+                            push_hazard(bw.expand(1.0, 2.0, 1.0));
+                        }
+                        if !reach.links.is_empty() {
+                            linked_ids.extend(reach.links.iter().copied());
+                        }
+                    }
+                    if hazard_union.is_some() || !linked_ids.is_empty() {
+                        let mut disjoint = Vec::with_capacity(isolated_indices.len());
+                        for idx in std::mem::take(&mut isolated_indices) {
+                            let base = tickable[idx].0.get_entity();
+                            let bb = base.bounding_box.load();
+                            let is_linked =
+                                !linked_ids.is_empty() && linked_ids.contains(&base.entity_id);
+                            let hits_hazard = !is_linked
+                                && hazard_union.is_some_and(|u| u.intersects(&bb))
+                                && hazard_boxes.iter().any(|h| h.intersects(&bb));
+                            if is_linked || hits_hazard {
+                                active_indices.push(idx);
+                                reaches.push(entity_islands::TickReach {
+                                    body: bb,
+                                    entities: bb,
+                                    reads_entities: false,
+                                    players: bb,
+                                    block_reads: bb.expand(1.0, 1.0, 1.0),
+                                    block_writes: None,
+                                    global: false,
+                                    links: Vec::new(),
+                                });
+                            } else {
+                                disjoint.push(idx);
+                            }
+                        }
+                        isolated_indices = disjoint;
+                    }
+                    let ids: Vec<i32> = if cfg!(debug_assertions) || flags.has_links {
+                        active_indices
+                            .iter()
+                            .map(|&idx| tickable[idx].0.get_entity().entity_id)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let player_bodies: Vec<_> = players
+                        .iter()
+                        .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
+                        .collect();
+                    let mut active_islands = entity_islands::partition_reaches(
+                        &ids,
+                        &reaches,
+                        &idle_entities,
+                        &player_bodies,
+                        flags,
+                    )?;
+                    active_islands.coalesce((rayon::current_num_threads() * 4).clamp(16, 128));
+                    if active_islands.len() <= 512 {
+                        active_islands.sort_by_len_desc();
+                    }
+                    Some(active_islands)
+                })();
+                let parallel = self
+                    .island_schedule
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .record_plan(
+                        split_result
+                            .as_ref()
+                            .map_or(tickable.len(), entity_islands::Islands::max_island_len),
+                    );
+                split_result
+                    .filter(|_| parallel)
+                    .map_or(EntityTickPlan::Serial, |active_islands| {
+                        EntityTickPlan::Split {
+                            isolated: isolated_indices,
+                            active_indices,
+                            active_islands: Some(active_islands),
+                        }
+                    })
+            } else {
+                let islands = (|| {
+                    let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
+                        .par_chunks(256)
+                        .map_init(
+                            || {
+                                (
+                                    self.enter_chunk_lookup_cache(),
+                                    entity_islands::ContactSectionCacheGuard::enter(),
+                                )
+                            },
+                            |_guards, chunk| {
+                                let mut reps = Vec::with_capacity(chunk.len());
+                                let mut checks = Vec::with_capacity(chunk.len());
+                                for (entity, _) in chunk {
+                                    let report = entity_islands::EntityReach::of(
+                                        entity.as_ref(),
+                                        islands_config,
+                                    );
+                                    let check = report.block_write_check(entity.as_ref());
+                                    reps.push(report);
+                                    checks.push(check);
+                                }
+                                (reps, checks)
+                            },
+                        )
+                        .collect();
+                    let mut reports = Vec::with_capacity(tickable.len());
+                    let mut block_write_checks = Vec::with_capacity(tickable.len());
+                    for (reps, checks) in chunk_pairs {
+                        reports.extend(reps);
+                        block_write_checks.extend(checks);
+                    }
+                    let (mut reaches, mut flags) =
+                        entity_islands::resolve_with_flags(reports, islands_config)?;
+                    if flags.has_block_writes {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        flags.has_block_writes = entity_islands::prune_block_writes(
+                            self,
+                            &mut reaches,
+                            &block_write_checks,
+                        )?;
+                    }
+                    let ids: Vec<i32> = if cfg!(debug_assertions) || flags.has_links {
+                        if tickable.len() >= 32_768 {
+                            tickable
+                                .par_iter()
+                                .map(|(entity, _)| entity.get_entity().entity_id)
+                                .collect()
+                        } else {
+                            tickable
+                                .iter()
+                                .map(|(entity, _)| entity.get_entity().entity_id)
+                                .collect()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    // Includes the vehicle, like the pickup area.
+                    let player_bodies: Vec<_> = players
+                        .iter()
+                        .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
+                        .collect();
+                    let mut islands = entity_islands::partition_reaches(
+                        &ids,
+                        &reaches,
+                        &idle_entities,
+                        &player_bodies,
+                        flags,
+                    )?;
+                    islands.coalesce((rayon::current_num_threads() * 4).clamp(16, 128));
+                    // Start the largest islands first when island count is small enough to matter.
+                    if islands.len() <= 512 {
+                        islands.sort_by_len_desc();
+                    }
+                    Some(islands)
+                })();
+                let parallel = self
+                    .island_schedule
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .record_plan(
+                        islands
+                            .as_ref()
+                            .map_or(tickable.len(), entity_islands::Islands::max_island_len),
+                    );
+                islands
+                    .filter(|_| parallel)
+                    .map_or(EntityTickPlan::Serial, EntityTickPlan::Full)
+            }
         } else {
-            None
+            EntityTickPlan::Serial
         };
         let first_order = self.level.reserve_entity_tick_orders(tickable.len());
         let set_turn_order = |index: usize| {
@@ -3325,32 +3488,16 @@ impl World {
             self.tick_snapshot_active.store(true, Ordering::Release);
             EntityTickSnapshotGuard { world: self }
         };
-        if all_trivially_isolated {
-            let chunk_size =
-                (tickable.len() / (rayon::current_num_threads() * 4).clamp(16, 128)).max(1);
-            tickable.par_chunks(chunk_size).enumerate().for_each_init(
-                || self.enter_chunk_lookup_cache(),
-                |_cache, (chunk_idx, chunk)| {
-                    let base_index = chunk_idx * chunk_size;
-                    for (offset, (entity, _)) in chunk.iter().enumerate() {
-                        let base = entity.get_entity();
-                        if base.is_removed() {
-                            continue;
-                        }
-                        set_turn_order(base_index + offset);
-                        tick_entity(entity.as_ref(), server);
-                    }
-                    order::set_entity_order(None);
-                },
-            );
-        } else if let Some(islands) = islands {
+        let run_islands_mapped = |islands: &entity_islands::Islands,
+                                  index_map: Option<&[usize]>| {
             // A late switch to Peaceful can require removals with unbounded effects.
             // Skip the mob's turn. Other entities can still find, damage, or kill it
             // before the serial discard runs.
             let deferred = std::sync::Mutex::new(Vec::new());
             let run_island = |island: &[usize]| {
                 let island_ticking = std::cell::OnceCell::new();
-                for &index in island {
+                for &local_idx in island {
+                    let index = index_map.map_or(local_idx, |m| m[local_idx]);
                     let (entity, _) = &tickable[index];
                     let base = entity.get_entity();
                     if base.is_removed() {
@@ -3376,14 +3523,17 @@ impl World {
                         continue;
                     }
                     #[cfg(debug_assertions)]
-                    entity_islands::enter(&islands, base.entity_id);
+                    entity_islands::enter(islands, base.entity_id);
                     set_turn_order(index);
                     tick_entity(entity.as_ref(), server);
                     if !base.is_removed() && base.has_passengers() {
                         let ticking = island_ticking.get_or_init(|| {
                             island
                                 .iter()
-                                .map(|&i| tickable[i].0.get_entity().entity_id)
+                                .map(|&i| {
+                                    let real_i = index_map.map_or(i, |m| m[i]);
+                                    tickable[real_i].0.get_entity().entity_id
+                                })
                                 .collect()
                         });
                         tick_passengers(entity.as_ref(), ticking, server);
@@ -3415,42 +3565,76 @@ impl World {
             for index in deferred {
                 discard_peaceful_mob(index);
             }
-        } else {
-            let _chunk_cache = self.enter_chunk_lookup_cache();
-            let ticking = std::cell::OnceCell::new();
-            for (index, (entity, _)) in tickable.iter().enumerate() {
-                let base = entity.get_entity();
-                if base.is_removed() {
-                    continue;
+        };
+        match tick_plan {
+            EntityTickPlan::Split {
+                isolated,
+                active_indices,
+                active_islands,
+            } => {
+                if !isolated.is_empty() {
+                    let chunk_size =
+                        (isolated.len() / (rayon::current_num_threads() * 4).clamp(16, 128)).max(1);
+                    isolated.par_chunks(chunk_size).for_each_init(
+                        || self.enter_chunk_lookup_cache(),
+                        |_cache, chunk| {
+                            for &index in chunk {
+                                let (entity, _) = &tickable[index];
+                                let base = entity.get_entity();
+                                if base.is_removed() {
+                                    continue;
+                                }
+                                set_turn_order(index);
+                                tick_entity(entity.as_ref(), server);
+                            }
+                            order::set_entity_order(None);
+                        },
+                    );
                 }
-                if should_discard(index) {
-                    discard_peaceful_mob(index);
-                    continue;
+                if let Some(islands) = active_islands {
+                    run_islands_mapped(&islands, Some(&active_indices));
                 }
-                // Vanilla still checks despawn at the rider's own slot. Its gameplay
-                // tick happens when its vehicle reaches the passenger tree.
-                if base.get_vehicle().is_some_and(|vehicle| {
-                    // A plugin can mount an entity on a player. A root player runs in
-                    // the player phase, so its passenger still needs a list turn.
-                    let vehicle_can_tick_passengers =
-                        vehicle.get_player().is_none() || vehicle.is_passenger();
-                    let vehicle = vehicle.get_entity();
-                    vehicle_can_tick_passengers
-                        && !vehicle.is_removed()
-                        && vehicle.has_passenger(base.entity_id)
-                }) {
-                    continue;
-                }
-                set_turn_order(index);
-                tick_entity(entity.as_ref(), server);
-                if !base.is_removed() && base.has_passengers() {
-                    let ticking = ticking.get_or_init(|| {
-                        tickable
-                            .iter()
-                            .map(|(entity, _)| entity.get_entity().entity_id)
-                            .collect()
-                    });
-                    tick_passengers(entity.as_ref(), ticking, server);
+            }
+            EntityTickPlan::Full(islands) => {
+                run_islands_mapped(&islands, None);
+            }
+            EntityTickPlan::Serial => {
+                let _chunk_cache = self.enter_chunk_lookup_cache();
+                let ticking = std::cell::OnceCell::new();
+                for (index, (entity, _)) in tickable.iter().enumerate() {
+                    let base = entity.get_entity();
+                    if base.is_removed() {
+                        continue;
+                    }
+                    if should_discard(index) {
+                        discard_peaceful_mob(index);
+                        continue;
+                    }
+                    // Vanilla still checks despawn at the rider's own slot. Its gameplay
+                    // tick happens when its vehicle reaches the passenger tree.
+                    if base.get_vehicle().is_some_and(|vehicle| {
+                        // A plugin can mount an entity on a player. A root player runs in
+                        // the player phase, so its passenger still needs a list turn.
+                        let vehicle_can_tick_passengers =
+                            vehicle.get_player().is_none() || vehicle.is_passenger();
+                        let vehicle = vehicle.get_entity();
+                        vehicle_can_tick_passengers
+                            && !vehicle.is_removed()
+                            && vehicle.has_passenger(base.entity_id)
+                    }) {
+                        continue;
+                    }
+                    set_turn_order(index);
+                    tick_entity(entity.as_ref(), server);
+                    if !base.is_removed() && base.has_passengers() {
+                        let ticking = ticking.get_or_init(|| {
+                            tickable
+                                .iter()
+                                .map(|(entity, _)| entity.get_entity().entity_id)
+                                .collect()
+                        });
+                        tick_passengers(entity.as_ref(), ticking, server);
+                    }
                 }
             }
         }
