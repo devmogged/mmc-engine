@@ -1,5 +1,9 @@
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, block_properties::RedstoneWireLikeProperties,
+    Block, BlockDirection, BlockState, FacingExt, HorizontalFacingExt,
+    block_properties::{
+        FurnaceLikeProperties, ObserverLikeProperties, RedstoneOreLikeProperties,
+        RedstoneWireLikeProperties, RepeaterLikeProperties,
+    },
 };
 use pumpkin_util::math::position::BlockPos;
 
@@ -45,10 +49,11 @@ pub fn is_emitting_redstone_power(
     if state.is_air() {
         return false;
     }
-    if state.is_solid_block() && has_strong_power(world, pos, true) {
+    // Check local weak power (1 cheap check) before scanning 6 neighbors for strong power.
+    if get_weak_power(block, state, world, pos, facing, true) > 0 {
         return true;
     }
-    get_weak_power(block, state, world, pos, facing, true) > 0
+    state.is_solid_block() && has_strong_power(world, pos, true)
 }
 
 pub fn get_redstone_power(
@@ -61,17 +66,11 @@ pub fn get_redstone_power(
     if state.is_air() {
         return 0;
     }
-    if state.is_solid_block() {
-        let strong = get_max_strong_power(world, pos, true);
-        if strong >= SIGNAL_MAX {
-            return strong;
-        }
-        return std::cmp::max(
-            strong,
-            get_weak_power(block, state, world, pos, facing, true),
-        );
+    let weak = get_weak_power(block, state, world, pos, facing, true);
+    if weak >= SIGNAL_MAX || !state.is_solid_block() {
+        return weak;
     }
-    get_weak_power(block, state, world, pos, facing, true)
+    std::cmp::max(weak, get_max_strong_power(world, pos, true))
 }
 
 pub fn get_redstone_power_no_dust(
@@ -108,17 +107,14 @@ fn get_redstone_power_no_dust_inner(
     if state.is_air() {
         return 0;
     }
-    if state.is_solid_block() {
-        let strong = get_max_strong_power_except(world, &pos, false, skip_strong_side);
-        if strong >= SIGNAL_MAX {
-            return strong;
-        }
-        return std::cmp::max(
-            strong,
-            get_weak_power(block, state, world, &pos, facing, false),
-        );
+    let weak = get_weak_power(block, state, world, &pos, facing, false);
+    if weak >= SIGNAL_MAX || !state.is_solid_block() {
+        return weak;
     }
-    get_weak_power(block, state, world, &pos, facing, false)
+    std::cmp::max(
+        weak,
+        get_max_strong_power_except(world, &pos, false, skip_strong_side),
+    )
 }
 
 fn has_strong_power(world: &World, pos: &BlockPos, dust_power: bool) -> bool {
@@ -185,6 +181,41 @@ fn get_weak_power(
     if state.is_air() || (!dust_power && block == &Block::REDSTONE_WIRE) {
         return 0;
     }
+    if block == &Block::REDSTONE_BLOCK {
+        return SIGNAL_MAX;
+    }
+    if block == &Block::REPEATER {
+        let props = RepeaterLikeProperties::from_state_id(state.id);
+        return if props.powered && props.facing.to_block_direction() == side {
+            SIGNAL_MAX
+        } else {
+            0
+        };
+    }
+    if block == &Block::OBSERVER {
+        let props = ObserverLikeProperties::from_state_id(state.id);
+        return if props.powered && props.facing.to_block_direction() == side {
+            SIGNAL_MAX
+        } else {
+            0
+        };
+    }
+    if block == &Block::REDSTONE_TORCH {
+        let props = RedstoneOreLikeProperties::from_state_id(state.id);
+        return if props.lit && side != BlockDirection::Up {
+            SIGNAL_MAX
+        } else {
+            0
+        };
+    }
+    if block == &Block::REDSTONE_WALL_TORCH {
+        let props = FurnaceLikeProperties::from_state_id(state.id);
+        return if props.lit && side != props.facing.to_block_direction() {
+            SIGNAL_MAX
+        } else {
+            0
+        };
+    }
     world
         .block_registry
         .get_weak_redstone_power(block, world, pos, state, side)
@@ -198,8 +229,47 @@ fn get_strong_power(
     side: BlockDirection,
     dust_power: bool,
 ) -> u8 {
-    if state.is_air() || (!dust_power && block == &Block::REDSTONE_WIRE) {
+    if state.is_air()
+        || block == &Block::REDSTONE_BLOCK
+        || (!dust_power && block == &Block::REDSTONE_WIRE)
+    {
         return 0;
+    }
+    if block == &Block::REPEATER {
+        let props = RepeaterLikeProperties::from_state_id(state.id);
+        return if props.powered && props.facing.to_block_direction() == side {
+            SIGNAL_MAX
+        } else {
+            0
+        };
+    }
+    if block == &Block::OBSERVER {
+        let props = ObserverLikeProperties::from_state_id(state.id);
+        return if props.powered && props.facing.to_block_direction() == side {
+            SIGNAL_MAX
+        } else {
+            0
+        };
+    }
+    if block == &Block::REDSTONE_TORCH {
+        if side != BlockDirection::Down {
+            return 0;
+        }
+        return if RedstoneOreLikeProperties::from_state_id(state.id).lit {
+            SIGNAL_MAX
+        } else {
+            0
+        };
+    }
+    if block == &Block::REDSTONE_WALL_TORCH {
+        if side != BlockDirection::Down {
+            return 0;
+        }
+        return if FurnaceLikeProperties::from_state_id(state.id).lit {
+            SIGNAL_MAX
+        } else {
+            0
+        };
     }
     world
         .block_registry
