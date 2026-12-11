@@ -285,6 +285,9 @@ pub(crate) struct MobCold {
     // A registered logical pet need not use a vanilla tamable carrier.
     pub(crate) logical_pet: AtomicCell<Option<(Uuid, bool)>>,
     pub(crate) breeder: AtomicCell<Option<Uuid>>,
+    pub(crate) target: std::sync::Mutex<Option<(i32, Weak<dyn EntityBase>)>>,
+    /// Lock-free mirror of `JOB_SITE` memory so `PoiCompetitorScan` skips locking neighbors' brains.
+    pub(crate) cached_job_site: AtomicCell<Option<crate::entity::ai::brain::memory::GlobalPos>>,
 }
 
 pub struct MobEntity {
@@ -294,7 +297,7 @@ pub struct MobEntity {
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
     has_active_nav: AtomicBool,
-    target: std::sync::Mutex<Option<(i32, Weak<dyn EntityBase>)>>,
+    has_target: AtomicBool,
     // Opt-in species initialize their brain before exposing the mob.
     pub(in crate::entity) use_brain_attack_target: bool,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
@@ -302,9 +305,7 @@ pub struct MobEntity {
     pub move_control: std::sync::Mutex<Box<dyn MoveControlTrait>>,
     pub jump_control: JumpControl,
     pub body_rotation_control: std::sync::Mutex<BodyRotationControl>,
-    brain: std::sync::Mutex<Option<Box<Brain>>>,
-    /// Lock-free mirror of `JOB_SITE` memory so `PoiCompetitorScan` skips locking neighbors' brains.
-    pub(crate) cached_job_site: AtomicCell<Option<crate::entity::ai::brain::memory::GlobalPos>>,
+    brain: std::sync::OnceLock<Box<std::sync::Mutex<Option<Brain>>>>,
     /// Lock-free mirror of `POTENTIAL_JOB_SITE` presence for `YieldJobSite`.
     pub(crate) has_potential_job_site: AtomicBool,
     brain_memory_clear_requested: AtomicBool,
@@ -544,15 +545,14 @@ impl MobEntity {
             target_selector: GoalSelector::default(),
             navigator: std::sync::Mutex::new(Navigator::default()),
             has_active_nav: AtomicBool::new(false),
-            target: std::sync::Mutex::new(None),
+            has_target: AtomicBool::new(false),
             use_brain_attack_target: false,
             look_control: std::sync::Mutex::new(Box::new(LookControl::default())),
             sensing: Sensing::default(),
             move_control: std::sync::Mutex::new(Box::new(MoveControl::default())),
             jump_control: JumpControl::default(),
             body_rotation_control: std::sync::Mutex::new(BodyRotationControl::default()),
-            brain: std::sync::Mutex::new(None),
-            cached_job_site: AtomicCell::new(None),
+            brain: std::sync::OnceLock::new(),
             has_potential_job_site: AtomicBool::new(false),
             brain_memory_clear_requested: AtomicBool::new(false),
             brain_refresh_requested: AtomicBool::new(false),
@@ -1077,9 +1077,17 @@ impl MobEntity {
         self.process_brain_memory_clear();
     }
 
+    #[inline]
+    pub(crate) fn cached_job_site(&self) -> Option<crate::entity::ai::brain::memory::GlobalPos> {
+        self.mob_cold().and_then(|cold| cold.cached_job_site.load())
+    }
+
     fn process_brain_memory_clear(&self) {
+        let Some(brain_lock) = self.brain.get() else {
+            return;
+        };
         while self.brain_memory_clear_requested.load(Ordering::Acquire) {
-            let mut brain = match self.brain.try_lock() {
+            let mut brain = match brain_lock.try_lock() {
                 Ok(brain) => brain,
                 Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => return,
@@ -1096,8 +1104,12 @@ impl MobEntity {
 
     fn sync_brain_caches(&self, brain: &Brain) {
         use crate::entity::ai::brain::memory::types;
-        self.cached_job_site
-            .store(brain.get(types::JOB_SITE).copied());
+        let job_site = brain.get(types::JOB_SITE).copied();
+        if job_site.is_some() {
+            self.mob_cold_or_init().cached_job_site.store(job_site);
+        } else if let Some(cold) = self.mob_cold() {
+            cold.cached_job_site.store(None);
+        }
         self.has_potential_job_site.store(
             brain.has_memory_value(types::POTENTIAL_JOB_SITE.id()),
             Ordering::Release,
@@ -1120,20 +1132,21 @@ impl MobEntity {
         id: crate::entity::ai::brain::memory::MemoryModuleId,
     ) -> bool {
         self.brain
-            .try_lock()
-            .ok()
+            .get()
+            .and_then(|lock| lock.try_lock().ok())
             .and_then(|slot| slot.as_ref().map(|brain| brain.has_memory_value(id)))
             .unwrap_or(false)
     }
 
     pub fn with_brain<R>(&self, mob: &dyn Mob, callback: impl FnOnce(&mut Brain) -> R) -> R {
         let result = {
-            let mut slot = self
+            let lock = self
                 .brain
+                .get_or_init(|| Box::new(std::sync::Mutex::new(None)));
+            let mut slot = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let brain =
-                slot.get_or_insert_with(|| Box::new(mob.make_brain(&PackedMemories::empty())));
+            let brain = slot.get_or_insert_with(|| mob.make_brain(&PackedMemories::empty()));
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
             }
@@ -1148,10 +1161,12 @@ impl MobEntity {
     /// Installs an already built brain, such as one restored from saved memories.
     pub fn set_brain(&self, brain: Brain) {
         self.sync_brain_caches(&brain);
-        *self
+        let lock = self
             .brain
+            .get_or_init(|| Box::new(std::sync::Mutex::new(None)));
+        *lock
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(brain));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(brain);
         self.process_brain_memory_clear();
     }
 
@@ -1205,10 +1220,14 @@ impl MobEntity {
             };
             let updates = run_brain_effects(effects, mob, world, || {
                 self.brain
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_deref()
-                    .is_some_and(owns_effects)
+                    .get()
+                    .and_then(|lock| {
+                        lock.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .as_ref()
+                            .map(owns_effects)
+                    })
+                    .unwrap_or(false)
             });
             let next = self.with_brain(mob, |brain| {
                 if !owns_effects(brain) {
@@ -1350,9 +1369,11 @@ impl MobEntity {
 
     pub(super) fn set_approved_target(&self, target: Option<Arc<dyn EntityBase>>) {
         if self.use_brain_attack_target {
+            let Some(brain_lock) = self.brain.get() else {
+                return;
+            };
             let (previous, next) = {
-                let mut slot = self
-                    .brain
+                let mut slot = brain_lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if self.living_entity.entity.is_removed() {
@@ -1376,13 +1397,25 @@ impl MobEntity {
     }
 
     fn replace_target(&self, target: Option<&Arc<dyn EntityBase>>) -> (Option<i32>, Option<i32>) {
-        let mut t = self
+        if target.is_none() && !self.has_target.load(Ordering::Acquire) {
+            return (None, None);
+        }
+        let cold = if target.is_some() {
+            self.mob_cold_or_init()
+        } else if let Some(cold) = self.mob_cold() {
+            cold
+        } else {
+            self.has_target.store(false, Ordering::Release);
+            return (None, None);
+        };
+        let mut t = cold
             .target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = t.as_ref().map(|(id, _)| *id);
         let next = target.map(|entity| entity.get_entity().entity_id);
         *t = target.map(|entity| (entity.get_entity().entity_id, Arc::downgrade(entity)));
+        self.has_target.store(t.is_some(), Ordering::Release);
         (previous, next)
     }
 
@@ -1399,7 +1432,11 @@ impl MobEntity {
         if self.use_brain_attack_target {
             return self.stored_target().as_ref().map(Arc::downgrade);
         }
-        self.target
+        if !self.has_target.load(Ordering::Acquire) {
+            return None;
+        }
+        self.mob_cold()?
+            .target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
@@ -1419,12 +1456,17 @@ impl MobEntity {
     pub(crate) fn stored_target(&self) -> Option<Arc<dyn EntityBase>> {
         if self.use_brain_attack_target {
             self.brain
+                .get()?
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
                 .and_then(|brain| brain.get(types::ATTACK_TARGET).cloned())
         } else {
-            self.target
+            if !self.has_target.load(Ordering::Acquire) {
+                return None;
+            }
+            self.mob_cold()?
+                .target
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()

@@ -16,7 +16,7 @@ struct SensingCache {
 #[derive(Default)]
 pub struct Sensing {
     dirty: AtomicBool,
-    cache: OnceLock<Mutex<SensingCache>>,
+    cache: OnceLock<Box<Mutex<SensingCache>>>,
 }
 
 impl Sensing {
@@ -37,7 +37,7 @@ impl Sensing {
         let target_id = target.entity_id;
         let cache = self
             .cache
-            .get_or_init(|| Mutex::new(SensingCache::default()));
+            .get_or_init(|| Box::new(Mutex::new(SensingCache::default())));
         {
             let guard = cache
                 .lock()
