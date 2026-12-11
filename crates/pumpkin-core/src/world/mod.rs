@@ -4073,7 +4073,6 @@ impl World {
         let mut java_recipients = Vec::new();
         let mut bedrock_recipients = Vec::new();
 
-        // TODO: only send packet to players who have the chunks loaded
         for (chunk_section, (updates, any_logical)) in block_state_updates_by_chunk_section {
             if updates.is_empty() {
                 continue;
@@ -4082,15 +4081,30 @@ impl World {
             java_recipients.clear();
             bedrock_recipients.clear();
             for p in players.iter() {
-                if p.watched_section
+                if matches!(p.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+                    continue;
+                }
+                if !p
+                    .watched_section
                     .load()
                     .is_within_distance(chunk_pos.x, chunk_pos.y)
                 {
-                    match p.client.as_ref() {
-                        ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                        ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
-                        ClientPlatform::SimulatedPlayer(_) => {}
-                    }
+                    continue;
+                }
+                let sent = {
+                    let sender = p
+                        .chunk_sender
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    sender.is_chunk_sent(&chunk_pos) && !sender.is_waiting_for_world_change()
+                };
+                if !sent {
+                    continue;
+                }
+                match p.client.as_ref() {
+                    ClientPlatform::Java(java_client) => java_recipients.push(java_client),
+                    ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
+                    ClientPlatform::SimulatedPlayer(_) => {}
                 }
             }
             if java_recipients.is_empty() && bedrock_recipients.is_empty() {
@@ -4263,6 +4277,7 @@ impl World {
                         .light_engine
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    light.compact_pending_sections();
                     let packet = (!light.pending_updates.is_empty() && !recipients.is_empty())
                         .then(|| {
                             pumpkin_protocol::java::client::play::CLightUpdate::new(

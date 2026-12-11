@@ -54,6 +54,10 @@ fn changed_arrays(sections: &[LightContainer], changed: &[u64]) -> (BitSet, BitS
         }
         // The wire includes an extra section below the world.
         let bit = index + 1;
+        if section.is_all_zero() {
+            empty.set_bit(bit, true);
+            continue;
+        }
         match section {
             LightContainer::Empty(0) => empty.set_bit(bit, true),
             LightContainer::Empty(value) => {
@@ -230,14 +234,18 @@ pub fn light_data_from_chunk(
         for section_index in 0..num_sections {
             let bit_index = section_index + 1;
 
-            if let LightContainer::Full(data) = &light_engine.sky_light[section_index] {
+            if light_engine.sky_light[section_index].is_all_zero() {
+                sky_light_empty_mask |= 1 << bit_index;
+            } else if let LightContainer::Full(data) = &light_engine.sky_light[section_index] {
                 sky_light_mask |= 1 << bit_index;
                 sky_light_arrays.push(data.to_vec());
             } else {
                 sky_light_empty_mask |= 1 << bit_index;
             }
 
-            if let LightContainer::Full(data) = &light_engine.block_light[section_index] {
+            if light_engine.block_light[section_index].is_all_zero() {
+                block_light_empty_mask |= 1 << bit_index;
+            } else if let LightContainer::Full(data) = &light_engine.block_light[section_index] {
                 block_light_mask |= 1 << bit_index;
                 block_light_arrays.push(data.to_vec());
             } else {
