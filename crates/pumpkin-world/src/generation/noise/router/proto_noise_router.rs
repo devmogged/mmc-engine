@@ -788,6 +788,24 @@ impl ProtoNoiseRouters {
     }
 
     #[must_use]
+    pub fn generate_multi_noise(
+        base: &BaseNoiseRouters,
+        random_config: &GlobalRandomConfig,
+    ) -> ProtoMultiNoiseRouter {
+        let multi_noise_stack =
+            Self::generate_proto_stack(base.multi_noise.full_component_stack, random_config);
+        ProtoMultiNoiseRouter {
+            full_component_stack: multi_noise_stack,
+            temperature: base.multi_noise.temperature,
+            vegetation: base.multi_noise.vegetation,
+            continents: base.multi_noise.continents,
+            erosion: base.multi_noise.erosion,
+            depth: base.multi_noise.depth,
+            ridges: base.multi_noise.ridges,
+        }
+    }
+
+    #[must_use]
     pub fn generate(base: &BaseNoiseRouters, random_config: &GlobalRandomConfig) -> Self {
         let noise_stack =
             Self::generate_proto_stack(base.noise.full_component_stack, random_config);

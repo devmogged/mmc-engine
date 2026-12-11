@@ -633,6 +633,18 @@ impl LevelData {
         data
     }
 
+    #[must_use]
+    pub fn from_seed(seed: Seed, dimension: &pumpkin_data::dimension::Dimension) -> Self {
+        let mut data = Self::default(seed);
+        let spawn_pos =
+            crate::generation::generator::VanillaGenerator::find_spawn_position_for_seed(
+                seed, dimension,
+            );
+        data.spawn_x = spawn_pos.0.x;
+        data.spawn_z = spawn_pos.0.z;
+        data
+    }
+
     pub const fn set_pos(&mut self, x: i32, z: i32) {
         self.spawn_x = x;
         self.spawn_z = z;

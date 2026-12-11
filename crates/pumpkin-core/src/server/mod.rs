@@ -282,12 +282,8 @@ impl Server {
                     world_path.display(),
                     basic_config.seed.0 as i64
                 );
-                let overworld_gen = pumpkin_world::generation::generator::VanillaGenerator::new(
-                    basic_config.seed,
-                    Dimension::OVERWORLD,
-                );
                 let mut default_data =
-                    LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                    LevelData::from_seed(basic_config.seed, &Dimension::OVERWORLD);
                 if basic_config.hardcore {
                     default_data.difficulty = Difficulty::Hard;
                     default_data.difficulty_locked = true;
