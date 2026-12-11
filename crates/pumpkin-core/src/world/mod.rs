@@ -3185,9 +3185,10 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .should_plan(tickable.len());
         let tick_plan = if plan_islands && !tickable.is_empty() {
-            let (mut isolated_indices, mut active_indices) = if tickable.len() >= 256 {
+            let (mut isolated_indices, mut active_indices) = if tickable.len() >= 16_384 {
                 let flags: Vec<bool> = tickable
                     .par_iter()
+                    .with_min_len(1024)
                     .map(|(entity, _)| entity.is_trivially_isolated())
                     .collect();
                 let mut iso = Vec::new();
@@ -3574,7 +3575,7 @@ impl World {
             } => {
                 if !isolated.is_empty() {
                     let chunk_size =
-                        (isolated.len() / (rayon::current_num_threads() * 4).clamp(16, 128)).max(1);
+                        (isolated.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
                     isolated.par_chunks(chunk_size).for_each_init(
                         || self.enter_chunk_lookup_cache(),
                         |_cache, chunk| {

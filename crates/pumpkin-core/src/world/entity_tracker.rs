@@ -1986,7 +1986,7 @@ impl EntityTracker {
             }
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
+        let update_tracked = |tracked: &Arc<TrackedEntity>| {
             if tracked.entity.get_player().is_none() {
                 if !all_snapshots.is_empty() {
                     let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
@@ -2008,6 +2008,16 @@ impl EntityTracker {
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
-        });
+        };
+        if tracked_entities.len() < 512 {
+            for tracked in tracked_entities.iter() {
+                update_tracked(tracked);
+            }
+        } else {
+            tracked_entities
+                .par_iter()
+                .with_min_len(256)
+                .for_each(update_tracked);
+        }
     }
 }
