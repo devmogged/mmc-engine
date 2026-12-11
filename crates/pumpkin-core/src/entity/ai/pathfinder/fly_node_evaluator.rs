@@ -76,11 +76,18 @@ impl FlyNodeEvaluator {
 impl NodeEvaluator for FlyNodeEvaluator {
     fn prepare(&mut self, context: PathfindingContext, mob_data: MobData) {
         self.walk.prepare(context, mob_data);
-        self.path_types_cache.clear();
+        if self.path_types_cache.capacity() == 0 {
+            self.path_types_cache =
+                crate::entity::ai::pathfinder::walk_node_evaluator::take_walk_path_types_scratch();
+        } else {
+            self.path_types_cache.clear();
+        }
     }
 
     fn done(&mut self) {
-        self.path_types_cache.clear();
+        crate::entity::ai::pathfinder::walk_node_evaluator::return_walk_path_types_scratch(
+            std::mem::take(&mut self.path_types_cache),
+        );
         self.walk.done();
     }
 
