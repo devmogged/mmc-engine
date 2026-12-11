@@ -221,6 +221,22 @@ impl OreFeature {
                                     {
                                         chunk.set_block_state(&pos_vec, target.state);
                                         placed_blocks_count += 1;
+                                    } else {
+                                        // Vanilla keeps trying the later targets after an air-exposure discard.
+                                        for target in &self.targets[idx + 1..] {
+                                            if Self::should_place(
+                                                self.discard_chance_on_air_exposure,
+                                                chunk,
+                                                block_state,
+                                                random,
+                                                target,
+                                                &mutable_pos,
+                                            ) {
+                                                chunk.set_block_state(&pos_vec, target.state);
+                                                placed_blocks_count += 1;
+                                                break;
+                                            }
+                                        }
                                     }
                                 }
                             } else {
