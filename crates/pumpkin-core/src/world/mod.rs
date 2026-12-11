@@ -33,6 +33,7 @@ mod block_checkpoint;
 mod block_support;
 pub mod brightness;
 mod passenger_checkpoint;
+pub(crate) mod sleeping_entities;
 pub use block_checkpoint::{
     BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot, BlockEntityTickCheckpoint,
 };
@@ -717,6 +718,10 @@ pub struct World {
         bool,
     )>,
     pub(crate) block_change_gen: std::sync::atomic::AtomicU64,
+    pub(crate) sleep_tick: std::sync::atomic::AtomicU64,
+    pub(crate) entity_wake_gen: std::sync::atomic::AtomicU64,
+    pub(crate) active_chunks_gen: std::sync::atomic::AtomicU64,
+    sleeping_scheduler: std::sync::Mutex<sleeping_entities::SleepingEntityScheduler>,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -1263,6 +1268,12 @@ impl World {
             watched_sections_active: std::sync::atomic::AtomicBool::new(false),
             watched_sections_snapshot: ArcSwap::from_pointee((Vec::new(), false)),
             block_change_gen: std::sync::atomic::AtomicU64::new(0),
+            sleep_tick: std::sync::atomic::AtomicU64::new(0),
+            entity_wake_gen: std::sync::atomic::AtomicU64::new(0),
+            active_chunks_gen: std::sync::atomic::AtomicU64::new(0),
+            sleeping_scheduler: std::sync::Mutex::new(
+                sleeping_entities::SleepingEntityScheduler::new(),
+            ),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -1434,6 +1445,7 @@ impl World {
                 simulation_distance: sim_dist,
             };
             if tracker.players.get(&id) != Some(&area) {
+                self.active_chunks_gen.fetch_add(1, Relaxed);
                 tracker.update_player(
                     id,
                     area,
@@ -1450,6 +1462,7 @@ impl World {
                 .copied()
                 .collect();
             for id in removed_players {
+                self.active_chunks_gen.fetch_add(1, Relaxed);
                 tracker.remove_player(id, Arc::make_mut(&mut active_chunks));
             }
         }
@@ -1477,6 +1490,7 @@ impl World {
                     .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
                 );
             }
+            self.active_chunks_gen.fetch_add(1, Relaxed);
             tracker.sync_forced_chunks(
                 &forced_chunks,
                 Arc::make_mut(&mut active_chunks),
@@ -1845,6 +1859,9 @@ impl World {
                 || is_saved_as_passenger(entity.as_ref())
             {
                 continue;
+            }
+            if base_entity.has_pending_sleep() {
+                entity.catch_up_sleep(self.current_sleep_tick());
             }
             let mut nbt = NbtCompound::new();
             entity.write_nbt(&mut nbt);
@@ -3127,86 +3144,57 @@ impl World {
         };
 
         let t_entities = std::time::Instant::now();
-        let (tickable, idle_entities): (Vec<&Arc<dyn EntityBase>>, Vec<_>) =
-            if entity_count >= 4_096 {
-                let parts: Vec<(Vec<&Arc<dyn EntityBase>>, Vec<_>)> = entities_to_tick
-                    .par_chunks(512)
-                    .map(|slice| {
-                        let mut tickable = Vec::with_capacity(slice.len());
-                        let mut idle = Vec::new();
-                        let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
-                        for entity in slice {
-                            let base = entity.get_entity();
-                            let entity_chunk = base.chunk_pos.load();
-                            let is_active = match last_chunk {
-                                Some((prev, active)) if prev == entity_chunk => active,
-                                _ => {
-                                    let active = active_loaded_chunks.contains(&entity_chunk);
-                                    last_chunk = Some((entity_chunk, active));
-                                    active
-                                }
-                            };
-                            if is_active {
-                                tickable.push(entity);
-                            } else {
-                                idle.push((base.entity_id, base.bounding_box.load()));
-                            }
-                        }
-                        (tickable, idle)
-                    })
-                    .collect();
-                let mut tickable = Vec::with_capacity(entity_count);
-                let mut idle = Vec::new();
-                for (t, i) in parts {
-                    tickable.extend(t);
-                    idle.extend(i);
-                }
-                (tickable, idle)
-            } else {
-                let mut tickable = Vec::with_capacity(entity_count);
-                let mut idle = Vec::new();
-                let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
-                for entity in entities_to_tick.iter() {
-                    let base = entity.get_entity();
-                    let entity_chunk = base.chunk_pos.load();
-                    let is_active = match last_chunk {
-                        Some((prev, active)) if prev == entity_chunk => active,
-                        _ => {
-                            let active = active_loaded_chunks.contains(&entity_chunk);
-                            last_chunk = Some((entity_chunk, active));
-                            active
-                        }
-                    };
-                    if is_active {
-                        tickable.push(entity);
-                    } else {
-                        idle.push((base.entity_id, base.bounding_box.load()));
-                    }
-                }
-                (tickable, idle)
-            };
-        let despawns_in_peaceful = |entity: &dyn EntityBase| {
-            !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()
-        };
-        let needs_ordered_entity_ticks = {
+        let current_sleep_tick = self.current_sleep_tick();
+        let has_minecart = {
             let info = self.level_info.load();
             // Rideable minecarts can board entities. Command block minecarts can
             // mount them or change difficulty during their turn.
-            let has_minecart = self.entity_type_count(&EntityType::MINECART) > 0
+            self.entity_type_count(&EntityType::MINECART) > 0
                 || (info.game_rules.command_blocks_work
-                    && self.entity_type_count(&EntityType::COMMAND_BLOCK_MINECART) > 0);
-            if has_minecart {
-                true
-            } else if info.difficulty == Difficulty::Peaceful {
-                let check = |entity: &&Arc<dyn EntityBase>| despawns_in_peaceful(entity.as_ref());
-                if tickable.len() >= 32_768 {
-                    tickable.par_iter().any(check)
-                } else {
-                    tickable.iter().any(check)
-                }
+                    && self.entity_type_count(&EntityType::COMMAND_BLOCK_MINECART) > 0)
+        };
+        let allow_sleeping = !has_minecart && !entity_islands::plugins_observe_entity_ticks(server);
+        let (tickable, idle_entities): (Vec<&Arc<dyn EntityBase>>, Vec<_>) = {
+            let mut scheduler = self
+                .sleeping_scheduler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (awake_indices, idle_indices) = scheduler.prepare_tick(
+                self,
+                &entities_to_tick,
+                &active_loaded_chunks,
+                &players,
+                current_sleep_tick,
+                allow_sleeping,
+            );
+            let tickable = awake_indices
+                .iter()
+                .map(|&idx| &entities_to_tick[idx])
+                .collect();
+            let idle = idle_indices
+                .iter()
+                .map(|&idx| {
+                    let base = entities_to_tick[idx].get_entity();
+                    (base.entity_id, base.bounding_box.load())
+                })
+                .collect();
+            (tickable, idle)
+        };
+        let despawns_in_peaceful = |entity: &dyn EntityBase| {
+            !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()
+        };
+        let needs_ordered_entity_ticks = if has_minecart {
+            true
+        } else if !tickable.is_empty() && self.level_info.load().difficulty == Difficulty::Peaceful
+        {
+            let check = |entity: &&Arc<dyn EntityBase>| despawns_in_peaceful(entity.as_ref());
+            if tickable.len() >= 32_768 {
+                tickable.par_iter().any(check)
             } else {
-                false
+                tickable.iter().any(check)
             }
+        } else {
+            false
         };
         // Discarding a mob can dismount riders and release a leash at a saved position.
         // Entities that can affect each other tick in list order; separate islands run in
@@ -3514,215 +3502,221 @@ impl World {
         } else {
             EntityTickPlan::Serial
         };
-        let first_order = self.level.reserve_entity_tick_orders(tickable.len());
-        let set_turn_order = |index: usize| {
-            order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
-        };
-
-        let discard_peaceful_mob = |index: usize| {
-            // Use the mob's original turn order for spawns and scheduled block or fluid ticks.
-            let entity = tickable[index];
-            set_turn_order(index);
-            if self.discard_entity(entity.as_ref()) {
-                let base = entity.get_entity();
-                let _mutation = base.checkpoint_mutation();
-                // Java advances the tick count and handles the leash after discarding the mob.
-                base.tick_count.fetch_add(1, Relaxed);
-                base.tick_leash(entity.as_ref());
-                // Release the holder even when a plugin vetoes the lead drop.
-                base.remove_leash();
-            }
-        };
-        let should_discard = |index: usize| {
-            self.level_info.load().difficulty == Difficulty::Peaceful
-                && despawns_in_peaceful(tickable[index].as_ref())
-        };
-        let tick_snapshot = {
-            let lt = self
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.tick_world_age_snapshot.store(lt.world_age, Relaxed);
-            self.tick_time_of_day_snapshot
-                .store(lt.time_of_day, Relaxed);
-            drop(lt);
-            let has_raids = !self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .raid_map
-                .is_empty();
-            self.tick_has_raids_snapshot.store(has_raids, Relaxed);
-            self.tick_snapshot_active.store(true, Ordering::Release);
-            EntityTickSnapshotGuard { world: self }
-        };
-        let run_islands_mapped = |islands: &entity_islands::Islands,
-                                  index_map: Option<&[usize]>| {
-            // A late switch to Peaceful can require removals with unbounded effects.
-            // Skip the mob's turn. Other entities can still find, damage, or kill it
-            // before the serial discard runs.
-            let deferred = std::sync::Mutex::new(Vec::new());
-            let run_island = |island: &[usize]| {
-                let island_ticking = std::cell::OnceCell::new();
-                for &local_idx in island {
-                    let index = index_map.map_or(local_idx, |m| m[local_idx]);
-                    let entity = tickable[index];
-                    let base = entity.get_entity();
-                    if base.is_removed() {
-                        continue;
-                    }
-                    if should_discard(index) {
-                        deferred
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push(index);
-                        continue;
-                    }
-                    // Vanilla still checks despawn at the rider's own slot. Its gameplay
-                    // tick happens when its vehicle reaches the passenger tree in the same island.
-                    if base.get_vehicle().is_some_and(|vehicle| {
-                        let vehicle_can_tick_passengers =
-                            vehicle.get_player().is_none() || vehicle.is_passenger();
-                        let vehicle = vehicle.get_entity();
-                        vehicle_can_tick_passengers
-                            && !vehicle.is_removed()
-                            && vehicle.has_passenger(base.entity_id)
-                    }) {
-                        continue;
-                    }
-                    #[cfg(debug_assertions)]
-                    entity_islands::enter(islands, base.entity_id);
-                    set_turn_order(index);
-                    tick_entity(entity.as_ref(), server);
-                    if !base.is_removed() && base.has_passengers() {
-                        let ticking = island_ticking.get_or_init(|| {
-                            island
-                                .iter()
-                                .map(|&i| {
-                                    let real_i = index_map.map_or(i, |m| m[i]);
-                                    tickable[real_i].get_entity().entity_id
-                                })
-                                .collect()
-                        });
-                        tick_passengers(entity.as_ref(), ticking, server);
-                    }
-                }
-                order::set_entity_order(None);
-                #[cfg(debug_assertions)]
-                entity_islands::leave();
+        if !tickable.is_empty() {
+            let first_order = self.level.reserve_entity_tick_orders(tickable.len());
+            let set_turn_order = |index: usize| {
+                order::set_entity_order(Some(
+                    first_order + index as u64 * order::ORDERS_PER_ENTITY,
+                ));
             };
-            let island_count = islands.len();
-            if island_count <= 256 {
-                (0..island_count)
-                    .into_par_iter()
-                    .with_max_len(1)
-                    .for_each_init(
-                        || self.enter_chunk_lookup_cache(),
-                        |_cache, i| run_island(islands.island(i)),
-                    );
-            } else {
-                (0..island_count).into_par_iter().for_each_init(
-                    || self.enter_chunk_lookup_cache(),
-                    |_cache, i| run_island(islands.island(i)),
-                );
-            }
-            let mut deferred = deferred
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            deferred.sort_unstable();
-            for index in deferred {
-                discard_peaceful_mob(index);
-            }
-        };
-        match tick_plan {
-            EntityTickPlan::AllIsolated => {
-                let chunk_size =
-                    (tickable.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
-                tickable
-                    .par_chunks(chunk_size)
-                    .enumerate()
-                    .for_each(|(chunk_idx, chunk)| {
-                        let base_index = chunk_idx * chunk_size;
-                        for (offset, entity) in chunk.iter().enumerate() {
-                            if entity.get_entity().is_removed() {
-                                continue;
-                            }
-                            set_turn_order(base_index + offset);
-                            tick_entity_isolated(entity.as_ref(), server);
-                        }
-                        order::set_entity_order(None);
-                    });
-            }
-            EntityTickPlan::Split {
-                isolated,
-                active_indices,
-                active_islands,
-            } => {
-                if !isolated.is_empty() {
-                    let chunk_size =
-                        (isolated.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
-                    isolated.par_chunks(chunk_size).for_each(|chunk| {
-                        for &index in chunk {
-                            let entity = tickable[index];
-                            if entity.get_entity().is_removed() {
-                                continue;
-                            }
-                            set_turn_order(index);
-                            tick_entity_isolated(entity.as_ref(), server);
-                        }
-                        order::set_entity_order(None);
-                    });
-                }
-                if let Some(islands) = active_islands {
-                    run_islands_mapped(&islands, Some(&active_indices));
-                }
-            }
-            EntityTickPlan::Full(islands) => {
-                run_islands_mapped(&islands, None);
-            }
-            EntityTickPlan::Serial => {
-                let _chunk_cache = self.enter_chunk_lookup_cache();
-                let ticking = std::cell::OnceCell::new();
-                for (index, entity) in tickable.iter().enumerate() {
+
+            let discard_peaceful_mob = |index: usize| {
+                // Use the mob's original turn order for spawns and scheduled block or fluid ticks.
+                let entity = tickable[index];
+                set_turn_order(index);
+                if self.discard_entity(entity.as_ref()) {
                     let base = entity.get_entity();
-                    if base.is_removed() {
-                        continue;
+                    let _mutation = base.checkpoint_mutation();
+                    // Java advances the tick count and handles the leash after discarding the mob.
+                    base.tick_count.fetch_add(1, Relaxed);
+                    base.tick_leash(entity.as_ref());
+                    // Release the holder even when a plugin vetoes the lead drop.
+                    base.remove_leash();
+                }
+            };
+            let should_discard = |index: usize| {
+                self.level_info.load().difficulty == Difficulty::Peaceful
+                    && despawns_in_peaceful(tickable[index].as_ref())
+            };
+            let tick_snapshot = {
+                let lt = self
+                    .level_time
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.tick_world_age_snapshot.store(lt.world_age, Relaxed);
+                self.tick_time_of_day_snapshot
+                    .store(lt.time_of_day, Relaxed);
+                drop(lt);
+                let has_raids = !self
+                    .raids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .raid_map
+                    .is_empty();
+                self.tick_has_raids_snapshot.store(has_raids, Relaxed);
+                self.tick_snapshot_active.store(true, Ordering::Release);
+                EntityTickSnapshotGuard { world: self }
+            };
+            let run_islands_mapped =
+                |islands: &entity_islands::Islands, index_map: Option<&[usize]>| {
+                    // A late switch to Peaceful can require removals with unbounded effects.
+                    // Skip the mob's turn. Other entities can still find, damage, or kill it
+                    // before the serial discard runs.
+                    let deferred = std::sync::Mutex::new(Vec::new());
+                    let run_island = |island: &[usize]| {
+                        let island_ticking = std::cell::OnceCell::new();
+                        for &local_idx in island {
+                            let index = index_map.map_or(local_idx, |m| m[local_idx]);
+                            let entity = tickable[index];
+                            let base = entity.get_entity();
+                            if base.is_removed() {
+                                continue;
+                            }
+                            if should_discard(index) {
+                                deferred
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .push(index);
+                                continue;
+                            }
+                            // Vanilla still checks despawn at the rider's own slot. Its gameplay
+                            // tick happens when its vehicle reaches the passenger tree in the same island.
+                            if base.get_vehicle().is_some_and(|vehicle| {
+                                let vehicle_can_tick_passengers =
+                                    vehicle.get_player().is_none() || vehicle.is_passenger();
+                                let vehicle = vehicle.get_entity();
+                                vehicle_can_tick_passengers
+                                    && !vehicle.is_removed()
+                                    && vehicle.has_passenger(base.entity_id)
+                            }) {
+                                continue;
+                            }
+                            #[cfg(debug_assertions)]
+                            entity_islands::enter(islands, base.entity_id);
+                            set_turn_order(index);
+                            tick_entity(entity.as_ref(), server);
+                            if !base.is_removed() && base.has_passengers() {
+                                let ticking = island_ticking.get_or_init(|| {
+                                    island
+                                        .iter()
+                                        .map(|&i| {
+                                            let real_i = index_map.map_or(i, |m| m[i]);
+                                            tickable[real_i].get_entity().entity_id
+                                        })
+                                        .collect()
+                                });
+                                tick_passengers(entity.as_ref(), ticking, server);
+                            }
+                        }
+                        order::set_entity_order(None);
+                        #[cfg(debug_assertions)]
+                        entity_islands::leave();
+                    };
+                    let island_count = islands.len();
+                    if island_count <= 256 {
+                        (0..island_count)
+                            .into_par_iter()
+                            .with_max_len(1)
+                            .for_each_init(
+                                || self.enter_chunk_lookup_cache(),
+                                |_cache, i| run_island(islands.island(i)),
+                            );
+                    } else {
+                        (0..island_count).into_par_iter().for_each_init(
+                            || self.enter_chunk_lookup_cache(),
+                            |_cache, i| run_island(islands.island(i)),
+                        );
                     }
-                    if should_discard(index) {
+                    let mut deferred = deferred
+                        .into_inner()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    deferred.sort_unstable();
+                    for index in deferred {
                         discard_peaceful_mob(index);
-                        continue;
                     }
-                    // Vanilla still checks despawn at the rider's own slot. Its gameplay
-                    // tick happens when its vehicle reaches the passenger tree.
-                    if base.get_vehicle().is_some_and(|vehicle| {
-                        // A plugin can mount an entity on a player. A root player runs in
-                        // the player phase, so its passenger still needs a list turn.
-                        let vehicle_can_tick_passengers =
-                            vehicle.get_player().is_none() || vehicle.is_passenger();
-                        let vehicle = vehicle.get_entity();
-                        vehicle_can_tick_passengers
-                            && !vehicle.is_removed()
-                            && vehicle.has_passenger(base.entity_id)
-                    }) {
-                        continue;
-                    }
-                    set_turn_order(index);
-                    tick_entity(entity.as_ref(), server);
-                    if !base.is_removed() && base.has_passengers() {
-                        let ticking = ticking.get_or_init(|| {
-                            tickable
-                                .iter()
-                                .map(|entity| entity.get_entity().entity_id)
-                                .collect()
+                };
+            match tick_plan {
+                EntityTickPlan::AllIsolated => {
+                    let chunk_size =
+                        (tickable.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
+                    tickable
+                        .par_chunks(chunk_size)
+                        .enumerate()
+                        .for_each(|(chunk_idx, chunk)| {
+                            let base_index = chunk_idx * chunk_size;
+                            for (offset, entity) in chunk.iter().enumerate() {
+                                if entity.get_entity().is_removed() {
+                                    continue;
+                                }
+                                set_turn_order(base_index + offset);
+                                tick_entity_isolated(entity.as_ref(), server);
+                            }
+                            order::set_entity_order(None);
                         });
-                        tick_passengers(entity.as_ref(), ticking, server);
+                }
+                EntityTickPlan::Split {
+                    isolated,
+                    active_indices,
+                    active_islands,
+                } => {
+                    if !isolated.is_empty() {
+                        let chunk_size = (isolated.len()
+                            / (rayon::current_num_threads() * 2).clamp(4, 32))
+                        .max(256);
+                        isolated.par_chunks(chunk_size).for_each(|chunk| {
+                            for &index in chunk {
+                                let entity = tickable[index];
+                                if entity.get_entity().is_removed() {
+                                    continue;
+                                }
+                                set_turn_order(index);
+                                tick_entity_isolated(entity.as_ref(), server);
+                            }
+                            order::set_entity_order(None);
+                        });
+                    }
+                    if let Some(islands) = active_islands {
+                        run_islands_mapped(&islands, Some(&active_indices));
+                    }
+                }
+                EntityTickPlan::Full(islands) => {
+                    run_islands_mapped(&islands, None);
+                }
+                EntityTickPlan::Serial => {
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    let ticking = std::cell::OnceCell::new();
+                    for (index, entity) in tickable.iter().enumerate() {
+                        let base = entity.get_entity();
+                        if base.is_removed() {
+                            continue;
+                        }
+                        if should_discard(index) {
+                            discard_peaceful_mob(index);
+                            continue;
+                        }
+                        // Vanilla still checks despawn at the rider's own slot. Its gameplay
+                        // tick happens when its vehicle reaches the passenger tree.
+                        if base.get_vehicle().is_some_and(|vehicle| {
+                            // A plugin can mount an entity on a player. A root player runs in
+                            // the player phase, so its passenger still needs a list turn.
+                            let vehicle_can_tick_passengers =
+                                vehicle.get_player().is_none() || vehicle.is_passenger();
+                            let vehicle = vehicle.get_entity();
+                            vehicle_can_tick_passengers
+                                && !vehicle.is_removed()
+                                && vehicle.has_passenger(base.entity_id)
+                        }) {
+                            continue;
+                        }
+                        set_turn_order(index);
+                        tick_entity(entity.as_ref(), server);
+                        if !base.is_removed() && base.has_passengers() {
+                            let ticking = ticking.get_or_init(|| {
+                                tickable
+                                    .iter()
+                                    .map(|entity| entity.get_entity().entity_id)
+                                    .collect()
+                            });
+                            tick_passengers(entity.as_ref(), ticking, server);
+                        }
                     }
                 }
             }
+            order::set_entity_order(None);
+            drop(tick_snapshot);
+            self.order_tick_spawns();
         }
-        order::set_entity_order(None);
-        drop(tick_snapshot);
-        self.order_tick_spawns();
+        self.sleep_tick.fetch_add(1, Ordering::Release);
         // Native interaction callbacks may touch any entity or block. Run them in entity
         // order on the world thread after the independent islands have joined.
         if self.entity_type_count(&EntityType::FALLING_BLOCK) > 0
@@ -5859,6 +5853,11 @@ impl World {
                         == self.get_heightmap_height(WorldSurface, rod_pos.0.x, rod_pos.0.z)
             })?;
         Some(rod.up())
+    }
+
+    #[inline]
+    pub(crate) fn current_sleep_tick(&self) -> u64 {
+        self.sleep_tick.load(Ordering::Acquire)
     }
 
     pub fn get_world_age(&self) -> i64 {

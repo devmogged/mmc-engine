@@ -70,26 +70,18 @@ fn encode_pos(value: f64) -> i64 {
 #[derive(Clone, Copy)]
 enum MoveSync {
     Pos(Vector3<i16>),
-    KeepalivePos,
     Rot,
     PosRot(Vector3<i16>),
     Absolute,
-    KeepaliveAbsolute,
 }
 
 impl MoveSync {
     const fn sends_position(self) -> bool {
-        !matches!(
-            self,
-            Self::Rot | Self::KeepalivePos | Self::KeepaliveAbsolute
-        )
+        !matches!(self, Self::Rot)
     }
 
     const fn sends_rotation(self) -> bool {
-        !matches!(
-            self,
-            Self::Pos(_) | Self::KeepalivePos | Self::KeepaliveAbsolute
-        )
+        !matches!(self, Self::Pos(_))
     }
 }
 
@@ -239,6 +231,8 @@ pub struct TrackedEntity {
     last_move_tick: AtomicU32,
     predicted_pos_ticks: AtomicU8,
     pos_has_delta_drift: AtomicBool,
+    /// True once this sleeping entity has flushed all pending position/rotation/metadata updates.
+    tracker_sleeping: AtomicBool,
     bedrock_pos: AtomicCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw (`[u8; 3]` in low 24 bits).
     bedrock_rot: AtomicU32,
@@ -319,6 +313,7 @@ impl TrackedEntity {
             last_move_tick: AtomicU32::new(u32::MAX),
             predicted_pos_ticks: AtomicU8::new(0),
             pos_has_delta_drift: AtomicBool::new(false),
+            tracker_sleeping: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
             bedrock_rot: AtomicU32::new(pack_bedrock_rot(rot)),
         }
@@ -455,6 +450,63 @@ impl TrackedEntity {
             self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
             entity.last_sent_head_yaw.store(head_yaw, Relaxed);
         }
+
+        if entity.is_sleeping() && self.can_enter_tracker_sleep(entity) {
+            if !self.tracker_sleeping.swap(true, Ordering::AcqRel) {
+                world.entity_tracker.mark_active_dirty();
+            }
+        } else if self.tracker_sleeping.load(Ordering::Acquire) {
+            self.tracker_sleeping.store(false, Ordering::Release);
+            world.entity_tracker.mark_active_dirty();
+        }
+    }
+
+    #[inline]
+    fn can_enter_tracker_sleep(&self, entity: &Entity) -> bool {
+        if self.bedrock_watchers.load(Relaxed) != 0
+            || entity.native_dimensions_dirty.load(Relaxed)
+            || entity.velocity_dirty.load(Relaxed)
+            || entity.sync_velocity.load(Relaxed)
+            || entity.synched_data.is_dirty()
+            || self.pos_dirty.load(Relaxed)
+            || self.pos_has_delta_drift.load(Relaxed)
+            || self.pos_delta_streak.load(Relaxed) != 0
+            || self.predicted_pos_ticks.load(Relaxed) != 0
+            || entity.has_vehicle_flag.load(Relaxed)
+            || self.was_riding.load(Relaxed)
+            || self.was_on_ground.load(Relaxed) != entity.on_ground.load(Relaxed)
+            || self.last_section_pos.load(Relaxed) != entity.packed_section_pos.load(Relaxed)
+            || entity.velocity.load() != Vector3::default()
+        {
+            return false;
+        }
+        let pos = entity.pos.load();
+        let base = entity.last_sent_pos.load();
+        if (pos - base).length_squared() >= f64::from(7.629_394_5e-6f32) {
+            return false;
+        }
+        pack_degrees(entity.yaw.load()) == entity.last_sent_yaw.load(Relaxed)
+            && pack_degrees(entity.pitch.load()) == entity.last_sent_pitch.load(Relaxed)
+            && pack_degrees(entity.head_yaw.load()) == entity.last_sent_head_yaw.load(Relaxed)
+    }
+
+    #[inline]
+    fn is_tracker_sleeping(&self) -> bool {
+        if !self.tracker_sleeping.load(Ordering::Acquire) {
+            return false;
+        }
+        let entity = self.entity.get_entity();
+        if !entity.is_sleeping()
+            || self.pos_dirty.load(Relaxed)
+            || entity.synched_data.is_dirty()
+            || entity.velocity_dirty.load(Relaxed)
+            || entity.sync_velocity.load(Relaxed)
+            || entity.native_dimensions_dirty.load(Relaxed)
+        {
+            self.tracker_sleeping.store(false, Ordering::Release);
+            return false;
+        }
+        true
     }
 
     fn entity_dimensions_payload(&self) -> [u8; 33] {
@@ -493,9 +545,12 @@ impl TrackedEntity {
         ]
         .contains(&entity.entity_type);
 
+        let flush_sleep_drift = entity.is_sleeping() && self.pos_has_delta_drift.load(Relaxed);
+
         match delta {
             Some(delta)
-                if !entity.requires_precise_position.load(Relaxed)
+                if !flush_sleep_drift
+                    && !entity.requires_precise_position.load(Relaxed)
                     && teleport_delay <= 400
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground =>
@@ -507,7 +562,7 @@ impl TrackedEntity {
                         && delta == Vector3::new(0, 0, 0)
                         && self.pos_delta_streak.load(Relaxed) == 0
                     {
-                        Some(MoveSync::KeepalivePos)
+                        None
                     } else {
                         Some(MoveSync::Pos(delta))
                     }
@@ -518,7 +573,8 @@ impl TrackedEntity {
                 }
             }
             _ => {
-                let stationary_keepalive = !entity.requires_precise_position.load(Relaxed)
+                let stationary_keepalive = !flush_sleep_drift
+                    && !entity.requires_precise_position.load(Relaxed)
                     && teleport_delay > 400
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground
@@ -530,7 +586,7 @@ impl TrackedEntity {
                 self.was_on_ground.store(on_ground, Relaxed);
                 self.teleport_delay.store(0, Relaxed);
                 if stationary_keepalive {
-                    Some(MoveSync::KeepaliveAbsolute)
+                    None
                 } else {
                     Some(MoveSync::Absolute)
                 }
@@ -661,15 +717,6 @@ impl TrackedEntity {
         let on_ground = entity.on_ground.load(Relaxed);
         let id = VarInt(self.entity_id);
         match sync {
-            MoveSync::KeepalivePos => {
-                // Stationary 60-tick keepalive: vanilla viewers receive it; compact viewers skip it.
-                let packet = CUpdateEntityPos::new(id, Vector3::new(0, 0, 0), on_ground);
-                self.send_to_tracking_players_without_flag(
-                    COMPACT_ENTITY_ANIMATION_FLAG,
-                    &packet,
-                    world,
-                );
-            }
             MoveSync::Pos(delta) => {
                 let cur = [delta.x, delta.y, delta.z];
                 let prev = unpack_pos_delta(self.last_pos_delta.load(Relaxed));
@@ -748,22 +795,6 @@ impl TrackedEntity {
                 }
                 self.send_to_tracking_players(
                     &CUpdateEntityPosRot::new(id, delta, yaw, pitch, on_ground),
-                    world,
-                );
-            }
-            MoveSync::KeepaliveAbsolute => {
-                // Stationary 400-tick keepalive with zero drift: vanilla viewers receive it;
-                // compact viewers already hold the exact position/rotation/velocity.
-                self.send_to_tracking_players_without_flag(
-                    COMPACT_ENTITY_ANIMATION_FLAG,
-                    &CEntityPositionSync::new(
-                        id,
-                        entity.pos.load(),
-                        entity.velocity.load(),
-                        entity.yaw.load(),
-                        entity.pitch.load(),
-                        on_ground,
-                    ),
                     world,
                 );
             }
@@ -1764,6 +1795,9 @@ pub struct EntityTracker {
     entities_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
     snapshot_dirty: AtomicBool,
     snapshot_rebuild_lock: Mutex<()>,
+    active_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
+    active_dirty: AtomicBool,
+    active_rebuild_lock: Mutex<()>,
 }
 
 impl Default for EntityTracker {
@@ -1780,7 +1814,15 @@ impl EntityTracker {
             entities_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
             snapshot_dirty: AtomicBool::new(false),
             snapshot_rebuild_lock: Mutex::new(()),
+            active_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
+            active_dirty: AtomicBool::new(false),
+            active_rebuild_lock: Mutex::new(()),
         }
+    }
+
+    #[inline]
+    pub fn mark_active_dirty(&self) {
+        self.active_dirty.store(true, Ordering::Release);
     }
 
     fn snapshot(&self) -> arc_swap::Guard<Arc<Box<[Arc<TrackedEntity>]>>> {
@@ -1796,9 +1838,30 @@ impl EntityTracker {
                     .map(|entry| entry.value().clone())
                     .collect();
                 self.entities_snapshot.store(Arc::new(list));
+                self.active_dirty.store(true, Ordering::Release);
             }
         }
         self.entities_snapshot.load()
+    }
+
+    fn active_snapshot(&self) -> arc_swap::Guard<Arc<Box<[Arc<TrackedEntity>]>>> {
+        if self.snapshot_dirty.load(Ordering::Acquire) || self.active_dirty.load(Ordering::Acquire)
+        {
+            let all = self.snapshot();
+            let _guard = self
+                .active_rebuild_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.active_dirty.swap(false, Ordering::AcqRel) {
+                let list: Box<[Arc<TrackedEntity>]> = all
+                    .iter()
+                    .filter(|tracked| !tracked.is_tracker_sleeping())
+                    .cloned()
+                    .collect();
+                self.active_snapshot.store(Arc::new(list));
+            }
+        }
+        self.active_snapshot.load()
     }
 
     #[must_use]
@@ -1927,6 +1990,8 @@ impl EntityTracker {
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
+            tracked.tracker_sleeping.store(false, Ordering::Release);
+            self.mark_active_dirty();
             let new_pos = entity.get_entity().packed_section_pos.load(Relaxed);
             tracked.last_section_pos.store(new_pos, Relaxed);
             let players = world.players.load();
@@ -1988,6 +2053,12 @@ impl EntityTracker {
 
         let update_tracked = |tracked: &Arc<TrackedEntity>| {
             if tracked.entity.get_player().is_none() {
+                if tracked.is_tracker_sleeping() {
+                    if !moved_snapshots.is_empty() {
+                        tracked.update_players_from_snapshots(&moved_snapshots, false);
+                    }
+                    return;
+                }
                 if !all_snapshots.is_empty() {
                     let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
                     let old_pos = tracked.last_section_pos.load(Relaxed);
@@ -2009,7 +2080,16 @@ impl EntityTracker {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
         };
-        if tracked_entities.len() < 512 {
+        if moved_snapshots.is_empty() {
+            let active = self.active_snapshot();
+            if active.len() < 512 {
+                for tracked in active.iter() {
+                    update_tracked(tracked);
+                }
+            } else {
+                active.par_iter().with_min_len(256).for_each(update_tracked);
+            }
+        } else if tracked_entities.len() < 512 {
             for tracked in tracked_entities.iter() {
                 update_tracked(tracked);
             }

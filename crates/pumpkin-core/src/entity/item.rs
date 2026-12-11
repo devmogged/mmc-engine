@@ -147,6 +147,8 @@ pub struct ItemEntity {
     /// World `block_change_gen` when this item settled into a verified resting state,
     /// or `u64::MAX` when active/unverified.
     resting_block_gen: AtomicU64,
+    /// True once a resting item has completed a neighbor merge scan without finding a match.
+    resting_merged: AtomicBool,
 }
 
 struct ItemMergeReservation<'a> {
@@ -230,6 +232,7 @@ impl ItemEntity {
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
             resting_block_gen: AtomicU64::new(u64::MAX),
+            resting_merged: AtomicBool::new(false),
         }
     }
 
@@ -256,6 +259,7 @@ impl ItemEntity {
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
             resting_block_gen: AtomicU64::new(u64::MAX),
+            resting_merged: AtomicBool::new(false),
         }
     }
 
@@ -273,6 +277,7 @@ impl ItemEntity {
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
             resting_block_gen: AtomicU64::new(u64::MAX),
+            resting_merged: AtomicBool::new(false),
         }
     }
 
@@ -296,6 +301,8 @@ impl ItemEntity {
     }
 
     pub fn set_item_stack(&self, stack: ItemStack) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
+        self.resting_merged.store(false, Relaxed);
         Self::update_fire_immune(&self.entity, &stack);
         self.item_tick.store(item_tick_hook(&stack));
         self.refresh_mergeable_cache(&stack);
@@ -353,6 +360,7 @@ impl ItemEntity {
 
     /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout. True once the whole stack moved.
     pub fn insert_into(&self, insert: impl FnOnce(ItemStack) -> ItemStack) -> bool {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         let _mutation = self.entity.checkpoint_mutation();
         let mut stack = self
             .item_stack
@@ -559,6 +567,12 @@ impl ItemEntity {
         drop(stack1);
         drop(stack2);
 
+        // Catch up any sleeping age before taking the younger age across merged stacks.
+        let sleep_tick = self.entity.world.load().current_sleep_tick();
+        target.catch_up_sleep(sleep_tick);
+        source.catch_up_sleep(sleep_tick);
+        target.resting_merged.store(false, Relaxed);
+        source.resting_merged.store(false, Relaxed);
         // Vanilla `ItemEntity.merge`: keep the larger delay and the younger age.
         target.pickup_delay.fetch_max(
             source.pickup_delay.load(Ordering::Relaxed),
@@ -623,6 +637,8 @@ impl ItemEntity {
     /// Resends the stack after its count changed. Bedrock item actors ignore the `ITEM`
     /// metadata, so they get the count as `UpdateStackSize`
     pub(crate) fn on_count_changed(&self) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
+        self.resting_merged.store(false, Relaxed);
         self.init_data_tracker();
 
         let count = self
@@ -856,6 +872,9 @@ impl ItemEntity {
             if entity.removed.load(Ordering::SeqCst) {
                 return false;
             }
+            if self.resting_block_gen.load(Relaxed) != u64::MAX {
+                self.resting_merged.store(true, Relaxed);
+            }
         }
 
         // Vanilla leaves `Age == -32768` alone. Other negatives (extended lifetime) count up to 6000.
@@ -1005,6 +1024,81 @@ impl EntityBase for ItemEntity {
         }
     }
 
+    fn try_sleep_schedule(
+        &self,
+        world: &World,
+        current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        if self.resting_block_gen.load(Relaxed) == u64::MAX
+            || self.mergeable_item_id.load(Relaxed) == 0
+        {
+            return None;
+        }
+        let pickup_delay = self.pickup_delay.load(Relaxed);
+        if pickup_delay != 0 && pickup_delay != INFINITE_PICKUP_DELAY {
+            return None;
+        }
+        let age = self.item_age.load(Relaxed);
+        let despawn_wake_tick = if age == INFINITE_LIFETIME {
+            u64::MAX
+        } else {
+            let remaining = i64::from(LIFETIME - 1) - i64::from(age);
+            if remaining <= 0 {
+                return None;
+            }
+            current_tick.saturating_add(u64::try_from(remaining).unwrap_or(0))
+        };
+        let pos = self.resting_pos(world)?;
+        if self
+            .item_tick
+            .load()
+            .is_some_and(|hook| hook.applies(pos.y))
+            || pos.y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+        {
+            return None;
+        }
+        let merge_wake_tick =
+            if !self.resting_merged.load(Relaxed) && self.mergeable_item_id().is_some() {
+                let tc = self.entity.tick_count.load(Relaxed);
+                if tc % 2 == 0 {
+                    let rem = tc.rem_euclid(40);
+                    let ticks_until_merge =
+                        u64::from(u32::try_from((38 - rem).rem_euclid(40) / 2).unwrap_or(0));
+                    if ticks_until_merge == 0 {
+                        return None;
+                    }
+                    current_tick.saturating_add(ticks_until_merge)
+                } else {
+                    u64::MAX
+                }
+            } else {
+                u64::MAX
+            };
+        let wake_tick = despawn_wake_tick.min(merge_wake_tick);
+        if wake_tick <= current_tick {
+            return None;
+        }
+        Some(crate::world::sleeping_entities::SleepSchedule {
+            wake_tick,
+            player_proximity: None,
+        })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.entity.claim_sleep_elapsed(current_tick)
+            && elapsed > 0
+        {
+            let delta = i32::try_from(elapsed).unwrap_or(i32::MAX);
+            self.entity
+                .tick_count
+                .fetch_add(delta.saturating_mul(2), Relaxed);
+            let age = self.item_age.load(Relaxed);
+            if age != INFINITE_LIFETIME {
+                self.item_age.store(age.saturating_add(delta), Relaxed);
+            }
+        }
+    }
+
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();
@@ -1146,6 +1240,7 @@ impl EntityBase for ItemEntity {
         }
         if self.resting_block_gen.load(Relaxed) != u64::MAX {
             self.resting_block_gen.store(u64::MAX, Relaxed);
+            self.resting_merged.store(false, Relaxed);
         }
 
         // Vanilla `super.tick()`: `xo/yo/zo`, fluids, fire, portals and the void.
@@ -1190,7 +1285,9 @@ impl EntityBase for ItemEntity {
         pitch: Option<f32>,
         world: Arc<World>,
     ) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Relaxed);
+        self.resting_merged.store(false, Relaxed);
         self.entity.teleport(position, yaw, pitch, &world);
         // Vanilla `ItemEntity.teleport`: merge at the destination, if the item lives in that world.
         if Arc::ptr_eq(&self.entity.world.load(), &world) {
@@ -1451,6 +1548,7 @@ impl EntityBase for ItemEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         let item = self
             .item_stack
             .lock()
@@ -1472,7 +1570,9 @@ impl EntityBase for ItemEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Relaxed);
+        self.resting_merged.store(false, Relaxed);
         self.thrower.store(nbt.get_uuid("Thrower"));
         // Restore the item stack from the "Item" compound
         if let Some(item_compound) = nbt.get_compound("Item")

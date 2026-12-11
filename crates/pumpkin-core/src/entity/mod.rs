@@ -535,6 +535,20 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.tick(caller, server);
     }
 
+    /// Returns a sleep schedule when this entity can be skipped in O(1) by `World::tick`
+    /// until `wake_tick` or an external wake event.
+    fn try_sleep_schedule(
+        &self,
+        _world: &World,
+        _current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        None
+    }
+
+    /// Advances time-dependent counters (e.g. `tick_count`, `item_age`, `orb_age`) for any
+    /// ticks elapsed while this entity was sleeping. Idempotent and safe to call from any thread.
+    fn catch_up_sleep(&self, _current_tick: u64) {}
+
     fn get_mob(&self) -> Option<&dyn mob::Mob> {
         None
     }
@@ -1920,6 +1934,10 @@ pub struct Entity {
     pub chunk_pos: AtomicCell<Vector2<i32>>,
     /// Packed chunk section coordinates `(sx: 22b, sz: 22b, sy: 20b)` for lock-free tracker checks.
     pub(crate) packed_section_pos: std::sync::atomic::AtomicI64,
+    /// True while `SleepingEntityScheduler` is skipping this entity in O(1).
+    pub(crate) sleeping: AtomicBool,
+    /// World `sleep_tick` when this entity entered sleep, or `u64::MAX` when no catch-up is pending.
+    pub(crate) sleep_start_tick: std::sync::atomic::AtomicU64,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2305,6 +2323,8 @@ impl Entity {
                 get_section_cord(floor_y),
                 get_section_cord(floor_z),
             )),
+            sleeping: AtomicBool::new(false),
+            sleep_start_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
             invisible: AtomicBool::new(false),
@@ -2389,6 +2409,41 @@ impl Entity {
         }
     }
 
+    #[inline]
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn has_pending_sleep(&self) -> bool {
+        self.sleep_start_tick.load(Ordering::Acquire) != u64::MAX
+            || self.sleeping.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn wake_from_sleep(&self) {
+        if self.sleeping.load(Ordering::Acquire) && self.sleeping.swap(false, Ordering::AcqRel) {
+            let world = self.world.load();
+            world.entity_wake_gen.fetch_add(1, Ordering::Release);
+            world.entity_tracker.mark_active_dirty();
+        }
+    }
+
+    #[inline]
+    pub fn claim_sleep_elapsed(&self, current_tick: u64) -> Option<u64> {
+        let start = self.sleep_start_tick.load(Ordering::Acquire);
+        if start == u64::MAX {
+            self.wake_from_sleep();
+            return None;
+        }
+        let claimed = self
+            .sleep_start_tick
+            .compare_exchange(start, u64::MAX, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok();
+        self.wake_from_sleep();
+        claimed.then(|| current_tick.saturating_sub(start))
+    }
+
     pub fn add_velocity(&self, velocity: Vector3<f64>) {
         let _mutation = self.checkpoint_mutation();
         self.set_velocity(self.velocity.load() + velocity);
@@ -2396,6 +2451,7 @@ impl Entity {
 
     pub fn set_velocity(&self, velocity: Vector3<f64>) {
         let _mutation = self.checkpoint_mutation();
+        self.wake_from_sleep();
         self.velocity.store(velocity);
         self.send_velocity();
     }
@@ -2800,6 +2856,7 @@ impl Entity {
     /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
         let _mutation = self.checkpoint_mutation();
+        self.wake_from_sleep();
         self.set_pos_fenced(new_position);
     }
 
@@ -4736,6 +4793,7 @@ impl Entity {
 
     /// Removes the `Entity` from their current `World`
     pub fn remove(&self) {
+        self.wake_from_sleep();
         self.world.load().remove_entity(self);
     }
 
@@ -5627,6 +5685,7 @@ impl Entity {
         pitch: Option<f32>,
         world: &World,
     ) {
+        self.wake_from_sleep();
         // Update server-side position and bounding box
         self.set_pos(position);
         if let Some(yaw) = yaw {
