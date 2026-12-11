@@ -80,13 +80,35 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for EndIsland {
     }
 
     fn sample_volume(&self, buffer: &mut [f32], volume: &DensityVolume) {
+        if volume.size_x == 0 || volume.size_y == 0 || volume.size_z == 0 {
+            return;
+        }
+        let slab = volume.size_x * volume.size_y;
+        let mut prev_cell_z: Option<i32> = None;
         for z in 0..volume.size_z {
-            let block_z = volume.block_z(z);
+            let cell_z = volume.block_z(z) / 8;
+            if prev_cell_z == Some(cell_z) {
+                let curr = volume.index_unchecked(0, 0, z);
+                let prev = curr - slab;
+                buffer.copy_within(prev..prev + slab, curr);
+                continue;
+            }
+            let mut prev_cell_x: Option<i32> = None;
+            let mut last_value = 0.0f32;
             for x in 0..volume.size_x {
-                let value = self.sample(&Vector3::new(volume.block_x(x), 0, block_z));
+                let cell_x = volume.block_x(x) / 8;
+                let value = if prev_cell_x == Some(cell_x) {
+                    last_value
+                } else {
+                    let sampled = (Self::sample_2d(&self.sampler, cell_x, cell_z) - 8.0) / 128.0;
+                    prev_cell_x = Some(cell_x);
+                    last_value = sampled;
+                    sampled
+                };
                 let index = volume.index_unchecked(x, 0, z);
                 buffer[index..index + volume.size_y].fill(value);
             }
+            prev_cell_z = Some(cell_z);
         }
     }
 }
@@ -117,6 +139,18 @@ impl IntervalSelect {
     }
 }
 
+impl IntervalSelect {
+    #[inline]
+    fn select_index(&self, input_val: f32) -> usize {
+        for (i, &threshold) in self.thresholds.iter().enumerate() {
+            if input_val < threshold {
+                return i;
+            }
+        }
+        self.thresholds.len()
+    }
+}
+
 impl StaticChunkNoiseFunctionComponentImpl for IntervalSelect {
     fn sample(
         &self,
@@ -128,14 +162,7 @@ impl StaticChunkNoiseFunctionComponentImpl for IntervalSelect {
             pos,
         );
 
-        let mut selected_index = self.thresholds.len();
-        for (i, &threshold) in self.thresholds.iter().enumerate() {
-            if input_val < threshold {
-                selected_index = i;
-                break;
-            }
-        }
-
+        let selected_index = self.select_index(input_val);
         let func_index = self.functions_indices[selected_index];
         ChunkNoiseFunctionComponent::sample_from_stack(&mut component_stack[..=func_index], pos)
     }
@@ -146,30 +173,105 @@ impl StaticChunkNoiseFunctionComponentImpl for IntervalSelect {
         buffer: &mut [f32],
         volume: &DensityVolume,
     ) {
+        if buffer.is_empty() {
+            return;
+        }
+        if self.thresholds.is_empty() {
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                &mut component_stack[..=self.functions_indices[0]],
+                buffer,
+                volume,
+            );
+            return;
+        }
+
         ChunkNoiseFunctionComponent::sample_volume_from_stack(
             &mut component_stack[..=self.input_index],
             buffer,
             volume,
         );
-        let mut function_buffers = Vec::with_capacity(self.functions_indices.len());
-        for &function_index in self.functions_indices {
-            let mut function_buffer = DensityBuffer::acquire(volume);
-            ChunkNoiseFunctionComponent::sample_volume_from_stack(
-                &mut component_stack[..=function_index],
-                &mut function_buffer,
-                volume,
-            );
-            function_buffers.push(function_buffer);
-        }
-        for (index, value) in buffer.iter_mut().enumerate() {
-            let mut selected_index = self.thresholds.len();
-            for (i, &threshold) in self.thresholds.iter().enumerate() {
-                if *value < threshold {
-                    selected_index = i;
-                    break;
+
+        let branch_count = self.functions_indices.len();
+        if branch_count <= 64 {
+            let mut used_mask = 0u64;
+            for &value in buffer.iter() {
+                used_mask |= 1u64 << self.select_index(value);
+            }
+            if used_mask.is_power_of_two() {
+                let only_branch = used_mask.trailing_zeros() as usize;
+                ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                    &mut component_stack[..=self.functions_indices[only_branch]],
+                    buffer,
+                    volume,
+                );
+                return;
+            }
+
+            let mut function_buffers: Vec<Option<DensityBuffer>> = Vec::with_capacity(branch_count);
+            for (i, &function_index) in self.functions_indices.iter().enumerate() {
+                if (used_mask & (1u64 << i)) != 0 {
+                    let mut function_buffer = DensityBuffer::acquire(volume);
+                    ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                        &mut component_stack[..=function_index],
+                        &mut function_buffer,
+                        volume,
+                    );
+                    function_buffers.push(Some(function_buffer));
+                } else {
+                    function_buffers.push(None);
                 }
             }
-            *value = function_buffers[selected_index][index];
+            for (index, value) in buffer.iter_mut().enumerate() {
+                let selected_index = self.select_index(*value);
+                if let Some(function_buffer) = &function_buffers[selected_index] {
+                    *value = function_buffer[index];
+                }
+            }
+            return;
+        }
+
+        let mut used = vec![false; branch_count];
+        let mut first_branch = None;
+        let mut multi_branch = false;
+        for &value in buffer.iter() {
+            let selected = self.select_index(value);
+            used[selected] = true;
+            match first_branch {
+                None => first_branch = Some(selected),
+                Some(prev) if prev != selected => multi_branch = true,
+                _ => {}
+            }
+        }
+        if !multi_branch {
+            if let Some(only_branch) = first_branch {
+                ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                    &mut component_stack[..=self.functions_indices[only_branch]],
+                    buffer,
+                    volume,
+                );
+            }
+            return;
+        }
+
+        let mut function_buffers: Vec<Option<DensityBuffer>> = Vec::with_capacity(branch_count);
+        for (i, &function_index) in self.functions_indices.iter().enumerate() {
+            if used[i] {
+                let mut function_buffer = DensityBuffer::acquire(volume);
+                ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                    &mut component_stack[..=function_index],
+                    &mut function_buffer,
+                    volume,
+                );
+                function_buffers.push(Some(function_buffer));
+            } else {
+                function_buffers.push(None);
+            }
+        }
+        for (index, value) in buffer.iter_mut().enumerate() {
+            let selected_index = self.select_index(*value);
+            if let Some(function_buffer) = &function_buffers[selected_index] {
+                *value = function_buffer[index];
+            }
         }
     }
 }
@@ -220,19 +322,22 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for ClampedYGradient {
     }
 
     fn sample_volume(&self, buffer: &mut [f32], volume: &DensityVolume) {
-        for y in 0..volume.size_y {
-            let value = clamped_map(
+        if volume.size_x == 0 || volume.size_y == 0 || volume.size_z == 0 {
+            return;
+        }
+        let col_len = volume.size_y;
+        for (y, slot) in buffer[..col_len].iter_mut().enumerate() {
+            *slot = clamped_map(
                 volume.block_y(y) as f32,
                 self.data.from_y,
                 self.data.to_y,
                 self.data.from_value,
                 self.data.to_value,
             );
-            for z in 0..volume.size_z {
-                for x in 0..volume.size_x {
-                    buffer[volume.index_unchecked(x, y, z)] = value;
-                }
-            }
+        }
+        let total = volume.size_x * col_len * volume.size_z;
+        for col_start in (col_len..total).step_by(col_len) {
+            buffer.copy_within(0..col_len, col_start);
         }
     }
 }
@@ -313,13 +418,16 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for Gradient {
                 }
             }
             Axis::Y => {
-                for y in 0..volume.size_y {
-                    let value = self.compute(volume.block_y(y));
-                    for z in 0..volume.size_z {
-                        for x in 0..volume.size_x {
-                            buffer[volume.index_unchecked(x, y, z)] = value;
-                        }
-                    }
+                if volume.size_x == 0 || volume.size_y == 0 || volume.size_z == 0 {
+                    return;
+                }
+                let col_len = volume.size_y;
+                for (y, slot) in buffer[..col_len].iter_mut().enumerate() {
+                    *slot = self.compute(volume.block_y(y));
+                }
+                let total = volume.size_x * col_len * volume.size_z;
+                for col_start in (col_len..total).step_by(col_len) {
+                    buffer.copy_within(0..col_len, col_start);
                 }
             }
             Axis::Z => {
