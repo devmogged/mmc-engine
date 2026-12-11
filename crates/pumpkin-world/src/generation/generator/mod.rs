@@ -102,12 +102,12 @@ impl WorldGenerator {
             Self::Flat(flat_gen) => &flat_gen.dimension,
             Self::Custom(custom_gen) => custom_gen.dimension(),
         }
+    }
 
-        /// Clears transient worldgen caches (structure starts) when generation is idle.
-        pub fn clear_transient_caches(&self) {
-            if let Self::Noise(noise_gen) = self {
-                noise_gen.global_structure_cache.clear_structure_starts();
-            }
+    /// Clears transient worldgen caches (structure starts) when generation is idle.
+    pub fn clear_transient_caches(&self) {
+        if let Self::Noise(noise_gen) = self {
+            noise_gen.global_structure_cache.clear_structure_starts();
         }
     }
 

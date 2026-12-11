@@ -540,7 +540,6 @@ impl Level {
     }
 
     #[must_use]
-    #[must_use]
     pub(crate) fn world_gen_if_initialized(&self) -> Option<Arc<WorldGenerator>> {
         self.world_gen.load_full()
     }

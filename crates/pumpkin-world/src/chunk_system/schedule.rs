@@ -1460,7 +1460,7 @@ impl GenerationSchedule {
                         if let Some(world_gen) = level.world_gen_if_initialized() {
                             world_gen.clear_transient_caches();
                         }
-                        crate::generation::structure::template::cache::global_cache().clear();
+                        crate::generation::structure::template::global_cache().clear();
                     }
                     reclaim_os_heap();
                     self.heap_trim_pending = false;
