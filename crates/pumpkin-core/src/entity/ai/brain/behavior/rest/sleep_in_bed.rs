@@ -100,7 +100,7 @@ impl Behavior for SleepInBed {
                 let nearest_entities = tick
                     .state
                     .get(types::NEAREST_LIVING_ENTITIES)
-                    .map(Vec::as_slice);
+                    .map(std::ops::Deref::deref);
                 close_doors_that_i_have_opened_or_passed_through(
                     tick.world,
                     tick.mob,

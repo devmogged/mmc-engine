@@ -1,6 +1,6 @@
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::VisibilityContext;
@@ -8,11 +8,20 @@ use crate::entity::ai::brain::sensing::is_entity_targetable;
 
 use super::value::describe_entity;
 
-#[derive(Default)]
 pub struct NearestVisibleLivingEntities {
-    nearby: Vec<Arc<dyn EntityBase>>,
+    nearby: Arc<[Arc<dyn EntityBase>]>,
     /// 0 = unknown, 1 = false, 2 = true, indexed parallel to `nearby`.
-    targetable: Box<[AtomicU8]>,
+    /// Allocated lazily on first visibility check.
+    targetable: OnceLock<Box<[AtomicU8]>>,
+}
+
+impl Default for NearestVisibleLivingEntities {
+    fn default() -> Self {
+        Self {
+            nearby: Arc::from([]),
+            targetable: OnceLock::new(),
+        }
+    }
 }
 
 impl NearestVisibleLivingEntities {
@@ -22,12 +31,11 @@ impl NearestVisibleLivingEntities {
     }
 
     #[must_use]
-    pub fn new(nearby: Vec<Arc<dyn EntityBase>>) -> Self {
-        let targetable = (0..nearby.len())
-            .map(|_| AtomicU8::new(0))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        Self { nearby, targetable }
+    pub const fn new(nearby: Arc<[Arc<dyn EntityBase>]>) -> Self {
+        Self {
+            nearby,
+            targetable: OnceLock::new(),
+        }
     }
 
     #[must_use]
@@ -41,12 +49,18 @@ impl NearestVisibleLivingEntities {
         entity: &Arc<dyn EntityBase>,
         ctx: &VisibilityContext<'_>,
     ) -> bool {
-        let state = self.targetable[index].load(Ordering::Relaxed);
+        let cache = self.targetable.get_or_init(|| {
+            (0..self.nearby.len())
+                .map(|_| AtomicU8::new(0))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        let state = cache[index].load(Ordering::Relaxed);
         if state != 0 {
             return state == 2;
         }
         let result = is_entity_targetable(ctx, entity.as_ref());
-        self.targetable[index].store(if result { 2 } else { 1 }, Ordering::Relaxed);
+        cache[index].store(if result { 2 } else { 1 }, Ordering::Relaxed);
         result
     }
 
