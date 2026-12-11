@@ -2842,7 +2842,7 @@ impl Entity {
     }
 
     #[inline]
-    pub(crate) const fn pack_section_pos(sx: i32, sy: i32, sz: i32) -> i64 {
+    pub(crate) fn pack_section_pos(sx: i32, sy: i32, sz: i32) -> i64 {
         ((i64::from(sx) & 0x3F_FFFF) << 42)
             | ((i64::from(sz) & 0x3F_FFFF) << 20)
             | (i64::from(sy) & 0xF_FFFF)
