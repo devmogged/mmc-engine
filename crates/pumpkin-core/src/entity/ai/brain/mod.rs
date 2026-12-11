@@ -155,8 +155,9 @@ pub enum Schedule {
 pub struct BrainState {
     memories: MemoryStore,
     effects: Vec<BrainEffect>,
-    activity_requirements: Vec<Option<ActivityConditions>>,
-    activity_memories_to_erase: Vec<Option<Box<[MemoryModuleId]>>>,
+    registered_activities: ActivitySet,
+    activity_requirements: Vec<(Activity, ActivityConditions)>,
+    activity_memories_to_erase: Vec<(Activity, Box<[MemoryModuleId]>)>,
     core_activities: ActivitySet,
     active_activities: ActivitySet,
     default_activity: Activity,
@@ -169,6 +170,7 @@ impl Default for BrainState {
         let mut state = Self {
             memories: MemoryStore::default(),
             effects: Vec::new(),
+            registered_activities: ActivitySet::default(),
             activity_requirements: Vec::new(),
             activity_memories_to_erase: Vec::new(),
             core_activities: ActivitySet::single(Activity::Core),
@@ -371,11 +373,18 @@ impl BrainState {
     }
 
     fn erase_memories_for_other_activities_than(&mut self, activity: Activity) {
+        if self.activity_memories_to_erase.is_empty() {
+            return;
+        }
         for old in self.active_activities.iter() {
             if old == activity {
                 continue;
             }
-            if let Some(Some(memories)) = self.activity_memories_to_erase.get(old as usize) {
+            if let Some((_, memories)) = self
+                .activity_memories_to_erase
+                .iter()
+                .find(|(act, _)| *act == old)
+            {
                 for id in memories {
                     self.memories.erase(*id);
                 }
@@ -385,28 +394,50 @@ impl BrainState {
 
     #[must_use]
     pub fn activity_requirements_are_met(&self, activity: Activity) -> bool {
-        let Some(Some(mask)) = self.activity_requirements.get(activity as usize) else {
+        if !self.registered_activities.contains(activity) {
             return false;
-        };
-        self.check_mask(*mask)
+        }
+        self.activity_requirements
+            .iter()
+            .find(|(act, _)| *act == activity)
+            .is_none_or(|(_, mask)| self.check_mask(*mask))
     }
 }
 
 impl Brain {
     pub fn add_activity(&mut self, data: ActivityData) {
-        let index = data.activity as usize;
-        let slots = activity::ALL_ACTIVITIES.len();
-        if self.state.activity_requirements.len() < slots {
-            self.state.activity_requirements.resize_with(slots, || None);
+        self.state.registered_activities.insert(data.activity);
+        if data.conditions.is_empty() {
             self.state
-                .activity_memories_to_erase
-                .resize_with(slots, || None);
+                .activity_requirements
+                .retain(|(act, _)| *act != data.activity);
+        } else {
+            let mask = MemoryConditionMask::from_conditions(&data.conditions);
+            if let Some((_, existing)) = self
+                .state
+                .activity_requirements
+                .iter_mut()
+                .find(|(act, _)| *act == data.activity)
+            {
+                *existing = mask;
+            } else {
+                self.state.activity_requirements.push((data.activity, mask));
+            }
         }
-        self.state.activity_requirements[index] =
-            Some(MemoryConditionMask::from_conditions(&data.conditions));
         if !data.memories_to_erase_when_stopped.is_empty() {
-            self.state.activity_memories_to_erase[index] =
-                Some(data.memories_to_erase_when_stopped.into_boxed_slice());
+            let boxed = data.memories_to_erase_when_stopped.into_boxed_slice();
+            if let Some((_, existing)) = self
+                .state
+                .activity_memories_to_erase
+                .iter_mut()
+                .find(|(act, _)| *act == data.activity)
+            {
+                *existing = boxed;
+            } else {
+                self.state
+                    .activity_memories_to_erase
+                    .push((data.activity, boxed));
+            }
         }
         for (priority, behavior) in data.behaviors {
             self.state
@@ -654,6 +685,19 @@ impl Brain {
         Vec::new()
     }
 
+    fn compact(&mut self) {
+        self.sensors.shrink_to_fit();
+        self.behaviors.shrink_to_fit();
+        for (_, groups) in &mut self.behaviors {
+            groups.shrink_to_fit();
+            for group in groups {
+                group.behaviors.shrink_to_fit();
+            }
+        }
+        self.state.activity_requirements.shrink_to_fit();
+        self.state.activity_memories_to_erase.shrink_to_fit();
+    }
+
     #[must_use]
     pub const fn is_brain_dead(&self) -> bool {
         self.state.memories.is_empty() && self.sensors.is_empty() && self.behaviors.is_empty()
@@ -740,6 +784,7 @@ impl BrainProvider {
         for data in (self.activities)(mob) {
             brain.add_activity(data);
         }
+        brain.compact();
         brain.load_packed(packed);
         brain.set_core_activities(ActivitySet::single(Activity::Core));
         brain.use_default_activity();
