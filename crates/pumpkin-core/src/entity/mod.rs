@@ -1938,6 +1938,10 @@ pub struct Entity {
     pub(crate) sleeping: AtomicBool,
     /// World `sleep_tick` when this entity entered sleep, or `u64::MAX` when no catch-up is pending.
     pub(crate) sleep_start_tick: std::sync::atomic::AtomicU64,
+    /// Scheduled `sleep_tick` wake target while sleeping (`u64::MAX` = no timer).
+    pub(crate) sleep_wake_tick: std::sync::atomic::AtomicU64,
+    /// Whether this sleeping entity also requires player proximity checks (XP orbs).
+    pub(crate) sleep_has_proximity: AtomicBool,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2325,6 +2329,8 @@ impl Entity {
             )),
             sleeping: AtomicBool::new(false),
             sleep_start_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
+            sleep_wake_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
+            sleep_has_proximity: AtomicBool::new(false),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
             invisible: AtomicBool::new(false),

@@ -117,6 +117,10 @@ impl SleepingEntityScheduler {
         sched: SleepSchedule,
     ) {
         let base = entity.get_entity();
+        base.sleep_wake_tick
+            .store(sched.wake_tick, Ordering::Relaxed);
+        base.sleep_has_proximity
+            .store(sched.player_proximity.is_some(), Ordering::Relaxed);
         base.sleep_start_tick.store(current_tick, Ordering::Release);
         base.sleeping.store(true, Ordering::Release);
         self.is_sleeping[idx] = true;
@@ -288,7 +292,13 @@ impl SleepingEntityScheduler {
             return (&self.awake_indices, &self.idle_indices);
         }
 
-        // Full rebuild: entity list, blocks, or active chunk set changed.
+        // Rebuild indices when entity list, blocks, or active chunk set changed.
+        // When only the entity list changed (e.g. despawns/merges), preserve already-sleeping
+        // entities in place without waking or re-running `try_sleep_schedule`, avoiding p99
+        // spikes and preserving `EntityTracker` sleep state.
+        let preserve_sleep = block_gen == self.last_block_gen
+            && active_chunks_gen == self.last_active_chunks_gen
+            && active_loaded_len == self.last_active_loaded_len;
         self.awake_indices.clear();
         self.idle_indices.clear();
         self.clear_sleep_structures();
@@ -297,6 +307,20 @@ impl SleepingEntityScheduler {
         let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
         for (idx, entity) in entities.iter().enumerate() {
             let base = entity.get_entity();
+            if preserve_sleep && base.is_sleeping() && !base.is_removed() {
+                let wake_tick = base.sleep_wake_tick.load(Ordering::Relaxed);
+                if wake_tick > current_tick {
+                    self.is_sleeping[idx] = true;
+                    self.sleeping_indices.push(idx);
+                    if wake_tick != u64::MAX {
+                        self.wake_heap.push(Reverse((wake_tick, idx)));
+                    }
+                    if base.sleep_has_proximity.load(Ordering::Relaxed) {
+                        self.add_proximity(idx, base.pos.load());
+                    }
+                    continue;
+                }
+            }
             if base.has_pending_sleep() {
                 entity.catch_up_sleep(current_tick);
             }

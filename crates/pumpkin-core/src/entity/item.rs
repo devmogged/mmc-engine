@@ -1060,17 +1060,13 @@ impl EntityBase for ItemEntity {
         let merge_wake_tick =
             if !self.resting_merged.load(Relaxed) && self.mergeable_item_id().is_some() {
                 let tc = self.entity.tick_count.load(Relaxed);
-                if tc % 2 == 0 {
-                    let rem = tc.rem_euclid(40);
-                    let ticks_until_merge =
-                        u64::from(u32::try_from((38 - rem).rem_euclid(40) / 2).unwrap_or(0));
-                    if ticks_until_merge == 0 {
-                        return None;
-                    }
-                    current_tick.saturating_add(ticks_until_merge)
-                } else {
-                    u64::MAX
+                let rem = tc.rem_euclid(40);
+                let ticks_until_merge =
+                    u64::from(u32::try_from((39 - rem).rem_euclid(40)).unwrap_or(0));
+                if ticks_until_merge == 0 {
+                    return None;
                 }
+                current_tick.saturating_add(ticks_until_merge)
             } else {
                 u64::MAX
             };
@@ -1089,9 +1085,7 @@ impl EntityBase for ItemEntity {
             && elapsed > 0
         {
             let delta = i32::try_from(elapsed).unwrap_or(i32::MAX);
-            self.entity
-                .tick_count
-                .fetch_add(delta.saturating_mul(2), Relaxed);
+            self.entity.tick_count.fetch_add(delta, Relaxed);
             let age = self.item_age.load(Relaxed);
             if age != INFINITE_LIFETIME {
                 self.item_age.store(age.saturating_add(delta), Relaxed);
