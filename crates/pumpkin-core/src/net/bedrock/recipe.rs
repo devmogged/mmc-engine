@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "bedrock"), allow(dead_code, unused_imports))]
 use pumpkin_data::item::{Item, JavaToBedrockItemMapping};
 use pumpkin_protocol::{
     bedrock::{
@@ -43,6 +44,12 @@ const NATIVE_BEDROCK_TAGS: &[&str] = &[
 /// Builds dynamic Bedrock recipe entries registered at runtime via [`crate::server::RecipeManager`].
 ///
 /// Vanilla Bedrock recipes are pre-encoded in [`pumpkin_data::bedrock_recipe`].
+#[cfg(not(feature = "bedrock"))]
+pub fn crafting_data(_recipe_manager: &crate::server::RecipeManager) -> Vec<BedrockRecipe> {
+    Vec::new()
+}
+
+#[cfg(feature = "bedrock")]
 pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<BedrockRecipe> {
     let dynamic = recipe_manager.get_dynamic_recipes_internal();
     if dynamic.is_empty() {
@@ -72,6 +79,15 @@ pub fn crafting_data(recipe_manager: &crate::server::RecipeManager) -> Vec<Bedro
 }
 
 /// Resolves a Bedrock stonecutter `recipe_network_id` to `(bedrock_item_id, bedrock_aux_value)`.
+#[cfg(not(feature = "bedrock"))]
+pub fn stonecutter_output_for_recipe_id(
+    _recipe_manager: Option<&crate::server::RecipeManager>,
+    _recipe_id: u32,
+) -> Option<(i16, u32)> {
+    None
+}
+
+#[cfg(feature = "bedrock")]
 pub fn stonecutter_output_for_recipe_id(
     recipe_manager: Option<&crate::server::RecipeManager>,
     recipe_id: u32,
