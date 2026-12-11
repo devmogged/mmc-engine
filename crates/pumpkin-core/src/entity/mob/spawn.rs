@@ -87,7 +87,8 @@ impl MobEntity {
 
     /// Queues a mob to be added and mounted onto this one when it enters the world.
     pub fn add_pending_rider(&self, rider: Arc<dyn EntityBase>) {
-        self.pending_riders
+        self.mob_cold_or_init()
+            .pending_riders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(rider);
@@ -96,21 +97,26 @@ impl MobEntity {
     /// Queues a vehicle this mob rides as its first passenger once it enters the world.
     pub fn set_pending_vehicle(&self, vehicle: Arc<dyn EntityBase>) {
         *self
+            .mob_cold_or_init()
             .pending_vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(vehicle);
     }
 
     pub(crate) fn take_pending_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
-        self.pending_vehicle
+        self.mob_cold()?
+            .pending_vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
     }
 
     pub(crate) fn take_pending_riders(&self) -> Vec<Arc<dyn EntityBase>> {
+        let Some(cold) = self.mob_cold() else {
+            return Vec::new();
+        };
         std::mem::take(
-            &mut *self
+            &mut *cold
                 .pending_riders
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
