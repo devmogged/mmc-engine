@@ -26,7 +26,7 @@ use std::sync::atomic::Ordering::{AcqRel, Relaxed};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{
-        AtomicBool, AtomicI32,
+        AtomicBool, AtomicI32, AtomicU64,
         Ordering::{self},
     },
 };
@@ -141,6 +141,9 @@ pub struct ItemEntity {
     pickup_delay: AtomicI32,
     health: AtomicF32,
     merge_reserved: AtomicBool,
+    /// World `block_change_gen` when this item settled into a verified resting state,
+    /// or `u64::MAX` when active/unverified.
+    resting_block_gen: AtomicU64,
 }
 
 struct ItemMergeReservation<'a> {
@@ -221,6 +224,7 @@ impl ItemEntity {
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_block_gen: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -244,6 +248,7 @@ impl ItemEntity {
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_block_gen: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -259,6 +264,7 @@ impl ItemEntity {
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_block_gen: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -643,13 +649,13 @@ impl ItemEntity {
     fn apply_fluid_drag_or_gravity(&self, mut velo: Vector3<f64>) -> Vector3<f64> {
         let entity = &self.entity;
 
-        if entity.touching_water.load(Ordering::SeqCst) && entity.water_height.load() > 0.1 {
+        if entity.touching_water.load(Relaxed) && entity.water_height.load() > 0.1 {
             velo.x *= 0.99;
             velo.z *= 0.99;
             if velo.y < 0.06 {
                 velo.y += 5.0e-4;
             }
-        } else if entity.touching_lava.load(Ordering::SeqCst) && entity.lava_height.load() > 0.1 {
+        } else if entity.touching_lava.load(Relaxed) && entity.lava_height.load() > 0.1 {
             velo.x *= 0.95;
             velo.z *= 0.95;
             if velo.y < 0.06 {
@@ -687,7 +693,7 @@ impl ItemEntity {
     fn should_tick_move(&self, move_velo: Vector3<f64>) -> bool {
         let entity = &self.entity;
 
-        !entity.on_ground.load(Ordering::SeqCst)
+        !entity.on_ground.load(Relaxed)
             || move_velo.horizontal_length_squared() > 1.0e-5
             || entity
                 .tick_count
@@ -706,7 +712,7 @@ impl ItemEntity {
         // air drag
         let air_drag = 0.98;
         let mut friction = air_drag;
-        let on_ground = entity.on_ground.load(Ordering::SeqCst);
+        let on_ground = entity.on_ground.load(Relaxed);
 
         let mut velo = entity.velocity.load();
         if on_ground {
@@ -720,8 +726,47 @@ impl ItemEntity {
         if on_ground && velo.y < 0.0 {
             velo.y *= -0.5;
         }
+        if on_ground && velo.y.abs() <= 0.0 && velo.horizontal_length_squared() < 1.0e-12 {
+            velo.x = 0.0;
+            velo.z = 0.0;
+        }
 
         entity.velocity.store(velo);
+    }
+
+    #[inline]
+    fn can_rest(&self, world: &World) -> bool {
+        let entity = &self.entity;
+        let pos = entity.pos.load();
+        entity.on_ground.load(Relaxed)
+            && !entity.no_physics.load(Relaxed)
+            && !entity.first_tick.load(Relaxed)
+            && entity.velocity.load() == Vector3::default()
+            && pos == entity.last_pos.load()
+            && entity.yaw.load().to_bits() == entity.last_yaw.load().to_bits()
+            && !entity.touching_water.load(Relaxed)
+            && !entity.touching_lava.load(Relaxed)
+            && !entity.touching_native_fluid.load(Relaxed)
+            && !entity.is_in_powder_snow.load(Relaxed)
+            && !entity.was_in_powder_snow.load(Relaxed)
+            && entity.fire_ticks.load(Relaxed) <= 0
+            && !entity.has_visual_fire.load(Relaxed)
+            && (entity.flags.load(Relaxed) & 1) == 0
+            && !entity.has_portal_manager.load(Relaxed)
+            && entity.portal_cooldown.load(Relaxed) == 0
+            && entity.riding_cooldown.load(Relaxed) == 0
+            && !entity.has_vehicle_flag.load(Relaxed)
+            && !entity.has_passengers_flag.load(Relaxed)
+            && entity.movement_multiplier.load() == Vector3::default()
+            && pos.y >= f64::from(world.get_bottom_y()) - 64.0
+            && world.collidable_entity_count.load(Relaxed) == 0
+            && !entity.removed.load(Relaxed)
+    }
+
+    #[inline]
+    fn is_resting(&self, world: &World) -> bool {
+        self.resting_block_gen.load(Relaxed) == world.block_change_gen.load(Relaxed)
+            && self.can_rest(world)
     }
 
     fn loss_vetoed(&self, world: &Arc<World>, cause: ItemLossCause) -> bool {
@@ -865,6 +910,29 @@ impl EntityBase for ItemEntity {
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();
+        if self.is_resting(&world) {
+            let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+            let entities = if next_tick % 40 == 0 {
+                MERGE_DISTANCE
+            } else {
+                -1.0
+            };
+            let y = entity.pos.load().y;
+            return Some(AuditedReach {
+                bounding_box: entity.bounding_box.load(),
+                motion: (0.0, 0.0),
+                entities,
+                players: 0.0,
+                block_reads: 1.0,
+                route: None,
+                changes_blocks: false,
+                pushable: false,
+                full_column_block_reads: false,
+                global: self.item_tick.load().is_some_and(|hook| hook.applies(y))
+                    || y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed)),
+                links: entity_islands::links_of_simple(self),
+            });
+        }
         let pushes =
             super::MAX_PUSH_OUT_SPEED + super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
@@ -968,9 +1036,20 @@ impl EntityBase for ItemEntity {
             return;
         }
 
+        let world = entity.world.load();
+        let block_gen = world.block_change_gen.load(Relaxed);
+        if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
+            self.decrement_pickup_delay();
+            let _ = self.process_age_and_merge();
+            return;
+        }
+        if self.resting_block_gen.load(Relaxed) != u64::MAX {
+            self.resting_block_gen.store(u64::MAX, Relaxed);
+        }
+
         // Vanilla `super.tick()`: `xo/yo/zo`, fluids, fire, portals and the void.
         entity.tick(caller, server);
-        if entity.removed.load(Ordering::SeqCst) {
+        if entity.removed.load(Relaxed) {
             return;
         }
 
@@ -992,6 +1071,14 @@ impl EntityBase for ItemEntity {
 
         if self.process_age_and_merge() {
             self.mark_needs_sync(caller, original_velo, moved);
+            if moved
+                && world.block_change_gen.load(Relaxed) == block_gen
+                && self.can_rest(&world)
+                && world
+                    .is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
+            {
+                self.resting_block_gen.store(block_gen, Relaxed);
+            }
         }
     }
 
@@ -1002,6 +1089,7 @@ impl EntityBase for ItemEntity {
         pitch: Option<f32>,
         world: Arc<World>,
     ) {
+        self.resting_block_gen.store(u64::MAX, Relaxed);
         self.entity.teleport(position, yaw, pitch, &world);
         // Vanilla `ItemEntity.teleport`: merge at the destination, if the item lives in that world.
         if Arc::ptr_eq(&self.entity.world.load(), &world) {
@@ -1282,6 +1370,7 @@ impl EntityBase for ItemEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.resting_block_gen.store(u64::MAX, Relaxed);
         self.thrower.store(nbt.get_uuid("Thrower"));
         // Restore the item stack from the "Item" compound
         if let Some(item_compound) = nbt.get_compound("Item")

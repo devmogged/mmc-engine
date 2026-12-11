@@ -599,6 +599,9 @@ impl TrackedEntity {
     }
 
     fn stop_predicted_pos(&self, entity: &Entity, world: &World) {
+        if self.pos_delta_streak.load(Relaxed) == 0 {
+            return;
+        }
         let prev_streak = self.pos_delta_streak.swap(0, Relaxed);
         self.last_pos_delta.store([0; 3]);
         self.predicted_pos_ticks.store(0, Relaxed);
