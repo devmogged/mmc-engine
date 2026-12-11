@@ -4665,6 +4665,7 @@ impl World {
     ) -> Option<()> {
         let (vanilla, search) = Self::block_collision_search_boxes(&bounding_box);
         let expanded = search != vanilla;
+        let bb_min_y = bounding_box.min_block_pos().0.y;
         let ignored = entity.ignored_block_collisions();
         let pass_through = entity.get_entity().pass_through_block.load();
         let mut shape_count = 0usize;
@@ -4682,6 +4683,14 @@ impl World {
                     continue;
                 }
                 if !self.is_in_build_limit(pos) {
+                    continue;
+                }
+                // A full-cube vanilla block strictly below `bounding_box` has max Y <= `bounding_box.min.y`
+                // and cannot overhang into the entity's box.
+                if pos.0.y < bb_min_y
+                    && state_id.is_vanilla()
+                    && BlockState::from_id(state_id).is_full_cube()
+                {
                     continue;
                 }
                 if expanded && state_id.is_vanilla() && !vanilla.contains_pos(&pos.0) {
