@@ -453,7 +453,7 @@ pub struct VillagerEntity {
     pub last_gossip_share_time: AtomicI64,
     pub gossips: std::sync::Mutex<GossipContainer>,
     pub inventory: std::sync::Mutex<Vec<ItemStack>>,
-    pub merchant_inventory: Arc<SimpleInventory>,
+    merchant_inventory: std::sync::OnceLock<Arc<SimpleInventory>>,
     pub offers: std::sync::Mutex<Vec<pumpkin_protocol::java::client::play::MerchantOffer>>,
     pub unhappy_counter: AtomicI32,
     pub trade_sound_cooldown: AtomicI32,
@@ -527,7 +527,7 @@ impl VillagerEntity {
             last_gossip_share_time: AtomicI64::new(0),
             gossips: std::sync::Mutex::new(GossipContainer::new()),
             inventory,
-            merchant_inventory: Arc::new(SimpleInventory::new(3)),
+            merchant_inventory: std::sync::OnceLock::new(),
             offers: std::sync::Mutex::new(Vec::new()),
             unhappy_counter: AtomicI32::new(0),
             trade_sound_cooldown: AtomicI32::new(0),
@@ -1592,7 +1592,9 @@ impl ScreenHandlerFactory for VillagerEntity {
         let mut handler = MerchantScreenHandler::new(
             sync_id,
             player_inventory,
-            self.merchant_inventory.clone(),
+            self.merchant_inventory
+                .get_or_init(|| Arc::new(SimpleInventory::new(3)))
+                .clone(),
             offers,
         );
 
