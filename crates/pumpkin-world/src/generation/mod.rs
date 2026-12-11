@@ -108,6 +108,34 @@ pub(crate) fn get_world_gen_with_overrides(
     structure_overrides: Option<&[String]>,
     overrides: Option<&worldgen_overrides::WorldgenOverrides>,
 ) -> generator::WorldGenerator {
+    let runtime = (!is_flat)
+        .then(|| overrides.and_then(|overrides| overrides.settings(generator_settings, &dimension)))
+        .flatten();
+    get_world_gen_with_runtime_settings(
+        seed,
+        dimension,
+        is_flat,
+        flat_layers,
+        flat_biome,
+        generator_settings,
+        biome_source,
+        structure_overrides,
+        runtime.as_ref(),
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn get_world_gen_with_runtime_settings(
+    seed: Seed,
+    dimension: Dimension,
+    is_flat: bool,
+    flat_layers: Vec<generator::FlatLayer>,
+    flat_biome: String,
+    generator_settings: Option<&str>,
+    biome_source: Option<&crate::world_info::BiomeSource>,
+    structure_overrides: Option<&[String]>,
+    runtime: Option<&worldgen_overrides::RuntimeNoiseSettings>,
+) -> generator::WorldGenerator {
     if is_flat {
         generator::WorldGenerator::Flat(Box::new(generator::flat::FlatGenerator::new(
             seed,
@@ -116,15 +144,13 @@ pub(crate) fn get_world_gen_with_overrides(
             flat_biome,
         )))
     } else {
-        let runtime =
-            overrides.and_then(|overrides| overrides.settings(generator_settings, &dimension));
         generator::WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_runtime_settings(
             seed,
             dimension,
             generator_settings,
             biome_source,
             structure_overrides,
-            runtime.as_ref(),
+            runtime,
         )))
     }
 }

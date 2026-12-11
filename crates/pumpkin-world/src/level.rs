@@ -13,16 +13,20 @@ use crate::{
         },
         palette::has_random_ticking_fluid,
     },
-    generation::{get_world_gen_with_overrides, worldgen_overrides::WorldgenOverrides},
+    generation::{
+        get_world_gen_with_overrides, get_world_gen_with_runtime_settings,
+        worldgen_overrides::{RuntimeNoiseSettings, WorldgenOverrides},
+    },
     tick::{OrderedTick, ScheduledTick, TickPriority, order},
     world::WorldPortalExt,
 };
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::noise_settings::NoiseSettings;
 use pumpkin_data::{Block, BlockStateId, block_state::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
@@ -122,6 +126,34 @@ pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 /// - **Chunk Generation:** Generates new chunks on-demand using a specified `WorldGenerator`.
 ///
 /// For more details on world generation, refer to the `WorldGenerator` module.
+struct WorldGenInit {
+    seed: Seed,
+    dimension: Dimension,
+    is_flat: bool,
+    flat_layers: Vec<crate::generation::generator::FlatLayer>,
+    flat_biome: String,
+    generator_settings_name: Option<String>,
+    biome_source: Option<crate::world_info::BiomeSource>,
+    structure_overrides: Option<Vec<String>>,
+    runtime_settings: Option<RuntimeNoiseSettings>,
+}
+
+impl WorldGenInit {
+    fn build(self) -> WorldGenerator {
+        get_world_gen_with_runtime_settings(
+            self.seed,
+            self.dimension,
+            self.is_flat,
+            self.flat_layers,
+            self.flat_biome,
+            self.generator_settings_name.as_deref(),
+            self.biome_source.as_ref(),
+            self.structure_overrides.as_deref(),
+            self.runtime_settings.as_ref(),
+        )
+    }
+}
+
 pub struct Level {
     pub seed: Seed,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
@@ -155,7 +187,10 @@ pub struct Level {
     // Orders activation, snapshots and ordinary region writes with durable checkpoints.
     entity_checkpoint_gate: tokio::sync::Mutex<()>,
 
-    pub world_gen: ArcSwap<WorldGenerator>,
+    world_gen: ArcSwapOption<WorldGenerator>,
+    world_gen_init: Mutex<Option<WorldGenInit>>,
+    pub dimension: Dimension,
+    pub noise_settings: &'static NoiseSettings,
     pub dimension_type_id: i32,
 
     /// Handles runtime lighting updates
@@ -168,6 +203,8 @@ pub struct Level {
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
 
+    self_weak: Weak<Self>,
+    chunk_system_started: AtomicBool,
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
     pub(crate) flush_requests: SegQueue<oneshot::Sender<Result<(), String>>>,
@@ -316,20 +353,37 @@ impl Level {
         let dim_min_y = dimension.min_y;
         let dim_height = dimension.height;
         let seed = Seed(seed as u64);
-        let world_gen: Arc<WorldGenerator> = Arc::new(get_world_gen_with_overrides(
+        let runtime_settings = (!is_flat)
+            .then(|| {
+                worldgen.and_then(|overrides| {
+                    overrides.settings(generator_settings_name.as_deref(), &dimension)
+                })
+            })
+            .flatten();
+        let noise_settings = runtime_settings.as_ref().map_or_else(
+            || {
+                if is_flat {
+                    NoiseSettings::from_dimension(&dimension)
+                } else {
+                    generator_settings_name
+                        .as_deref()
+                        .and_then(NoiseSettings::from_name)
+                        .unwrap_or_else(|| NoiseSettings::from_dimension(&dimension))
+                }
+            },
+            |runtime| runtime.settings,
+        );
+        let world_gen_init = WorldGenInit {
             seed,
-            dimension,
+            dimension: dimension.clone(),
             is_flat,
             flat_layers,
             flat_biome,
-            generator_settings_name.as_deref(),
-            biome_source.as_ref(),
-            structure_overrides.as_deref(),
-            worldgen,
-        ));
-        // Stronghold rings are resolved lazily per-ring-task in `is_stronghold_chunk` /
-        // `collect_strongholds_in_range` and computed on demand by `get_stronghold_chunks`
-        // / `try_get_stronghold_chunks`, avoiding an eager background Rayon pool at boot.
+            generator_settings_name,
+            biome_source,
+            structure_overrides,
+            runtime_settings,
+        };
 
         let target_format =
             crate::chunk::io::converter::RegionFormat::from_config(&level_config.chunk);
@@ -392,10 +446,13 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
-        let level_ref = Arc::new(Self {
+        let level_ref = Arc::new_cyclic(|self_weak| Self {
             seed,
             world_portal: ArcSwap::new(Arc::new(None)),
-            world_gen: ArcSwap::new(world_gen),
+            world_gen: ArcSwapOption::empty(),
+            world_gen_init: Mutex::new(Some(world_gen_init)),
+            dimension,
+            noise_settings,
             dimension_type_id,
             level_folder,
             lighting_config: level_config.lighting,
@@ -421,6 +478,8 @@ impl Level {
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
             cancel_token: CancellationToken::new(),
+            self_weak: self_weak.clone(),
+            chunk_system_started: AtomicBool::new(false),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             flush_requests: SegQueue::new(),
@@ -430,20 +489,10 @@ impl Level {
             pending_entity_generations,
             level_channel: level_channel.clone(),
             thread_tracker,
-            chunk_listener: listener.clone(),
+            chunk_listener: listener,
         });
 
-        GenerationSchedule::create(
-            4,
-            level_ref.clone(),
-            level_channel,
-            listener,
-            level_ref
-                .thread_tracker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_mut(),
-        );
+        level_channel.attach_level(Arc::downgrade(&level_ref));
 
         level_ref
     }
@@ -453,13 +502,73 @@ impl Level {
         self.before_chunk_unload.get_or_init(|| Box::new(callback));
     }
 
+    pub fn ensure_chunk_system_started(&self) {
+        if self.chunk_system_started.load(Ordering::Acquire)
+            || self.shut_down_chunk_system.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let mut tracker = self
+            .thread_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.chunk_system_started.load(Ordering::Relaxed)
+            || self.shut_down_chunk_system.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let Some(level_ref) = self.self_weak.upgrade() else {
+            return;
+        };
+        GenerationSchedule::create(
+            4,
+            level_ref,
+            self.level_channel.clone(),
+            self.chunk_listener.clone(),
+            tracker.as_mut(),
+        );
+        self.chunk_system_started.store(true, Ordering::Release);
+    }
+
     pub fn set_world_gen(&self, generator: Arc<WorldGenerator>) {
-        self.world_gen.store(generator);
+        let mut init = self
+            .world_gen_init
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *init = None;
+        self.world_gen.store(Some(generator));
     }
 
     #[must_use]
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
-        self.world_gen.load_full()
+        if let Some(generator) = self.world_gen.load_full() {
+            return generator;
+        }
+        let mut init_guard = self
+            .world_gen_init
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(generator) = self.world_gen.load_full() {
+            return generator;
+        }
+        let generator = Arc::new(init_guard.take().map_or_else(
+            || {
+                get_world_gen_with_overrides(
+                    self.seed,
+                    self.dimension.clone(),
+                    false,
+                    Vec::new(),
+                    String::new(),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            },
+            WorldGenInit::build,
+        ));
+        self.world_gen.store(Some(generator.clone()));
+        generator
     }
 
     pub fn spawn_entity_generation(self: &Arc<Self>, pos: Vector2<i32>) {
@@ -519,35 +628,37 @@ impl Level {
             lock.drain(..).collect::<Vec<_>>()
         };
 
-        let handle_count = handles.len();
-        info!("Joining {} threads for {}...", handle_count, world_id);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = std::thread::Builder::new()
-            .name("Thread-Joiner".into())
-            .spawn(move || {
-                let mut failed_count = 0;
-                for handle in handles {
-                    if handle.join().is_err() {
-                        failed_count += 1;
+        if !handles.is_empty() {
+            let handle_count = handles.len();
+            info!("Joining {} threads for {}...", handle_count, world_id);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = std::thread::Builder::new()
+                .name("Thread-Joiner".into())
+                .spawn(move || {
+                    let mut failed_count = 0;
+                    for handle in handles {
+                        if handle.join().is_err() {
+                            failed_count += 1;
+                        }
+                    }
+                    let _ = tx.send(failed_count);
+                });
+
+            match timeout(Duration::from_secs(3), rx).await {
+                Ok(Ok(failed_count)) => {
+                    if failed_count > 0 {
+                        warn!(
+                            "{} threads failed to join properly for {}.",
+                            failed_count, world_id
+                        );
                     }
                 }
-                let _ = tx.send(failed_count);
-            });
-
-        match timeout(Duration::from_secs(3), rx).await {
-            Ok(Ok(failed_count)) => {
-                if failed_count > 0 {
-                    warn!(
-                        "{} threads failed to join properly for {}.",
-                        failed_count, world_id
-                    );
+                Ok(Err(_)) => {
+                    warn!("Thread join task panicked for {}.", world_id);
                 }
-            }
-            Ok(Err(_)) => {
-                warn!("Thread join task panicked for {}.", world_id);
-            }
-            Err(_) => {
-                warn!("Timed out waiting for threads to join for {}.", world_id);
+                Err(_) => {
+                    warn!("Timed out waiting for threads to join for {}.", world_id);
+                }
             }
         }
 
@@ -577,6 +688,9 @@ impl Level {
 
     /// Waits for the chunk scheduler and region writer to persist a manual save.
     pub async fn save_and_flush(&self) -> Result<(), String> {
+        if !self.chunk_system_started.load(Ordering::Acquire) {
+            return self.flush_saved_regions().await;
+        }
         let (tx, rx) = oneshot::channel();
         self.flush_requests.push(tx);
         self.level_channel.notify();
@@ -1615,7 +1729,7 @@ impl Level {
         if !self.loaded_chunks.contains_key(&position.chunk_position()) {
             return None;
         }
-        let generator = self.world_gen.load();
+        let generator = self.world_gen();
         let dimension = generator.dimension();
         let quart = crate::generation::biome::get_biome_blend(
             dimension.min_y,
@@ -1645,9 +1759,8 @@ impl Level {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
         let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
-            let world_gen = self.world_gen.load();
-            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &**world_gen
-            else {
+            let world_gen = self.world_gen();
+            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &*world_gen else {
                 return Box::new([]);
             };
             let references = crate::ProtoChunk::structure_references_in_chunk(

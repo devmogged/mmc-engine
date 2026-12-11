@@ -529,6 +529,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Fast-path tick for an entity that returned `true` from [`Self::is_trivially_isolated`]
+    /// on the current tick, skipping redundant resting/hook/mutex checks.
+    fn tick_isolated(&self, caller: &dyn EntityBase, server: &Server) {
+        self.tick(caller, server);
+    }
+
     fn get_mob(&self) -> Option<&dyn mob::Mob> {
         None
     }

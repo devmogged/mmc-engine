@@ -1153,6 +1153,7 @@ impl LivingEntity {
             }
             let before = ground.clone();
             let kept = take(&mut ground);
+            item.refresh_mergeable_cache(&ground);
             let left = if ground.is_empty() {
                 0
             } else {
