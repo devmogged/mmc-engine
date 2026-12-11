@@ -14,12 +14,12 @@ use crate::generation::{
             surface_height_sampler::SurfaceHeightEstimateSampler,
         },
     },
-    positions::{MIN_HEIGHT_CELL, block_pos, chunk_pos},
+    positions::{MIN_HEIGHT_CELL, chunk_pos},
     proto_chunk::StandardChunkFluidLevelSampler,
     section_coords,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct FluidLevel {
     max_y: i32,
     block: &'static Block,
@@ -226,7 +226,9 @@ pub struct WorldAquiferSampler {
     size_y: usize,
     size_z: usize,
     levels: Box<[Option<FluidLevel>]>,
-    packed_positions: Box<[i64]>,
+    pos_x: Box<[i32]>,
+    pos_y: Box<[i32]>,
+    pos_z: Box<[i32]>,
     surface_level_sample_min_x: i32,
     surface_level_sample_min_z: i32,
     surface_level_sample_max_x: i32,
@@ -279,7 +281,9 @@ impl WorldAquiferSampler {
 
         let cache_size = size_x * size_y * size_z;
 
-        let mut packed_positions = vec![0; cache_size];
+        let mut pos_x = vec![0i32; cache_size];
+        let mut pos_y = vec![0i32; cache_size];
+        let mut pos_z = vec![0i32; cache_size];
 
         for offset_x in 0..size_x {
             for offset_y in 0..size_y {
@@ -295,8 +299,9 @@ impl WorldAquiferSampler {
 
                     let index =
                         packed_position_index!(offset_x, offset_y, offset_z, size_y, size_z);
-                    packed_positions[index as usize] =
-                        block_pos::packed(rand_x as i64, rand_y as i64, rand_z as i64);
+                    pos_x[index] = rand_x;
+                    pos_y[index] = rand_y;
+                    pos_z[index] = rand_z;
                 }
             }
         }
@@ -308,8 +313,10 @@ impl WorldAquiferSampler {
             start_z,
             size_y,
             size_z,
-            levels: vec![None; cache_size as usize].into(),
-            packed_positions: packed_positions.into(),
+            levels: vec![None; cache_size].into(),
+            pos_x: pos_x.into(),
+            pos_y: pos_y.into(),
+            pos_z: pos_z.into(),
             surface_level_sample_min_x,
             surface_level_sample_min_z,
             surface_level_sample_max_x,
@@ -362,10 +369,11 @@ impl WorldAquiferSampler {
         }
 
         let index = packed_position_index!(local_x, local_y, local_z, self.size_y, self.size_z);
-        (index < self.packed_positions.len()).then_some(index)
+        (index < self.pos_x.len()).then_some(index)
     }
 
-    fn random_positions_for_pos(&self, x: i32, y: i32, z: i32) -> Option<[i64; 12]> {
+    #[inline]
+    fn random_indices_for_pos(&self, x: i32, y: i32, z: i32) -> Option<[usize; 12]> {
         let sy = self.size_y;
         let syz = self.size_y * self.size_z;
 
@@ -374,27 +382,25 @@ impl WorldAquiferSampler {
         let i10 = i00 + syz;
         let i11 = i10 + sy;
 
-        if i11 + 2 >= self.packed_positions.len() {
+        if i11 + 2 >= self.pos_x.len() {
             return None;
         }
-
-        let p = &self.packed_positions;
 
         // Java visits x, then y, then z, preferring the last candidate on ties.
         // Reverse that traversal for the strict comparisons in the insertion loop.
         Some([
-            p[i11 + 2],
-            p[i10 + 2],
-            p[i11 + 1],
-            p[i10 + 1],
-            p[i11],
-            p[i10],
-            p[i01 + 2],
-            p[i00 + 2],
-            p[i01 + 1],
-            p[i00 + 1],
-            p[i01],
-            p[i00],
+            i11 + 2,
+            i10 + 2,
+            i11 + 1,
+            i10 + 1,
+            i11,
+            i10,
+            i01 + 2,
+            i00 + 2,
+            i01 + 1,
+            i00 + 1,
+            i01,
+            i00,
         ])
     }
 
@@ -446,39 +452,24 @@ impl WorldAquiferSampler {
         }
     }
 
+    #[inline]
     fn get_water_level(
         &mut self,
-        packed_pos: i64,
+        index: usize,
         router: &mut ChunkNoiseRouter,
         height_estimator: &mut SurfaceHeightEstimateSampler,
     ) -> FluidLevel {
-        let x = block_pos::unpack_x(packed_pos);
-        let y = block_pos::unpack_y(packed_pos);
-        let z = block_pos::unpack_z(packed_pos);
-
-        let local_x = local_xz!(x);
-        let local_y = local_y!(y);
-        let local_z = local_xz!(z);
-
-        let Some(index) = self.checked_packed_position_index(local_x, local_y, local_z) else {
-            return Self::get_fluid_level(
-                &self.fluid_level_sampler,
-                x,
-                y,
-                z,
-                router,
-                height_estimator,
-            );
-        };
-
-        if let Some(ref level) = self.levels[index] {
-            return level.clone();
+        if let Some(level) = self.levels[index] {
+            return level;
         }
 
+        let x = self.pos_x[index];
+        let y = self.pos_y[index];
+        let z = self.pos_z[index];
         let sampled =
             Self::get_fluid_level(&self.fluid_level_sampler, x, y, z, router, height_estimator);
 
-        self.levels[index] = Some(sampled.clone());
+        self.levels[index] = Some(sampled);
         sampled
     }
 
@@ -505,7 +496,7 @@ impl WorldAquiferSampler {
             let bl2 = offset_x == 0 && offset_z == 0;
 
             if bl2 && k > o {
-                return fluid_level.clone();
+                return *fluid_level;
             }
 
             let bl3 = j > o;
@@ -517,7 +508,7 @@ impl WorldAquiferSampler {
                     }
 
                     if bl3 {
-                        return fluid_level.clone();
+                        return *fluid_level;
                     }
                 }
             }
@@ -668,42 +659,37 @@ impl WorldAquiferSampler {
         let scaled_y = local_y!(sample_y + 1);
         let scaled_z = local_xz!(sample_z - 5);
 
-        let Some(random_positions) = self.random_positions_for_pos(scaled_x, scaled_y, scaled_z)
-        else {
+        let Some(random_indices) = self.random_indices_for_pos(scaled_x, scaled_y, scaled_z) else {
             return (Some(fluid_level.get_block(sample_y).default_state), false);
         };
 
-        let mut nearest = [(0i64, i32::MAX); 4];
-
-        macro_rules! process {
-            ($packed:expr) => {{
-                let packed = $packed;
-                let dx = block_pos::unpack_x(packed) - sample_x;
-                let dy = block_pos::unpack_y(packed) - sample_y;
-                let dz = block_pos::unpack_z(packed) - sample_z;
-                let h = dx * dx + dy * dy + dz * dz;
-
-                if nearest[3].1 > h {
-                    nearest[3] = (packed, h);
-                    if nearest[2].1 > h {
-                        nearest[3] = nearest[2];
-                        nearest[2] = (packed, h);
-                    }
-                    if nearest[1].1 > h {
-                        nearest[2] = nearest[1];
-                        nearest[1] = (packed, h);
-                    }
-                    if nearest[0].1 > h {
-                        nearest[1] = nearest[0];
-                        nearest[0] = (packed, h);
-                    }
-                }
-            }};
-        }
+        let mut nearest = [(0usize, i32::MAX); 4];
+        let pos_x = &self.pos_x;
+        let pos_y = &self.pos_y;
+        let pos_z = &self.pos_z;
 
         // Reverse Java traversal plus strict comparisons preserves its tie ordering.
-        for packed in random_positions {
-            process!(packed);
+        for idx in random_indices {
+            let dx = pos_x[idx] - sample_x;
+            let dy = pos_y[idx] - sample_y;
+            let dz = pos_z[idx] - sample_z;
+            let h = dx * dx + dy * dy + dz * dz;
+
+            if nearest[3].1 > h {
+                nearest[3] = (idx, h);
+                if nearest[2].1 > h {
+                    nearest[3] = nearest[2];
+                    nearest[2] = (idx, h);
+                }
+                if nearest[1].1 > h {
+                    nearest[2] = nearest[1];
+                    nearest[1] = (idx, h);
+                }
+                if nearest[0].1 > h {
+                    nearest[1] = nearest[0];
+                    nearest[0] = (idx, h);
+                }
+            }
         }
 
         let fluid_level2 = self.get_water_level(nearest[0].0, router, height_estimator);
