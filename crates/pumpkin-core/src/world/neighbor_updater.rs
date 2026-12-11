@@ -275,11 +275,6 @@ pub(super) fn update_shapes_around(
     );
 }
 
-#[cfg(test)]
-fn cascade_in_progress() -> bool {
-    PENDING_UPDATES.with(|pending| pending.borrow().active)
-}
-
 fn submit(world: &Arc<World>, updates: impl Iterator<Item = UpdateKind>) {
     let world_id = Arc::as_ptr(world) as usize;
     let already_active = PENDING_UPDATES.with(|pending| {

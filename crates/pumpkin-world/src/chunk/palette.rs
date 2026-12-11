@@ -1293,14 +1293,6 @@ impl BlockPalette {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn read_pump_binary(
-        buf: &mut &[u8],
-        removed: &mut bool,
-    ) -> Result<Self, super::ChunkParsingError> {
-        Self::read_pump_binary_checked(buf, removed, false)
-    }
-
     #[expect(clippy::too_many_lines)]
     pub(crate) fn read_pump_binary_checked(
         buf: &mut &[u8],

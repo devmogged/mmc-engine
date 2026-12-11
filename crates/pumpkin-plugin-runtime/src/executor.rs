@@ -240,10 +240,7 @@ enum LegacyGuestAccess<'a, T: 'static> {
     /// host import that is already running on the Store.
     Sequential {
         store: StoreContextMut<'a, T>,
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "tests assert which path routed the call")
-        )]
+        #[expect(dead_code, reason = "tracks whether the call was routed reentrantly")]
         reentrant: bool,
     },
 }
@@ -279,25 +276,6 @@ where
         Self {
             access: LegacyGuestAccess::Sequential { store, reentrant },
             guest_call_failure,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn is_reentrant(&self) -> bool {
-        matches!(
-            self.access,
-            LegacyGuestAccess::Sequential {
-                reentrant: true,
-                ..
-            }
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn accessor(&self) -> Option<&'a Accessor<T>> {
-        match &self.access {
-            LegacyGuestAccess::Concurrent(accessor) => Some(*accessor),
-            LegacyGuestAccess::Sequential { .. } => None,
         }
     }
 

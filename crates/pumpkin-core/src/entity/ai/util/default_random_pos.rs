@@ -6,34 +6,6 @@ use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 use crate::world::World;
 
-#[cfg(test)]
-thread_local! {
-    static AWAY_TEST_RNG: std::cell::RefCell<Option<rand::rngs::StdRng>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Keep the real candidate sampler in deterministic avoidance tests.
-#[cfg(test)]
-pub(crate) fn with_seeded_away_rng<T>(seed: u64, test: impl FnOnce() -> T) -> T {
-    use rand::SeedableRng;
-    struct Reset<'a>(
-        &'a std::cell::RefCell<Option<rand::rngs::StdRng>>,
-        Option<rand::rngs::StdRng>,
-    );
-    impl Drop for Reset<'_> {
-        fn drop(&mut self) {
-            self.0.replace(self.1.take());
-        }
-    }
-    AWAY_TEST_RNG.with(|slot| {
-        let _reset = Reset(
-            slot,
-            slot.replace(Some(rand::rngs::StdRng::seed_from_u64(seed))),
-        );
-        test()
-    })
-}
-
 #[must_use]
 pub fn get_pos(mob: &dyn Mob, horizontal_dist: i32, vertical_dist: i32) -> Option<Vector3<f64>> {
     get_pos_with_score(mob, horizontal_dist, vertical_dist, |pos| {
@@ -99,21 +71,6 @@ pub fn get_pos_away(
     avoid_pos: Vector3<f64>,
 ) -> Option<Vector3<f64>> {
     let dir_away = mob.get_entity().pos.load() - avoid_pos;
-    #[cfg(test)]
-    if let Some(result) = AWAY_TEST_RNG.with(|slot| {
-        slot.borrow_mut().as_mut().map(|rng| {
-            generate_in_direction(
-                mob,
-                horizontal_dist,
-                vertical_dist,
-                dir_away,
-                std::f64::consts::FRAC_PI_2,
-                rng,
-            )
-        })
-    }) {
-        return result;
-    }
     generate_in_direction(
         mob,
         horizontal_dist,

@@ -62,18 +62,6 @@ struct SponsorCache {
 
 static SPONSORS_CACHE: LazyLock<Mutex<Option<SponsorCache>>> = LazyLock::new(|| Mutex::new(None));
 
-#[cfg(test)]
-fn fetch_all_contributors_cached() -> Vec<Contributor> {
-    if let Ok(guard) = CONTRIBUTORS_CACHE.lock()
-        && let Some(cache) = guard.as_ref()
-        && cache.fetched_at.elapsed() < CACHE_DURATION
-    {
-        return cache.data.clone();
-    }
-
-    Vec::new()
-}
-
 async fn fetch_all_contributors() -> Vec<Contributor> {
     let client = pumpkin_auth::client_builder()
         .user_agent("Pumpkin-MC")
@@ -275,18 +263,6 @@ async fn fetch_sponsors() -> TextComponent {
                     .underlined(),
             ),
     )
-}
-
-#[cfg(test)]
-fn fetch_sponsors_cached() -> TextComponent {
-    if let Ok(guard) = SPONSORS_CACHE.lock()
-        && let Some(cache) = guard.as_ref()
-        && cache.fetched_at.elapsed() < CACHE_DURATION
-    {
-        return cache.data.clone();
-    }
-
-    TextComponent::text("Unable to load sponsors").color_named(NamedColor::Red)
 }
 
 #[expect(clippy::too_many_lines)]

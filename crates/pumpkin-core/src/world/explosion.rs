@@ -1164,15 +1164,6 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    #[cfg(test)]
-    fn calculate_exposure(
-        explosion_pos: &Vector3<f64>,
-        entity: &crate::entity::Entity,
-        blocks: &(impl BlockAccessor + ?Sized),
-    ) -> f32 {
-        Self::calculate_exposure_box(explosion_pos, entity.bounding_box.load(), blocks)
-    }
-
     fn calculate_exposure_box(
         explosion_pos: &Vector3<f64>,
         bbox: BoundingBox,

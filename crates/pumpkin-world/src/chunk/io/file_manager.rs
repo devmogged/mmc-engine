@@ -34,11 +34,6 @@ use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_b
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 type ChunkDecoder<D> = fn(&bytes::Bytes, Vector2<i32>) -> Result<D, ChunkReadingError>;
-#[cfg(test)]
-pub(crate) type DirtySavePause = (
-    tokio::sync::oneshot::Sender<()>,
-    tokio::sync::oneshot::Receiver<()>,
-);
 
 pub(crate) trait PathFromLevelFolder {
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf;
@@ -360,8 +355,6 @@ pub struct ChunkFileManager<R: RegionFile, D> {
     created: Instant,
     entity_uuids: Option<Arc<EntityUuidLedger>>,
     encode_entities: Option<EntityEncoder<D>>,
-    #[cfg(test)]
-    pause_dirty_save: Mutex<Option<DirtySavePause>>,
 }
 
 type RegionCache<R, D> = FxHashMap<Vector2<i32>, Arc<RegionEntry<R, D>>>;
@@ -381,8 +374,6 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             created: Instant::now(),
             entity_uuids: None,
             encode_entities: None,
-            #[cfg(test)]
-            pause_dirty_save: Mutex::new(None),
         }
     }
 
@@ -692,18 +683,6 @@ where
         let mut entries = FxHashMap::default();
         for (pos, chunk) in chunks_data {
             if chunk.is_dirty() {
-                #[cfg(test)]
-                {
-                    let pause = self
-                        .pause_dirty_save
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    if let Some((reached, resume)) = pause {
-                        let _ = reached.send(());
-                        let _ = resume.await;
-                    }
-                }
                 let region = region_of(pos);
                 let entry = entries.entry(region).or_insert_with(|| {
                     self.entry(region, D::file_path(folder, &R::file_name(region)))
@@ -1010,21 +989,6 @@ impl LevelFileIO<ChunkData> {
 }
 
 impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
-    #[cfg(test)]
-    pub(crate) fn pause_next_save_after_dirty_check(&self) -> DirtySavePause {
-        let slot = match self {
-            Self::Linear(io) => &io.pause_dirty_save,
-            Self::Anvil(io) => &io.pause_dirty_save,
-            Self::Pump(io) => &io.pause_dirty_save,
-        };
-        let (reached, waiting) = tokio::sync::oneshot::channel();
-        let (resume, paused) = tokio::sync::oneshot::channel();
-        *slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((reached, paused));
-        (resume, waiting)
-    }
-
     pub(crate) async fn generated_positions(
         &self,
         folder: &LevelFolder,

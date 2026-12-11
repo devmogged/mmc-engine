@@ -26,9 +26,6 @@ macro_rules! memory_module_types {
 
         static CODECS: [Option<&'static MemoryCodec>; MEMORY_TYPE_COUNT] = [$($codec),*];
 
-        #[cfg(test)]
-        static DECLARED_IDS: [u8; MEMORY_TYPE_COUNT] = [$($id),*];
-
         #[must_use]
         pub fn from_name(name: &str) -> Option<MemoryModuleId> {
             match name {
