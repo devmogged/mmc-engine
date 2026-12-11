@@ -11642,14 +11642,15 @@ impl World {
         source_block: &Block,
         include_fluid: bool,
     ) {
-        let (block, fluid) = if include_fluid {
-            let (block, fluid) = self.get_block_and_fluid(position);
-            (block, Some(fluid))
-        } else {
-            (self.get_block(position), None)
-        };
+        let state_id = self.get_block_state_id(position);
+        let has_physics_event = self.has_plugin_event(crate::plugin::EVENT_FLAG_BLOCK_PHYSICS);
+        if is_air(state_id) && !has_physics_event {
+            return;
+        }
+        let block = state_id.to_block();
+        let fluid = include_fluid.then(|| Fluid::of_block_state(state_id));
 
-        if self.has_plugin_event(crate::plugin::EVENT_FLAG_BLOCK_PHYSICS) {
+        if has_physics_event {
             let mut event =
                 crate::plugin::api::events::block::block_physics::BlockPhysicsEvent::new(
                     *position,
@@ -11889,7 +11890,11 @@ impl World {
         neighbor_state_id: BlockStateId,
         flags: BlockFlags,
     ) {
-        let (block, block_state_id) = self.get_block_and_state_id(block_pos);
+        let block_state_id = self.get_block_state_id(block_pos);
+        if is_air(block_state_id) {
+            return;
+        }
+        let block = block_state_id.to_block();
 
         if flags.contains(BlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT)
             && *block == Block::REDSTONE_WIRE

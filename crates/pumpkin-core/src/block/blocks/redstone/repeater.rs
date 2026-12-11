@@ -167,6 +167,9 @@ impl RedstoneGateBlock<RepeaterProperties> for RepeaterBlock {
     }
 
     fn update_powered(&self, world: &World, pos: BlockPos, state: &BlockState, block: &Block) {
+        if world.is_block_tick_scheduled(&pos, block) {
+            return;
+        }
         if self.is_locked(world, pos, state.id, block) {
             return;
         }
@@ -174,7 +177,7 @@ impl RedstoneGateBlock<RepeaterProperties> for RepeaterBlock {
         let powered = props.powered;
         let has_power = RedstoneGateBlock::has_power(self, world, pos, state, block);
 
-        if powered != has_power && !world.is_block_tick_scheduled(&pos, block) {
+        if powered != has_power {
             let priority =
                 if RedstoneGateBlock::is_target_not_aligned(self, world, pos, state, block) {
                     TickPriority::ExtremelyHigh
