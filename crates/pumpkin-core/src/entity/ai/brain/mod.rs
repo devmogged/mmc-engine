@@ -647,7 +647,7 @@ impl Brain {
     }
 
     #[must_use]
-    pub fn is_brain_dead(&self) -> bool {
+    pub const fn is_brain_dead(&self) -> bool {
         self.state.memories.is_empty() && self.sensors.is_empty() && self.behaviors.is_empty()
     }
 
