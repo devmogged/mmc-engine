@@ -8,10 +8,10 @@ use std::f32::consts::PI;
 pub struct CanyonCarver;
 
 impl Carver for CanyonCarver {
-    fn carve(
+    fn carve<O: CarverOutput + ?Sized>(
         &self,
         config: &CarverConfig,
-        output: &mut dyn CarverOutput,
+        output: &mut O,
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
         carver_chunk_pos: &Vector2<i32>,
@@ -61,10 +61,10 @@ impl Carver for CanyonCarver {
 
 impl CanyonCarver {
     #[allow(clippy::too_many_arguments)]
-    fn do_carve(
+    fn do_carve<O: CarverOutput + ?Sized>(
         config: &CarverConfig,
         chunk_pos: Vector2<i32>,
-        output: &mut dyn CarverOutput,
+        output: &mut O,
         min_gen_y: i8,
         gen_depth: u16,
         tunnel_seed: i64,
@@ -80,8 +80,16 @@ impl CanyonCarver {
         legacy_random_source: bool,
     ) {
         let mut random = super::new_carver_random(tunnel_seed as u64, legacy_random_source);
-        let width_factor_per_height =
-            Self::init_width_factors(gen_depth as usize, config, &mut random);
+        let depth = gen_depth as usize;
+        let mut stack_factors = [0.0f32; 512];
+        let mut heap_factors = Vec::new();
+        let width_factor_per_height: &mut [f32] = if depth <= stack_factors.len() {
+            &mut stack_factors[..depth]
+        } else {
+            heap_factors.resize(depth, 0.0);
+            &mut heap_factors
+        };
+        Self::init_width_factors(width_factor_per_height, config, &mut random);
         let mut y_rota = 0.0f32;
         let mut x_rota = 0.0f32;
 
@@ -134,7 +142,7 @@ impl CanyonCarver {
                     output,
                     |xd, yd, zd, world_y| {
                         Self::should_skip(
-                            &width_factor_per_height,
+                            width_factor_per_height,
                             xd,
                             yd,
                             zd,
@@ -148,14 +156,14 @@ impl CanyonCarver {
     }
 
     fn init_width_factors(
-        depth: usize,
+        width_factor_per_height: &mut [f32],
         config: &CarverConfig,
         random: &mut RandomGenerator,
-    ) -> Vec<f32> {
+    ) {
         let CarverAdditionalConfig::Canyon(ref canyon_config) = config.additional else {
-            return vec![1.0; depth];
+            width_factor_per_height.fill(1.0);
+            return;
         };
-        let mut width_factor_per_height = vec![0.0; depth];
         let mut width_factor = 1.0f32;
 
         for (y_index, item) in width_factor_per_height.iter_mut().enumerate() {
@@ -164,7 +172,6 @@ impl CanyonCarver {
             }
             *item = width_factor * width_factor;
         }
-        width_factor_per_height
     }
 
     fn update_vertical_radius(

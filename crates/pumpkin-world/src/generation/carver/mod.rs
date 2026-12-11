@@ -159,24 +159,46 @@ pub fn carve_ellipsoid<O, S>(
     let chunk_min_x = chunk_pos.x << 4;
     let chunk_min_z = chunk_pos.y << 4;
 
-    let min_x_index = (((x - horizontal_radius).floor() as i32 - chunk_min_x) - 1).max(0) as usize;
-    let max_x_index = ((x + horizontal_radius).floor() as i32 - chunk_min_x).clamp(0, 15) as usize;
+    let raw_min_x = ((x - horizontal_radius).floor() as i32 - chunk_min_x) - 1;
+    let raw_max_x = (x + horizontal_radius).floor() as i32 - chunk_min_x;
+    if raw_max_x < 0 || raw_min_x > 15 {
+        return;
+    }
+    let raw_min_z = ((z - horizontal_radius).floor() as i32 - chunk_min_z) - 1;
+    let raw_max_z = (z + horizontal_radius).floor() as i32 - chunk_min_z;
+    if raw_max_z < 0 || raw_min_z > 15 {
+        return;
+    }
+
     let min_y = ((y - vertical_radius).floor() as i32 - 1).max(output.min_y());
     let max_y = ((y + vertical_radius).floor() as i32 + 1).min(output.max_y());
-    let min_z_index = (((z - horizontal_radius).floor() as i32 - chunk_min_z) - 1).max(0) as usize;
-    let max_z_index = ((z + horizontal_radius).floor() as i32 - chunk_min_z).clamp(0, 15) as usize;
+    if min_y >= max_y {
+        return;
+    }
+
+    let min_x_index = raw_min_x.max(0) as usize;
+    let max_x_index = raw_max_x.min(15) as usize;
+    let min_z_index = raw_min_z.max(0) as usize;
+    let max_z_index = raw_max_z.min(15) as usize;
+
+    let inv_hr = 1.0 / horizontal_radius;
+    let inv_vr = 1.0 / vertical_radius;
 
     for x_index in min_x_index..=max_x_index {
         let world_x = chunk_min_x + x_index as i32;
-        let xd = (world_x as f64 + 0.5 - x) / horizontal_radius;
+        let xd = (world_x as f64 + 0.5 - x) * inv_hr;
+        let xd2 = xd * xd;
+        if xd2 >= 1.0 {
+            continue;
+        }
 
         for z_index in min_z_index..=max_z_index {
             let world_z = chunk_min_z + z_index as i32;
-            let zd = (world_z as f64 + 0.5 - z) / horizontal_radius;
+            let zd = (world_z as f64 + 0.5 - z) * inv_hr;
 
-            if xd * xd + zd * zd < 1.0 {
+            if xd2 + zd * zd < 1.0 {
                 for world_y in (min_y + 1..=max_y).rev() {
-                    let yd = (world_y as f64 - 0.5 - y) / vertical_radius;
+                    let yd = (world_y as f64 - 0.5 - y) * inv_vr;
                     if !skip_checker(xd, yd, zd, world_y) {
                         output.carve(x_index, world_y, z_index);
                     }
@@ -188,10 +210,10 @@ pub fn carve_ellipsoid<O, S>(
 
 pub trait Carver {
     #[allow(clippy::too_many_arguments)]
-    fn carve(
+    fn carve<O: CarverOutput + ?Sized>(
         &self,
         config: &CarverConfig,
-        output: &mut dyn CarverOutput,
+        output: &mut O,
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
         carver_chunk_pos: &Vector2<i32>,
@@ -200,6 +222,38 @@ pub trait Carver {
         sea_level: i32,
         legacy_random_source: bool,
     );
+}
+
+#[derive(Clone, Copy)]
+struct LargeFeatureSeedScaler {
+    seed: i64,
+    x_scale: i64,
+    z_scale: i64,
+}
+
+impl LargeFeatureSeedScaler {
+    fn new(seed: u64) -> Self {
+        let mut random = pumpkin_util::random::legacy_rand::LegacyRand::from_seed(seed);
+        let x_scale = random.next_i64();
+        let z_scale = random.next_i64();
+        Self {
+            seed: seed as i64,
+            x_scale,
+            z_scale,
+        }
+    }
+
+    #[inline]
+    const fn seed_for(self, chunk_x: i32, chunk_z: i32) -> u64 {
+        ((chunk_x as i64).wrapping_mul(self.x_scale)
+            ^ (chunk_z as i64).wrapping_mul(self.z_scale)
+            ^ self.seed) as u64
+    }
+}
+
+thread_local! {
+    static CARVING_MASK_SCRATCH: std::cell::RefCell<mask::CarvingMask> =
+        const { std::cell::RefCell::new(mask::CarvingMask::empty()) };
 }
 
 #[allow(clippy::too_many_lines)]
@@ -231,10 +285,23 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
     let protected_blocks_on_top = 7;
     let min_y = min_gen_y as i32 + 1;
     let max_y = (min_gen_y as i32 + gen_depth as i32 - 1) - protected_blocks_on_top;
-    let mut mask = mask::CarvingMask::new(min_y, max_y);
+    let mut mask = CARVING_MASK_SCRATCH.with(|cell| {
+        let mut m = cell.borrow_mut();
+        std::mem::replace(&mut *m, mask::CarvingMask::empty())
+    });
+    mask.reset(min_y, max_y);
 
     let cave_carver = cave::CaveCarver;
     let canyon_carver = canyon::CanyonCarver;
+    // Precompute LCG multipliers for the first 4 carver indices (Overworld has 2-3 carvers),
+    // avoiding 289 * N LegacyRand initializations per chunk.
+    let base_seed = generator.random_config.seed;
+    let seed_scalers = [
+        LargeFeatureSeedScaler::new(base_seed),
+        LargeFeatureSeedScaler::new(base_seed + 1),
+        LargeFeatureSeedScaler::new(base_seed + 2),
+        LargeFeatureSeedScaler::new(base_seed + 3),
+    ];
 
     for dx in -radius..=radius {
         for dz in -radius..=radius {
@@ -256,10 +323,9 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
             });
 
             for (index, &config) in carvers.iter().enumerate() {
-                let seed = get_large_feature_seed(
-                    generator.random_config.seed + index as u64,
-                    carver_x,
-                    carver_z,
+                let seed = seed_scalers.get(index).map_or_else(
+                    || get_large_feature_seed(base_seed + index as u64, carver_x, carver_z),
+                    |scaler| scaler.seed_for(carver_x, carver_z),
                 );
                 let mut carver_random =
                     new_carver_random(seed, generator.settings.legacy_random_source);
@@ -343,6 +409,10 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
 
         apply_carving_mask(&mut run, &mask);
     }
+
+    CARVING_MASK_SCRATCH.with(|cell| {
+        *cell.borrow_mut() = mask;
+    });
 }
 
 fn apply_carving_mask(run: &mut CarveRun, mask: &mask::CarvingMask) {
