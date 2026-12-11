@@ -112,8 +112,35 @@ impl Launch {
     }
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tune_linux_allocator() {
+    // glibc `<malloc.h>` `mallopt` option constants.
+    const M_TRIM_THRESHOLD: std::ffi::c_int = -1;
+    const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+    const M_ARENA_MAX: std::ffi::c_int = -8;
+
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+
+    // SAFETY: `mallopt` is invoked at startup before worker threads are spawned.
+    // Fixing `M_MMAP_THRESHOLD` and `M_TRIM_THRESHOLD` disables glibc's dynamic
+    // threshold inflation (which otherwise grows up to 32–64 MiB after worldgen
+    // scratch allocations are freed and retains fragmented pages in RSS), while
+    // capping `M_ARENA_MAX` stops 8*nproc per-thread arenas from hoarding freed memory.
+    unsafe {
+        let _ = mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+        let _ = mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+        let _ = mallopt(M_ARENA_MAX, 4);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+const fn tune_linux_allocator() {}
+
 /// Starts the selected server mode, with embedding hooks for dedicated startup.
 pub fn run(launch: Launch) -> ! {
+    tune_linux_allocator();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
