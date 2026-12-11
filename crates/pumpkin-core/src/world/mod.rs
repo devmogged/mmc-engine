@@ -3285,10 +3285,9 @@ impl World {
                 base.remove_leash();
             }
         };
-        let should_discard = |index: usize| {
-            despawns_in_peaceful(tickable[index].0.as_ref())
-                && self.level_info.load().difficulty == Difficulty::Peaceful
-        };
+        let is_peaceful = self.level_info.load().difficulty == Difficulty::Peaceful;
+        let should_discard =
+            |index: usize| is_peaceful && despawns_in_peaceful(tickable[index].0.as_ref());
         let tick_snapshot = {
             let lt = self
                 .level_time
@@ -5017,6 +5016,22 @@ impl World {
             }
         }
         true
+    }
+
+    /// Returns `true` when every block cell intersecting `bounding_box` is in a single loaded
+    /// chunk and has an air state.
+    pub(crate) fn is_box_pure_air(&self, bounding_box: BoundingBox) -> bool {
+        let min = bounding_box.min_block_pos();
+        let max = bounding_box.max_block_pos();
+        matches!(
+            self.scan_single_chunk_blocks::<1>(
+                min,
+                max,
+                true,
+                pumpkin_data::block_properties::is_air,
+            ),
+            Some(Some((_, 0)))
+        )
     }
 
     /// Use the same contextual block geometry as movement for an entity's overlap check.
@@ -12004,6 +12019,9 @@ impl World {
                 } else {
                     pending.remove(pos);
                 }
+                if expected_state != destination {
+                    self.block_change_gen.fetch_add(1, Relaxed);
+                }
                 chunk.mark_dirty(true);
                 true
             })
@@ -12092,6 +12110,9 @@ impl World {
                 let mut saved = saved.clone();
                 self.copy_block_entity_metadata(pos, &mut saved);
                 pending.insert(*pos, saved);
+                if expected != destination {
+                    self.block_change_gen.fetch_add(1, Relaxed);
+                }
                 chunk.mark_dirty(true);
                 true
             })
