@@ -637,23 +637,47 @@ impl DynamicLightEngine {
         let mut updates = 0;
         loop {
             let mut round = 0;
-            while let Some((pos, removed_light)) = dec.pop_front() {
-                self.propagate_block_light_decrease_cached(
-                    cache,
-                    level,
-                    &pos,
-                    removed_light,
-                    dec,
-                    inc,
-                );
-                round += 1;
-            }
-            while let Some((pos, light_level)) = inc.pop_front() {
-                if cache.get_block_light(level, &pos) != Some(light_level) {
-                    continue;
+            while let Some(&(pos, _)) = dec.front() {
+                let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
+                if (1..=14).contains(&rel.x) && (1..=14).contains(&rel.z) {
+                    round += self
+                        .drain_block_light_decrease_chunk_run(cache, level, chunk_pos, dec, inc);
+                } else {
+                    let Some((pos, removed_light)) = dec.pop_front() else {
+                        break;
+                    };
+                    self.propagate_block_light_decrease_cached(
+                        cache,
+                        level,
+                        &pos,
+                        removed_light,
+                        dec,
+                        inc,
+                    );
+                    round += 1;
                 }
-                self.propagate_block_light_increase_cached(cache, level, &pos, light_level, inc);
-                round += 1;
+            }
+            while let Some(&(pos, _)) = inc.front() {
+                let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
+                if (1..=14).contains(&rel.x) && (1..=14).contains(&rel.z) {
+                    round +=
+                        self.drain_block_light_increase_chunk_run(cache, level, chunk_pos, inc);
+                } else {
+                    let Some((pos, light_level)) = inc.pop_front() else {
+                        break;
+                    };
+                    if cache.get_block_light(level, &pos) != Some(light_level) {
+                        continue;
+                    }
+                    self.propagate_block_light_increase_cached(
+                        cache,
+                        level,
+                        &pos,
+                        light_level,
+                        inc,
+                    );
+                    round += 1;
+                }
             }
             updates += round;
             if round == 0 {
@@ -661,6 +685,260 @@ impl DynamicLightEngine {
             }
         }
         updates
+    }
+
+    /// Processes a contiguous run of interior (`1 <= lx, lz <= 14`) block-light decrease
+    /// entries belonging to `chunk_pos` under a single `(light_engine, block_sections)` lock pair.
+    #[expect(clippy::too_many_lines)]
+    fn drain_block_light_decrease_chunk_run(
+        &self,
+        cache: &mut LightChunkCache<'_>,
+        level: &Level,
+        chunk_pos: Vector2<i32>,
+        dec: &mut VecDeque<(BlockPos, u8)>,
+        inc: &mut VecDeque<(BlockPos, u8)>,
+    ) -> i32 {
+        let Some(chunk) = cache.get(level, chunk_pos) else {
+            let mut round = 0;
+            while let Some(&(pos, _)) = dec.front() {
+                let (cpos, rel) = pos.chunk_and_chunk_relative_position();
+                if cpos != chunk_pos || !(1..=14).contains(&rel.x) || !(1..=14).contains(&rel.z) {
+                    break;
+                }
+                dec.pop_front();
+                round += 1;
+            }
+            return round;
+        };
+
+        let chunk_min_y = chunk.section.min_y;
+        let min_y = self.min_y;
+        let max_y = self.max_y;
+        let dirs = BlockDirection::all();
+        let mut round = 0;
+        let mut any_modified = false;
+        let mut last_recorded_sec = usize::MAX;
+
+        {
+            // Canonical lock order: light_engine BEFORE block_sections (matches chunk save).
+            let mut light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+            while let Some(&(pos, removed_light_level)) = dec.front() {
+                let (cpos, rel) = pos.chunk_and_chunk_relative_position();
+                if cpos != chunk_pos || !(1..=14).contains(&rel.x) || !(1..=14).contains(&rel.z) {
+                    break;
+                }
+                dec.pop_front();
+                round += 1;
+
+                if removed_light_level == 0 {
+                    continue;
+                }
+
+                let lx = rel.x as usize;
+                let lz = rel.z as usize;
+                let center_light = if rel.y >= min_y && rel.y < max_y && rel.y >= chunk_min_y {
+                    let y_off = (rel.y - chunk_min_y) as usize;
+                    light
+                        .block_light
+                        .get(y_off >> 4)
+                        .map(|s| s.get(lx, y_off & 15, lz))
+                } else {
+                    None
+                };
+                if center_light.unwrap_or(0) != 0 {
+                    continue;
+                }
+
+                for dir in dirs {
+                    let off = dir.to_offset();
+                    let ny = rel.y + off.y;
+                    if ny < min_y || ny >= max_y || ny < chunk_min_y {
+                        continue;
+                    }
+                    let nx = (rel.x + off.x) as usize;
+                    let nz = (rel.z + off.z) as usize;
+                    let ny_off = (ny - chunk_min_y) as usize;
+                    let nsec_idx = ny_off >> 4;
+                    let nly = ny_off & 15;
+                    let Some(neighbor_light) =
+                        light.block_light.get(nsec_idx).map(|s| s.get(nx, nly, nz))
+                    else {
+                        continue;
+                    };
+                    if neighbor_light == 0 {
+                        continue;
+                    }
+                    let Some(block_sec) = sections.get(nsec_idx) else {
+                        continue;
+                    };
+                    let state_id = match block_sec {
+                        BlockPalette::Homogeneous(id) => *id,
+                        BlockPalette::Heterogeneous(_) => block_sec.get(nx, nly, nz),
+                    };
+                    let neighbor_state = state_id.to_state();
+                    let opacity = neighbor_state.opacity.max(1);
+                    let expected = removed_light_level.saturating_sub(opacity);
+                    let neighbor_pos = pos.offset(off);
+                    if neighbor_light <= expected {
+                        let neighbor_luminance = neighbor_state.luminance;
+                        if neighbor_light != neighbor_luminance
+                            && let Some(sec) = light.block_light.get_mut(nsec_idx)
+                        {
+                            sec.set(nx, nly, nz, neighbor_luminance);
+                            any_modified = true;
+                            if nsec_idx != last_recorded_sec {
+                                last_recorded_sec = nsec_idx;
+                                if light.pending_updates.record(nsec_idx, false) {
+                                    self.changed_chunks.push(chunk_pos);
+                                }
+                            }
+                        }
+                        if neighbor_luminance == 0 {
+                            dec.push_back((neighbor_pos, neighbor_light));
+                        } else {
+                            inc.push_back((neighbor_pos, neighbor_luminance));
+                        }
+                    } else {
+                        inc.push_back((neighbor_pos, neighbor_light));
+                    }
+                }
+            }
+        }
+
+        if any_modified && !chunk.is_dirty() {
+            chunk.mark_dirty(true);
+        }
+        round
+    }
+
+    /// Processes a contiguous run of interior (`1 <= lx, lz <= 14`) block-light increase
+    /// entries belonging to `chunk_pos` under a single `(light_engine, block_sections)` lock pair.
+    #[expect(clippy::too_many_lines)]
+    fn drain_block_light_increase_chunk_run(
+        &self,
+        cache: &mut LightChunkCache<'_>,
+        level: &Level,
+        chunk_pos: Vector2<i32>,
+        inc: &mut VecDeque<(BlockPos, u8)>,
+    ) -> i32 {
+        let Some(chunk) = cache.get(level, chunk_pos) else {
+            while let Some(&(pos, _)) = inc.front() {
+                let (cpos, rel) = pos.chunk_and_chunk_relative_position();
+                if cpos != chunk_pos || !(1..=14).contains(&rel.x) || !(1..=14).contains(&rel.z) {
+                    break;
+                }
+                inc.pop_front();
+            }
+            return 0;
+        };
+
+        let chunk_min_y = chunk.section.min_y;
+        let min_y = self.min_y;
+        let max_y = self.max_y;
+        let dirs = BlockDirection::all();
+        let mut round = 0;
+        let mut any_modified = false;
+        let mut last_recorded_sec = usize::MAX;
+
+        {
+            // Canonical lock order: light_engine BEFORE block_sections (matches chunk save).
+            let mut light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+            while let Some(&(pos, light_level)) = inc.front() {
+                let (cpos, rel) = pos.chunk_and_chunk_relative_position();
+                if cpos != chunk_pos || !(1..=14).contains(&rel.x) || !(1..=14).contains(&rel.z) {
+                    break;
+                }
+                inc.pop_front();
+
+                let lx = rel.x as usize;
+                let lz = rel.z as usize;
+                let center_light = if rel.y >= chunk_min_y {
+                    let y_off = (rel.y - chunk_min_y) as usize;
+                    light
+                        .block_light
+                        .get(y_off >> 4)
+                        .map(|s| s.get(lx, y_off & 15, lz))
+                } else {
+                    None
+                };
+                if center_light != Some(light_level) {
+                    continue;
+                }
+                round += 1;
+
+                if light_level <= 1 {
+                    continue;
+                }
+
+                for dir in dirs {
+                    let off = dir.to_offset();
+                    let ny = rel.y + off.y;
+                    if ny < min_y || ny >= max_y || ny < chunk_min_y {
+                        continue;
+                    }
+                    let nx = (rel.x + off.x) as usize;
+                    let nz = (rel.z + off.z) as usize;
+                    let ny_off = (ny - chunk_min_y) as usize;
+                    let nsec_idx = ny_off >> 4;
+                    let nly = ny_off & 15;
+                    let Some(neighbor_light) =
+                        light.block_light.get(nsec_idx).map(|s| s.get(nx, nly, nz))
+                    else {
+                        continue;
+                    };
+                    if neighbor_light + 1 >= light_level {
+                        continue;
+                    }
+                    let Some(block_sec) = sections.get(nsec_idx) else {
+                        continue;
+                    };
+                    let state_id = match block_sec {
+                        BlockPalette::Homogeneous(id) => *id,
+                        BlockPalette::Heterogeneous(_) => block_sec.get(nx, nly, nz),
+                    };
+                    let opacity = state_id.to_state().opacity.max(1);
+                    let new_light = light_level.saturating_sub(opacity);
+                    if new_light > neighbor_light
+                        && let Some(sec) = light.block_light.get_mut(nsec_idx)
+                    {
+                        sec.set(nx, nly, nz, new_light);
+                        any_modified = true;
+                        if nsec_idx != last_recorded_sec {
+                            last_recorded_sec = nsec_idx;
+                            if light.pending_updates.record(nsec_idx, false) {
+                                self.changed_chunks.push(chunk_pos);
+                            }
+                        }
+                        if new_light > 1 {
+                            inc.push_back((pos.offset(off), new_light));
+                        }
+                    }
+                }
+            }
+        }
+
+        if any_modified && !chunk.is_dirty() {
+            chunk.mark_dirty(true);
+        }
+        round
     }
 
     fn propagate_block_light_increase_cached(
