@@ -221,6 +221,23 @@ pub trait RedstoneGateBlock<T: Send + Sync + BlockProperties + RedstoneGateBlock
     fn get_update_delay_internal(&self, state_id: BlockStateId, block: &Block) -> u8;
 }
 
+pub fn get_power_from_source(
+    world: &World,
+    source_pos: &BlockPos,
+    source_block: &Block,
+    source_state: &BlockState,
+    direction: BlockDirection,
+) -> u8 {
+    if source_state.is_air() {
+        return 0;
+    }
+    if source_block == &Block::REDSTONE_WIRE {
+        // Wire weak power is always <= wire.power, so the max below equals wire.power directly.
+        return RedstoneWireLikeProperties::from_state_id(source_state.id).power;
+    }
+    get_redstone_power(source_block, source_state, world, source_pos, direction)
+}
+
 pub fn get_power<T: BlockProperties + RedstoneGateBlockProperties + Send>(
     world: &World,
     pos: BlockPos,
@@ -231,15 +248,11 @@ pub fn get_power<T: BlockProperties + RedstoneGateBlockProperties + Send>(
     let facing = props.get_facing();
     let source_pos = pos.offset(facing.to_offset());
     let (source_block, source_state) = world.get_block_and_state(&source_pos);
-    if source_block == &Block::REDSTONE_WIRE {
-        // Wire weak power is always <= wire.power, so the max below equals wire.power directly.
-        return RedstoneWireLikeProperties::from_state_id(source_state.id).power;
-    }
-    get_redstone_power(
-        source_block,
-        source_state,
+    get_power_from_source(
         world,
         &source_pos,
+        source_block,
+        source_state,
         facing.to_block_direction(),
     )
 }
@@ -250,9 +263,22 @@ pub fn get_power_on_side(
     side: HorizontalFacing,
     only_gate: bool,
 ) -> u8 {
-    let side_pos = pos.offset(side.to_block_direction().to_offset());
-    let (side_block, side_state) = world.get_block_and_state(&side_pos);
     let side_direction = side.to_block_direction();
+    let side_pos = pos.offset(side_direction.to_offset());
+    let (side_block, side_state) = world.get_block_and_state(&side_pos);
+
+    if side_state.is_air() {
+        return 0;
+    }
+
+    if side_block == &Block::REPEATER {
+        let props = RepeaterLikeProperties::from_state_id(side_state.id);
+        return if props.powered && props.facing.to_block_direction() == side_direction {
+            15
+        } else {
+            0
+        };
+    }
 
     if only_gate {
         if is_diode(side_block) {
