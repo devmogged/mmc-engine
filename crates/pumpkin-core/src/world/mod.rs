@@ -3128,49 +3128,52 @@ impl World {
         };
 
         let t_entities = std::time::Instant::now();
-        let (tickable, idle_entities): (Vec<_>, Vec<_>) = if entity_count >= 16_384 {
-            entities_to_tick.par_iter().partition_map(|entity| {
-                let base = entity.get_entity();
-                let entity_chunk = base.chunk_pos.load();
-                if active_loaded_chunks.contains(&entity_chunk) {
-                    rayon::iter::Either::Left((entity, entity_chunk))
-                } else {
-                    rayon::iter::Either::Right((base.entity_id, base.bounding_box.load()))
+        let (tickable, idle_entities): (Vec<&Arc<dyn EntityBase>>, Vec<_>) =
+            if entity_count >= 16_384 {
+                entities_to_tick.par_iter().partition_map(|entity| {
+                    let base = entity.get_entity();
+                    let entity_chunk = base.chunk_pos.load();
+                    if active_loaded_chunks.contains(&entity_chunk) {
+                        rayon::iter::Either::Left(entity)
+                    } else {
+                        rayon::iter::Either::Right((base.entity_id, base.bounding_box.load()))
+                    }
+                })
+            } else {
+                let mut tickable = Vec::with_capacity(entity_count);
+                let mut idle = Vec::new();
+                for entity in entities_to_tick.iter() {
+                    let base = entity.get_entity();
+                    let entity_chunk = base.chunk_pos.load();
+                    if active_loaded_chunks.contains(&entity_chunk) {
+                        tickable.push(entity);
+                    } else {
+                        idle.push((base.entity_id, base.bounding_box.load()));
+                    }
                 }
-            })
-        } else {
-            let mut tickable = Vec::with_capacity(entity_count);
-            let mut idle = Vec::new();
-            for entity in entities_to_tick.iter() {
-                let base = entity.get_entity();
-                let entity_chunk = base.chunk_pos.load();
-                if active_loaded_chunks.contains(&entity_chunk) {
-                    tickable.push((entity, entity_chunk));
-                } else {
-                    idle.push((base.entity_id, base.bounding_box.load()));
-                }
-            }
-            (tickable, idle)
-        };
+                (tickable, idle)
+            };
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
             !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()
         };
         let needs_ordered_entity_ticks = {
             let info = self.level_info.load();
-            let check = |(entity, _): &(&Arc<dyn EntityBase>, Vector2<i32>)| {
-                let base = entity.get_entity();
-                // Rideable minecarts can board entities. Command block minecarts can
-                // mount them or change difficulty during their turn.
-                base.entity_type == &EntityType::MINECART
-                    || (info.game_rules.command_blocks_work
-                        && base.entity_type == &EntityType::COMMAND_BLOCK_MINECART)
-                    || (info.difficulty == Difficulty::Peaceful
-                        && despawns_in_peaceful(entity.as_ref()))
-            };
-            if tickable.len() >= 32_768 {
-                tickable.par_iter().any(check)
+            // Rideable minecarts can board entities. Command block minecarts can
+            // mount them or change difficulty during their turn.
+            let has_minecart = self.entity_type_count(&EntityType::MINECART) > 0
+                || (info.game_rules.command_blocks_work
+                    && self.entity_type_count(&EntityType::COMMAND_BLOCK_MINECART) > 0);
+            if has_minecart {
+                true
+            } else if info.difficulty == Difficulty::Peaceful {
+                let check = |entity: &&Arc<dyn EntityBase>| despawns_in_peaceful(entity.as_ref());
+                if tickable.len() >= 32_768 {
+                    tickable.par_iter().any(check)
+                } else {
+                    tickable.iter().any(check)
+                }
             } else {
-                tickable.iter().any(check)
+                false
             }
         };
         // Discarding a mob can dismount riders and release a leash at a saved position.
@@ -3185,13 +3188,13 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .should_plan(tickable.len());
         let tick_plan = if plan_islands && !tickable.is_empty() {
-            let (mut isolated_indices, mut active_indices) = if tickable.len() >= 16_384 {
+            let (mut isolated_indices, mut active_indices) = if tickable.len() >= 2_048 {
                 let flags: Vec<bool> = tickable
                     .par_iter()
-                    .with_min_len(1024)
-                    .map(|(entity, _)| entity.is_trivially_isolated())
+                    .with_min_len(512)
+                    .map(|entity| entity.is_trivially_isolated())
                     .collect();
-                let mut iso = Vec::new();
+                let mut iso = Vec::with_capacity(flags.len());
                 let mut act = Vec::new();
                 for (i, is_iso) in flags.into_iter().enumerate() {
                     if is_iso {
@@ -3202,9 +3205,9 @@ impl World {
                 }
                 (iso, act)
             } else {
-                let mut iso = Vec::new();
+                let mut iso = Vec::with_capacity(tickable.len());
                 let mut act = Vec::new();
-                for (i, (entity, _)) in tickable.iter().enumerate() {
+                for (i, entity) in tickable.iter().enumerate() {
                     if entity.is_trivially_isolated() {
                         iso.push(i);
                     } else {
@@ -3237,7 +3240,7 @@ impl World {
                         let _chunk_cache = self.enter_chunk_lookup_cache();
                         let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
                         for &idx in &active_indices {
-                            let entity = tickable[idx].0.as_ref();
+                            let entity = tickable[idx].as_ref();
                             let report = entity_islands::EntityReach::of(entity, islands_config);
                             let check = report.block_write_check(entity);
                             reports.push(report);
@@ -3284,15 +3287,51 @@ impl World {
                         }
                     }
                     if hazard_union.is_some() || !linked_ids.is_empty() {
+                        let hazard_grid = (hazard_boxes.len() > 8).then(|| {
+                            let mut grid: rustc_hash::FxHashMap<(i32, i32), Vec<usize>> =
+                                rustc_hash::FxHashMap::default();
+                            for (hi, h) in hazard_boxes.iter().enumerate() {
+                                let min_cx = (h.min.x.floor() as i32) >> 2;
+                                let max_cx = (h.max.x.floor() as i32) >> 2;
+                                let min_cz = (h.min.z.floor() as i32) >> 2;
+                                let max_cz = (h.max.z.floor() as i32) >> 2;
+                                for cx in min_cx..=max_cx {
+                                    for cz in min_cz..=max_cz {
+                                        grid.entry((cx, cz)).or_default().push(hi);
+                                    }
+                                }
+                            }
+                            grid
+                        });
                         let mut disjoint = Vec::with_capacity(isolated_indices.len());
                         for idx in std::mem::take(&mut isolated_indices) {
-                            let base = tickable[idx].0.get_entity();
+                            let base = tickable[idx].get_entity();
                             let bb = base.bounding_box.load();
                             let is_linked =
                                 !linked_ids.is_empty() && linked_ids.contains(&base.entity_id);
                             let hits_hazard = !is_linked
                                 && hazard_union.is_some_and(|u| u.intersects(&bb))
-                                && hazard_boxes.iter().any(|h| h.intersects(&bb));
+                                && hazard_grid.as_ref().map_or_else(
+                                    || hazard_boxes.iter().any(|h| h.intersects(&bb)),
+                                    |grid| {
+                                        let min_cx = (bb.min.x.floor() as i32) >> 2;
+                                        let max_cx = (bb.max.x.floor() as i32) >> 2;
+                                        let min_cz = (bb.min.z.floor() as i32) >> 2;
+                                        let max_cz = (bb.max.z.floor() as i32) >> 2;
+                                        for cx in min_cx..=max_cx {
+                                            for cz in min_cz..=max_cz {
+                                                if let Some(indices) = grid.get(&(cx, cz))
+                                                    && indices
+                                                        .iter()
+                                                        .any(|&hi| hazard_boxes[hi].intersects(&bb))
+                                                {
+                                                    return true;
+                                                }
+                                            }
+                                        }
+                                        false
+                                    },
+                                );
                             if is_linked || hits_hazard {
                                 active_indices.push(idx);
                                 reaches.push(entity_islands::TickReach {
@@ -3314,7 +3353,7 @@ impl World {
                     let ids: Vec<i32> = if cfg!(debug_assertions) || flags.has_links {
                         active_indices
                             .iter()
-                            .map(|&idx| tickable[idx].0.get_entity().entity_id)
+                            .map(|&idx| tickable[idx].get_entity().entity_id)
                             .collect()
                     } else {
                         Vec::new()
@@ -3368,7 +3407,7 @@ impl World {
                             |_guards, chunk| {
                                 let mut reps = Vec::with_capacity(chunk.len());
                                 let mut checks = Vec::with_capacity(chunk.len());
-                                for (entity, _) in chunk {
+                                for entity in chunk {
                                     let report = entity_islands::EntityReach::of(
                                         entity.as_ref(),
                                         islands_config,
@@ -3401,12 +3440,12 @@ impl World {
                         if tickable.len() >= 32_768 {
                             tickable
                                 .par_iter()
-                                .map(|(entity, _)| entity.get_entity().entity_id)
+                                .map(|entity| entity.get_entity().entity_id)
                                 .collect()
                         } else {
                             tickable
                                 .iter()
-                                .map(|(entity, _)| entity.get_entity().entity_id)
+                                .map(|entity| entity.get_entity().entity_id)
                                 .collect()
                         }
                     } else {
@@ -3454,7 +3493,7 @@ impl World {
 
         let discard_peaceful_mob = |index: usize| {
             // Use the mob's original turn order for spawns and scheduled block or fluid ticks.
-            let (entity, _) = &tickable[index];
+            let entity = tickable[index];
             set_turn_order(index);
             if self.discard_entity(entity.as_ref()) {
                 let base = entity.get_entity();
@@ -3468,7 +3507,7 @@ impl World {
         };
         let should_discard = |index: usize| {
             self.level_info.load().difficulty == Difficulty::Peaceful
-                && despawns_in_peaceful(tickable[index].0.as_ref())
+                && despawns_in_peaceful(tickable[index].as_ref())
         };
         let tick_snapshot = {
             let lt = self
@@ -3499,7 +3538,7 @@ impl World {
                 let island_ticking = std::cell::OnceCell::new();
                 for &local_idx in island {
                     let index = index_map.map_or(local_idx, |m| m[local_idx]);
-                    let (entity, _) = &tickable[index];
+                    let entity = tickable[index];
                     let base = entity.get_entity();
                     if base.is_removed() {
                         continue;
@@ -3533,7 +3572,7 @@ impl World {
                                 .iter()
                                 .map(|&i| {
                                     let real_i = index_map.map_or(i, |m| m[i]);
-                                    tickable[real_i].0.get_entity().entity_id
+                                    tickable[real_i].get_entity().entity_id
                                 })
                                 .collect()
                         });
@@ -3580,7 +3619,7 @@ impl World {
                         || self.enter_chunk_lookup_cache(),
                         |_cache, chunk| {
                             for &index in chunk {
-                                let (entity, _) = &tickable[index];
+                                let entity = tickable[index];
                                 let base = entity.get_entity();
                                 if base.is_removed() {
                                     continue;
@@ -3602,7 +3641,7 @@ impl World {
             EntityTickPlan::Serial => {
                 let _chunk_cache = self.enter_chunk_lookup_cache();
                 let ticking = std::cell::OnceCell::new();
-                for (index, (entity, _)) in tickable.iter().enumerate() {
+                for (index, entity) in tickable.iter().enumerate() {
                     let base = entity.get_entity();
                     if base.is_removed() {
                         continue;
@@ -3631,7 +3670,7 @@ impl World {
                         let ticking = ticking.get_or_init(|| {
                             tickable
                                 .iter()
-                                .map(|(entity, _)| entity.get_entity().entity_id)
+                                .map(|entity| entity.get_entity().entity_id)
                                 .collect()
                         });
                         tick_passengers(entity.as_ref(), ticking, server);
@@ -3647,7 +3686,7 @@ impl World {
         if self.entity_type_count(&EntityType::FALLING_BLOCK) > 0
             || self.entity_type_count(&EntityType::INTERACTION) > 0
         {
-            for (entity, _) in &tickable {
+            for entity in &tickable {
                 if entity.get_entity().entity_type == &EntityType::FALLING_BLOCK
                     && let Some(falling) = entity
                         .cast_any()

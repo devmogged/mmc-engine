@@ -738,38 +738,53 @@ impl ItemEntity {
     }
 
     #[inline]
-    fn can_rest(&self, world: &World) -> bool {
+    fn can_rest_pos(&self, world: &World) -> Option<Vector3<f64>> {
         let entity = &self.entity;
+        // Check cheap relaxed atomics first before any multi-word AtomicCell (SeqLock) loads.
+        if !entity.on_ground.load(Relaxed)
+            || entity.removed.load(Relaxed)
+            || entity.no_physics.load(Relaxed)
+            || entity.first_tick.load(Relaxed)
+            || world.collidable_entity_count.load(Relaxed) != 0
+            || entity.yaw.load().to_bits() != entity.last_yaw.load().to_bits()
+            || entity.touching_water.load(Relaxed)
+            || entity.touching_lava.load(Relaxed)
+            || entity.touching_native_fluid.load(Relaxed)
+            || entity.is_in_powder_snow.load(Relaxed)
+            || entity.was_in_powder_snow.load(Relaxed)
+            || entity.fire_ticks.load(Relaxed) > 0
+            || entity.has_visual_fire.load(Relaxed)
+            || (entity.flags.load(Relaxed) & 1) != 0
+            || entity.has_portal_manager.load(Relaxed)
+            || entity.portal_cooldown.load(Relaxed) != 0
+            || entity.riding_cooldown.load(Relaxed) != 0
+            || entity.has_vehicle_flag.load(Relaxed)
+            || entity.has_passengers_flag.load(Relaxed)
+        {
+            return None;
+        }
+        if entity.velocity.load() != Vector3::default()
+            || entity.movement_multiplier.load() != Vector3::default()
+        {
+            return None;
+        }
         let pos = entity.pos.load();
-        entity.on_ground.load(Relaxed)
-            && !entity.no_physics.load(Relaxed)
-            && !entity.first_tick.load(Relaxed)
-            && entity.velocity.load() == Vector3::default()
-            && pos == entity.last_pos.load()
-            && entity.yaw.load().to_bits() == entity.last_yaw.load().to_bits()
-            && !entity.touching_water.load(Relaxed)
-            && !entity.touching_lava.load(Relaxed)
-            && !entity.touching_native_fluid.load(Relaxed)
-            && !entity.is_in_powder_snow.load(Relaxed)
-            && !entity.was_in_powder_snow.load(Relaxed)
-            && entity.fire_ticks.load(Relaxed) <= 0
-            && !entity.has_visual_fire.load(Relaxed)
-            && (entity.flags.load(Relaxed) & 1) == 0
-            && !entity.has_portal_manager.load(Relaxed)
-            && entity.portal_cooldown.load(Relaxed) == 0
-            && entity.riding_cooldown.load(Relaxed) == 0
-            && !entity.has_vehicle_flag.load(Relaxed)
-            && !entity.has_passengers_flag.load(Relaxed)
-            && entity.movement_multiplier.load() == Vector3::default()
-            && pos.y >= f64::from(world.get_bottom_y()) - 64.0
-            && world.collidable_entity_count.load(Relaxed) == 0
-            && !entity.removed.load(Relaxed)
+        (pos == entity.last_pos.load() && pos.y >= f64::from(world.get_bottom_y()) - 64.0)
+            .then_some(pos)
     }
 
     #[inline]
-    fn is_resting(&self, world: &World) -> bool {
-        self.resting_block_gen.load(Relaxed) == world.block_change_gen.load(Relaxed)
-            && self.can_rest(world)
+    fn can_rest(&self, world: &World) -> bool {
+        self.can_rest_pos(world).is_some()
+    }
+
+    #[inline]
+    fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
+        if self.resting_block_gen.load(Relaxed) == world.block_change_gen.load(Relaxed) {
+            self.can_rest_pos(world)
+        } else {
+            None
+        }
     }
 
     fn loss_vetoed(&self, world: &Arc<World>, cause: ItemLossCause) -> bool {
@@ -792,7 +807,14 @@ impl ItemEntity {
         let moved =
             BlockPos::floored_v(entity.last_pos.load()) != BlockPos::floored_v(entity.pos.load());
         let rate = if moved { 2 } else { 40 };
-        if entity.tick_count.load(Ordering::Relaxed) % rate == 0 {
+        let tick_count = entity.tick_count.load(Ordering::Relaxed);
+        self.process_age_and_merge_inner(tick_count, rate)
+    }
+
+    fn process_age_and_merge_inner(&self, tick_count: i32, rate: i32) -> bool {
+        let entity = &self.entity;
+
+        if tick_count % rate == 0 {
             self.merge_with_neighbours();
             if entity.removed.load(Ordering::SeqCst) {
                 return false;
@@ -911,11 +933,10 @@ impl EntityBase for ItemEntity {
     }
 
     fn is_trivially_isolated(&self) -> bool {
-        let entity = &self.entity;
-        let world = entity.world.load();
-        if !self.is_resting(&world) {
+        if self.resting_block_gen.load(Relaxed) == u64::MAX {
             return false;
         }
+        let entity = &self.entity;
         let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
         if next_tick % 40 == 0 {
             return false;
@@ -924,22 +945,28 @@ impl EntityBase for ItemEntity {
         if age != INFINITE_LIFETIME && age >= LIFETIME - 1 {
             return false;
         }
-        let y = entity.pos.load().y;
-        !self.item_tick.load().is_some_and(|hook| hook.applies(y))
-            && y >= f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+        let world = entity.world.load();
+        let Some(pos) = self.resting_pos(&world) else {
+            return false;
+        };
+        !self
+            .item_tick
+            .load()
+            .is_some_and(|hook| hook.applies(pos.y))
+            && pos.y >= f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
     }
 
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();
-        if self.is_resting(&world) {
+        if let Some(pos) = self.resting_pos(&world) {
             let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
             let entities = if next_tick % 40 == 0 {
                 MERGE_DISTANCE
             } else {
                 -1.0
             };
-            let y = entity.pos.load().y;
+            let y = pos.y;
             return Some(AuditedReach {
                 bounding_box: entity.bounding_box.load(),
                 motion: (0.0, 0.0),
@@ -1050,7 +1077,9 @@ impl EntityBase for ItemEntity {
             return;
         }
 
-        if entity.pos.load().y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+        let below_max_y = ITEM_BELOW_MAX_Y.load(Relaxed);
+        if below_max_y > i32::MIN
+            && entity.pos.load().y < f64::from(below_max_y)
             && let Some(hook) = ITEM_BELOW_HOOK.get()
             && hook(&entity.world.load_full(), self)
         {
@@ -1061,8 +1090,9 @@ impl EntityBase for ItemEntity {
         let world = entity.world.load();
         let block_gen = world.block_change_gen.load(Relaxed);
         if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
+            let tick_count = entity.tick_count.fetch_add(1, Relaxed).wrapping_add(1);
             self.decrement_pickup_delay();
-            let _ = self.process_age_and_merge();
+            let _ = self.process_age_and_merge_inner(tick_count, 40);
             return;
         }
         if self.resting_block_gen.load(Relaxed) != u64::MAX {
