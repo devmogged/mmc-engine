@@ -221,18 +221,21 @@ struct LastHurtByMob {
     game_time: i64,
 }
 
-/// Represents a living entity within the game world.
-///
-/// This struct encapsulates the core properties and behaviors of living entities, including players, mobs, and other creatures.
-#[repr(C)]
+/// Rarely written `LivingEntity` state, boxed on first write.
 #[derive(Default)]
 pub(super) struct ColdLivingState {
     delayed_death_loot: Option<DelayedDeathLoot>,
     immediate_death_drop_options: Option<ImmediateDeathDropOptions>,
     pub(super) last_damage_type: Option<DamageType>,
+    /// Modifier ids applied from the current item in each equipment slot.
+    /// Used to remove them on unequip without the previous stack.
     equipment_attribute_modifier_ids: FxHashMap<EquipmentSlot, Vec<(u8, String)>>,
 }
 
+/// Represents a living entity within the game world.
+///
+/// This struct encapsulates the core properties and behaviors of living entities, including players, mobs, and other creatures.
+#[repr(C)]
 pub struct LivingEntity {
     /// The underlying entity object, providing basic entity information and functionality.
     pub entity: Entity,
