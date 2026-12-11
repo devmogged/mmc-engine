@@ -598,14 +598,14 @@ impl BlockLightPropagator {
                         }
                     }
                     Chunk::Level(lvl) => {
+                        let mut light_engine = lvl
+                            .light_engine
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let block_sections = lvl
                             .section
                             .block_sections
                             .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let mut light_engine = lvl
-                            .light_engine
-                            .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let num_sections = block_sections.len().min(light_engine.block_light.len());
                         for section_idx in 0..num_sections {
