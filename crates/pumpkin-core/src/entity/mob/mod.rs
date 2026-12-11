@@ -276,6 +276,13 @@ impl SteeredMob<'_> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct MobCold {
+    pub(crate) pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
+    pub(crate) pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
+    pub(crate) sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
+}
+
 pub struct MobEntity {
     pub living_entity: LivingEntity,
     pub goals_selector: GoalSelector,
@@ -319,13 +326,11 @@ pub struct MobEntity {
     pub extra_death_loot_tables: std::sync::Mutex<Vec<String>>,
     pub death_loot_table_seed: AtomicI64,
     pub ambient_sound_time: AtomicI32,
-    pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
-    pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
+    cold: std::sync::OnceLock<Box<MobCold>>,
     pending_spawn_reason: AtomicCell<Option<spawn::EntitySpawnReason>>,
     mob_flags: AtomicU8,
     carrier_overrides: AtomicU16,
     forced_climbing: AtomicBool,
-    sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
     forced_sleep: AtomicBool,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
@@ -569,15 +574,23 @@ impl MobEntity {
             extra_death_loot_tables: std::sync::Mutex::new(Vec::new()),
             death_loot_table_seed: AtomicI64::new(0),
             ambient_sound_time: AtomicI32::new(0),
-            pending_riders: std::sync::Mutex::new(Vec::new()),
-            pending_vehicle: std::sync::Mutex::new(None),
+            cold: std::sync::OnceLock::new(),
             pending_spawn_reason: AtomicCell::new(None),
             mob_flags: AtomicU8::new(0),
             carrier_overrides: AtomicU16::new(0),
             forced_climbing: AtomicBool::new(false),
-            sleeping_pos: std::sync::Mutex::new(None),
             forced_sleep: AtomicBool::new(false),
         }
+    }
+
+    #[inline]
+    pub(crate) fn mob_cold(&self) -> Option<&MobCold> {
+        self.cold.get().map(Box::as_ref)
+    }
+
+    #[inline]
+    pub(crate) fn mob_cold_or_init(&self) -> &MobCold {
+        self.cold.get_or_init(|| Box::new(MobCold::default()))
     }
 
     /// Saved owner and sit command for logical pets on non-tamable carriers.
