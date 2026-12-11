@@ -244,6 +244,30 @@ impl VanillaGenerator {
         })
     }
 
+    /// Computes the world spawn position using only the dimension's multi-noise router,
+    /// avoiding full `VanillaGenerator` construction (terrain noise, surface rules, structure caches).
+    #[must_use]
+    pub fn find_spawn_position_for_seed(
+        seed: Seed,
+        dimension: &Dimension,
+    ) -> pumpkin_util::math::position::BlockPos {
+        let settings = NoiseSettings::from_dimension(dimension);
+        if settings.spawn_target.is_empty() {
+            return pumpkin_util::math::position::BlockPos::ZERO;
+        }
+        let random_config = GlobalRandomConfig::new(seed.0, settings.legacy_random_source);
+        let base = BaseNoiseRouters::from_dimension(dimension);
+        let multi_noise = ProtoNoiseRouters::generate_multi_noise(base, &random_config);
+        let mut sampler =
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+                &multi_noise,
+            );
+        crate::biome::position_finder::SpawnFinder::find_spawn_position(
+            settings.spawn_target,
+            &mut sampler,
+        )
+    }
+
     #[must_use]
     pub fn find_spawn_position(&self) -> pumpkin_util::math::position::BlockPos {
         if self.settings.spawn_target.is_empty() {

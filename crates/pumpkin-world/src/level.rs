@@ -327,9 +327,9 @@ impl Level {
             structure_overrides.as_deref(),
             worldgen,
         ));
-        if let Some(cache) = world_gen.global_structure_cache() {
-            cache.ensure_strongholds_generated();
-        }
+        // Stronghold rings are resolved lazily per-ring-task in `is_stronghold_chunk` /
+        // `collect_strongholds_in_range` and computed on demand by `get_stronghold_chunks`
+        // / `try_get_stronghold_chunks`, avoiding an eager background Rayon pool at boot.
 
         let target_format =
             crate::chunk::io::converter::RegionFormat::from_config(&level_config.chunk);
@@ -764,48 +764,52 @@ impl Level {
         };
 
         // 1. Process active chunks (random ticks, block entities)
-        for pos in active_chunks {
-            if let Some(chunk) = self.loaded_chunks.get(pos) {
-                let chunk = chunk.value();
-                let chunk_x_base = chunk.x * 16;
-                let chunk_z_base = chunk.z * 16;
-                // Use the bitmask to skip sections
-                let mut ticking_sections = chunk.section.randomly_ticking_sections().peekable();
-                if ticking_sections.peek().is_some() {
-                    let sections = chunk
-                        .section
-                        .block_sections
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let min_y = chunk.section.min_y;
+        if samples_per_section > 0 && !active_chunks.is_empty() {
+            let mut rng = rand::rng();
+            for pos in active_chunks {
+                if let Some(chunk) = self.loaded_chunks.get(pos) {
+                    let chunk = chunk.value();
+                    let chunk_x_base = chunk.x * 16;
+                    let chunk_z_base = chunk.z * 16;
+                    // Use the bitmask to skip sections
+                    let mut ticking_sections = chunk.section.randomly_ticking_sections().peekable();
+                    if ticking_sections.peek().is_some() {
+                        let sections = chunk
+                            .section
+                            .block_sections
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let min_y = chunk.section.min_y;
 
-                    for i in ticking_sections {
-                        let y_base = min_y + (i as i32 * 16);
-                        for _ in 0..samples_per_section {
-                            let r = rand::random::<u32>();
-                            let x_offset = (r & 0xF) as usize;
-                            let z_offset = (r >> 8 & 0xF) as usize;
-                            let y_in_section = ((r >> 4) & 0xF) as usize;
+                        for i in ticking_sections {
+                            let y_base = min_y + (i as i32 * 16);
+                            for _ in 0..samples_per_section {
+                                let r = rand::RngExt::random::<u32>(&mut rng);
+                                let x_offset = (r & 0xF) as usize;
+                                let z_offset = (r >> 8 & 0xF) as usize;
+                                let y_in_section = ((r >> 4) & 0xF) as usize;
 
-                            let block_state_id = sections[i].get(x_offset, y_in_section, z_offset);
-                            let tick_block = has_random_ticks(block_state_id);
-                            let tick_fluid = has_random_ticking_fluid(block_state_id);
-                            let custom_block = tick_block && !block_state_id.is_vanilla();
-                            let position = BlockPos::new(
-                                chunk_x_base + x_offset as i32,
-                                y_base + y_in_section as i32,
-                                chunk_z_base + z_offset as i32,
-                            );
-                            if custom_block {
-                                ticks.content_random_ticks.push((position, block_state_id));
-                            }
-                            let tick_block = tick_block && !custom_block;
-                            if tick_block || tick_fluid {
-                                ticks.random_ticks.push(RandomTickSample {
-                                    position,
-                                    tick_block,
-                                    tick_fluid,
-                                });
+                                let block_state_id =
+                                    sections[i].get(x_offset, y_in_section, z_offset);
+                                let tick_block = has_random_ticks(block_state_id);
+                                let tick_fluid = has_random_ticking_fluid(block_state_id);
+                                let custom_block = tick_block && !block_state_id.is_vanilla();
+                                let position = BlockPos::new(
+                                    chunk_x_base + x_offset as i32,
+                                    y_base + y_in_section as i32,
+                                    chunk_z_base + z_offset as i32,
+                                );
+                                if custom_block {
+                                    ticks.content_random_ticks.push((position, block_state_id));
+                                }
+                                let tick_block = tick_block && !custom_block;
+                                if tick_block || tick_fluid {
+                                    ticks.random_ticks.push(RandomTickSample {
+                                        position,
+                                        tick_block,
+                                        tick_fluid,
+                                    });
+                                }
                             }
                         }
                     }
@@ -815,35 +819,41 @@ impl Level {
 
         // 2. Process chunks with scheduled ticks
         // We collect keys first to avoid holding DashSet shard lock while accessing loaded_chunks (deadlock risk)
-        let scheduled_chunk_pos: Vec<_> = self
-            .chunks_with_scheduled_ticks
-            .iter()
-            .map(|p| *p)
-            .collect();
-        for pos in scheduled_chunk_pos {
-            if let Some(chunk) = self.loaded_chunks.get(&pos) {
-                let chunk = chunk.value();
-                let mut block = chunk.block_ticks.step_tick();
-                let mut fluid = chunk.fluid_ticks.step_tick();
-                let pending = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
-                if pending || !block.is_empty() || !fluid.is_empty() {
-                    // The remaining delays and the removal of dispatched ticks are save data.
-                    chunk.mark_dirty(true);
-                }
-                ticks.block_ticks.append(&mut block);
-                ticks.fluid_ticks.append(&mut fluid);
+        if !self.chunks_with_scheduled_ticks.is_empty() {
+            let scheduled_chunk_pos: Vec<_> = self
+                .chunks_with_scheduled_ticks
+                .iter()
+                .map(|p| *p)
+                .collect();
+            for pos in scheduled_chunk_pos {
+                if let Some(chunk) = self.loaded_chunks.get(&pos) {
+                    let chunk = chunk.value();
+                    let mut block = chunk.block_ticks.step_tick();
+                    let mut fluid = chunk.fluid_ticks.step_tick();
+                    let pending = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
+                    if pending || !block.is_empty() || !fluid.is_empty() {
+                        // The remaining delays and the removal of dispatched ticks are save data.
+                        chunk.mark_dirty(true);
+                    }
+                    ticks.block_ticks.append(&mut block);
+                    ticks.fluid_ticks.append(&mut fluid);
 
-                // Remove from set if it no longer has ticks
-                if !pending {
-                    self.chunks_with_scheduled_ticks.remove(&pos);
+                    // Remove from set if it no longer has ticks
+                    if !pending {
+                        self.chunks_with_scheduled_ticks.remove(&pos);
+                    }
+                } else {
+                    self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
                 }
-            } else {
-                self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+            }
+
+            if ticks.block_ticks.len() > 1 {
+                ticks.block_ticks.sort_unstable();
+            }
+            if ticks.fluid_ticks.len() > 1 {
+                ticks.fluid_ticks.sort_unstable();
             }
         }
-
-        ticks.block_ticks.sort_unstable();
-        ticks.fluid_ticks.sort_unstable();
 
         ticks
     }

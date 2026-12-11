@@ -3129,23 +3129,56 @@ impl World {
 
         let t_entities = std::time::Instant::now();
         let (tickable, idle_entities): (Vec<&Arc<dyn EntityBase>>, Vec<_>) =
-            if entity_count >= 16_384 {
-                entities_to_tick.par_iter().partition_map(|entity| {
-                    let base = entity.get_entity();
-                    let entity_chunk = base.chunk_pos.load();
-                    if active_loaded_chunks.contains(&entity_chunk) {
-                        rayon::iter::Either::Left(entity)
-                    } else {
-                        rayon::iter::Either::Right((base.entity_id, base.bounding_box.load()))
-                    }
-                })
+            if entity_count >= 4_096 {
+                let parts: Vec<(Vec<&Arc<dyn EntityBase>>, Vec<_>)> = entities_to_tick
+                    .par_chunks(512)
+                    .map(|slice| {
+                        let mut tickable = Vec::with_capacity(slice.len());
+                        let mut idle = Vec::new();
+                        let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
+                        for entity in slice {
+                            let base = entity.get_entity();
+                            let entity_chunk = base.chunk_pos.load();
+                            let is_active = match last_chunk {
+                                Some((prev, active)) if prev == entity_chunk => active,
+                                _ => {
+                                    let active = active_loaded_chunks.contains(&entity_chunk);
+                                    last_chunk = Some((entity_chunk, active));
+                                    active
+                                }
+                            };
+                            if is_active {
+                                tickable.push(entity);
+                            } else {
+                                idle.push((base.entity_id, base.bounding_box.load()));
+                            }
+                        }
+                        (tickable, idle)
+                    })
+                    .collect();
+                let mut tickable = Vec::with_capacity(entity_count);
+                let mut idle = Vec::new();
+                for (t, i) in parts {
+                    tickable.extend(t);
+                    idle.extend(i);
+                }
+                (tickable, idle)
             } else {
                 let mut tickable = Vec::with_capacity(entity_count);
                 let mut idle = Vec::new();
+                let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
                 for entity in entities_to_tick.iter() {
                     let base = entity.get_entity();
                     let entity_chunk = base.chunk_pos.load();
-                    if active_loaded_chunks.contains(&entity_chunk) {
+                    let is_active = match last_chunk {
+                        Some((prev, active)) if prev == entity_chunk => active,
+                        _ => {
+                            let active = active_loaded_chunks.contains(&entity_chunk);
+                            last_chunk = Some((entity_chunk, active));
+                            active
+                        }
+                    };
+                    if is_active {
                         tickable.push(entity);
                     } else {
                         idle.push((base.entity_id, base.bounding_box.load()));
@@ -4418,68 +4451,71 @@ impl World {
         self.level.light_engine.flush_updates(&self.level);
         let t3 = dbg_timing.then(std::time::Instant::now);
 
-        // 2. Parallel Fluid Ticks via Rayon
-        let world = self.clone();
-        tick_data
-            .fluid_ticks
-            .par_chunks(BATCH_SIZE)
-            .for_each(|batch| {
-                let world = world.clone();
-                for scheduled_tick in batch {
-                    let pos = scheduled_tick.position;
-                    let fluid = world.get_fluid(&pos);
-                    if (fluid.id >= Fluid::VANILLA_COUNT
-                        || scheduled_tick.value.id >= Fluid::VANILLA_COUNT)
-                        && !fluid.matches_type(scheduled_tick.value)
-                    {
-                        continue;
-                    }
-                    if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
-                        pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
-                    }
+        // 2. Fluid Ticks (skip Rayon dispatch for empty or small batches)
+        let run_fluid_batch = |batch: &[pumpkin_world::tick::OrderedTick<&'static Fluid>]| {
+            for scheduled_tick in batch {
+                let pos = scheduled_tick.position;
+                let fluid = self.get_fluid(&pos);
+                if (fluid.id >= Fluid::VANILLA_COUNT
+                    || scheduled_tick.value.id >= Fluid::VANILLA_COUNT)
+                    && !fluid.matches_type(scheduled_tick.value)
+                {
+                    continue;
                 }
-            });
-
-        // 3. Parallel Random Ticks via Rayon
-        let world = self.clone();
-        tick_data
-            .random_ticks
-            .par_chunks(BATCH_SIZE)
-            .for_each(|batch| {
-                let world = world.clone();
-                for scheduled_tick in batch {
-                    let pos = scheduled_tick.position;
-                    let (block, fluid) =
-                        match (scheduled_tick.tick_block, scheduled_tick.tick_fluid) {
-                            (true, true) => {
-                                let (b, f) = world.get_block_and_fluid(&pos);
-                                (Some(b), Some(f))
-                            }
-                            (true, false) => (Some(world.get_block(&pos)), None),
-                            (false, true) => (None, Some(world.get_fluid(&pos))),
-                            (false, false) => (None, None),
-                        };
-
-                    if let Some(block) = block
-                        && block.id.as_u16() < pumpkin_data::BlockId::COUNT
-                        && let Some(pumpkin_block) =
-                            world.block_registry.get_pumpkin_block(block.id)
-                    {
-                        pumpkin_block.random_tick(RandomTickArgs {
-                            world: &world,
-                            block,
-                            position: &pos,
-                        });
-                    }
-
-                    if let Some(fluid) = fluid
-                        && let Some(pumpkin_fluid) =
-                            world.block_registry.get_pumpkin_fluid(fluid.id)
-                    {
-                        pumpkin_fluid.random_tick(fluid, &world, &pos);
-                    }
+                if let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id) {
+                    pumpkin_fluid.on_scheduled_tick(self, fluid, &pos);
                 }
-            });
+            }
+        };
+        if tick_data.fluid_ticks.len() > BATCH_SIZE {
+            tick_data
+                .fluid_ticks
+                .par_chunks(BATCH_SIZE)
+                .for_each(run_fluid_batch);
+        } else if !tick_data.fluid_ticks.is_empty() {
+            run_fluid_batch(&tick_data.fluid_ticks);
+        }
+
+        // 3. Random Ticks (skip Rayon dispatch for empty or small batches)
+        let run_random_batch = |batch: &[pumpkin_world::level::RandomTickSample]| {
+            for scheduled_tick in batch {
+                let pos = scheduled_tick.position;
+                let (block, fluid) = match (scheduled_tick.tick_block, scheduled_tick.tick_fluid) {
+                    (true, true) => {
+                        let (b, f) = self.get_block_and_fluid(&pos);
+                        (Some(b), Some(f))
+                    }
+                    (true, false) => (Some(self.get_block(&pos)), None),
+                    (false, true) => (None, Some(self.get_fluid(&pos))),
+                    (false, false) => (None, None),
+                };
+
+                if let Some(block) = block
+                    && block.id.as_u16() < pumpkin_data::BlockId::COUNT
+                    && let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id)
+                {
+                    pumpkin_block.random_tick(RandomTickArgs {
+                        world: self,
+                        block,
+                        position: &pos,
+                    });
+                }
+
+                if let Some(fluid) = fluid
+                    && let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id)
+                {
+                    pumpkin_fluid.random_tick(fluid, self, &pos);
+                }
+            }
+        };
+        if tick_data.random_ticks.len() > BATCH_SIZE {
+            tick_data
+                .random_ticks
+                .par_chunks(BATCH_SIZE)
+                .for_each(run_random_batch);
+        } else if !tick_data.random_ticks.is_empty() {
+            run_random_batch(&tick_data.random_ticks);
+        }
 
         natural_spawner::spawn_pending_generation(self);
 
