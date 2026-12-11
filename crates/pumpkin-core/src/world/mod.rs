@@ -4244,7 +4244,35 @@ impl World {
         }
     }
 
+    /// Matches vanilla `ChunkMap.isChunkOnTrackedBorder`: true iff `(pos.x, pos.y)` is
+    /// tracked by the player and at least one of its 8 immediate neighbor chunks is not.
+    #[inline]
+    fn is_chunk_on_tracked_border(
+        watched: &pumpkin_world::cylindrical_chunk_iterator::Cylindrical,
+        sender: &crate::net::chunk_sender::ChunkSender,
+        pos: Vector2<i32>,
+    ) -> bool {
+        if !watched.is_within_distance(pos.x, pos.y)
+            || sender.is_waiting_for_world_change()
+            || !sender.is_chunk_ready(&pos)
+        {
+            return false;
+        }
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dz| {
+                (dx != 0 || dz != 0)
+                    && (!watched.is_within_distance(pos.x + dx, pos.y + dz)
+                        || !sender.is_chunk_ready(&Vector2::new(pos.x + dx, pos.y + dz)))
+            })
+        })
+    }
+
     /// Publish the final changed light sections after block changes and chunk batches.
+    ///
+    /// Matches vanilla `ChunkHolder.broadcastChanges` (`playerProvider.getPlayers(pos, true)`):
+    /// Java clients recompute light locally from `CBlockUpdate` / `CMultiBlockUpdate`, so
+    /// `CLightUpdate` is only sent to players for whom the chunk lies on the tracked border
+    /// (`ChunkMap.isChunkOnTrackedBorder`), where light can cross from an untracked neighbor.
     pub(crate) fn flush_light_updates(&self) {
         self.level.light_engine.flush_updates(&self.level);
         let players = self.players.load();
@@ -4255,19 +4283,15 @@ impl World {
                     let ClientPlatform::Java(client) = player.client.as_ref() else {
                         return None;
                     };
-                    if !player
-                        .watched_section
-                        .load()
-                        .is_within_distance(pos.x, pos.y)
-                    {
+                    let watched = player.watched_section.load();
+                    if !watched.is_within_distance(pos.x, pos.y) {
                         return None;
                     }
                     let sender = player
                         .chunk_sender
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    (sender.is_chunk_ready(&pos) && !sender.is_waiting_for_world_change())
-                        .then_some(client)
+                    Self::is_chunk_on_tracked_border(&watched, &sender, pos).then_some(client)
                 })
                 .collect();
             let packet = self
