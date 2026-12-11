@@ -33,6 +33,9 @@ struct FlatNode {
     len: u32,
 }
 
+#[cfg(target_arch = "x86_64")]
+static HAS_AVX2: LazyLock<bool> = LazyLock::new(|| std::arch::is_x86_feature_detected!("avx2"));
+
 impl FlatNode {
     #[inline]
     fn squared_distance(&self, p: &[i32; 7]) -> i64 {
@@ -44,6 +47,44 @@ impl FlatNode {
         let d5 = (p[5] - self.max[5]).max(self.min[5] - p[5]).max(0) as i64;
         let d6 = (p[6] - self.max[6]).max(self.min[6] - p[6]).max(0) as i64;
         d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn squared_distance_avx2(
+        &self,
+        pv: std::arch::x86_64::__m256i,
+        zero: std::arch::x86_64::__m256i,
+        mask7: std::arch::x86_64::__m256i,
+    ) -> i64 {
+        use std::arch::x86_64::{
+            __m256i, _mm_add_epi64, _mm_cvtsi128_si64, _mm_unpackhi_epi64, _mm256_add_epi64,
+            _mm256_and_si256, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256,
+            _mm256_max_epi32, _mm256_mul_epi32, _mm256_srli_epi64, _mm256_sub_epi32,
+        };
+        // SAFETY: FlatNode is #[repr(C, align(64))] with 64 bytes total:
+        // min starts at byte 0 (32 bytes readable), max starts at byte 28 (32 bytes readable:
+        // 28..56 = max[0..7], 56..60 = child_or_leaf, masked off by mask7).
+        #[expect(clippy::cast_ptr_alignment)]
+        let minv = unsafe { _mm256_loadu_si256(self.min.as_ptr().cast::<__m256i>()) };
+        // SAFETY: Same 64-byte FlatNode invariant; max starts at byte 28, leaving 36 >= 32 bytes.
+        #[expect(clippy::cast_ptr_alignment)]
+        let maxv = unsafe { _mm256_loadu_si256(self.max.as_ptr().cast::<__m256i>()) };
+        let d = _mm256_max_epi32(
+            _mm256_max_epi32(_mm256_sub_epi32(pv, maxv), _mm256_sub_epi32(minv, pv)),
+            zero,
+        );
+        let d = _mm256_and_si256(d, mask7);
+        let even_sq = _mm256_mul_epi32(d, d);
+        let odd = _mm256_srli_epi64(d, 32);
+        let odd_sq = _mm256_mul_epi32(odd, odd);
+        let sum4 = _mm256_add_epi64(even_sq, odd_sq);
+        let hi = _mm256_extracti128_si256(sum4, 1);
+        let lo = _mm256_castsi256_si128(sum4);
+        let sum2 = _mm_add_epi64(lo, hi);
+        let sum1 = _mm_add_epi64(sum2, _mm_unpackhi_epi64(sum2, sum2));
+        _mm_cvtsi128_si64(sum1)
     }
 }
 
@@ -160,6 +201,14 @@ impl FlatBiomeTree {
         } else {
             (i64::MAX, 0)
         };
+        #[cfg(target_arch = "x86_64")]
+        if *HAS_AVX2 {
+            // SAFETY: HAS_AVX2 guarantees AVX2 is supported on this CPU.
+            unsafe { self.search_avx2_entry(&p, &mut best_dist, &mut best_idx) };
+        } else {
+            self.search(0, self.root_len, &p, &mut best_dist, &mut best_idx);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
         self.search(0, self.root_len, &p, &mut best_dist, &mut best_idx);
         let leaf_idx = (!self.nodes[best_idx].child_or_leaf) as usize;
         let biome = self.leaves[leaf_idx];
@@ -206,6 +255,69 @@ impl FlatBiomeTree {
                 }
             }
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn search_avx2_entry(&self, p: &[i32; 7], best_dist: &mut i64, best_node: &mut usize) {
+        use std::arch::x86_64::{
+            __m256i, _mm256_loadu_si256, _mm256_setr_epi32, _mm256_setzero_si256,
+        };
+        let p8 = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], 0];
+        // SAFETY: p8 is an 8-element i32 array (32 bytes), and _mm256_loadu_si256 allows unaligned loads.
+        #[expect(clippy::cast_ptr_alignment)]
+        let pv = unsafe { _mm256_loadu_si256(p8.as_ptr().cast::<__m256i>()) };
+        let zero = _mm256_setzero_si256();
+        let mask7 = _mm256_setr_epi32(-1, -1, -1, -1, -1, -1, -1, 0);
+        // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
+        let _ =
+            unsafe { self.search_avx2(0, self.root_len, pv, zero, mask7, best_dist, best_node) };
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[expect(clippy::too_many_arguments)]
+    unsafe fn search_avx2(
+        &self,
+        start: usize,
+        len: usize,
+        pv: std::arch::x86_64::__m256i,
+        zero: std::arch::x86_64::__m256i,
+        mask7: std::arch::x86_64::__m256i,
+        best_dist: &mut i64,
+        best_node: &mut usize,
+    ) -> bool {
+        let children = &self.nodes[start..start + len];
+        for (i, node) in children.iter().enumerate() {
+            // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
+            let dist = unsafe { node.squared_distance_avx2(pv, zero, mask7) };
+            if dist >= *best_dist {
+                continue;
+            }
+            if node.child_or_leaf < 0 {
+                *best_dist = dist;
+                *best_node = start + i;
+                if dist == 0 {
+                    return true;
+                }
+            } else {
+                // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
+                if unsafe {
+                    self.search_avx2(
+                        node.child_or_leaf as usize,
+                        node.len as usize,
+                        pv,
+                        zero,
+                        mask7,
+                        best_dist,
+                        best_node,
+                    )
+                } {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
