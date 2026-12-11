@@ -423,7 +423,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn take_walk_path_types_scratch() -> FxHashMap<Vector3<i32>, PathType> {
+pub(crate) fn take_walk_path_types_scratch() -> FxHashMap<Vector3<i32>, PathType> {
     let mut map = WALK_PATH_TYPES_SCRATCH
         .with(|cell| cell.borrow_mut().take())
         .unwrap_or_default();
@@ -431,7 +431,7 @@ fn take_walk_path_types_scratch() -> FxHashMap<Vector3<i32>, PathType> {
     map
 }
 
-fn return_walk_path_types_scratch(mut map: FxHashMap<Vector3<i32>, PathType>) {
+pub(crate) fn return_walk_path_types_scratch(mut map: FxHashMap<Vector3<i32>, PathType>) {
     if map.capacity() == 0 {
         return;
     }

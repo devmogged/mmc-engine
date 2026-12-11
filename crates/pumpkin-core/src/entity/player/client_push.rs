@@ -89,7 +89,7 @@ impl Player {
         let entity = self.get_entity();
         if entity.sync_velocity.swap(false, Ordering::SeqCst) {
             // The server velocity already holds the pushes
-            entity.push_impulse.store(Vector3::default());
+            entity.clear_push_impulse();
             entity.velocity_dirty.store(false, Ordering::SeqCst);
             self.send_hurt_velocity();
             return;
@@ -101,7 +101,7 @@ impl Player {
             entity.send_velocity_to_watchers();
         }
         let Some(client) = self.client.bedrock() else {
-            entity.push_impulse.store(Vector3::default());
+            entity.clear_push_impulse();
             return;
         };
         // `SetActorMotion` replaces velocity, there is no add-impulse packet. Until an
@@ -117,7 +117,7 @@ impl Player {
         if since_motion <= i64::from(round_trip) || !input_caught_up {
             return;
         }
-        let push = entity.push_impulse.swap(Vector3::default());
+        let push = entity.take_push_impulse();
         if push == Vector3::default() {
             return;
         }

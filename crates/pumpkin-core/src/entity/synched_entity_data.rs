@@ -93,7 +93,7 @@ impl CanonicalBytes {
 
 pub struct DataItem {
     pub tracked: TrackedData,
-    pub serializer: Box<dyn ErasedSerializer>,
+    pub serializer: Option<Box<dyn ErasedSerializer>>,
     pub canonical_bytes: CanonicalBytes,
     pub dirty: bool,
     pub is_default: bool,
@@ -139,7 +139,7 @@ impl SynchedEntityData {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let new_item = DataItem {
             tracked,
-            serializer: Box::new(holder),
+            serializer: None,
             canonical_bytes,
             dirty: false,
             is_default: true,
@@ -189,19 +189,22 @@ impl SynchedEntityData {
             if let Some(item) = items.iter_mut().find(|item| item.tracked == tracked) {
                 if item.canonical_bytes.as_slice() == scratch.as_slice() {
                     if force {
+                        if item.serializer.is_none() {
+                            item.serializer = Some(Box::new(holder));
+                        }
                         item.dirty = true;
                         self.is_dirty.store(true, Ordering::Release);
                     }
                     return false;
                 }
                 item.canonical_bytes = CanonicalBytes::from_slice(&scratch);
-                item.serializer = Box::new(holder);
+                item.serializer = Some(Box::new(holder));
                 item.dirty = true;
                 item.is_default = false;
             } else {
                 items.push(DataItem {
                     tracked,
-                    serializer: Box::new(holder),
+                    serializer: Some(Box::new(holder)),
                     canonical_bytes: CanonicalBytes::from_slice(&scratch),
                     dirty: true,
                     is_default: false,
@@ -232,16 +235,24 @@ impl SynchedEntityData {
         let mut buf = Vec::new();
         let mut has_any = false;
 
+        let is_canonical = *version == JavaMinecraftVersion::V_26_3;
         for item in items.iter() {
             if item.dirty {
-                let before_len = buf.len();
-                if item
-                    .serializer
-                    .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
-                    .is_ok()
-                    && buf.len() > before_len
-                {
-                    has_any = true;
+                if is_canonical {
+                    let bytes = item.canonical_bytes.as_slice();
+                    if !bytes.is_empty() {
+                        buf.extend_from_slice(bytes);
+                        has_any = true;
+                    }
+                } else if let Some(serializer) = item.serializer.as_ref() {
+                    let before_len = buf.len();
+                    if serializer
+                        .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
+                        .is_ok()
+                        && buf.len() > before_len
+                    {
+                        has_any = true;
+                    }
                 }
             }
         }
@@ -292,16 +303,24 @@ impl SynchedEntityData {
         let mut buf = Vec::new();
         let mut has_any = false;
 
+        let is_canonical = *version == JavaMinecraftVersion::V_26_3;
         for item in items.iter() {
             if !item.is_default {
-                let before_len = buf.len();
-                if item
-                    .serializer
-                    .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
-                    .is_ok()
-                    && buf.len() > before_len
-                {
-                    has_any = true;
+                if is_canonical {
+                    let bytes = item.canonical_bytes.as_slice();
+                    if !bytes.is_empty() {
+                        buf.extend_from_slice(bytes);
+                        has_any = true;
+                    }
+                } else if let Some(serializer) = item.serializer.as_ref() {
+                    let before_len = buf.len();
+                    if serializer
+                        .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
+                        .is_ok()
+                        && buf.len() > before_len
+                    {
+                        has_any = true;
+                    }
                 }
             }
         }

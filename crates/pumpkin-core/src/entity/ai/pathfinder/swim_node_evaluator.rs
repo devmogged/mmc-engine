@@ -104,20 +104,31 @@ impl SwimNodeEvaluator {
 
 impl NodeEvaluator for SwimNodeEvaluator {
     fn prepare(&mut self, context: PathfindingContext, mob_data: MobData) {
-        self.base.nodes.clear();
+        if self.base.nodes.capacity() == 0 {
+            self.base.nodes =
+                crate::entity::ai::pathfinder::node_evaluator::take_eval_nodes_scratch();
+        } else {
+            self.base.nodes.clear();
+        }
         self.base.entity_width = mob_data.get_bb_width();
         self.base.entity_height = mob_data.get_bb_height();
         self.base.entity_depth = mob_data.get_bb_width();
 
         self.base.context = Some(context);
         self.base.mob_data = Some(mob_data);
-        self.path_types_cache.clear();
+        if self.path_types_cache.capacity() == 0 {
+            self.path_types_cache =
+                crate::entity::ai::pathfinder::walk_node_evaluator::take_walk_path_types_scratch();
+        } else {
+            self.path_types_cache.clear();
+        }
     }
 
     fn done(&mut self) {
-        self.base.context = None;
-        self.base.mob_data = None;
-        self.path_types_cache.clear();
+        self.base.reset();
+        crate::entity::ai::pathfinder::walk_node_evaluator::return_walk_path_types_scratch(
+            std::mem::take(&mut self.path_types_cache),
+        );
     }
 
     fn get_start(&mut self) -> Option<Node> {

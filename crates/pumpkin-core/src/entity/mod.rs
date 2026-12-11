@@ -1907,6 +1907,8 @@ struct EntityCold {
     last_crystal_sound_play_tick: AtomicI32,
     damage_immunities: std::sync::Mutex<Vec<DamageType>>,
     portal_manager: std::sync::Mutex<Option<Box<PortalProcessor>>>,
+    default_dimensions: AtomicCell<Option<EntityDimensions>>,
+    push_impulse: AtomicCell<Vector3<f64>>,
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
@@ -1991,8 +1993,6 @@ pub struct Entity {
     pub bounding_box: EntityBoundingBox,
     ///The size (width and height) of the bounding box
     pub entity_dimension: AtomicCell<EntityDimensions>,
-    /// Vanilla `getDefaultDimensions` when it differs from the type size (baby, slime, ...)
-    default_dimensions: AtomicCell<Option<EntityDimensions>>,
     /// Embedder collision overrides, restored from the registered type on load.
     pub(crate) native_dimensions: AtomicCell<Option<EntityDimensions>>,
     pub(crate) native_dimensions_dirty: AtomicBool,
@@ -2081,9 +2081,6 @@ pub struct Entity {
     pub requires_precise_position: AtomicBool,
     /// velocity goes to the own client
     pub sync_velocity: AtomicBool,
-    /// Unsent entity pushes on a player. Bedrock clients don't predict them, so they stay
-    /// pending at full size until `SetActorMotion` can layer them on the last client delta.
-    pub push_impulse: AtomicCell<Vector3<f64>>,
     /// Set when an Entity is to be removed but could still be referenced
     pub removed: AtomicBool,
     /// The last sent yaw value (encoded as u8) for change detection
@@ -2198,6 +2195,20 @@ impl Entity {
     #[inline]
     fn cold_or_init(&self) -> &EntityCold {
         self.cold.get_or_init(|| Box::new(EntityCold::default()))
+    }
+
+    #[inline]
+    pub(crate) fn clear_push_impulse(&self) {
+        if let Some(cold) = self.cold() {
+            cold.push_impulse.store(Vector3::default());
+        }
+    }
+
+    #[inline]
+    pub(crate) fn take_push_impulse(&self) -> Vector3<f64> {
+        self.cold().map_or_else(Vector3::default, |cold| {
+            cold.push_impulse.swap(Vector3::default())
+        })
     }
 
     #[inline]
@@ -2349,7 +2360,6 @@ impl Entity {
             pose: AtomicCell::new(EntityPose::Standing),
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
-            default_dimensions: AtomicCell::new(None),
             native_dimensions: AtomicCell::new(None),
             native_dimensions_dirty: AtomicBool::new(false),
             mob_sounds: std::sync::OnceLock::new(),
@@ -2403,7 +2413,6 @@ impl Entity {
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
-            push_impulse: AtomicCell::new(Vector3::default()),
             removed: AtomicBool::new(false),
             last_sent_yaw: AtomicU8::new(0),
             last_sent_pitch: AtomicU8::new(0),
@@ -2840,8 +2849,8 @@ impl Entity {
             return pose_dimensions.dimensions.scale(self.scale.load());
         }
         let default = self
-            .default_dimensions
-            .load()
+            .cold()
+            .and_then(|cold| cold.default_dimensions.load())
             .unwrap_or_else(|| Self::age_dimensions(self.entity_type, baby));
         // Vanilla `Warden.getDefaultDimensions`: fixed 1 high while in the ground, unscaled
         if self.entity_type == &EntityType::WARDEN
@@ -3723,7 +3732,8 @@ impl Entity {
         self.velocity.store(self.velocity.load() + impulse);
         self.velocity_dirty.store(true, Ordering::SeqCst);
         if self.entity_type == &EntityType::PLAYER {
-            self.push_impulse.store(self.push_impulse.load() + impulse);
+            let push_impulse = &self.cold_or_init().push_impulse;
+            push_impulse.store(push_impulse.load() + impulse);
         }
     }
 
@@ -5449,7 +5459,9 @@ impl Entity {
 
     /// Vanilla `getDefaultDimensions` changed, e.g. a baby growing up.
     pub fn set_default_dimensions(&self, dimensions: EntityDimensions) {
-        self.default_dimensions.store(Some(dimensions));
+        self.cold_or_init()
+            .default_dimensions
+            .store(Some(dimensions));
         self.refresh_dimensions();
     }
 
