@@ -540,6 +540,10 @@ impl Level {
     }
 
     #[must_use]
+    pub(crate) fn world_gen_if_initialized(&self) -> Option<Arc<WorldGenerator>> {
+        self.world_gen.load_full()
+    }
+
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
         if let Some(generator) = self.world_gen.load_full() {
             return generator;

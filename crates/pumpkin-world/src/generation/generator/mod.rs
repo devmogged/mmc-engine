@@ -104,6 +104,13 @@ impl WorldGenerator {
         }
     }
 
+    /// Clears transient worldgen caches (structure starts) when generation is idle.
+    pub fn clear_transient_caches(&self) {
+        if let Self::Noise(noise_gen) = self {
+            noise_gen.global_structure_cache.clear_structure_starts();
+        }
+    }
+
     #[must_use]
     pub fn seed(&self) -> u64 {
         match self {

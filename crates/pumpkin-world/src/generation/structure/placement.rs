@@ -157,6 +157,19 @@ struct RingTask {
 }
 
 impl GlobalStructureCache {
+    /// Drops cached structure starts and shrinks their maps once chunk generation goes idle.
+    pub fn clear_structure_starts(&self) {
+        if let Some(cache) = self.structure_starts.get() {
+            let mut guard = cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.hot.clear();
+            guard.warm.clear();
+            guard.hot.shrink_to_fit();
+            guard.warm.shrink_to_fit();
+        }
+    }
+
     /// Creates a new, empty global structure cache.
     #[must_use]
     pub fn new() -> Self {

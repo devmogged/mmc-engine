@@ -1442,6 +1442,26 @@ impl GenerationSchedule {
                     && self.running_gen_count == 0
                     && self.last_heap_trim.elapsed() >= std::time::Duration::from_secs(5)
                 {
+                    if self.running_task_count == 0 {
+                        if self.graph.nodes.is_empty() && self.graph.edges.is_empty() {
+                            self.graph = DAG::default();
+                        }
+                        if self.queue.is_empty() && self.queue.capacity() > 64 {
+                            self.queue.shrink_to_fit();
+                        }
+                        if self.waiting_for_chunks.is_empty()
+                            && self.waiting_for_chunks.capacity() > 64
+                        {
+                            self.waiting_for_chunks.shrink_to_fit();
+                        }
+                        if self.unload_chunks.is_empty() && self.unload_chunks.capacity() > 64 {
+                            self.unload_chunks.shrink_to_fit();
+                        }
+                        if let Some(world_gen) = level.world_gen_if_initialized() {
+                            world_gen.clear_transient_caches();
+                        }
+                        crate::generation::structure::template::global_cache().clear();
+                    }
                     reclaim_os_heap();
                     self.heap_trim_pending = false;
                     self.last_heap_trim = std::time::Instant::now();
