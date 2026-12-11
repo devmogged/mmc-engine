@@ -219,6 +219,19 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    pub(crate) fn section_has_luminance(&self, section_index: usize) -> bool {
+        match self.sections.get(section_index) {
+            None | Some(GenerationSection::Air) => false,
+            Some(GenerationSection::Uniform(state)) => state.to_state().luminance > 0,
+            Some(
+                GenerationSection::Packed4 { palette, .. }
+                | GenerationSection::Indexed8 { palette, .. },
+            ) => palette.iter().any(|state| state.to_state().luminance > 0),
+            Some(GenerationSection::Compact(_) | GenerationSection::Wide(_)) => true,
+        }
+    }
+
+    #[inline]
     pub(crate) fn is_section_air(&self, section_index: usize) -> bool {
         matches!(
             self.sections.get(section_index),
@@ -1277,6 +1290,16 @@ impl ProtoChunk {
     #[must_use]
     pub fn is_air(&self, local_pos: &Vector3<i32>) -> bool {
         is_air(self.get_block_state(local_pos))
+    }
+
+    #[inline]
+    pub(crate) fn section_has_luminance(&self, section_index: usize) -> bool {
+        self.flat_block_map.section_has_luminance(section_index)
+    }
+
+    #[inline]
+    pub(crate) const fn num_sections(&self) -> usize {
+        self.flat_block_map.sections.len()
     }
 
     #[inline]
