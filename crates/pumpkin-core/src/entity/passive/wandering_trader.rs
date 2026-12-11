@@ -228,7 +228,7 @@ pub struct WanderingTraderEntity {
     pub despawn_delay: AtomicI32,
     pub wander_target: std::sync::Mutex<Option<BlockPos>>,
     pub offers: std::sync::Mutex<Vec<pumpkin_protocol::java::client::play::MerchantOffer>>,
-    pub merchant_inventory: Arc<SimpleInventory>,
+    merchant_inventory: std::sync::OnceLock<Arc<SimpleInventory>>,
     pub trading_player: std::sync::Mutex<Option<(Uuid, u8)>>,
     pub is_trading: AtomicBool,
     pub ageable_data: AgeableData,
@@ -245,7 +245,7 @@ impl WanderingTraderEntity {
             despawn_delay: AtomicI32::new(DEFAULT_DESPAWN_DELAY),
             wander_target: std::sync::Mutex::new(None),
             offers: std::sync::Mutex::new(Vec::new()),
-            merchant_inventory: Arc::new(SimpleInventory::new(3)),
+            merchant_inventory: std::sync::OnceLock::new(),
             trading_player: std::sync::Mutex::new(None),
             is_trading: AtomicBool::new(false),
             ageable_data: AgeableData::default(),
@@ -659,7 +659,9 @@ impl ScreenHandlerFactory for WanderingTraderEntity {
         let mut handler = MerchantScreenHandler::new(
             sync_id,
             player_inventory,
-            self.merchant_inventory.clone(),
+            self.merchant_inventory
+                .get_or_init(|| Arc::new(SimpleInventory::new(3)))
+                .clone(),
             offers,
         );
 

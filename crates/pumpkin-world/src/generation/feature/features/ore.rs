@@ -9,6 +9,20 @@ use pumpkin_util::{
 use crate::generation::proto_chunk::GenerationCache;
 use crate::{generation::rule::RuleTest, world::WorldPortalExt};
 
+struct OreScratch {
+    bit_set: Vec<u64>,
+    ds: Vec<[f64; 4]>,
+}
+
+thread_local! {
+    static ORE_SCRATCH: std::cell::RefCell<OreScratch> = const {
+        std::cell::RefCell::new(OreScratch {
+            bit_set: Vec::new(),
+            ds: Vec::new(),
+        })
+    };
+}
+
 pub struct OreFeature {
     pub size: i32,
     pub discard_chance_on_air_exposure: f32,
@@ -80,126 +94,125 @@ impl OreFeature {
     ) -> bool {
         let mut placed_blocks_count = 0;
         let bitset_size = (horizontal_size * vertical_size * horizontal_size) as usize;
-        let mut bit_set = vec![false; bitset_size];
-        let mut mutable_pos = BlockPos::ZERO;
+        let bitset_words = bitset_size.div_ceil(64);
         let j = self.size;
-        let mut ds = vec![0.0; (j * 4) as usize];
-        for k in 0..j {
-            let f = k as f32 / j as f32;
-            let d = lerp(f as f64, start_x, end_x);
-            let e = lerp(f as f64, start_y, end_y);
-            let g = lerp(f as f64, start_z, end_z);
-            let h = random.next_f64() * j as f64 / 16.0;
-            let l = f64::midpoint(
-                (pumpkin_util::math::sin(f32::consts::PI * f) + 1.0) as f64 * h,
-                1.0,
-            );
+        let j_usize = j as usize;
+        let z_stride = horizontal_size * vertical_size;
+        let mut mutable_pos = BlockPos::ZERO;
 
-            ds[k as usize * 4] = d;
-            ds[k as usize * 4 + 1] = e;
-            ds[k as usize * 4 + 2] = g;
-            ds[k as usize * 4 + 3] = l;
-        }
-
-        for k in 0..(j - 1) {
-            if ds[k as usize * 4 + 3] <= 0.0 {
-                continue;
+        ORE_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let OreScratch { bit_set, ds } = &mut *scratch;
+            if bit_set.len() < bitset_words {
+                bit_set.resize(bitset_words, 0);
             }
-            for m in (k + 1)..j {
-                if ds[m as usize * 4 + 3] <= 0.0 {
+            bit_set[..bitset_words].fill(0);
+            ds.resize(j_usize, [0.0; 4]);
+
+            for (k, slot) in ds.iter_mut().enumerate() {
+                let f = k as f32 / j as f32;
+                let d = lerp(f as f64, start_x, end_x);
+                let e = lerp(f as f64, start_y, end_y);
+                let g = lerp(f as f64, start_z, end_z);
+                let h = random.next_f64() * j as f64 / 16.0;
+                let l = f64::midpoint(
+                    (pumpkin_util::math::sin(f32::consts::PI * f) + 1.0) as f64 * h,
+                    1.0,
+                );
+                *slot = [d, e, g, l];
+            }
+
+            for k in 0..j_usize.saturating_sub(1) {
+                if ds[k][3] <= 0.0 {
                     continue;
                 }
-                let h_val = ds[k as usize * 4 + 3] - ds[m as usize * 4 + 3];
-                let d_val = ds[k as usize * 4] - ds[m as usize * 4];
-                let e_val = ds[k as usize * 4 + 1] - ds[m as usize * 4 + 1];
-                let g_val = ds[k as usize * 4 + 2] - ds[m as usize * 4 + 2];
-
-                if h_val * h_val > d_val * d_val + e_val * e_val + g_val * g_val {
-                    if h_val > 0.0 {
-                        ds[m as usize * 4 + 3] = -1.0;
+                for m in (k + 1)..j_usize {
+                    if ds[m][3] <= 0.0 {
                         continue;
                     }
-                    ds[k as usize * 4 + 3] = -1.0;
+                    let h_val = ds[k][3] - ds[m][3];
+                    let d_val = ds[k][0] - ds[m][0];
+                    let e_val = ds[k][1] - ds[m][1];
+                    let g_val = ds[k][2] - ds[m][2];
+
+                    if h_val * h_val > d_val * d_val + e_val * e_val + g_val * g_val {
+                        if h_val > 0.0 {
+                            ds[m][3] = -1.0;
+                            continue;
+                        }
+                        ds[k][3] = -1.0;
+                    }
                 }
             }
-        }
 
-        for m_idx in 0..j {
-            let d_val = ds[m_idx as usize * 4 + 3];
-            if d_val < 0.0 {
-                continue;
-            }
-            let e_val = ds[m_idx as usize * 4];
-            let g_val = ds[m_idx as usize * 4 + 1];
-            let h_val = ds[m_idx as usize * 4 + 2];
-
-            let n_bound = ((e_val - d_val).floor() as i32).max(x_bound);
-            let o_bound = ((g_val - d_val).floor() as i32).max(y_bound);
-            let p_bound = ((h_val - d_val).floor() as i32).max(z_bound);
-            let q_bound = ((e_val + d_val).floor() as i32).max(n_bound);
-            let r_bound = ((g_val + d_val).floor() as i32).max(o_bound);
-            let s_bound = ((h_val + d_val).floor() as i32).max(p_bound);
-
-            for t_val in n_bound..=q_bound {
-                let u_val = (t_val as f64 + 0.5 - e_val) / d_val;
-                if u_val * u_val >= 1.0 {
+            for &[e_val, g_val, h_val, d_val] in ds.iter() {
+                if d_val < 0.0 {
                     continue;
                 }
-                for v_val in o_bound..=r_bound {
-                    let w_val = (v_val as f64 + 0.5 - g_val) / d_val;
-                    if u_val * u_val + w_val * w_val >= 1.0 {
+                let inv_d = 1.0 / d_val;
+
+                let n_bound = ((e_val - d_val).floor() as i32).max(x_bound);
+                let o_bound = ((g_val - d_val).floor() as i32).max(y_bound);
+                let p_bound = ((h_val - d_val).floor() as i32).max(z_bound);
+                let q_bound = ((e_val + d_val).floor() as i32).max(n_bound);
+                let r_bound = ((g_val + d_val).floor() as i32).max(o_bound);
+                let s_bound = ((h_val + d_val).floor() as i32).max(p_bound);
+
+                for t_val in n_bound..=q_bound {
+                    let u_val = (t_val as f64 + 0.5 - e_val) * inv_d;
+                    let u2 = u_val * u_val;
+                    if u2 >= 1.0 {
                         continue;
                     }
-                    let base_idx = (t_val - x_bound) + (v_val - y_bound) * horizontal_size;
-
-                    for aa_val in p_bound..=s_bound {
-                        let ab_val = (aa_val as f64 + 0.5 - h_val) / d_val;
-                        if u_val * u_val + w_val * w_val + ab_val * ab_val >= 1.0 {
+                    let x_off = t_val - x_bound;
+                    for v_val in o_bound..=r_bound {
+                        let w_val = (v_val as f64 + 0.5 - g_val) * inv_d;
+                        let u2_w2 = u2 + w_val * w_val;
+                        if u2_w2 >= 1.0 || chunk.out_of_height(v_val as i16) {
                             continue;
                         }
-                        if chunk.out_of_height(v_val as i16) {
-                            continue;
-                        }
+                        let base_idx = x_off + (v_val - y_bound) * horizontal_size;
 
-                        let ac = (base_idx + (aa_val - z_bound) * horizontal_size * vertical_size)
-                            as usize;
+                        for aa_val in p_bound..=s_bound {
+                            let ab_val = (aa_val as f64 + 0.5 - h_val) * inv_d;
+                            if u2_w2 + ab_val * ab_val >= 1.0 {
+                                continue;
+                            }
 
-                        if bit_set[ac] {
-                            continue;
-                        }
-                        bit_set[ac] = true;
+                            let ac = (base_idx + (aa_val - z_bound) * z_stride) as usize;
+                            let word = &mut bit_set[ac >> 6];
+                            let bit = 1u64 << (ac & 63);
+                            if (*word & bit) != 0 {
+                                continue;
+                            }
+                            *word |= bit;
 
-                        mutable_pos.0.x = t_val;
-                        mutable_pos.0.y = v_val;
-                        mutable_pos.0.z = aa_val;
+                            mutable_pos.0.x = t_val;
+                            mutable_pos.0.y = v_val;
+                            mutable_pos.0.z = aa_val;
 
-                        // if !world.is_valid_for_set_block(&mutable_pos) {
-                        //     continue;
-                        // }
+                            let pos_vec = Vector3::new(t_val, v_val, aa_val);
+                            let block_state = GenerationCache::get_block_state(chunk, &pos_vec);
 
-                        // let ad = t_val;
-                        // let ae = v_val;
-                        let pos_vec = Vector3::new(t_val, v_val, aa_val);
-                        let block_state = GenerationCache::get_block_state(chunk, &pos_vec);
-
-                        for target in &self.targets {
-                            if Self::should_place(
-                                self.discard_chance_on_air_exposure,
-                                chunk,
-                                block_state,
-                                random,
-                                target,
-                                &mutable_pos,
-                            ) {
-                                chunk.set_block_state(&pos_vec, target.state);
-                                placed_blocks_count += 1;
-                                break; // Equivalent to 'continue block11;'
+                            for target in &self.targets {
+                                if Self::should_place(
+                                    self.discard_chance_on_air_exposure,
+                                    chunk,
+                                    block_state,
+                                    random,
+                                    target,
+                                    &mutable_pos,
+                                ) {
+                                    chunk.set_block_state(&pos_vec, target.state);
+                                    placed_blocks_count += 1;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
-        }
+        });
         placed_blocks_count > 0
     }
 

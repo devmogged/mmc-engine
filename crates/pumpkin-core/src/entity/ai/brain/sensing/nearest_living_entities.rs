@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
 
 use pumpkin_data::attributes::Attributes;
 
@@ -11,6 +12,18 @@ const REQUIRES: [MemoryModuleId; 2] = [
     types::NEAREST_LIVING_ENTITIES.id(),
     types::NEAREST_VISIBLE_LIVING_ENTITIES.id(),
 ];
+
+static EMPTY_LIVING: OnceLock<Arc<[Arc<dyn EntityBase>]>> = OnceLock::new();
+
+#[inline]
+fn empty_living() -> Arc<[Arc<dyn EntityBase>]> {
+    Arc::clone(EMPTY_LIVING.get_or_init(|| Arc::from([])))
+}
+
+thread_local! {
+    static NEAREST_LIVING_SCRATCH: RefCell<Vec<(f64, Arc<dyn EntityBase>)>> =
+        const { RefCell::new(Vec::new()) };
+}
 
 pub struct NearestLivingEntitySensor;
 
@@ -28,23 +41,27 @@ impl Sensor for NearestLivingEntitySensor {
             .load()
             .expand(follow_range, follow_range, follow_range);
         let position = body.pos.load();
-        let mut keyed: Vec<(f64, Arc<dyn EntityBase>)> = tick
-            .world
-            .get_all_at_box(&search)
-            .into_iter()
-            .filter_map(|entity| {
-                (entity.get_entity().entity_id != body.entity_id
-                    && is_living_alive(entity.as_ref()))
-                .then(|| {
+        let nearby = NEAREST_LIVING_SCRATCH.with(|cell| {
+            let mut keyed = cell.borrow_mut();
+            keyed.clear();
+            for entity in tick.world.get_all_at_box(&search) {
+                if entity.get_entity().entity_id != body.entity_id
+                    && is_living_alive(entity.as_ref())
+                {
                     let d2 = position.squared_distance_to_vec(&entity.get_entity().pos.load());
-                    (d2, entity)
-                })
-            })
-            .collect();
-        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let nearby: Vec<Arc<dyn EntityBase>> = keyed.into_iter().map(|(_, e)| e).collect();
+                    keyed.push((d2, entity));
+                }
+            }
+            if keyed.is_empty() {
+                return empty_living();
+            }
+            if keyed.len() > 1 {
+                keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            }
+            keyed.drain(..).map(|(_, e)| e).collect()
+        });
         tick.state
-            .set(types::NEAREST_LIVING_ENTITIES, nearby.clone());
+            .set(types::NEAREST_LIVING_ENTITIES, Arc::clone(&nearby));
         tick.state.set(
             types::NEAREST_VISIBLE_LIVING_ENTITIES,
             NearestVisibleLivingEntities::new(nearby),

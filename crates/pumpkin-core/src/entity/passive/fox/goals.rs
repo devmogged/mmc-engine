@@ -158,11 +158,7 @@ impl Goal for FoxFloatGoal {
 
     fn tick(&mut self, mob: &dyn Mob) {
         if mob.get_random().random::<f32>() < 0.8 {
-            mob.get_mob_entity()
-                .jump_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .jump();
+            mob.get_mob_entity().jump_control.jump();
         }
     }
 

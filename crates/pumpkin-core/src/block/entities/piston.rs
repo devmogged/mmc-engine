@@ -19,7 +19,7 @@ pub struct PistonBlockEntity {
     pub last_progress: AtomicCell<f32>,
     pub extending: bool,
     pub source: bool,
-    pub(crate) carried_entity: Option<NbtCompound>,
+    pub(crate) carried_entity: Option<Box<NbtCompound>>,
     pub(crate) payload_claimed: AtomicBool,
 }
 
@@ -247,7 +247,7 @@ impl PistonBlockEntity {
     }
 
     fn finish_carried_entity(&self, world: &Arc<World>) -> bool {
-        let Some(payload) = &self.carried_entity else {
+        let Some(payload) = self.carried_entity.as_deref() else {
             return false;
         };
         if self.payload_claimed.swap(true, Ordering::AcqRel) {
@@ -429,7 +429,7 @@ impl BlockEntity for PistonBlockEntity {
         let carried_entity = if source {
             None
         } else {
-            nbt.get_compound(CARRIED_ENTITY).cloned()
+            nbt.get_compound(CARRIED_ENTITY).cloned().map(Box::new)
         };
         Self {
             pushed_block_state,
@@ -448,13 +448,13 @@ impl BlockEntity for PistonBlockEntity {
         self.write_movement_nbt(nbt, self.pushed_block_state.id);
         nbt.put_compound("components", NbtCompound::new());
         nbt.put_bool("keepPacked", false);
-        if let Some(carried_entity) = &self.carried_entity {
+        if let Some(carried_entity) = self.carried_entity.as_deref() {
             nbt.put_compound(CARRIED_ENTITY, carried_entity.clone());
         }
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
-        if let Some(payload) = &self.carried_entity
+        if let Some(payload) = self.carried_entity.as_deref()
             && !self.payload_claimed.swap(true, Ordering::AcqRel)
         {
             self.drop_carried_entity(world, payload);

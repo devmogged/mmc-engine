@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use super::BrainTick;
-use super::memory::MemoryModuleId;
 use super::memory::position_tracker::PositionTracker;
 
 pub mod animal_make_love;
@@ -74,7 +73,7 @@ pub enum Status {
 
 pub trait BehaviorControl: Send + Sync {
     fn status(&self) -> Status;
-    fn required_memories(&self) -> &[MemoryModuleId];
+    fn required_memories_mask(&self) -> u128;
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool;
     fn tick_or_stop(&mut self, tick: &mut BrainTick<'_>);
     fn do_stop(&mut self, tick: &mut BrainTick<'_>);
@@ -84,11 +83,4 @@ pub trait BehaviorControl: Send + Sync {
 pub(super) struct ActivityBehaviors {
     pub activity: pumpkin_data::environment_attribute::Activity,
     pub behaviors: Vec<Box<dyn BehaviorControl>>,
-}
-
-#[must_use]
-pub fn required_memories_of(
-    conditions: &[(MemoryModuleId, super::memory::MemoryStatus)],
-) -> Box<[MemoryModuleId]> {
-    conditions.iter().map(|(id, _)| *id).collect()
 }

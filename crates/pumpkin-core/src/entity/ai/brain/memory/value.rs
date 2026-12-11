@@ -154,6 +154,24 @@ impl MemoryValue for Vec<Arc<dyn EntityBase>> {
     }
 }
 
+impl MemoryValue for Arc<[Arc<dyn EntityBase>]> {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn describe(&self) -> String {
+        describe_entity_list(self.iter().map(AsRef::as_ref))
+    }
+
+    fn is_empty_collection(&self) -> bool {
+        self.is_empty()
+    }
+}
+
 impl MemoryValue for Vec<Arc<Player>> {
     fn as_any(&self) -> &dyn Any {
         self

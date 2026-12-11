@@ -1,15 +1,193 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::placed_feature::PlacedFeature;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{biome::ActiveBiomeSupplier, world_info::BiomeSource};
 
+const STACK_MASK_WORDS: usize = 8;
+
+#[inline]
+const fn set_biome_bit(mask: &mut [u64; 4], id: u8) {
+    mask[(id >> 6) as usize] |= 1u64 << (id & 63);
+}
+
+#[inline]
+const fn has_biome_bit(mask: &[u64; 4], id: u8) -> bool {
+    (mask[(id >> 6) as usize] & (1u64 << (id & 63))) != 0
+}
+
+struct StepOrder {
+    features: Box<[PlacedFeature]>,
+    word_count: usize,
+    biome_offsets: [u32; 256],
+    biome_masks: Box<[u64]>,
+}
+
+impl StepOrder {
+    fn build(step: usize, allowed_biomes: &[u64; 4], features: Vec<PlacedFeature>) -> Self {
+        let features = features.into_boxed_slice();
+        let word_count = features.len().div_ceil(64);
+        let mut biome_offsets = [u32::MAX; 256];
+        let mut biome_masks = Vec::new();
+
+        if word_count > 0 {
+            let mut index_map = FxHashMap::with_capacity_and_hasher(features.len(), FxBuildHasher);
+            for (idx, &feature) in features.iter().enumerate() {
+                index_map.insert(feature, idx);
+            }
+
+            for id in 0u8..=u8::MAX {
+                if !has_biome_bit(allowed_biomes, id) {
+                    continue;
+                }
+                let Some(step_features) =
+                    Biome::from_id(id).and_then(|biome| biome.features.get(step))
+                else {
+                    continue;
+                };
+                if step_features.is_empty() {
+                    continue;
+                }
+
+                let start = biome_masks.len();
+                biome_masks.resize(start + word_count, 0);
+                let mut any = false;
+                for &feature in *step_features {
+                    if let Some(&idx) = index_map.get(&feature) {
+                        biome_masks[start + (idx >> 6)] |= 1u64 << (idx & 63);
+                        any = true;
+                    }
+                }
+                if any {
+                    if let Ok(offset) = u32::try_from(start) {
+                        biome_offsets[usize::from(id)] = offset;
+                    } else {
+                        biome_masks.truncate(start);
+                    }
+                } else {
+                    biome_masks.truncate(start);
+                }
+            }
+        }
+
+        Self {
+            features,
+            word_count,
+            biome_offsets,
+            biome_masks: biome_masks.into_boxed_slice(),
+        }
+    }
+
+    fn select_into(&self, biome_ids: &[u8], out: &mut Vec<(usize, PlacedFeature)>) {
+        out.clear();
+        let word_count = self.word_count;
+        if word_count == 0 {
+            return;
+        }
+
+        if word_count <= STACK_MASK_WORDS {
+            let mut acc = [0u64; STACK_MASK_WORDS];
+            for &biome_id in biome_ids {
+                let offset = self.biome_offsets[usize::from(biome_id)];
+                if offset == u32::MAX {
+                    continue;
+                }
+                let base = offset as usize;
+                for (dst, &src) in acc[..word_count]
+                    .iter_mut()
+                    .zip(&self.biome_masks[base..base + word_count])
+                {
+                    *dst |= src;
+                }
+            }
+
+            for (w, &word) in acc[..word_count].iter().enumerate() {
+                let mut bits = word;
+                let base = w * 64;
+                while bits != 0 {
+                    let idx = base + bits.trailing_zeros() as usize;
+                    out.push((idx, self.features[idx]));
+                    bits &= bits - 1;
+                }
+            }
+        } else {
+            let mut acc = vec![0u64; word_count];
+            for &biome_id in biome_ids {
+                let offset = self.biome_offsets[usize::from(biome_id)];
+                if offset == u32::MAX {
+                    continue;
+                }
+                let base = offset as usize;
+                for (dst, &src) in acc
+                    .iter_mut()
+                    .zip(&self.biome_masks[base..base + word_count])
+                {
+                    *dst |= src;
+                }
+            }
+
+            for (w, &word) in acc.iter().enumerate() {
+                let mut bits = word;
+                let base = w * 64;
+                while bits != 0 {
+                    let idx = base + bits.trailing_zeros() as usize;
+                    out.push((idx, self.features[idx]));
+                    bits &= bits - 1;
+                }
+            }
+        }
+    }
+}
+
+struct DimensionFeatureOrder {
+    allowed_biomes: [u64; 4],
+    per_step: Box<[StepOrder]>,
+}
+
+impl DimensionFeatureOrder {
+    fn from_sorted(allowed_biomes: [u64; 4], per_step: Vec<Vec<PlacedFeature>>) -> Self {
+        let per_step = per_step
+            .into_iter()
+            .enumerate()
+            .map(|(step, features)| StepOrder::build(step, &allowed_biomes, features))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            allowed_biomes,
+            per_step,
+        }
+    }
+
+    fn from_biomes(biomes: &[&Biome]) -> Self {
+        let mut allowed_biomes = [0u64; 4];
+        for biome in biomes {
+            set_biome_bit(&mut allowed_biomes, biome.id);
+        }
+        let per_step = sort_features_per_step(biomes).unwrap_or_default();
+        Self::from_sorted(allowed_biomes, per_step)
+    }
+
+    #[inline]
+    fn contains_any(&self, biome_ids: &[u8]) -> bool {
+        biome_ids
+            .iter()
+            .any(|&id| has_biome_bit(&self.allowed_biomes, id))
+    }
+
+    fn select_into(&self, biome_ids: &[u8], step: usize, out: &mut Vec<(usize, PlacedFeature)>) {
+        if let Some(step_order) = self.per_step.get(step) {
+            step_order.select_into(biome_ids, out);
+        } else {
+            out.clear();
+        }
+    }
+}
+
 pub struct FeatureOrder {
-    biomes: HashSet<u8>,
-    per_step: Vec<Vec<PlacedFeature>>,
+    inner: DimensionFeatureOrder,
 }
 
 impl FeatureOrder {
@@ -61,8 +239,12 @@ impl FeatureOrder {
             ActiveBiomeSupplier::NativeMultiNoise(_) => return None,
         };
         biomes.extend(native);
-        let mut biome_ids = HashSet::with_capacity(biomes.len());
-        biomes.retain(|biome| biome_ids.insert(biome.id));
+        let mut allowed_biomes = [0u64; 4];
+        biomes.retain(|biome| {
+            let present = has_biome_bit(&allowed_biomes, biome.id);
+            set_biome_bit(&mut allowed_biomes, biome.id);
+            !present
+        });
         let per_step = sort_features_per_step(&biomes).unwrap_or_else(|feature| {
             tracing::warn!(
                 "Skipping feature generation after ordering cycle at {}",
@@ -71,13 +253,17 @@ impl FeatureOrder {
             Vec::new()
         });
         Some(Self {
-            biomes: biome_ids,
-            per_step,
+            inner: DimensionFeatureOrder::from_sorted(allowed_biomes, per_step),
         })
     }
 
-    pub fn select(&self, biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeature)> {
-        select_features_for_dimension(biome_ids, step, &self.biomes, &self.per_step)
+    pub fn select_into(
+        &self,
+        biome_ids: &[u8],
+        step: usize,
+        out: &mut Vec<(usize, PlacedFeature)>,
+    ) {
+        self.inner.select_into(biome_ids, step, out);
     }
 }
 
@@ -192,67 +378,21 @@ const END_BIOMES: &[&Biome] = &[
     &Biome::END_BARRENS,
 ];
 
-static OVERWORLD_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
-    LazyLock::new(|| sort_features_per_step(OVERWORLD_BIOMES).unwrap_or_default());
-static OVERWORLD_BIOME_IDS: LazyLock<HashSet<u8>> =
-    LazyLock::new(|| OVERWORLD_BIOMES.iter().map(|biome| biome.id).collect());
+static OVERWORLD_ORDER: LazyLock<DimensionFeatureOrder> =
+    LazyLock::new(|| DimensionFeatureOrder::from_biomes(OVERWORLD_BIOMES));
+static NETHER_ORDER: LazyLock<DimensionFeatureOrder> =
+    LazyLock::new(|| DimensionFeatureOrder::from_biomes(NETHER_BIOMES));
+static END_ORDER: LazyLock<DimensionFeatureOrder> =
+    LazyLock::new(|| DimensionFeatureOrder::from_biomes(END_BIOMES));
 
-static NETHER_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
-    LazyLock::new(|| sort_features_per_step(NETHER_BIOMES).unwrap_or_default());
-static NETHER_BIOME_IDS: LazyLock<HashSet<u8>> =
-    LazyLock::new(|| NETHER_BIOMES.iter().map(|biome| biome.id).collect());
-
-static END_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
-    LazyLock::new(|| sort_features_per_step(END_BIOMES).unwrap_or_default());
-static END_BIOME_IDS: LazyLock<HashSet<u8>> =
-    LazyLock::new(|| END_BIOMES.iter().map(|biome| biome.id).collect());
-
-pub fn select_features(biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeature)> {
-    if biome_ids.iter().any(|b| NETHER_BIOME_IDS.contains(b)) {
-        select_features_for_dimension(
-            biome_ids,
-            step,
-            &NETHER_BIOME_IDS,
-            &NETHER_FEATURES_PER_STEP,
-        )
-    } else if biome_ids.iter().any(|b| END_BIOME_IDS.contains(b)) {
-        select_features_for_dimension(biome_ids, step, &END_BIOME_IDS, &END_FEATURES_PER_STEP)
+pub fn select_features_into(biome_ids: &[u8], step: usize, out: &mut Vec<(usize, PlacedFeature)>) {
+    if NETHER_ORDER.contains_any(biome_ids) {
+        NETHER_ORDER.select_into(biome_ids, step, out);
+    } else if END_ORDER.contains_any(biome_ids) {
+        END_ORDER.select_into(biome_ids, step, out);
     } else {
-        select_features_for_dimension(
-            biome_ids,
-            step,
-            &OVERWORLD_BIOME_IDS,
-            &OVERWORLD_FEATURES_PER_STEP,
-        )
+        OVERWORLD_ORDER.select_into(biome_ids, step, out);
     }
-}
-
-fn select_features_for_dimension(
-    biome_ids: &[u8],
-    step: usize,
-    allowed_biomes: &HashSet<u8>,
-    features_per_step: &[Vec<PlacedFeature>],
-) -> Vec<(usize, PlacedFeature)> {
-    let mut selected = HashSet::new();
-
-    for biome_id in biome_ids {
-        if !allowed_biomes.contains(biome_id) {
-            continue;
-        }
-        if let Some(features) = Biome::from_id(*biome_id).and_then(|biome| biome.features.get(step))
-        {
-            selected.extend(features.iter().copied());
-        }
-    }
-
-    features_per_step
-        .get(step)
-        .into_iter()
-        .flatten()
-        .copied()
-        .enumerate()
-        .filter(|(_, feature)| selected.contains(feature))
-        .collect()
 }
 
 fn sort_features_per_step(biomes: &[&Biome]) -> Result<Vec<Vec<PlacedFeature>>, PlacedFeature> {

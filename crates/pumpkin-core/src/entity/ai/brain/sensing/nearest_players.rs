@@ -29,31 +29,46 @@ impl Sensor for PlayerSensor {
         let distance = |player: &Arc<Player>| {
             position.squared_distance_to_vec(&player.get_entity().pos.load())
         };
+        let follow_range_sq = follow_range * follow_range;
         let mut players: Vec<Arc<Player>> = tick
             .world
             .players
             .load()
             .iter()
-            .filter(|player| {
-                !player.is_spectator() && distance(player) < follow_range * follow_range
-            })
+            .filter(|player| !player.is_spectator() && distance(player) < follow_range_sq)
             .cloned()
             .collect();
-        players.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-        tick.state.set(types::NEAREST_PLAYERS, players.clone());
-
-        let ctx = tick.visibility();
-        let visible: Vec<Arc<Player>> = players
-            .into_iter()
-            .filter(|player| is_entity_targetable(&ctx, player.as_ref()))
-            .collect();
-        let attackable: Vec<Arc<Player>> = visible
-            .iter()
-            .filter(|player| is_entity_attackable(&ctx, player.as_ref()))
-            .cloned()
-            .collect();
+        if players.is_empty() {
+            tick.state.erase(types::NEAREST_PLAYERS.id());
+            tick.state.erase(types::NEAREST_VISIBLE_PLAYER.id());
+            tick.state
+                .erase(types::NEAREST_VISIBLE_ATTACKABLE_PLAYER.id());
+            tick.state
+                .erase(types::NEAREST_VISIBLE_ATTACKABLE_PLAYERS.id());
+            return;
+        }
+        if players.len() > 1 {
+            players.sort_unstable_by(|a, b| distance(a).total_cmp(&distance(b)));
+        }
+        let (first_visible, attackable) = {
+            let ctx = tick.visibility();
+            let mut first_visible = None;
+            let mut attackable = Vec::new();
+            for player in &players {
+                if is_entity_targetable(&ctx, player.as_ref()) {
+                    if first_visible.is_none() {
+                        first_visible = Some(Arc::clone(player));
+                    }
+                    if is_entity_attackable(&ctx, player.as_ref()) {
+                        attackable.push(Arc::clone(player));
+                    }
+                }
+            }
+            (first_visible, attackable)
+        };
+        tick.state.set(types::NEAREST_PLAYERS, players);
         tick.state
-            .set_optional(types::NEAREST_VISIBLE_PLAYER, visible.first().cloned());
+            .set_optional(types::NEAREST_VISIBLE_PLAYER, first_visible);
         tick.state.set_optional(
             types::NEAREST_VISIBLE_ATTACKABLE_PLAYER,
             attackable.first().cloned(),

@@ -59,6 +59,7 @@ pub struct MaterialRuleContext<'a> {
     pub terrain_builder: &'a SurfaceTerrainBuilder,
     pub sea_level: i32,
     steep_material_condition: Option<bool>,
+    computed_steep_condition: Option<bool>,
     /// Noise samplers built by [`test_noise_threshold`], keyed by noise parameter id.
     ///
     /// Building one is expensive and only depends on `random_deriver`, so they are
@@ -177,6 +178,7 @@ impl<'a> MaterialRuleContext<'a> {
             stone_depth_above: 0,
             sea_level,
             steep_material_condition: None,
+            computed_steep_condition: None,
             noise_threshold_samplers: Vec::new(),
             vertical_gradient_splitters: Vec::new(),
             vein_context: None,
@@ -246,6 +248,7 @@ impl<'a> MaterialRuleContext<'a> {
         self.unique_horizontal_pos_value += 1;
         self.block_pos_x = x;
         self.block_pos_z = z;
+        self.computed_steep_condition = None;
         self.run_depth = self.sample_run_depth();
     }
 
@@ -339,9 +342,15 @@ pub fn test_condition(
             );
             temperature < 0.15f32
         }
-        MaterialCondition::Steep => context.steep_material_condition.unwrap_or_else(|| {
-            steep_material_condition(chunk, context.block_pos_x, context.block_pos_z)
-        }),
+        MaterialCondition::Steep => {
+            if let Some(steep) = context.steep_material_condition {
+                steep
+            } else {
+                *context.computed_steep_condition.get_or_insert_with(|| {
+                    steep_material_condition(chunk, context.block_pos_x, context.block_pos_z)
+                })
+            }
+        }
         MaterialCondition::Not(not) => {
             test_not_material(not, chunk, context, surface_height_estimate_sampler)
         }

@@ -11,7 +11,6 @@ use crate::entity::ai::pathfinder::{
 pub struct WalkNodeEvaluator {
     pub base: BaseNodeEvaluator,
     path_types_cache: FxHashMap<Vector3<i32>, PathType>,
-    reusable_neighbors: [Option<Node>; 4],
     pub is_amphibious: bool,
 }
 
@@ -21,7 +20,6 @@ impl WalkNodeEvaluator {
         Self {
             base: BaseNodeEvaluator::new(),
             path_types_cache: FxHashMap::default(),
-            reusable_neighbors: [None, None, None, None],
             is_amphibious: false,
         }
     }
@@ -95,7 +93,7 @@ impl WalkNodeEvaluator {
     }
 
     pub fn can_reach_without_collision(&mut self, pos_to: Vector3<i32>) -> bool {
-        let Some(mob_data) = self.base.mob_data else {
+        let Some(mob_data) = self.base.mob_data.as_deref().copied() else {
             return true;
         };
         let mut bb = BoundingBox::new_from_pos(
@@ -208,7 +206,7 @@ impl WalkNodeEvaluator {
             travel_direction,
             block_path_type_current,
         )?;
-        let mob_data = self.base.mob_data?;
+        let mob_data = *self.base.mob_data.as_deref()?;
         if mob_data.width >= 1.0 {
             return Some(node_above);
         }
@@ -251,7 +249,7 @@ impl WalkNodeEvaluator {
         z: i32,
         mut best: Option<Node>,
     ) -> Option<Node> {
-        let min_y = self.base.mob_data.map_or(-64, |d| d.min_y);
+        let min_y = self.base.mob_data.as_deref().map_or(-64, |d| d.min_y);
         y -= 1;
         while y > min_y {
             let path_type_local = self.get_cached_path_type(Vector3::new(x, y, z));
@@ -269,8 +267,9 @@ impl WalkNodeEvaluator {
         let max_fall_distance = self
             .base
             .mob_data
+            .as_deref()
             .map_or(3, |d| d.max_fall_distance.floor() as i32);
-        let min_y = self.base.mob_data.map_or(-64, |d| d.min_y);
+        let min_y = self.base.mob_data.as_deref().map_or(-64, |d| d.min_y);
 
         for current_y in (min_y..y).rev() {
             if y - current_y > max_fall_distance {
@@ -334,7 +333,7 @@ impl WalkNodeEvaluator {
         }
 
         let path_type = if let Some(mut ctx) = self.base.context.take()
-            && let Some(mob_data) = self.base.mob_data
+            && let Some(mob_data) = self.base.mob_data.as_deref().copied()
         {
             let res = self.get_path_type_of_mob(&mut ctx, pos, &mob_data);
             self.base.context = Some(ctx);
@@ -455,24 +454,22 @@ impl NodeEvaluator for WalkNodeEvaluator {
         self.base.entity_height = mob_data.get_bb_height();
         self.base.entity_depth = mob_data.get_bb_width();
 
-        self.base.context = Some(context);
-        self.base.mob_data = Some(mob_data);
+        self.base.context = Some(Box::new(context));
+        self.base.mob_data = Some(Box::new(mob_data));
         if self.path_types_cache.capacity() == 0 {
             self.path_types_cache = take_walk_path_types_scratch();
         } else {
             self.path_types_cache.clear();
         }
-        self.reusable_neighbors = [None, None, None, None];
     }
 
     fn done(&mut self) {
         self.base.reset();
         return_walk_path_types_scratch(std::mem::take(&mut self.path_types_cache));
-        self.reusable_neighbors = [None, None, None, None];
     }
 
     fn get_start(&mut self) -> Option<Node> {
-        let mob_data = self.base.mob_data?;
+        let mob_data = *self.base.mob_data.as_deref()?;
         let mob_x = mob_data.position.x;
         let mob_y = mob_data.position.y;
         let mob_z = mob_data.position.z;
@@ -556,7 +553,7 @@ impl NodeEvaluator for WalkNodeEvaluator {
 
         let pos_height = self.get_floor_level(&current.pos);
 
-        self.reusable_neighbors.fill(None);
+        let mut reusable_neighbors: [Option<Node>; 4] = [None; 4];
 
         let horizontal_directions = [
             (2usize, 0, -1, BlockDirection::North),
@@ -575,7 +572,7 @@ impl NodeEvaluator for WalkNodeEvaluator {
                 block_dir,
                 block_path_type_current,
             );
-            self.reusable_neighbors[dir_idx] = node;
+            reusable_neighbors[dir_idx] = node;
             if Self::is_neighbor_valid(node.as_ref(), current)
                 && let Some(n) = node
             {
@@ -593,8 +590,8 @@ impl NodeEvaluator for WalkNodeEvaluator {
         for &(dir_idx, cw_idx, dx, dz, block_dir) in &diagonal_directions {
             if self.is_diagonal_valid(
                 current,
-                self.reusable_neighbors[dir_idx].as_ref(),
-                self.reusable_neighbors[cw_idx].as_ref(),
+                reusable_neighbors[dir_idx].as_ref(),
+                reusable_neighbors[cw_idx].as_ref(),
             ) {
                 let diagonal_node = self.find_accepted_node(
                     current.pos.0.x + dx,

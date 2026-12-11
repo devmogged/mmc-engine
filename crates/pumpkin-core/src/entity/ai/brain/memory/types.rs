@@ -43,7 +43,7 @@ memory_module_types! {
     3 POTENTIAL_JOB_SITE: GlobalPos = "minecraft:potential_job_site", Some(&codec::GLOBAL_POS);
     4 MEETING_POINT: GlobalPos = "minecraft:meeting_point", Some(&codec::GLOBAL_POS);
     5 SECONDARY_JOB_SITE: Vec<GlobalPos> = "minecraft:secondary_job_site", None;
-    6 NEAREST_LIVING_ENTITIES: Vec<Arc<dyn EntityBase>> = "minecraft:mobs", None;
+    6 NEAREST_LIVING_ENTITIES: Arc<[Arc<dyn EntityBase>]> = "minecraft:mobs", None;
     7 NEAREST_VISIBLE_LIVING_ENTITIES: NearestVisibleLivingEntities = "minecraft:visible_mobs", None;
     8 VISIBLE_VILLAGER_BABIES: Vec<Arc<dyn EntityBase>> = "minecraft:visible_villager_babies", None;
     9 NEAREST_PLAYERS: Vec<Arc<Player>> = "minecraft:nearest_players", None;

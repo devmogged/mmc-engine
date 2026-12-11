@@ -276,24 +276,30 @@ impl SteeredMob<'_> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct MobCold {
+    pub(crate) pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
+    pub(crate) pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
+    pub(crate) sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
+    pub(crate) pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
+}
+
 pub struct MobEntity {
     pub living_entity: LivingEntity,
     pub goals_selector: GoalSelector,
     pub target_selector: GoalSelector,
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
-    pub(in crate::entity) pending_navigation_updates:
-        crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
     has_active_nav: AtomicBool,
     target: std::sync::Mutex<Option<(i32, Weak<dyn EntityBase>)>>,
     // Opt-in species initialize their brain before exposing the mob.
     pub(in crate::entity) use_brain_attack_target: bool,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
-    pub sensing: std::sync::Mutex<Sensing>,
+    pub sensing: Sensing,
     pub move_control: std::sync::Mutex<Box<dyn MoveControlTrait>>,
-    pub jump_control: std::sync::Mutex<JumpControl>,
+    pub jump_control: JumpControl,
     pub body_rotation_control: std::sync::Mutex<BodyRotationControl>,
-    brain: std::sync::Mutex<Option<Brain>>,
+    brain: std::sync::Mutex<Option<Box<Brain>>>,
     /// Lock-free mirror of `JOB_SITE` memory so `PoiCompetitorScan` skips locking neighbors' brains.
     pub(crate) cached_job_site: AtomicCell<Option<crate::entity::ai::brain::memory::GlobalPos>>,
     /// Lock-free mirror of `POTENTIAL_JOB_SITE` presence for `YieldJobSite`.
@@ -319,13 +325,11 @@ pub struct MobEntity {
     pub extra_death_loot_tables: std::sync::Mutex<Vec<String>>,
     pub death_loot_table_seed: AtomicI64,
     pub ambient_sound_time: AtomicI32,
-    pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
-    pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
+    cold: std::sync::OnceLock<Box<MobCold>>,
     pending_spawn_reason: AtomicCell<Option<spawn::EntitySpawnReason>>,
     mob_flags: AtomicU8,
     carrier_overrides: AtomicU16,
     forced_climbing: AtomicBool,
-    sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
     forced_sleep: AtomicBool,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
@@ -539,14 +543,13 @@ impl MobEntity {
             goals_selector: GoalSelector::default(),
             target_selector: GoalSelector::default(),
             navigator: std::sync::Mutex::new(Navigator::default()),
-            pending_navigation_updates: crossbeam::queue::SegQueue::new(),
             has_active_nav: AtomicBool::new(false),
             target: std::sync::Mutex::new(None),
             use_brain_attack_target: false,
             look_control: std::sync::Mutex::new(Box::new(LookControl::default())),
-            sensing: std::sync::Mutex::new(Sensing::default()),
+            sensing: Sensing::default(),
             move_control: std::sync::Mutex::new(Box::new(MoveControl::default())),
-            jump_control: std::sync::Mutex::new(JumpControl::default()),
+            jump_control: JumpControl::default(),
             body_rotation_control: std::sync::Mutex::new(BodyRotationControl::default()),
             brain: std::sync::Mutex::new(None),
             cached_job_site: AtomicCell::new(None),
@@ -569,15 +572,23 @@ impl MobEntity {
             extra_death_loot_tables: std::sync::Mutex::new(Vec::new()),
             death_loot_table_seed: AtomicI64::new(0),
             ambient_sound_time: AtomicI32::new(0),
-            pending_riders: std::sync::Mutex::new(Vec::new()),
-            pending_vehicle: std::sync::Mutex::new(None),
+            cold: std::sync::OnceLock::new(),
             pending_spawn_reason: AtomicCell::new(None),
             mob_flags: AtomicU8::new(0),
             carrier_overrides: AtomicU16::new(0),
             forced_climbing: AtomicBool::new(false),
-            sleeping_pos: std::sync::Mutex::new(None),
             forced_sleep: AtomicBool::new(false),
         }
+    }
+
+    #[inline]
+    pub(crate) fn mob_cold(&self) -> Option<&MobCold> {
+        self.cold.get().map(Box::as_ref)
+    }
+
+    #[inline]
+    pub(crate) fn mob_cold_or_init(&self) -> &MobCold {
+        self.cold.get_or_init(|| Box::new(MobCold::default()))
     }
 
     /// Saved owner and sit command for logical pets on non-tamable carriers.
@@ -734,13 +745,21 @@ impl MobEntity {
         world: Uuid,
         sequence: u64,
     ) {
-        self.pending_navigation_updates
+        self.mob_cold_or_init()
+            .pending_navigation_updates
             .push((position, world, sequence));
         self.process_navigation_updates();
     }
 
+    #[inline]
+    pub(in crate::entity) fn has_pending_navigation_updates(&self) -> bool {
+        self.cold
+            .get()
+            .is_some_and(|cold| !cold.pending_navigation_updates.is_empty())
+    }
+
     pub(crate) fn process_navigation_updates(&self) {
-        if self.pending_navigation_updates.is_empty() {
+        if !self.has_pending_navigation_updates() {
             return;
         }
         let mut navigator = match self.navigator.try_lock() {
@@ -752,9 +771,12 @@ impl MobEntity {
     }
 
     fn apply_navigation_updates(&self, navigator: &mut Navigator) {
+        let Some(cold) = self.cold.get() else {
+            return;
+        };
         // A search can enqueue more changes; leave those for the next owner boundary.
-        for _ in 0..self.pending_navigation_updates.len() {
-            let Some((position, world, sequence)) = self.pending_navigation_updates.pop() else {
+        for _ in 0..cold.pending_navigation_updates.len() {
+            let Some((position, world, sequence)) = cold.pending_navigation_updates.pop() else {
                 break;
             };
             if self.living_entity.entity.world.load().uuid == world
@@ -775,14 +797,11 @@ impl MobEntity {
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
-        if !self.pending_navigation_updates.is_empty() {
+        if self.has_pending_navigation_updates() {
             self.process_navigation_updates();
         }
 
-        self.sensing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick();
+        self.sensing.tick();
 
         if (tick_count + entity_id) % 2 != 0 && tick_count > 1 {
             GoalSelector::tick_goals(&self.target_selector, mob, false);
@@ -866,10 +885,7 @@ impl MobEntity {
             look_control.tick(mob);
         }
 
-        self.jump_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick(mob);
+        self.jump_control.tick(mob);
     }
 
     fn update_control_flags(&self, mob: &dyn Mob) {
@@ -1104,7 +1120,8 @@ impl MobEntity {
                 .brain
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let brain = slot.get_or_insert_with(|| mob.make_brain(&PackedMemories::empty()));
+            let brain =
+                slot.get_or_insert_with(|| Box::new(mob.make_brain(&PackedMemories::empty())));
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
             }
@@ -1122,7 +1139,7 @@ impl MobEntity {
         *self
             .brain
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(brain);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(brain));
         self.process_brain_memory_clear();
     }
 
@@ -1178,7 +1195,7 @@ impl MobEntity {
                 self.brain
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(owns_effects)
             });
             let next = self.with_brain(mob, |brain| {
@@ -2152,8 +2169,6 @@ pub trait Mob: EntityBase + Send + Sync {
         let mob_entity = self.get_mob_entity();
         mob_entity
             .sensing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .has_line_of_sight(&mob_entity.living_entity.entity, target)
     }
 

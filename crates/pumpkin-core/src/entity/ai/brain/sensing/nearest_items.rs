@@ -7,7 +7,7 @@ use crate::entity::item::ItemEntity;
 
 const XZ_RANGE: f64 = 32.0;
 const Y_RANGE: f64 = 16.0;
-const MAX_DISTANCE_TO_WANTED_ITEM: f64 = 32.0;
+const MAX_DISTANCE_TO_WANTED_ITEM_SQ: f64 = 32.0 * 32.0;
 
 const REQUIRES: [MemoryModuleId; 1] = [types::NEAREST_VISIBLE_WANTED_ITEM.id()];
 
@@ -30,38 +30,38 @@ impl Sensor for NearestItemSensor {
         }
         let entity = tick.mob.get_entity();
         let position = entity.pos.load();
-        let mut items: Vec<_> = tick
-            .world
-            .get_entities_at_box(
-                &entity
-                    .bounding_box
-                    .load()
-                    .expand(XZ_RANGE, Y_RANGE, XZ_RANGE),
-            )
+        let mut wanted = Vec::new();
+        for candidate in tick.world.get_entities_at_box(
+            &entity
+                .bounding_box
+                .load()
+                .expand(XZ_RANGE, Y_RANGE, XZ_RANGE),
+        ) {
+            let Some(item) = candidate.cast_any().downcast_ref::<ItemEntity>() else {
+                continue;
+            };
+            let d2 = position.squared_distance_to_vec(&candidate.get_entity().pos.load());
+            if d2 >= MAX_DISTANCE_TO_WANTED_ITEM_SQ {
+                continue;
+            }
+            let wants = {
+                let stack = item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                tick.mob.wants_to_pick_up(&stack)
+            };
+            if wants {
+                wanted.push((d2, candidate));
+            }
+        }
+        if wanted.len() > 1 {
+            wanted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        let target = wanted
             .into_iter()
-            .filter(|entity| entity.cast_any().is::<ItemEntity>())
-            .collect();
-        items.sort_by(|a, b| {
-            position
-                .squared_distance_to_vec(&a.get_entity().pos.load())
-                .total_cmp(&position.squared_distance_to_vec(&b.get_entity().pos.load()))
-        });
-        let target = items.into_iter().find(|candidate| {
-            candidate
-                .cast_any()
-                .downcast_ref::<ItemEntity>()
-                .is_some_and(|item| {
-                    let stack = item
-                        .get_item_stack()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    tick.mob.wants_to_pick_up(&stack)
-                })
-                && position.squared_distance_to_vec(&candidate.get_entity().pos.load())
-                    < MAX_DISTANCE_TO_WANTED_ITEM * MAX_DISTANCE_TO_WANTED_ITEM
-                && tick.mob.has_line_of_sight(candidate.get_entity())
-        });
+            .find(|(_, candidate)| tick.mob.has_line_of_sight(candidate.get_entity()))
+            .map(|(_, candidate)| candidate);
         tick.state
             .set_optional(types::NEAREST_VISIBLE_WANTED_ITEM, target);
     }

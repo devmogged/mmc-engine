@@ -522,12 +522,7 @@ impl EntitySelectorPredicate {
                 (actual_name == *expected_name) ^ invert
             }
             Self::Tag(expected_tag, invert) => {
-                let has_tag = entity
-                    .get_entity()
-                    .scoreboard_tags
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .contains(expected_tag);
+                let has_tag = entity.get_entity().has_scoreboard_tag(expected_tag);
                 has_tag ^ invert
             }
             Self::Team(expected_team, invert) => {

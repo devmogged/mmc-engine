@@ -1,15 +1,15 @@
 use super::super::BrainTick;
-use super::super::memory::{MemoryModuleId, MemoryStatus};
+use super::super::memory::{MemoryConditionMask, MemoryModuleId, MemoryStatus};
 use super::gate::{OrderPolicy, RunningPolicy};
 use super::shuffling_list::ShufflingList;
-use super::{BehaviorControl, Status, required_memories_of};
+use super::{BehaviorControl, Status};
 
 pub type Trigger = Box<dyn FnMut(&mut BrainTick<'_>) -> bool + Send + Sync>;
 
 pub struct OneShot {
     name: &'static str,
-    conditions: Box<[(MemoryModuleId, MemoryStatus)]>,
-    required: Box<[MemoryModuleId]>,
+    entry_mask: MemoryConditionMask,
+    required_mask: u128,
     trigger: Trigger,
     status: Status,
 }
@@ -23,22 +23,22 @@ impl OneShot {
         Self::with_required(name, conditions, Vec::new(), trigger)
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     pub fn with_required(
         name: &'static str,
         conditions: Vec<(MemoryModuleId, MemoryStatus)>,
         extra_required: Vec<MemoryModuleId>,
         trigger: impl FnMut(&mut BrainTick<'_>) -> bool + Send + Sync + 'static,
     ) -> Self {
-        let mut required = required_memories_of(&conditions).into_vec();
+        let entry_mask = MemoryConditionMask::from_conditions(&conditions);
+        let mut required_mask = entry_mask.required_mask();
         for id in extra_required {
-            if !required.contains(&id) {
-                required.push(id);
-            }
+            required_mask |= id.bit();
         }
         Self {
             name,
-            conditions: conditions.into_boxed_slice(),
-            required: required.into_boxed_slice(),
+            entry_mask,
+            required_mask,
             trigger: Box::new(trigger),
             status: Status::Stopped,
         }
@@ -47,7 +47,7 @@ impl OneShot {
 
 impl OneShot {
     fn fire(&mut self, tick: &mut BrainTick<'_>) -> bool {
-        tick.state.check_all(&self.conditions) && (self.trigger)(tick)
+        tick.state.check_mask(self.entry_mask) && (self.trigger)(tick)
     }
 }
 
@@ -56,8 +56,8 @@ impl BehaviorControl for OneShot {
         self.status
     }
 
-    fn required_memories(&self) -> &[MemoryModuleId] {
-        &self.required
+    fn required_memories_mask(&self) -> u128 {
+        self.required_mask
     }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {
@@ -96,10 +96,14 @@ pub fn sequence(
     mut first: impl FnMut(&mut BrainTick<'_>) -> bool + Send + Sync + 'static,
     mut second: OneShot,
 ) -> OneShot {
-    let required = second.required.to_vec();
-    OneShot::with_required(name, Vec::new(), required, move |tick| {
-        first(tick) && second.fire(tick)
-    })
+    let required_mask = second.required_mask;
+    OneShot {
+        name,
+        entry_mask: MemoryConditionMask::default(),
+        required_mask,
+        trigger: Box::new(move |tick| first(tick) && second.fire(tick)),
+        status: Status::Stopped,
+    }
 }
 
 #[must_use]

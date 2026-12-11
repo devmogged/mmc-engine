@@ -9,10 +9,10 @@ use std::f32::consts::PI;
 pub struct CaveCarver;
 
 impl Carver for CaveCarver {
-    fn carve(
+    fn carve<O: CarverOutput + ?Sized>(
         &self,
         config: &CarverConfig,
-        output: &mut dyn CarverOutput,
+        output: &mut O,
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
         carver_chunk_pos: &Vector2<i32>,
@@ -97,9 +97,9 @@ impl Carver for CaveCarver {
 
 impl CaveCarver {
     #[allow(clippy::too_many_arguments)]
-    fn create_room(
+    fn create_room<O: CarverOutput + ?Sized>(
         chunk_pos: Vector2<i32>,
-        output: &mut dyn CarverOutput,
+        output: &mut O,
         x: f64,
         y: f64,
         z: f64,
@@ -123,9 +123,9 @@ impl CaveCarver {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn create_tunnel(
+    fn create_tunnel<O: CarverOutput + ?Sized>(
         chunk_pos: Vector2<i32>,
-        output: &mut dyn CarverOutput,
+        output: &mut O,
         tunnel_seed: i64,
         mut x: f64,
         mut y: f64,

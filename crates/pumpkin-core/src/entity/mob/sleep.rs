@@ -21,10 +21,12 @@ const STAND_UP_HEIGHT: f64 = 0.1;
 impl MobEntity {
     #[must_use]
     pub fn is_bed_sleeping(&self) -> bool {
-        self.sleeping_pos
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        self.mob_cold().is_some_and(|cold| {
+            cold.sleeping_pos
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        })
     }
 
     #[must_use]
@@ -62,6 +64,7 @@ impl MobEntity {
             return false;
         }
         let mut sleeping = self
+            .mob_cold_or_init()
             .sleeping_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -132,6 +135,7 @@ impl MobEntity {
         let entity = &self.living_entity.entity;
         let world = entity.world.load();
         let bed_pos = self
+            .mob_cold()?
             .sleeping_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -191,7 +195,10 @@ impl MobEntity {
 
     #[must_use]
     pub(crate) fn check_bed_exists(&self) -> bool {
-        let Some(bed_pos) = *self
+        let Some(cold) = self.mob_cold() else {
+            return false;
+        };
+        let Some(bed_pos) = *cold
             .sleeping_pos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

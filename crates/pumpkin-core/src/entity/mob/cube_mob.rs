@@ -176,11 +176,7 @@ impl MoveControlTrait for CubeMobMoveControl {
                     next_delay /= 3;
                 }
                 data.jump_delay.store(next_delay, Ordering::Relaxed);
-                mob_entity
-                    .jump_control
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .jump();
+                mob_entity.jump_control.jump();
                 if cube.do_play_jump_sound() {
                     let world = entity.world.load();
                     world.play_sound_fine(
@@ -234,11 +230,7 @@ impl Goal for CubeMobFloatGoal {
             return;
         };
         if rand::random_range(0.0..1.0) < 0.8 {
-            cube.get_mob_entity()
-                .jump_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .jump();
+            cube.get_mob_entity().jump_control.jump();
         }
         cube.cube_data().speed_modifier.store(Some(1.2));
     }

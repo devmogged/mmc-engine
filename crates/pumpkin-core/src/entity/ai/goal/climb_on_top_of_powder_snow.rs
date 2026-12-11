@@ -31,11 +31,7 @@ impl Goal for ClimbOnTopOfPowderSnowGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
-        mob.get_mob_entity()
-            .jump_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .jump();
+        mob.get_mob_entity().jump_control.jump();
     }
 
     fn should_run_every_tick(&self) -> bool {

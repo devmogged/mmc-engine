@@ -4,10 +4,22 @@ pub struct CarvingMask {
     min_y: i32,
     max_y: i32,
     height: usize,
+    touched: bool,
     mask: Vec<u64>,
 }
 
 impl CarvingMask {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            min_y: 0,
+            max_y: -1,
+            height: 0,
+            touched: false,
+            mask: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn new(min_y: i32, max_y: i32) -> Self {
         let height = ((max_y - min_y) + 1).max(0) as usize;
@@ -17,8 +29,24 @@ impl CarvingMask {
             min_y,
             max_y,
             height,
+            touched: false,
             mask: vec![0; num_u64s],
         }
+    }
+
+    pub fn reset(&mut self, min_y: i32, max_y: i32) {
+        let height = ((max_y - min_y) + 1).max(0) as usize;
+        let num_u64s = (256 * height).div_ceil(64);
+        if self.touched {
+            self.mask.fill(0);
+            self.touched = false;
+        }
+        if self.mask.len() != num_u64s {
+            self.mask.resize(num_u64s, 0);
+        }
+        self.min_y = min_y;
+        self.max_y = max_y;
+        self.height = height;
     }
 
     #[must_use]
@@ -44,6 +72,7 @@ impl CarvingMask {
         let u64_idx = index / 64;
         let bit_in_u64 = index % 64;
         self.mask[u64_idx] |= 1 << bit_in_u64;
+        self.touched = true;
     }
 
     #[must_use]
@@ -58,8 +87,8 @@ impl CarvingMask {
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.mask.iter().all(|&w| w == 0)
+    pub const fn is_empty(&self) -> bool {
+        !self.touched
     }
 
     #[must_use]

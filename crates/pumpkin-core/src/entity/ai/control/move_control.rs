@@ -116,11 +116,7 @@ impl MoveControlTrait for MoveControl {
                 && xd * xd + zd * zd < 1.0f64.max(entity.entity_dimension.load().width as f64)
                 || inside_collision
             {
-                mob_entity
-                    .jump_control
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .jump();
+                mob_entity.jump_control.jump();
                 self.operation = Operation::Jumping;
             }
         } else if self.operation == Operation::Jumping {

@@ -718,6 +718,9 @@ pub struct World {
         bool,
     )>,
     pub(crate) block_change_gen: std::sync::atomic::AtomicU64,
+    /// Per-chunk striped block-change counters so distant block updates do not wake
+    /// resting items, XP orbs, or sleeping entities in unaffected chunks.
+    chunk_block_change_gens: Box<[std::sync::atomic::AtomicU64; 1024]>,
     pub(crate) sleep_tick: std::sync::atomic::AtomicU64,
     pub(crate) entity_wake_gen: std::sync::atomic::AtomicU64,
     pub(crate) active_chunks_gen: std::sync::atomic::AtomicU64,
@@ -1268,6 +1271,9 @@ impl World {
             watched_sections_active: std::sync::atomic::AtomicBool::new(false),
             watched_sections_snapshot: ArcSwap::from_pointee((Vec::new(), false)),
             block_change_gen: std::sync::atomic::AtomicU64::new(0),
+            chunk_block_change_gens: Box::new(std::array::from_fn(|_| {
+                std::sync::atomic::AtomicU64::new(0)
+            })),
             sleep_tick: std::sync::atomic::AtomicU64::new(0),
             entity_wake_gen: std::sync::atomic::AtomicU64::new(0),
             active_chunks_gen: std::sync::atomic::AtomicU64::new(0),
@@ -5856,6 +5862,40 @@ impl World {
     }
 
     #[inline]
+    #[must_use]
+    pub(crate) const fn chunk_block_gen_stripe(chunk_x: i32, chunk_z: i32) -> usize {
+        let h = (chunk_x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (chunk_z as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        ((h ^ (h >> 32)) as usize) & 1023
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn chunk_block_change_gen(&self, chunk_x: i32, chunk_z: i32) -> u64 {
+        self.chunk_block_change_gens[Self::chunk_block_gen_stripe(chunk_x, chunk_z)].load(Relaxed)
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn chunk_block_change_gen_by_stripe(&self, stripe: usize) -> u64 {
+        self.chunk_block_change_gens[stripe & 1023].load(Relaxed)
+    }
+
+    #[inline]
+    pub(crate) fn bump_block_change_gen(&self, pos: &BlockPos) {
+        self.block_change_gen.fetch_add(1, Relaxed);
+        let min_cx = (pos.0.x - 1) >> 4;
+        let max_cx = (pos.0.x + 1) >> 4;
+        let min_cz = (pos.0.z - 1) >> 4;
+        let max_cz = (pos.0.z + 1) >> 4;
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                self.chunk_block_change_gens[Self::chunk_block_gen_stripe(cx, cz)]
+                    .fetch_add(1, Relaxed);
+            }
+        }
+    }
+
     pub(crate) fn current_sleep_tick(&self) -> u64 {
         self.sleep_tick.load(Ordering::Acquire)
     }
@@ -9923,8 +9963,7 @@ impl World {
             )?;
             // Mark chunk dirty if it isn't already
             if replaced_block_state_id != block_state_id {
-                self.block_change_gen
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.bump_block_change_gen(position);
                 if !chunk.is_dirty() {
                     chunk.mark_dirty(true);
                 }
@@ -12328,7 +12367,7 @@ impl World {
                     pending.remove(pos);
                 }
                 if expected_state != destination {
-                    self.block_change_gen.fetch_add(1, Relaxed);
+                    self.bump_block_change_gen(pos);
                 }
                 chunk.mark_dirty(true);
                 true
@@ -12419,7 +12458,7 @@ impl World {
                 self.copy_block_entity_metadata(pos, &mut saved);
                 pending.insert(*pos, saved);
                 if expected != destination {
-                    self.block_change_gen.fetch_add(1, Relaxed);
+                    self.bump_block_change_gen(pos);
                 }
                 chunk.mark_dirty(true);
                 true

@@ -53,12 +53,8 @@ const ENTRY_CONDITIONS: [(MemoryModuleId, MemoryStatus); 4] = [
     (types::IS_PANICKING.id(), MemoryStatus::ValueAbsent),
 ];
 
-const REQUIRED_MEMORIES: [MemoryModuleId; 4] = [
-    types::VISITED_BLOCK_POSITIONS.id(),
-    types::UNREACHABLE_TRANSPORT_BLOCK_POSITIONS.id(),
-    types::TRANSPORT_ITEMS_COOLDOWN_TICKS.id(),
-    types::IS_PANICKING.id(),
-];
+const ENTRY_MASK: super::super::memory::MemoryConditionMask =
+    super::super::memory::MemoryConditionMask::from_conditions(&ENTRY_CONDITIONS);
 
 const SIDE_OFFSETS: [(f64, f64, f64); 6] = [
     (0.0, -0.5, 0.0),
@@ -878,12 +874,12 @@ impl BehaviorControl for TransportItemsBetweenContainers {
         self.status
     }
 
-    fn required_memories(&self) -> &[MemoryModuleId] {
-        &REQUIRED_MEMORIES
+    fn required_memories_mask(&self) -> u128 {
+        ENTRY_MASK.required_mask()
     }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {
-        if !tick.state.check_all(&ENTRY_CONDITIONS) || tick.mob.get_entity().is_leashed() {
+        if !tick.state.check_mask(ENTRY_MASK) || tick.mob.get_entity().is_leashed() {
             return false;
         }
         self.status = Status::Running;

@@ -33,6 +33,7 @@ pub fn can_be_replaced(block_state: &BlockState, block: &Block, fluid: &'static 
         || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
         || block.has_tag(&tag::Block::MINECRAFT_PORTALS)
         || id == Block::BELL.id
+        || id == Block::BUBBLE_COLUMN.id
         || id == Block::BIG_DRIPLEAF.id
         || id == Block::BIG_DRIPLEAF_STEM.id
         || id == Block::SMALL_DRIPLEAF.id
