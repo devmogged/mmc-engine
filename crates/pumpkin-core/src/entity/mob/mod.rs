@@ -282,6 +282,9 @@ pub(crate) struct MobCold {
     pub(crate) pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
     pub(crate) sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
     pub(crate) pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
+    // A registered logical pet need not use a vanilla tamable carrier.
+    pub(crate) logical_pet: AtomicCell<Option<(Uuid, bool)>>,
+    pub(crate) breeder: AtomicCell<Option<Uuid>>,
 }
 
 pub struct MobEntity {
@@ -315,9 +318,6 @@ pub struct MobEntity {
     pub breeding_cooldown: AtomicI32,
     logical_breeding: AtomicBool,
     logical_forced_age: AtomicI32,
-    // A registered logical pet need not use a vanilla tamable carrier.
-    logical_pet: AtomicCell<Option<(Uuid, bool)>>,
-    pub breeder: AtomicCell<Option<Uuid>>,
     pub persistence_required: AtomicBool,
     pub(crate) spawn_category: std::sync::OnceLock<&'static pumpkin_data::entity::MobCategory>,
     pub death_loot_table: std::sync::Mutex<Option<String>>,
@@ -564,8 +564,6 @@ impl MobEntity {
             breeding_cooldown: AtomicI32::new(0),
             logical_breeding: AtomicBool::new(false),
             logical_forced_age: AtomicI32::new(0),
-            logical_pet: AtomicCell::new(None),
-            breeder: AtomicCell::new(None),
             persistence_required: AtomicBool::new(false),
             spawn_category: std::sync::OnceLock::new(),
             death_loot_table: std::sync::Mutex::new(None),
@@ -593,12 +591,26 @@ impl MobEntity {
 
     /// Saved owner and sit command for logical pets on non-tamable carriers.
     pub fn logical_pet(&self) -> Option<(Uuid, bool)> {
-        self.logical_pet.load()
+        self.cold.get().and_then(|cold| cold.logical_pet.load())
     }
 
     /// Set both fields together so native AI observes a consistent pet state.
     pub fn set_logical_pet(&self, owner: Uuid, sitting: bool) {
-        self.logical_pet.store(Some((owner, sitting)));
+        self.mob_cold_or_init()
+            .logical_pet
+            .store(Some((owner, sitting)));
+    }
+
+    pub fn breeder(&self) -> Option<Uuid> {
+        self.cold.get().and_then(|cold| cold.breeder.load())
+    }
+
+    pub fn set_breeder(&self, breeder: Option<Uuid>) {
+        if breeder.is_some() {
+            self.mob_cold_or_init().breeder.store(breeder);
+        } else if let Some(cold) = self.cold.get() {
+            cold.breeder.store(None);
+        }
     }
 
     /// Configure transient carrier overrides when a managed mob joins the world.
@@ -1274,11 +1286,15 @@ impl MobEntity {
             );
         }
         self.set_left_handed(nbt.get_bool("LeftHanded").unwrap_or(false));
-        self.logical_pet.store(
-            nbt.get_uuid("moddedmc:PetOwner")
-                .filter(|owner| !owner.is_nil())
-                .map(|owner| (owner, nbt.get_bool("moddedmc:PetSitting").unwrap_or(false))),
-        );
+        let pet = nbt
+            .get_uuid("moddedmc:PetOwner")
+            .filter(|owner| !owner.is_nil())
+            .map(|owner| (owner, nbt.get_bool("moddedmc:PetSitting").unwrap_or(false)));
+        if pet.is_some() {
+            self.mob_cold_or_init().logical_pet.store(pet);
+        } else if let Some(cold) = self.cold.get() {
+            cold.logical_pet.store(None);
+        }
         *self
             .death_loot_table
             .lock()
@@ -1436,7 +1452,7 @@ impl MobEntity {
 
     pub fn set_love_ticks(&self, ticks: i32, breeder: Option<Uuid>) {
         self.love_ticks.store(ticks, Relaxed);
-        self.breeder.store(breeder);
+        self.set_breeder(breeder);
     }
 
     pub fn reset_love_ticks(&self) {
@@ -4118,7 +4134,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             nbt.put_int("ForcedAge", mob.logical_forced_age.load(Relaxed));
             nbt.put_int("BreedingCooldown", mob.breeding_cooldown.load(Relaxed));
             nbt.put_int("InLove", mob.love_ticks.load(Relaxed));
-            if let Some(uuid) = mob.breeder.load() {
+            if let Some(uuid) = mob.breeder() {
                 nbt.put_uuid("LoveCause", uuid);
             }
         }

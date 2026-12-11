@@ -105,7 +105,7 @@ pub trait Animal: Mob {
             .love_ticks
             .load(std::sync::atomic::Ordering::Relaxed);
         nbt.put_int("InLove", in_love);
-        if let Some(uuid) = mob_entity.breeder.load() {
+        if let Some(uuid) = mob_entity.breeder() {
             nbt.put_uuid("LoveCause", uuid);
         }
     }
