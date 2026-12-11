@@ -23,7 +23,7 @@ use super::{
     GlobalRandomConfig, biome_coords,
     blender::{Blender, BlenderImpl},
     feature::placed_features::PlacedFeature,
-    feature_order::select_features,
+    feature_order::select_features_into,
     generator::VanillaGenerator,
     noise::router::{
         multi_noise_sampler::MultiNoiseSampler, proto_noise_router::DoublePerlinNoiseBuilder,
@@ -2075,6 +2075,7 @@ impl ProtoChunk {
             }
         }
 
+        let mut selected = Vec::new();
         for step in 0..11 {
             Self::generate_structure_step(
                 cache,
@@ -2084,12 +2085,13 @@ impl ProtoChunk {
                 random_config.seed as i64,
             );
 
-            let selected = generator.feature_order.as_ref().map_or_else(
-                || select_features(&possible_biomes, step),
-                |order| order.select(&possible_biomes, step),
-            );
+            if let Some(order) = generator.feature_order.as_ref() {
+                order.select_into(&possible_biomes, step, &mut selected);
+            } else {
+                select_features_into(&possible_biomes, step, &mut selected);
+            }
 
-            for (global_index, feature_enum) in selected {
+            for &(global_index, feature_enum) in &selected {
                 if let Some(feature) = PlacedFeature::lookup(&feature_enum) {
                     let decorator_seed =
                         get_decorator_seed(population_seed, global_index as u64, step as u64);
