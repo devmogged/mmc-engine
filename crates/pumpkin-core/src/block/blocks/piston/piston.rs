@@ -246,7 +246,7 @@ impl PistonBlock {
         world.update_neighbors(pos, None);
         if sticky {
             let pull_pos = pos.offset_dir(dir.to_offset(), 2);
-            let (block, _) = world.get_block_and_state(&pull_pos);
+            let (mut block, mut state) = world.get_block_and_state(&pull_pos);
             let mut dropped = false;
             if block == &Block::MOVING_PISTON
                 && let Some(entity) = world.get_block_entity(&pull_pos)
@@ -258,9 +258,11 @@ impl PistonBlock {
                     dropped = true;
                 }
                 piston.finish(world);
+                if !dropped {
+                    (block, state) = world.get_block_and_state(&pull_pos);
+                }
             }
             if !dropped {
-                let (block, state) = world.get_block_and_state(&pull_pos);
                 if r#type == 1
                     && !state.is_air()
                     && Self::is_movable(block, state, dir.opposite(), false, dir)
@@ -311,7 +313,7 @@ fn should_extend(world: &World, block_pos: &BlockPos, piston_dir: BlockDirection
         }
         let neighbor_pos = block_pos.offset(dir.to_offset());
         let (block, state) = world.get_block_and_state(&neighbor_pos);
-        if is_emitting_redstone_power(block, state, world, &neighbor_pos, dir) {
+        if !state.is_air() && is_emitting_redstone_power(block, state, world, &neighbor_pos, dir) {
             return true;
         }
     }
@@ -322,7 +324,7 @@ fn should_extend(world: &World, block_pos: &BlockPos, piston_dir: BlockDirection
         }
         let neighbor_pos = above.offset(dir.to_offset());
         let (block, state) = world.get_block_and_state(&neighbor_pos);
-        if is_emitting_redstone_power(block, state, world, &neighbor_pos, dir) {
+        if !state.is_air() && is_emitting_redstone_power(block, state, world, &neighbor_pos, dir) {
             return true;
         }
     }
