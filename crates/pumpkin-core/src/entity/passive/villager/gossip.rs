@@ -6,9 +6,78 @@ use super::data::GossipType;
 
 const DISCARD_THRESHOLD: i32 = 2;
 
+const ALL_GOSSIP_TYPES: [GossipType; 5] = [
+    GossipType::MajorNegative,
+    GossipType::MinorNegative,
+    GossipType::MinorPositive,
+    GossipType::MajorPositive,
+    GossipType::Trading,
+];
+
+#[derive(Default, Clone, Copy)]
+struct TargetGossips {
+    values: [i32; 5],
+    present: u8,
+}
+
+impl TargetGossips {
+    #[inline]
+    const fn index(gossip_type: GossipType) -> usize {
+        match gossip_type {
+            GossipType::MajorNegative => 0,
+            GossipType::MinorNegative => 1,
+            GossipType::MinorPositive => 2,
+            GossipType::MajorPositive => 3,
+            GossipType::Trading => 4,
+        }
+    }
+
+    #[inline]
+    const fn bit(gossip_type: GossipType) -> u8 {
+        match gossip_type {
+            GossipType::MajorNegative => 1 << 0,
+            GossipType::MinorNegative => 1 << 1,
+            GossipType::MinorPositive => 1 << 2,
+            GossipType::MajorPositive => 1 << 3,
+            GossipType::Trading => 1 << 4,
+        }
+    }
+
+    #[inline]
+    const fn is_empty(self) -> bool {
+        self.present == 0
+    }
+
+    #[inline]
+    const fn get(self, gossip_type: GossipType) -> Option<i32> {
+        if self.present & Self::bit(gossip_type) != 0 {
+            Some(self.values[Self::index(gossip_type)])
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    const fn set(&mut self, gossip_type: GossipType, value: i32) {
+        self.values[Self::index(gossip_type)] = value;
+        self.present |= Self::bit(gossip_type);
+    }
+
+    #[inline]
+    const fn remove(&mut self, gossip_type: GossipType) {
+        self.present &= !Self::bit(gossip_type);
+    }
+
+    fn iter(self) -> impl Iterator<Item = (GossipType, i32)> {
+        ALL_GOSSIP_TYPES
+            .into_iter()
+            .filter_map(move |gossip_type| self.get(gossip_type).map(|value| (gossip_type, value)))
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct GossipContainer {
-    gossips: FxHashMap<Uuid, FxHashMap<GossipType, i32>>,
+    gossips: Option<Box<FxHashMap<Uuid, TargetGossips>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -32,53 +101,66 @@ impl GossipContainer {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.gossips.is_empty()
+        self.gossips.as_deref().is_none_or(FxHashMap::is_empty)
     }
 
     pub fn decay(&mut self) {
-        for gossips in self.gossips.values_mut() {
-            gossips.retain(|gossip_type, value| {
-                *value = value.wrapping_sub(gossip_type.daily_decay());
-                *value >= DISCARD_THRESHOLD
-            });
+        let Some(map) = self.gossips.as_deref_mut() else {
+            return;
+        };
+        for gossips in map.values_mut() {
+            for gossip_type in ALL_GOSSIP_TYPES {
+                if let Some(value) = gossips.get(gossip_type) {
+                    let decayed = value.wrapping_sub(gossip_type.daily_decay());
+                    if decayed >= DISCARD_THRESHOLD {
+                        gossips.set(gossip_type, decayed);
+                    } else {
+                        gossips.remove(gossip_type);
+                    }
+                }
+            }
         }
-        self.gossips.retain(|_, gossips| !gossips.is_empty());
+        map.retain(|_, gossips| !gossips.is_empty());
+        if map.is_empty() {
+            self.gossips = None;
+        }
     }
 
     #[must_use]
     pub fn get_reputation(&self, target: Uuid, filter: impl Fn(GossipType) -> bool) -> i32 {
-        self.gossips.get(&target).map_or(0, |gossips| {
-            gossips
-                .iter()
-                .filter(|(gossip_type, _)| filter(**gossip_type))
-                .map(|(gossip_type, value)| value.wrapping_mul(gossip_type.weight()))
-                .sum()
-        })
+        self.gossips
+            .as_deref()
+            .and_then(|map| map.get(&target))
+            .map_or(0, |gossips| {
+                gossips
+                    .iter()
+                    .filter(|(gossip_type, _)| filter(*gossip_type))
+                    .map(|(gossip_type, value)| value.wrapping_mul(gossip_type.weight()))
+                    .sum()
+            })
     }
 
     pub fn add(&mut self, target: Uuid, gossip_type: GossipType, value: i32) {
+        let map = self.gossips.get_or_insert_with(Box::default);
         let empty = {
-            let gossips = self.gossips.entry(target).or_default();
-            match gossips.get_mut(&gossip_type) {
-                Some(old_value) => {
-                    *old_value = merge_values_for_addition(gossip_type, *old_value, value);
-                }
-                None => {
-                    gossips.insert(gossip_type, value);
-                }
-            }
-            if let Some(current) = gossips.get_mut(&gossip_type) {
-                if *current > gossip_type.max_value() {
-                    *current = gossip_type.max_value();
-                }
-                if *current < DISCARD_THRESHOLD {
-                    gossips.remove(&gossip_type);
-                }
+            let gossips = map.entry(target).or_default();
+            let merged = match gossips.get(gossip_type) {
+                Some(old_value) => merge_values_for_addition(gossip_type, old_value, value),
+                None => value,
+            };
+            let clamped = merged.min(gossip_type.max_value());
+            if clamped < DISCARD_THRESHOLD {
+                gossips.remove(gossip_type);
+            } else {
+                gossips.set(gossip_type, clamped);
             }
             gossips.is_empty()
         };
         if empty {
-            self.gossips.remove(&target);
+            map.remove(&target);
+            if map.is_empty() {
+                self.gossips = None;
+            }
         }
     }
 
@@ -87,10 +169,16 @@ impl GossipContainer {
     }
 
     pub fn remove_gossip(&mut self, gossip_type: GossipType) {
-        for gossips in self.gossips.values_mut() {
-            gossips.remove(&gossip_type);
+        let Some(map) = self.gossips.as_deref_mut() else {
+            return;
+        };
+        for gossips in map.values_mut() {
+            gossips.remove(gossip_type);
         }
-        self.gossips.retain(|_, gossips| !gossips.is_empty());
+        map.retain(|_, gossips| !gossips.is_empty());
+        if map.is_empty() {
+            self.gossips = None;
+        }
     }
 
     pub fn transfer_from(
@@ -105,27 +193,31 @@ impl GossipContainer {
                 .value
                 .wrapping_sub(new_gossip.gossip_type.decay_per_transfer());
             if decayed_value >= DISCARD_THRESHOLD {
-                let gossips = self.gossips.entry(new_gossip.target).or_default();
-                match gossips.get_mut(&new_gossip.gossip_type) {
-                    Some(old_value) => {
-                        *old_value = (*old_value).max(decayed_value);
-                    }
-                    None => {
-                        gossips.insert(new_gossip.gossip_type, decayed_value);
-                    }
-                }
+                let map = self.gossips.get_or_insert_with(Box::default);
+                let gossips = map.entry(new_gossip.target).or_default();
+                let merged = match gossips.get(new_gossip.gossip_type) {
+                    Some(old_value) => old_value.max(decayed_value),
+                    None => decayed_value,
+                };
+                gossips.set(new_gossip.gossip_type, merged);
             }
         }
         new_gossips.len() as i32
     }
 
     pub fn put_all(&mut self, other: &Self) {
-        for (target, gossips) in &other.gossips {
-            self.gossips.entry(*target).or_default().extend(
-                gossips
-                    .iter()
-                    .map(|(gossip_type, value)| (*gossip_type, *value)),
-            );
+        let Some(other_map) = other.gossips.as_deref() else {
+            return;
+        };
+        if other_map.is_empty() {
+            return;
+        }
+        let map = self.gossips.get_or_insert_with(Box::default);
+        for (target, gossips) in other_map {
+            let dst = map.entry(*target).or_default();
+            for (gossip_type, value) in gossips.iter() {
+                dst.set(gossip_type, value);
+            }
         }
     }
 
@@ -140,24 +232,25 @@ impl GossipContainer {
     pub fn from_entries(entries: impl IntoIterator<Item = (Uuid, GossipType, i32)>) -> Self {
         let mut container = Self::new();
         for (target, gossip_type, value) in entries {
-            container
-                .gossips
-                .entry(target)
-                .or_default()
-                .insert(gossip_type, value);
+            let map = container.gossips.get_or_insert_with(Box::default);
+            map.entry(target).or_default().set(gossip_type, value);
         }
         container
     }
 
     fn unpack(&self) -> impl Iterator<Item = GossipEntry> + '_ {
-        self.gossips.iter().flat_map(|(target, gossips)| {
-            let target = *target;
-            gossips.iter().map(move |(gossip_type, value)| GossipEntry {
-                target,
-                gossip_type: *gossip_type,
-                value: *value,
+        self.gossips
+            .as_deref()
+            .into_iter()
+            .flat_map(|map| map.iter())
+            .flat_map(|(target, gossips)| {
+                let target = *target;
+                gossips.iter().map(move |(gossip_type, value)| GossipEntry {
+                    target,
+                    gossip_type,
+                    value,
+                })
             })
-        })
     }
 
     fn select_gossips_for_transfer(
