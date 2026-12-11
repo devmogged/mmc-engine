@@ -375,7 +375,7 @@ impl Level {
         );
         let world_gen_init = WorldGenInit {
             seed,
-            dimension,
+            dimension: dimension.clone(),
             is_flat,
             flat_layers,
             flat_biome,
@@ -555,7 +555,7 @@ impl Level {
             || {
                 get_world_gen_with_overrides(
                     self.seed,
-                    self.dimension,
+                    self.dimension.clone(),
                     false,
                     Vec::new(),
                     String::new(),
@@ -1760,8 +1760,7 @@ impl Level {
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
         let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
             let world_gen = self.world_gen();
-            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &**world_gen
-            else {
+            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &*world_gen else {
                 return Box::new([]);
             };
             let references = crate::ProtoChunk::structure_references_in_chunk(

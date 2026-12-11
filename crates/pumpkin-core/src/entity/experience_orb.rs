@@ -464,12 +464,19 @@ impl EntityBase for ExperienceOrbEntity {
     fn do_water_splash_effect(&self, _caller: &dyn EntityBase) {}
 
     fn is_trivially_isolated(&self) -> bool {
-        if self.resting_block_gen.load(Ordering::Relaxed) == u64::MAX {
+        if self.resting_block_gen.load(Ordering::Relaxed) == u64::MAX
+            || self.orb_age.load(Ordering::Relaxed) >= 6000
+        {
             return false;
         }
         let world = self.entity.world.load();
         self.resting_pos(&world)
             .is_some_and(|pos| !world.has_nearby_alive_player(pos, 8.5))
+    }
+
+    fn tick_isolated(&self, _caller: &dyn EntityBase, _server: &Server) {
+        self.entity.tick_count.fetch_add(1, Ordering::Relaxed);
+        self.orb_age.fetch_add(1, Ordering::Relaxed);
     }
 
     fn audited_reach(&self) -> Option<AuditedReach> {

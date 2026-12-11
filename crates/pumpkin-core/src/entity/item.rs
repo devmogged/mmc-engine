@@ -137,7 +137,8 @@ pub struct ItemEntity {
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
-    /// Lock-free mergeability cache: `0` when the stack is full or empty, otherwise `item_id + 1`.
+    /// Lock-free stack state cache: `0` when empty, `u32::MAX` when non-empty & full/non-mergeable,
+    /// otherwise `item_id + 1` when mergeable.
     mergeable_item_id: AtomicU32,
     /// Vanilla `ItemEntity.pickupDelay`, NBT `PickupDelay` as a short.
     pickup_delay: AtomicI32,
@@ -280,10 +281,12 @@ impl ItemEntity {
     }
 
     fn encode_mergeable(stack: &ItemStack) -> u32 {
-        if stack.item_count > 0 && stack.item_count < stack.get_max_stack_size() {
+        if stack.is_empty() {
+            0
+        } else if stack.item_count < stack.get_max_stack_size() {
             u32::from(stack.item.id) + 1
         } else {
-            0
+            u32::MAX
         }
     }
 
@@ -414,7 +417,11 @@ impl ItemEntity {
             return None;
         }
         let encoded = self.mergeable_item_id.load(Ordering::Relaxed);
-        encoded.checked_sub(1).and_then(|id| u16::try_from(id).ok())
+        if encoded == 0 || encoded == u32::MAX {
+            None
+        } else {
+            u16::try_from(encoded - 1).ok()
+        }
     }
 
     /// Vanilla `ItemEntity.mergeWithNeighbours`.
@@ -964,7 +971,9 @@ impl EntityBase for ItemEntity {
     }
 
     fn is_trivially_isolated(&self) -> bool {
-        if self.resting_block_gen.load(Relaxed) == u64::MAX {
+        if self.resting_block_gen.load(Relaxed) == u64::MAX
+            || self.mergeable_item_id.load(Relaxed) == 0
+        {
             return false;
         }
         let entity = &self.entity;
@@ -985,6 +994,15 @@ impl EntityBase for ItemEntity {
             .load()
             .is_some_and(|hook| hook.applies(pos.y))
             && pos.y >= f64::from(ITEM_BELOW_MAX_Y.load(Relaxed))
+    }
+
+    fn tick_isolated(&self, _caller: &dyn EntityBase, _server: &Server) {
+        self.entity.tick_count.fetch_add(1, Relaxed);
+        self.decrement_pickup_delay();
+        let age = self.item_age.load(Relaxed);
+        if age != INFINITE_LIFETIME {
+            self.item_age.store(age + 1, Relaxed);
+        }
     }
 
     fn audited_reach(&self) -> Option<AuditedReach> {

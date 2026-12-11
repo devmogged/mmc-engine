@@ -219,7 +219,7 @@ pub(crate) async fn io_write_work(
                     Chunk::Proto(chunk) => {
                         let mut temp = Chunk::Proto(chunk);
                         temp.upgrade_to_level_chunk(
-                            level_for_upgrade.dimension,
+                            &level_for_upgrade.dimension,
                             &level_for_upgrade.lighting_config,
                         );
                         let Chunk::Level(chunk) = temp else { panic!() };
