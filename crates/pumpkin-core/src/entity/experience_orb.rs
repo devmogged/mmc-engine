@@ -479,6 +479,43 @@ impl EntityBase for ExperienceOrbEntity {
         self.orb_age.fetch_add(1, Ordering::Relaxed);
     }
 
+    fn try_sleep_schedule(
+        &self,
+        world: &World,
+        current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        if self.resting_block_gen.load(Ordering::Relaxed) == u64::MAX {
+            return None;
+        }
+        let age = self.orb_age.load(Ordering::Relaxed);
+        // Wait until past the 2-tick initial pickup delay and stop before despawn tick 6000.
+        if age <= 2 || age >= 6000 {
+            return None;
+        }
+        let pos = self.resting_pos(world)?;
+        if world.has_nearby_alive_player(pos, 8.5) {
+            return None;
+        }
+        let wake_tick = current_tick.saturating_add(u64::from(6000 - age));
+        Some(crate::world::sleeping_entities::SleepSchedule {
+            wake_tick,
+            player_proximity: Some(pos),
+        })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.entity.claim_sleep_elapsed(current_tick)
+            && elapsed > 0
+        {
+            let delta = u32::try_from(elapsed).unwrap_or(u32::MAX);
+            self.entity.tick_count.fetch_add(
+                i32::try_from(elapsed.saturating_mul(2)).unwrap_or(i32::MAX),
+                Ordering::Relaxed,
+            );
+            self.orb_age.fetch_add(delta, Ordering::Relaxed);
+        }
+    }
+
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();
@@ -528,6 +565,7 @@ impl EntityBase for ExperienceOrbEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
         let value_count = self
             .value_count
@@ -544,11 +582,13 @@ impl EntityBase for ExperienceOrbEntity {
         pitch: Option<f32>,
         world: Arc<World>,
     ) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Ordering::Relaxed);
         self.entity.teleport(position, yaw, pitch, &world);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Ordering::Relaxed);
         self.health.store(
             nbt.get_short("Health")
@@ -682,6 +722,7 @@ impl EntityBase for ExperienceOrbEntity {
             return false;
         }
 
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.entity.velocity_dirty.store(true, Ordering::Relaxed);
         let mut health = self.health.load(Ordering::Relaxed);
         loop {
@@ -704,6 +745,7 @@ impl EntityBase for ExperienceOrbEntity {
     }
 
     fn on_player_collision(&self, player: &Arc<Player>) {
+        self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         let can_pickup = if let Ok(mut delay) = player.experience_pick_up_delay.try_lock()
             && *delay == 0
         {
