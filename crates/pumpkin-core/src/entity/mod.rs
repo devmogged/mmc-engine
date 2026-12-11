@@ -8489,7 +8489,6 @@ pub trait NBTStorage: Send + Sync {
     fn write_nbt(&self, _nbt: &mut NbtCompound) {}
 
     fn read_nbt(&mut self, nbt: &mut NbtCompound) {
-        self.wake_from_sleep();
         self.read_nbt_non_mut(nbt);
     }
 

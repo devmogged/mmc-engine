@@ -4,10 +4,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-use pumpkin_util::{
-    GameMode,
-    math::{boundingbox::BoundingBox, vector2::Vector2, vector3::Vector3},
-};
+use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2, vector3::Vector3};
 use rustc_hash::FxHashSet;
 
 use crate::{
@@ -229,9 +226,7 @@ impl SleepingEntityScheduler {
             if let Some(bounds) = self.proximity_bounds {
                 let expanded = bounds.expand(8.5, 8.5, 8.5);
                 let any_player_near_bounds = players.iter().any(|player| {
-                    if player.living_entity.is_dead()
-                        || player.gamemode.load() == GameMode::Spectator
-                    {
+                    if player.is_spectator() || !player.get_entity().is_alive() {
                         return false;
                     }
                     let pos = player.get_entity().pos.load();
