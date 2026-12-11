@@ -96,8 +96,25 @@ pub struct GenerationSchedule {
     listener: Arc<ChunkListener>,
     lighting_config: LightingEngineConfig,
     last_unload: std::time::Instant,
+    heap_trim_pending: bool,
+    last_heap_trim: std::time::Instant,
     generation_pool: Arc<rayon::ThreadPool>,
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn reclaim_os_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    // SAFETY: `malloc_trim(0)` is a thread-safe glibc extension that releases
+    // unused heap pages across arenas back to the OS via `madvise(MADV_DONTNEED)`.
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn reclaim_os_heap() {}
 
 static SHARED_GENERATION_POOL: std::sync::OnceLock<Arc<rayon::ThreadPool>> =
     std::sync::OnceLock::new();
@@ -206,6 +223,8 @@ impl GenerationSchedule {
                     chunk_map: HashMap::default(),
                     lighting_config,
                     last_unload: std::time::Instant::now(),
+                    heap_trim_pending: false,
+                    last_heap_trim: std::time::Instant::now(),
                     generation_pool,
                 };
                 scheduler.work(&level_sched);
@@ -950,6 +969,7 @@ impl GenerationSchedule {
         if self.unload_chunks.is_empty() {
             return;
         }
+        self.heap_trim_pending = true;
 
         let mut unload_chunks = HashSetType::default();
         swap(&mut unload_chunks, &mut self.unload_chunks);
@@ -1412,6 +1432,14 @@ impl GenerationSchedule {
                 self.garbage_collect_dependencies();
                 self.process_unload_queue();
                 self.check_waiting_tasks();
+                if self.heap_trim_pending
+                    && self.running_gen_count == 0
+                    && self.last_heap_trim.elapsed() >= std::time::Duration::from_secs(5)
+                {
+                    reclaim_os_heap();
+                    self.heap_trim_pending = false;
+                    self.last_heap_trim = std::time::Instant::now();
+                }
                 self.last_unload = std::time::Instant::now();
             }
 
@@ -1662,6 +1690,7 @@ impl GenerationSchedule {
 
                         self.running_task_count += 1;
                         self.running_gen_count += 1;
+                        self.heap_trim_pending = true;
                         let pos = node.pos;
                         let stage = node.stage;
                         let send_chunk = self.send_chunk.clone();
