@@ -14,7 +14,7 @@ LegalCopyright = "Copyright © 2026 Aleksander Medvedev"
 
 [dependencies]
 pumpkin-core.workspace = true
-pumpkin-wasm-host.workspace = true
+pumpkin-wasm-host = { workspace = true, optional = true }
 pumpkin-config.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-gametest.workspace = true
@@ -36,9 +36,11 @@ tempfile.workspace = true
 libc.workspace = true
 
 [features]
+default = ["wasm-plugins"]
+wasm-plugins = ["dep:pumpkin-wasm-host"]
 console-subscriber = ["dep:console-subscriber"]
 # Load plugins built against the v0.2 API. Off until the v0.2 ABI is finished.
-plugin-v0_2 = ["pumpkin-wasm-host/v0_2"]
+plugin-v0_2 = ["wasm-plugins", "pumpkin-wasm-host/v0_2"]
 
 [lints]
 workspace = true
