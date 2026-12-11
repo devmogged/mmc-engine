@@ -16,6 +16,10 @@ impl Sensor for VillagerBabiesSensor {
     }
 
     fn do_tick(&mut self, tick: &mut BrainTick<'_>) {
+        if tick.world.entity_type_count(&EntityType::VILLAGER) <= 1 {
+            tick.state.set(types::VISIBLE_VILLAGER_BABIES, Vec::new());
+            return;
+        }
         let babies = tick
             .state
             .get(types::NEAREST_VISIBLE_LIVING_ENTITIES)
