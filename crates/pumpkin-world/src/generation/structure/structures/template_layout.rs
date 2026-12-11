@@ -108,7 +108,7 @@ pub fn generate(
             placement: None,
             kind: PoolElementKind::Single {
                 template: descriptor.template.clone(),
-                resolved_template: std::sync::OnceLock::from(template),
+                inline_template: Some(template),
                 processors: descriptor
                     .processors
                     .as_ref()

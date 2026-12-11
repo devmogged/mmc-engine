@@ -41,6 +41,15 @@ impl JigsawProjection {
 static DYNAMIC_POOLS: std::sync::LazyLock<dashmap::DashMap<String, Arc<TemplatePool>>> =
     std::sync::LazyLock::new(dashmap::DashMap::new);
 
+static TEMPLATE_POOL_CACHE: std::sync::LazyLock<dashmap::DashMap<String, Arc<TemplatePool>>> =
+    std::sync::LazyLock::new(dashmap::DashMap::new);
+
+/// Clears cached vanilla/static template pools when chunk generation goes idle.
+pub fn clear_template_pool_cache() {
+    TEMPLATE_POOL_CACHE.clear();
+    TEMPLATE_POOL_CACHE.shrink_to_fit();
+}
+
 /// A predicate evaluated before each placement of the selected piece.
 pub type PiecePlacement = Arc<dyn Fn(BlockPos) -> bool + Send + Sync>;
 
@@ -152,8 +161,10 @@ pub enum PoolElementKind {
     Empty,
     Single {
         template: String,
-        /// The template, parsed on first use so registering a pool does not parse its NBT.
-        resolved_template: OnceLock<Arc<StructureTemplate>>,
+        /// Optional pre-resolved inline template (used by `template_layout`); pool elements
+        /// leave this `None` and fetch through the bounded global `TemplateCache` so cached
+        /// pools never pin parsed `StructureTemplate`s in RAM indefinitely.
+        inline_template: Option<Arc<StructureTemplate>>,
         processors: ProcessorListRef,
         legacy: bool,
     },
@@ -241,17 +252,16 @@ impl From<RawProjection> for JigsawProjection {
     }
 }
 
-/// The pool element's template, parsed and kept on first use. A template that is not
-/// registered yet is looked up again next time.
+/// Returns the element's inline template if present, otherwise fetches from the bounded
+/// global `TemplateCache` without pinning it inside the cached `TemplatePool`.
 fn resolve_template(
     template: &str,
-    resolved: &OnceLock<Arc<StructureTemplate>>,
+    inline_template: Option<&Arc<StructureTemplate>>,
 ) -> Option<Arc<StructureTemplate>> {
-    if let Some(template) = resolved.get() {
+    if let Some(template) = inline_template {
         return Some(Arc::clone(template));
     }
-    let loaded = crate::generation::structure::template::get_template(template)?;
-    Some(Arc::clone(resolved.get_or_init(|| loaded)))
+    crate::generation::structure::template::get_template(template)
 }
 
 impl RawPoolElement {
@@ -271,7 +281,7 @@ impl RawPoolElement {
         (
             PoolElementKind::Single {
                 template: location,
-                resolved_template: OnceLock::new(),
+                inline_template: None,
                 processors,
                 legacy,
             },
@@ -327,9 +337,9 @@ impl PoolElement {
             match kind {
                 PoolElementKind::Single {
                     template,
-                    resolved_template,
+                    inline_template,
                     ..
-                } => resolve_template(template, resolved_template),
+                } => resolve_template(template, inline_template.as_ref()),
                 PoolElementKind::List(elements) => elements.iter().find_map(find),
                 PoolElementKind::Empty | PoolElementKind::Feature(_) => None,
             }
@@ -349,11 +359,11 @@ impl PoolElement {
             match kind {
                 PoolElementKind::Single {
                     template,
-                    resolved_template,
+                    inline_template,
                     processors,
                     legacy,
                 } => {
-                    let st = resolve_template(template, resolved_template);
+                    let st = resolve_template(template, inline_template.as_ref());
                     if let Some(structure_template) = st {
                         consumer(template, processors, *legacy, structure_template);
                     }
@@ -391,13 +401,13 @@ impl PoolElementKind {
         match self {
             Self::Single {
                 template,
-                resolved_template,
+                inline_template,
                 ..
-            } => resolved_template.get().map_or_else(
+            } => inline_template.as_ref().map_or_else(
                 || {
                     pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                         .map_or_else(
-                            || resolve_template(template, resolved_template).map(|t| t.size.y),
+                            || resolve_template(template, None).map(|t| t.size.y),
                             |meta| Some(meta.size[1]),
                         )
                 },
@@ -414,14 +424,14 @@ impl PoolElementKind {
         match self {
             Self::Single {
                 template,
-                resolved_template,
+                inline_template,
                 ..
             } => {
-                let size = resolved_template.get().map_or_else(
+                let size = inline_template.as_ref().map_or_else(
                     || {
                         pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                             .map_or_else(
-                                || resolve_template(template, resolved_template).map(|t| t.size),
+                                || resolve_template(template, None).map(|t| t.size),
                                 |meta| Some(Vector3::new(meta.size[0], meta.size[1], meta.size[2])),
                             )
                     },
@@ -472,14 +482,15 @@ impl PoolElementKind {
         match self {
             Self::Single {
                 template,
-                resolved_template,
+                inline_template,
                 ..
             } => {
                 let mut jigsaws: Vec<JigsawBlock> = if let Some(meta) =
                     pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                 {
                     meta.jigsaws.iter().map(JigsawBlock::from).collect()
-                } else if let Some(template) = resolve_template(template, resolved_template) {
+                } else if let Some(template) = resolve_template(template, inline_template.as_ref())
+                {
                     template.jigsaw_blocks().to_vec()
                 } else {
                     return Vec::new();
@@ -592,7 +603,7 @@ impl TemplatePool {
                 projection: JigsawProjection::Rigid,
                 kind: PoolElementKind::Single {
                     template: addition.template.clone(),
-                    resolved_template: OnceLock::new(),
+                    inline_template: None,
                     processors: ProcessorListRef::Empty,
                     legacy: true,
                 },
@@ -702,7 +713,7 @@ impl TemplatePool {
                 };
                 PoolElementKind::Single {
                     template: (*location).to_string(),
-                    resolved_template: OnceLock::new(),
+                    inline_template: None,
                     processors: proc_ref,
                     legacy: *legacy,
                 }
@@ -722,9 +733,6 @@ impl TemplatePool {
     /// Discovers a pool from dynamic datapacks, static codegen data, or fallback embedded assets.
     #[must_use]
     pub fn discover(id: &str) -> Option<Arc<Self>> {
-        static CACHE: std::sync::LazyLock<dashmap::DashMap<String, Arc<TemplatePool>>> =
-            std::sync::LazyLock::new(dashmap::DashMap::new);
-
         let canonical_id = if id.contains(':') {
             id.to_string()
         } else {
@@ -737,7 +745,7 @@ impl TemplatePool {
         }
 
         // 2. Previously cached pools
-        if let Some(pool) = CACHE.get(&canonical_id) {
+        if let Some(pool) = TEMPLATE_POOL_CACHE.get(&canonical_id) {
             return Some(Arc::clone(&pool));
         }
 
@@ -750,14 +758,14 @@ impl TemplatePool {
                 preferred: Vec::new(),
                 max_size: OnceLock::new(),
             });
-            CACHE.insert(canonical_id, Arc::clone(&pool));
+            TEMPLATE_POOL_CACHE.insert(canonical_id, Arc::clone(&pool));
             return Some(pool);
         }
 
         // 4. Static codegen template pools from pumpkin-data
         if let Some(static_pool) = pumpkin_data::template_pool::get_template_pool(&canonical_id) {
             let pool = Self::with_additions(Arc::new(Self::from_static(static_pool)));
-            CACHE.insert(canonical_id, Arc::clone(&pool));
+            TEMPLATE_POOL_CACHE.insert(canonical_id, Arc::clone(&pool));
             return Some(pool);
         }
 

@@ -1397,18 +1397,24 @@ impl StructureProcessor {
     }
 }
 
+static PROCESSOR_LIST_CACHE: LazyLock<dashmap::DashMap<String, Arc<[StructureProcessor]>>> =
+    LazyLock::new(dashmap::DashMap::new);
+
+/// Clears cached static structure processor lists when chunk generation goes idle.
+pub fn clear_processor_list_cache() {
+    PROCESSOR_LIST_CACHE.clear();
+    PROCESSOR_LIST_CACHE.shrink_to_fit();
+}
+
 #[must_use]
 pub fn load_processor_list(name: &str) -> Arc<[StructureProcessor]> {
-    static CACHE: LazyLock<dashmap::DashMap<String, Arc<[StructureProcessor]>>> =
-        LazyLock::new(dashmap::DashMap::new);
-
     let name_key = name.strip_prefix("minecraft:").unwrap_or(name);
 
     if let Some(processors) = DYNAMIC_PROCESSORS.get(name_key) {
         return Arc::clone(&processors);
     }
 
-    if let Some(processors) = CACHE.get(name_key) {
+    if let Some(processors) = PROCESSOR_LIST_CACHE.get(name_key) {
         return Arc::clone(&processors);
     }
 
@@ -1417,8 +1423,7 @@ pub fn load_processor_list(name: &str) -> Arc<[StructureProcessor]> {
             .iter()
             .map(StructureProcessor::from_static)
             .collect();
-        CACHE.insert(name_key.to_string(), Arc::clone(&processors));
-        CACHE.insert(format!("minecraft:{name_key}"), Arc::clone(&processors));
+        PROCESSOR_LIST_CACHE.insert(name_key.to_string(), Arc::clone(&processors));
         return processors;
     }
 

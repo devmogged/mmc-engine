@@ -1461,6 +1461,15 @@ impl GenerationSchedule {
                             world_gen.clear_transient_caches();
                         }
                         crate::generation::structure::template::global_cache().clear();
+                        crate::generation::structure::structures::jigsaw::clear_template_pool_cache(
+                        );
+                        crate::generation::structure::template::processor::clear_processor_list_cache();
+                        if let Some(pool) = SHARED_GENERATION_POOL.get() {
+                            pool.broadcast(|_| {
+                                crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
+                            });
+                        }
+                        crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
                     }
                     reclaim_os_heap();
                     self.heap_trim_pending = false;
