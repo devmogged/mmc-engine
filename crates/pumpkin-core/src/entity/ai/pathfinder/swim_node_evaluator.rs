@@ -114,8 +114,8 @@ impl NodeEvaluator for SwimNodeEvaluator {
         self.base.entity_height = mob_data.get_bb_height();
         self.base.entity_depth = mob_data.get_bb_width();
 
-        self.base.context = Some(context);
-        self.base.mob_data = Some(mob_data);
+        self.base.context = Some(Box::new(context));
+        self.base.mob_data = Some(Box::new(mob_data));
         if self.path_types_cache.capacity() == 0 {
             self.path_types_cache =
                 crate::entity::ai::pathfinder::walk_node_evaluator::take_walk_path_types_scratch();
@@ -132,7 +132,7 @@ impl NodeEvaluator for SwimNodeEvaluator {
     }
 
     fn get_start(&mut self) -> Option<Node> {
-        let mob_data = self.base.mob_data?;
+        let mob_data = *self.base.mob_data.as_deref()?;
         let min_x = (mob_data.position.x - f64::from(mob_data.width) / 2.0).floor() as i32;
         let min_y = (mob_data.position.y + 0.5).floor() as i32;
         let min_z = (mob_data.position.z - f64::from(mob_data.width) / 2.0).floor() as i32;
@@ -231,7 +231,7 @@ impl NodeEvaluator for SwimNodeEvaluator {
     }
 
     fn get_path_type(&mut self, context: &mut PathfindingContext, pos: Vector3<i32>) -> PathType {
-        let mob_data = self.base.mob_data.unwrap_or(MobData {
+        let mob_data = self.base.mob_data.as_deref().copied().unwrap_or(MobData {
             position: Vector3::new(0.0, 0.0, 0.0),
             width: 0.6,
             height: 1.95,

@@ -28,7 +28,7 @@ impl FlyNodeEvaluator {
         }
 
         let path_type = if let Some(mut ctx) = self.walk.base.context.take()
-            && let Some(mob_data) = self.walk.base.mob_data
+            && let Some(mob_data) = self.walk.base.mob_data.as_deref().copied()
         {
             let res = self.get_path_type_of_mob(&mut ctx, pos, &mob_data);
             self.walk.base.context = Some(ctx);
@@ -92,7 +92,7 @@ impl NodeEvaluator for FlyNodeEvaluator {
     }
 
     fn get_start(&mut self) -> Option<Node> {
-        let mob_data = self.walk.base.mob_data?;
+        let mob_data = *self.walk.base.mob_data.as_deref()?;
         let mob_x = mob_data.position.x;
         let mob_y = mob_data.position.y;
         let mob_z = mob_data.position.z;
