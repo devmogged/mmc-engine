@@ -10,6 +10,7 @@ use pumpkin_protocol::bedrock::client::level_event::{CLevelEvent, LevelEvent};
 use pumpkin_protocol::bedrock::client::{
     CBiomeDefinitionList, CJigsawStructureData, CVoxelShapes, block_actor_data::CBlockActorData,
 };
+#[cfg(feature = "bedrock")]
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
@@ -154,8 +155,7 @@ use pumpkin_protocol::{
             block_event::CBlockEvent as CBedrockBlockEvent,
             common::BuildPlatform,
             creative_content::{
-                CCreativeContent, CreativeCategory, CreativeGroupInfoPayload,
-                CreativeItemEntryPayload,
+                CCreativeContent, CreativeGroupInfoPayload, CreativeItemEntryPayload,
             },
             level_sound_event::CLevelSoundEvent,
             player_list::{CPlayerList, PlayerListEntry, Skin},
@@ -6302,60 +6302,67 @@ impl World {
         }
 
         let (groups, entries) = CREATIVE_CONTENT.get_or_init(|| {
-            let groups = pumpkin_data::bedrock_creative::CREATIVE_GROUPS
-                .iter()
-                .map(|g| {
-                    let creative_category = match g.category {
-                        1 => CreativeCategory::Construction,
-                        2 => CreativeCategory::Nature,
-                        3 => CreativeCategory::Equipment,
-                        4 => CreativeCategory::Items,
-                        5 => CreativeCategory::ItemCommandOnly,
-                        _ => CreativeCategory::Undefined,
-                    };
-                    let icon_item = if g.icon_item_id != 0 {
-                        NetworkItemDescriptor {
-                            id: VarInt::from(g.icon_item_id),
+            #[cfg(not(feature = "bedrock"))]
+            {
+                (Vec::new(), Vec::new())
+            }
+            #[cfg(feature = "bedrock")]
+            {
+                let groups = pumpkin_data::bedrock_creative::CREATIVE_GROUPS
+                    .iter()
+                    .map(|g| {
+                        let creative_category = match g.category {
+                            1 => pumpkin_protocol::bedrock::client::creative_content::CreativeCategory::Construction,
+                            2 => pumpkin_protocol::bedrock::client::creative_content::CreativeCategory::Nature,
+                            3 => pumpkin_protocol::bedrock::client::creative_content::CreativeCategory::Equipment,
+                            4 => pumpkin_protocol::bedrock::client::creative_content::CreativeCategory::Items,
+                            5 => pumpkin_protocol::bedrock::client::creative_content::CreativeCategory::ItemCommandOnly,
+                            _ => pumpkin_protocol::bedrock::client::creative_content::CreativeCategory::Undefined,
+                        };
+                        let icon_item = if g.icon_item_id != 0 {
+                            NetworkItemDescriptor {
+                                id: VarInt::from(g.icon_item_id),
+                                stack_size: 1,
+                                aux_value: VarUInt(g.icon_item_aux_value),
+                                block_runtime_id: VarInt(0),
+                                nbt_data: pumpkin_nbt::Nbt::default(),
+                                place_on_blocks: Vec::new(),
+                                destroy_blocks: Vec::new(),
+                                shield_blocking_tick: 0,
+                            }
+                        } else {
+                            NetworkItemDescriptor::default()
+                        };
+
+                        CreativeGroupInfoPayload {
+                            creative_category,
+                            name: g.name.to_string(),
+                            group_icon_item: icon_item,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+
+                let entries = pumpkin_data::bedrock_creative::CREATIVE_ENTRIES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| CreativeItemEntryPayload {
+                        id: VarUInt((i + 1) as u32),
+                        item: NetworkItemDescriptor {
+                            id: VarInt::from(e.item_id),
                             stack_size: 1,
-                            aux_value: VarUInt(g.icon_item_aux_value),
+                            aux_value: VarUInt(e.item_aux_value),
                             block_runtime_id: VarInt(0),
                             nbt_data: pumpkin_nbt::Nbt::default(),
                             place_on_blocks: Vec::new(),
                             destroy_blocks: Vec::new(),
                             shield_blocking_tick: 0,
-                        }
-                    } else {
-                        NetworkItemDescriptor::default()
-                    };
+                        },
+                        group_index: VarUInt(e.group_index),
+                    })
+                    .collect::<Vec<_>>();
 
-                    CreativeGroupInfoPayload {
-                        creative_category,
-                        name: g.name.to_string(),
-                        group_icon_item: icon_item,
-                    }
-                })
-                .collect::<Vec<_>>();
-
-            let entries = pumpkin_data::bedrock_creative::CREATIVE_ENTRIES
-                .iter()
-                .enumerate()
-                .map(|(i, e)| CreativeItemEntryPayload {
-                    id: VarUInt((i + 1) as u32),
-                    item: NetworkItemDescriptor {
-                        id: VarInt::from(e.item_id),
-                        stack_size: 1,
-                        aux_value: VarUInt(e.item_aux_value),
-                        block_runtime_id: VarInt(0),
-                        nbt_data: pumpkin_nbt::Nbt::default(),
-                        place_on_blocks: Vec::new(),
-                        destroy_blocks: Vec::new(),
-                        shield_blocking_tick: 0,
-                    },
-                    group_index: VarUInt(e.group_index),
-                })
-                .collect::<Vec<_>>();
-
-            (groups, entries)
+                (groups, entries)
+            }
         });
         let creative_content = CCreativeContent { groups, entries };
         if let Ok(data) = client.serialize_packet(&creative_content) {

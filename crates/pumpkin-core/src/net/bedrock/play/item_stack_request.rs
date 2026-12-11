@@ -57,6 +57,12 @@ impl BedrockClient {
 
                 for action in request.actions {
                     match action {
+                        #[cfg(not(feature = "bedrock"))]
+                        ItemStackRequestAction::CraftCreative { .. } => {
+                            result = 1;
+                            break;
+                        }
+                        #[cfg(feature = "bedrock")]
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
                             repetitions,

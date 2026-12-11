@@ -1,6 +1,5 @@
 use std::io::{Error, Write};
 
-use pumpkin_data::bedrock_voxel_shape::VOXEL_SHAPES;
 use pumpkin_macros::packet;
 
 use crate::serial::PacketWrite;
@@ -11,6 +10,14 @@ pub struct CVoxelShapes;
 
 impl PacketWrite for CVoxelShapes {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(VOXEL_SHAPES)
+        #[cfg(feature = "bedrock")]
+        {
+            writer.write_all(pumpkin_data::bedrock_voxel_shape::VOXEL_SHAPES)
+        }
+        #[cfg(not(feature = "bedrock"))]
+        {
+            let _ = writer;
+            Ok(())
+        }
     }
 }

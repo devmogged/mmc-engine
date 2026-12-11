@@ -251,6 +251,7 @@ impl PacketWrite for CCraftingData {
             })
             .collect::<Vec<_>>();
 
+        #[cfg(feature = "bedrock")]
         if self.clean_recipes {
             VarUInt(pumpkin_data::bedrock_recipe::SHAPED_COUNT + shaped.len() as u32)
                 .write(writer)?;
@@ -267,7 +268,9 @@ impl PacketWrite for CCraftingData {
             }
 
             writer.write_all(pumpkin_data::bedrock_recipe::TAIL_SECTIONS)?;
-        } else {
+            return Ok(());
+        }
+        {
             VarUInt(shaped.len() as u32).write(writer)?;
             for recipe in shaped {
                 recipe.write(writer)?;

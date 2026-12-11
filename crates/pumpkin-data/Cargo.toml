@@ -50,11 +50,6 @@ default = [
     "placed_feature",
     "configured_feature",
     "slot_ranges",
-    "bedrock_creative",
-    "bedrock_biome",
-    "bedrock_jigsaw",
-    "bedrock_recipe",
-    "bedrock_voxel_shape",
     "map_color",
     "map_decoration",
     "dye_color",
@@ -122,6 +117,13 @@ map_decoration = []
 dye_color = []
 entity_variant = ["dye_color"]
 advancement = []
+bedrock = [
+    "bedrock_creative",
+    "bedrock_biome",
+    "bedrock_jigsaw",
+    "bedrock_recipe",
+    "bedrock_voxel_shape",
+]
 bedrock_creative = []
 bedrock_biome = []
 bedrock_jigsaw = []
