@@ -30,6 +30,25 @@ pub enum RuleTest {
 }
 
 impl RuleTest {
+    /// Returns true if `test()` depends solely on `state` (no RNG and no Y dependence),
+    /// so repeated queries for the same `BlockStateId` are guaranteed to yield the same result.
+    #[must_use]
+    pub fn is_deterministic_state_only(&self) -> bool {
+        match self {
+            Self::AlwaysTrue
+            | Self::BlockMatch(_)
+            | Self::BlockStateMatch(_)
+            | Self::TagMatch(_) => true,
+            Self::RandomBlockMatch(_)
+            | Self::RandomBlockStateMatch(_)
+            | Self::HeightMatch { .. } => false,
+            Self::AnyOf(rules) | Self::AllOf(rules) => {
+                rules.iter().all(Self::is_deterministic_state_only)
+            }
+            Self::Not(rule) => rule.is_deterministic_state_only(),
+        }
+    }
+
     pub fn test(&self, state: BlockStateId, y: i32, random: &mut RandomGenerator) -> bool {
         match self {
             Self::AlwaysTrue => true,
