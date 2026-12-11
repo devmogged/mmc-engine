@@ -162,9 +162,12 @@ fn truncate_description(text: String) -> String {
     kept
 }
 
+const _: () = assert!(types::MEMORY_TYPE_COUNT <= 128);
+
 #[derive(Default)]
 pub struct MemoryStore {
     slots: Vec<Option<MemorySlot>>,
+    expiring_mask: u128,
 }
 
 impl MemoryStore {
@@ -237,11 +240,13 @@ impl MemoryStore {
         value: T,
         ttl: i64,
     ) {
-        let Some(Some(slot)) = self.slots.get_mut(key.id.index()) else {
+        let idx = key.id.index();
+        let Some(Some(slot)) = self.slots.get_mut(idx) else {
             return;
         };
         if value.is_empty_collection() {
             slot.clear();
+            self.expiring_mask &= !(1u128 << idx);
             return;
         }
         let reused = slot
@@ -254,11 +259,18 @@ impl MemoryStore {
             slot.value = Some(Box::new(value));
         }
         slot.ttl = ttl;
+        if slot.can_expire() {
+            self.expiring_mask |= 1u128 << idx;
+        } else {
+            self.expiring_mask &= !(1u128 << idx);
+        }
     }
 
     pub fn erase(&mut self, id: MemoryModuleId) {
-        if let Some(Some(slot)) = self.slots.get_mut(id.index()) {
+        let idx = id.index();
+        if let Some(Some(slot)) = self.slots.get_mut(idx) {
             slot.clear();
+            self.expiring_mask &= !(1u128 << idx);
         }
     }
 
@@ -266,6 +278,7 @@ impl MemoryStore {
         for slot in self.slots.iter_mut().flatten() {
             slot.clear();
         }
+        self.expiring_mask = 0;
     }
 
     #[must_use]
@@ -278,8 +291,16 @@ impl MemoryStore {
     }
 
     pub fn tick(&mut self) {
-        for slot in self.slots.iter_mut().flatten() {
-            slot.tick();
+        let mut mask = self.expiring_mask;
+        while mask != 0 {
+            let idx = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if let Some(Some(slot)) = self.slots.get_mut(idx) {
+                slot.tick();
+                if !slot.can_expire() {
+                    self.expiring_mask &= !(1u128 << idx);
+                }
+            }
         }
     }
 
@@ -315,14 +336,21 @@ impl MemoryStore {
                 tracing::debug!("Dropping undecodable brain memory {}", id.name());
                 continue;
             };
-            let Some(Some(slot)) = self.slots.get_mut(id.index()) else {
+            let idx = id.index();
+            let Some(Some(slot)) = self.slots.get_mut(idx) else {
                 continue;
             };
             if value.is_empty_collection() {
                 slot.clear();
+                self.expiring_mask &= !(1u128 << idx);
             } else {
                 slot.value = Some(value);
                 slot.ttl = ttl.unwrap_or(NEVER_EXPIRE);
+                if slot.can_expire() {
+                    self.expiring_mask |= 1u128 << idx;
+                } else {
+                    self.expiring_mask &= !(1u128 << idx);
+                }
             }
         }
     }

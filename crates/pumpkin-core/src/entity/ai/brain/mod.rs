@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -142,7 +141,7 @@ pub struct Brain {
     identity: Option<Arc<()>>,
     state: BrainState,
     sensors: Vec<SensorEntry>,
-    behaviors: BTreeMap<i32, Vec<ActivityBehaviors>>,
+    behaviors: Vec<(i32, Vec<ActivityBehaviors>)>,
     next_callback: Option<(BrainCursor, Arc<()>)>,
 }
 
@@ -405,7 +404,14 @@ impl Brain {
             for id in behavior.required_memories() {
                 self.state.memories.register(*id);
             }
-            let activities = self.behaviors.entry(priority).or_default();
+            let pos = match self.behaviors.binary_search_by_key(&priority, |(p, _)| *p) {
+                Ok(pos) => pos,
+                Err(pos) => {
+                    self.behaviors.insert(pos, (priority, Vec::new()));
+                    pos
+                }
+            };
+            let activities = &mut self.behaviors[pos].1;
             let group = activities
                 .iter()
                 .position(|group| group.activity == data.activity)
@@ -569,7 +575,11 @@ impl Brain {
         first: usize,
     ) -> Vec<BrainEffect> {
         let mut offset = 0;
-        for group in self.behaviors.values_mut().flatten() {
+        for group in self
+            .behaviors
+            .iter_mut()
+            .flat_map(|(_, groups)| groups.iter_mut())
+        {
             let start = offset;
             offset += group.behaviors.len();
             if offset <= first || (first <= start && !self.state.is_active(group.activity)) {
@@ -605,8 +615,8 @@ impl Brain {
     ) -> Vec<BrainEffect> {
         let behaviors = self
             .behaviors
-            .values_mut()
-            .flatten()
+            .iter_mut()
+            .flat_map(|(_, groups)| groups.iter_mut())
             .flat_map(|group| &mut group.behaviors);
         for (index, behavior) in behaviors.enumerate().skip(first) {
             if behavior.status() != Status::Running {
@@ -661,8 +671,8 @@ impl Brain {
                 .collect(),
             behaviors: self
                 .behaviors
-                .values()
-                .flatten()
+                .iter()
+                .flat_map(|(_, groups)| groups.iter())
                 .flat_map(|group| &group.behaviors)
                 .filter(|behavior| behavior.status() == Status::Running)
                 .map(|behavior| behavior.debug_string())
@@ -737,7 +747,7 @@ impl BrainProvider {
                 ..BrainState::default()
             },
             sensors: Vec::new(),
-            behaviors: BTreeMap::new(),
+            behaviors: Vec::new(),
             next_callback: None,
         }
     }

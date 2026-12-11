@@ -174,6 +174,11 @@ impl Controls {
         (self.0 & other.0) == other.0
     }
 
+    #[must_use]
+    pub const fn intersects(&self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
     pub const fn insert(&mut self, other: Self) {
         self.0 |= other.0;
     }

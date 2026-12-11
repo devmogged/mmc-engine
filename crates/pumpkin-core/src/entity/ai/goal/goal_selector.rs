@@ -2,7 +2,10 @@ use crate::entity::ai::goal::{Controls, Goal, GoalReach, PrioritizedGoal};
 use crate::entity::mob::Mob;
 use crossbeam::atomic::AtomicCell;
 use std::any::TypeId;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,6 +149,8 @@ impl GoalRegistry {
 pub struct GoalSelector {
     registry: Mutex<GoalRegistry>,
     execution: Mutex<()>,
+    has_goals: AtomicBool,
+    generation: AtomicU64,
 }
 
 impl GoalSelector {
@@ -198,6 +203,8 @@ impl GoalSelector {
             None
         };
         goals.insert(index.unwrap_or(goals.len()), entry);
+        self.has_goals.store(true, Release);
+        self.generation.fetch_add(1, Release);
     }
 
     pub fn remove_goal<G: Goal + 'static>(&self, mob: &dyn Mob) {
@@ -279,13 +286,16 @@ impl GoalSelector {
             false
         });
         registry.release_controls(|entry| entry.registered.load(Relaxed));
+        self.has_goals.store(!registry.goals.is_empty(), Release);
+        if !retired.is_empty() {
+            self.generation.fetch_add(1, Release);
+        }
         retired
     }
 
-    fn uses_any(controls: Controls, disabled: Controls) -> bool {
-        Controls::ITER
-            .into_iter()
-            .any(|control| controls.get(control) && disabled.get(control))
+    #[inline]
+    const fn uses_any(controls: Controls, disabled: Controls) -> bool {
+        controls.intersects(disabled)
     }
 
     fn lock(selector: &Self) -> MutexGuard<'_, GoalRegistry> {
@@ -309,6 +319,9 @@ impl GoalSelector {
         mob: &dyn Mob,
         reach: &mut GoalReach,
     ) -> Option<()> {
+        if !selector.has_goals.load(Acquire) {
+            return Some(());
+        }
         for entry in Self::snapshot(selector).iter() {
             if !entry.registered.load(Relaxed) {
                 continue;
@@ -494,12 +507,25 @@ impl GoalSelector {
 
     /// Runs one selector pass. Scheduler entry points must not be called from callbacks.
     pub(in crate::entity) fn tick(selector: &Self, mob: &dyn Mob) {
-        let disabled = Self::lock(selector).disabled_controls.clone();
+        if !selector.has_goals.load(Acquire) {
+            return;
+        }
         let _execution = selector
             .execution
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entries = Self::snapshot(selector);
+        let (disabled, mut entries, mut snapshot_gen) = {
+            let state = Self::lock(selector);
+            if state.goals.is_empty() {
+                return;
+            }
+            (
+                state.disabled_controls.clone(),
+                state.goals.clone(),
+                selector.generation.load(Acquire),
+            )
+        };
+        let mut any_stopped = false;
         for entry in entries.iter() {
             if entry.is_running()
                 && (Self::uses_any(entry.controls.load(), disabled.load())
@@ -507,30 +533,51 @@ impl GoalSelector {
                         == Some(false))
             {
                 Self::call(selector, entry, mob, Some(false), |goal| goal.stop(mob));
+                any_stopped = true;
             }
         }
-        Self::lock(selector).release_controls(RegisteredGoal::is_running);
-        let entries = Self::snapshot(selector);
+        let current_gen = selector.generation.load(Acquire);
+        if any_stopped || current_gen != snapshot_gen {
+            let mut state = Self::lock(selector);
+            if any_stopped {
+                state.release_controls(RegisteredGoal::is_running);
+            }
+            if current_gen != snapshot_gen {
+                entries = state.goals.clone();
+                snapshot_gen = current_gen;
+            }
+        }
         for entry in entries.iter() {
             if !entry.registered.load(Relaxed) || entry.running.load(Relaxed) {
                 continue;
             }
             Self::start_candidate(selector, entry, mob);
         }
-        Self::tick_running(selector, mob, true);
+        if selector.generation.load(Acquire) != snapshot_gen {
+            entries = Self::snapshot(selector);
+        }
+        Self::tick_running_entries(selector, &entries, mob, true);
     }
 
     pub(in crate::entity) fn tick_goals(selector: &Self, mob: &dyn Mob, tick_all: bool) {
+        if !selector.has_goals.load(Acquire) {
+            return;
+        }
         let _execution = selector
             .execution
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::tick_running(selector, mob, tick_all);
+        let entries = Self::snapshot(selector);
+        Self::tick_running_entries(selector, &entries, mob, tick_all);
     }
 
-    fn tick_running(selector: &Self, mob: &dyn Mob, tick_all: bool) {
-        let entries = Self::snapshot(selector);
-        for entry in entries.iter() {
+    fn tick_running_entries(
+        selector: &Self,
+        entries: &[Arc<RegisteredGoal>],
+        mob: &dyn Mob,
+        tick_all: bool,
+    ) {
+        for entry in entries {
             if entry.is_running() {
                 Self::call(selector, entry, mob, None, |goal| {
                     if goal.running && (tick_all || goal.should_run_every_tick()) {
@@ -543,6 +590,9 @@ impl GoalSelector {
 
     /// Whether a registered goal of type `G` is running.
     pub fn is_running<G: Goal + 'static>(&self) -> bool {
+        if !self.has_goals.load(Acquire) {
+            return false;
+        }
         let type_id = TypeId::of::<G>();
         Self::lock(self)
             .goals
@@ -552,7 +602,7 @@ impl GoalSelector {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        Self::lock(self).goals.is_empty()
+        !self.has_goals.load(Acquire)
     }
 
     pub fn disable_control(&self, control: Controls) {
