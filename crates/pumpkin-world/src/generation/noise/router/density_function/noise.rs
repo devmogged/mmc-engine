@@ -10,6 +10,7 @@ use crate::generation::{
     noise::router::{
         chunk_noise_router::{ChunkNoiseFunctionComponent, StaticChunkNoiseFunctionComponentImpl},
         density_volume::{DensityBuffer, DensityVolume},
+        proto_noise_router::IndependentProtoNoiseFunctionComponent,
     },
 };
 
@@ -149,10 +150,18 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for ShiftB {
             volume.step_block_x,
             1,
         );
-        let mut columns = DensityBuffer::acquire(&transposed);
-        columns.fill(0.0);
+        let column_count = volume.size_x * volume.size_z;
+        let mut stack_columns = [0.0f32; 256];
+        let mut heap_columns;
+        let columns: &mut [f32] = if column_count <= stack_columns.len() {
+            &mut stack_columns[..column_count]
+        } else {
+            heap_columns = DensityBuffer::acquire(&transposed);
+            heap_columns.fill(0.0);
+            &mut heap_columns
+        };
         self.sampler.add_to_volume(
-            &mut columns,
+            columns,
             &transposed,
             SHIFT_COORDINATE_FACTOR,
             SHIFT_COORDINATE_FACTOR,
@@ -164,6 +173,35 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for ShiftB {
                 let index = volume.index_unchecked(x, 0, z);
                 buffer[index..index + volume.size_y].fill(value);
             }
+        }
+    }
+}
+
+#[inline]
+fn constant_input(stack: &[ChunkNoiseFunctionComponent], mut idx: usize) -> Option<f32> {
+    loop {
+        match &stack[idx] {
+            ChunkNoiseFunctionComponent::Independent(
+                IndependentProtoNoiseFunctionComponent::Constant(c),
+            ) => return Some(c.min()),
+            ChunkNoiseFunctionComponent::PassThrough(pt) => idx = pt.input_index(),
+            _ => return None,
+        }
+    }
+}
+
+#[inline]
+const fn is_y_invariant(stack: &[ChunkNoiseFunctionComponent], mut idx: usize) -> bool {
+    loop {
+        match &stack[idx] {
+            ChunkNoiseFunctionComponent::Independent(
+                IndependentProtoNoiseFunctionComponent::Constant(_)
+                | IndependentProtoNoiseFunctionComponent::ShiftA(_)
+                | IndependentProtoNoiseFunctionComponent::ShiftB(_)
+                | IndependentProtoNoiseFunctionComponent::EndIsland(_),
+            ) => return true,
+            ChunkNoiseFunctionComponent::PassThrough(pt) => idx = pt.input_index(),
+            _ => return false,
         }
     }
 }
@@ -233,17 +271,33 @@ impl StaticChunkNoiseFunctionComponentImpl for ShiftedNoise {
         buffer: &mut [f32],
         volume: &DensityVolume,
     ) {
+        let const_sy = constant_input(component_stack, self.input_y_index);
+        if self.data.y_scale == 0.0
+            && volume.size_y > 1
+            && is_y_invariant(component_stack, self.input_x_index)
+            && (const_sy.is_some() || is_y_invariant(component_stack, self.input_y_index))
+            && is_y_invariant(component_stack, self.input_z_index)
+        {
+            self.sample_volume_2d(component_stack, buffer, volume, const_sy);
+            return;
+        }
+
         ChunkNoiseFunctionComponent::sample_volume_from_stack(
             &mut component_stack[..=self.input_x_index],
             buffer,
             volume,
         );
-        let mut y_shifts = DensityBuffer::acquire(volume);
-        ChunkNoiseFunctionComponent::sample_volume_from_stack(
-            &mut component_stack[..=self.input_y_index],
-            &mut y_shifts,
-            volume,
-        );
+        let y_shifts = if const_sy.is_some() {
+            None
+        } else {
+            let mut buf = DensityBuffer::acquire(volume);
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                &mut component_stack[..=self.input_y_index],
+                &mut buf,
+                volume,
+            );
+            Some(buf)
+        };
         let mut z_shifts = DensityBuffer::acquire(volume);
         ChunkNoiseFunctionComponent::sample_volume_from_stack(
             &mut component_stack[..=self.input_z_index],
@@ -262,7 +316,8 @@ impl StaticChunkNoiseFunctionComponentImpl for ShiftedNoise {
                     let mut last_val = 0.0;
                     for _ in 0..volume.size_y {
                         let sx = buffer[index];
-                        let sy = y_shifts[index];
+                        let sy = const_sy
+                            .unwrap_or_else(|| y_shifts.as_ref().map_or(0.0, |ys| ys[index]));
                         let sz = z_shifts[index];
                         if sx.to_bits() != last_sx.to_bits()
                             || sy.to_bits() != last_sy.to_bits()
@@ -290,8 +345,9 @@ impl StaticChunkNoiseFunctionComponentImpl for ShiftedNoise {
                 let base_noise_x = f64::from(volume.block_x(x)) * self.data.xz_scale;
                 for y in 0..volume.size_y {
                     let noise_x = base_noise_x + f64::from(buffer[index]);
-                    let noise_y = f64::from(volume.block_y(y)) * self.data.y_scale
-                        + f64::from(y_shifts[index]);
+                    let sy =
+                        const_sy.unwrap_or_else(|| y_shifts.as_ref().map_or(0.0, |ys| ys[index]));
+                    let noise_y = f64::from(volume.block_y(y)) * self.data.y_scale + f64::from(sy);
                     let noise_z = base_noise_z + f64::from(z_shifts[index]);
                     buffer[index] = self.sampler.sample(noise_x, noise_y, noise_z);
                     index += 1;
@@ -302,6 +358,91 @@ impl StaticChunkNoiseFunctionComponentImpl for ShiftedNoise {
 }
 
 impl ShiftedNoise {
+    fn sample_volume_2d(
+        &self,
+        component_stack: &mut [ChunkNoiseFunctionComponent],
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        const_sy: Option<f32>,
+    ) {
+        let volume_2d = DensityVolume::new(
+            volume.size_x,
+            1,
+            volume.size_z,
+            volume.min_block_x,
+            volume.min_block_y,
+            volume.min_block_z,
+            volume.step_block_x,
+            1,
+            volume.step_block_z,
+        );
+        let cols = volume.size_x * volume.size_z;
+        let mut stack_x = [0.0f32; 256];
+        let mut heap_x;
+        let x_shifts: &mut [f32] = if cols <= stack_x.len() {
+            &mut stack_x[..cols]
+        } else {
+            heap_x = DensityBuffer::acquire(&volume_2d);
+            &mut heap_x
+        };
+        ChunkNoiseFunctionComponent::sample_volume_from_stack(
+            &mut component_stack[..=self.input_x_index],
+            x_shifts,
+            &volume_2d,
+        );
+
+        let mut stack_y = [0.0f32; 256];
+        let mut heap_y;
+        let y_shifts_2d: Option<&[f32]> = if const_sy.is_some() {
+            None
+        } else {
+            let slice: &mut [f32] = if cols <= stack_y.len() {
+                &mut stack_y[..cols]
+            } else {
+                heap_y = DensityBuffer::acquire(&volume_2d);
+                &mut heap_y
+            };
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                &mut component_stack[..=self.input_y_index],
+                slice,
+                &volume_2d,
+            );
+            Some(slice)
+        };
+
+        let mut stack_z = [0.0f32; 256];
+        let mut heap_z;
+        let z_shifts: &mut [f32] = if cols <= stack_z.len() {
+            &mut stack_z[..cols]
+        } else {
+            heap_z = DensityBuffer::acquire(&volume_2d);
+            &mut heap_z
+        };
+        ChunkNoiseFunctionComponent::sample_volume_from_stack(
+            &mut component_stack[..=self.input_z_index],
+            z_shifts,
+            &volume_2d,
+        );
+
+        let mut col = 0;
+        let mut index = 0;
+        for z in 0..volume.size_z {
+            let base_noise_z = f64::from(volume.block_z(z)) * self.data.xz_scale;
+            for x in 0..volume.size_x {
+                let base_noise_x = f64::from(volume.block_x(x)) * self.data.xz_scale;
+                let sy = const_sy.unwrap_or_else(|| y_shifts_2d.map_or(0.0, |ys| ys[col]));
+                let val = self.sampler.sample(
+                    base_noise_x + f64::from(x_shifts[col]),
+                    f64::from(sy),
+                    base_noise_z + f64::from(z_shifts[col]),
+                );
+                buffer[index..index + volume.size_y].fill(val);
+                col += 1;
+                index += volume.size_y;
+            }
+        }
+    }
+
     pub const fn new(
         input_x_index: usize,
         input_y_index: usize,
