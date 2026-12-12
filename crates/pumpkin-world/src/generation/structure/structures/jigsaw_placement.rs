@@ -289,6 +289,7 @@ impl Placer {
 
         let source_jigsaws =
             source_element.get_shuffled_jigsaw_blocks(source_box_position, source_rotation, random);
+        let mut target_jigsaws = Vec::new();
 
         'source_jigsaws: for source_jigsaw in source_jigsaws {
             let source_direction = source_jigsaw.facing;
@@ -361,10 +362,11 @@ impl Placer {
                 }
 
                 for target_rotation in rotations {
-                    let target_jigsaws = target_element.get_shuffled_jigsaw_blocks(
+                    target_element.fill_shuffled_jigsaw_blocks(
                         BlockPos::ZERO,
                         target_rotation,
                         random,
+                        &mut target_jigsaws,
                     );
                     let hack_box = target_element.get_bounding_box(BlockPos::ZERO, target_rotation);
                     let hack_box_y_span = hack_box.max.y - hack_box.min.y + 1;
@@ -402,8 +404,8 @@ impl Placer {
                         }
                     }
 
-                    for target_jigsaw in target_jigsaws {
-                        if can_attach(&source_jigsaw, &target_jigsaw) {
+                    for target_jigsaw in &target_jigsaws {
+                        if can_attach(&source_jigsaw, target_jigsaw) {
                             let target_jigsaw_local_pos = target_jigsaw.pos;
                             let raw_target_box_pos = BlockPos::new(
                                 target_jigsaw_pos.0.x - target_jigsaw_local_pos.0.x,
