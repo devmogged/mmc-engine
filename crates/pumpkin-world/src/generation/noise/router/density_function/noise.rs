@@ -191,7 +191,7 @@ fn constant_input(stack: &[ChunkNoiseFunctionComponent], mut idx: usize) -> Opti
 }
 
 #[inline]
-fn is_y_invariant(stack: &[ChunkNoiseFunctionComponent], mut idx: usize) -> bool {
+const fn is_y_invariant(stack: &[ChunkNoiseFunctionComponent], mut idx: usize) -> bool {
     loop {
         match &stack[idx] {
             ChunkNoiseFunctionComponent::Independent(
