@@ -1633,8 +1633,8 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                             },
                             count: (item.count_min.is_some() || item.count_max.is_some())
                                 .then_some(IntBounds {
-                                    min: item.count_min,
-                                    max: item.count_max,
+                                    min: item.count_min.map(i64::from),
+                                    max: item.count_max.map(i64::from),
                                 }),
                             durability: None,
                             enchantments: item
@@ -1674,9 +1674,9 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
             AC::PlayerGeneratesContainerLoot(lt) => {
                 Self::PlayerGeneratesContainerLoot(lt.to_string())
             }
-            AC::ChangedDimension { from, to } => Self::ChangedDimension(DimensionPredicate {
-                from: from.map(ToString::to_string),
-                to: to.map(ToString::to_string),
+            AC::ChangedDimension(c) => Self::ChangedDimension(DimensionPredicate {
+                from: c.from.map(ToString::to_string),
+                to: c.to.map(ToString::to_string),
             }),
             AC::ConsumeItem(item) => Self::ConsumeItem(ItemPredicate {
                 items: Some(TagOrIdMatcher {
@@ -1686,11 +1686,11 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 durability: None,
                 enchantments: Vec::new(),
             }),
-            AC::PlacedBlock { block, item } => Self::PlacedBlock(PlacedBlockPredicate {
-                block: block.map(|b| TagOrIdMatcher {
+            AC::PlacedBlock(c) => Self::PlacedBlock(PlacedBlockPredicate {
+                block: c.block.map(|b| TagOrIdMatcher {
                     patterns: vec![b.to_string()],
                 }),
-                item: item.map(|i| ItemPredicate {
+                item: c.item.map(|i| ItemPredicate {
                     items: Some(TagOrIdMatcher {
                         patterns: vec![i.to_string()],
                     }),
@@ -1705,13 +1705,13 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
             AC::SlideDownBlock(b) => Self::SlideDownBlock(TagOrIdMatcher {
                 patterns: vec![b.to_string()],
             }),
-            AC::PlayerKilledEntity(e) => Self::PlayerKilledEntity(from_entity_condition(&e)),
+            AC::PlayerKilledEntity(e) => Self::PlayerKilledEntity(from_entity_condition(e)),
             AC::BredAnimals(b) => Self::BredAnimals(BredAnimalsPredicate {
                 parent: b.parent.as_ref().map(from_entity_condition),
                 partner: b.partner.as_ref().map(from_entity_condition),
                 child: b.child.as_ref().map(from_entity_condition),
             }),
-            AC::TameAnimal(e) => Self::TameAnimal(from_entity_condition(&e)),
+            AC::TameAnimal(e) => Self::TameAnimal(from_entity_condition(e)),
             AC::FilledBucket(item) => Self::FilledBucket(ItemPredicate {
                 items: Some(TagOrIdMatcher {
                     patterns: vec![item.to_string()],
@@ -1728,15 +1728,16 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 durability: None,
                 enchantments: Vec::new(),
             }),
-            AC::UsingItem { item, looking_at } => Self::UsingItem {
+            AC::UsingItem(c) => Self::UsingItem {
                 item: ItemPredicate {
-                    items: (!item.items.is_empty() || item.tag.is_some()).then_some(
+                    items: (!c.item.items.is_empty() || c.item.tag.is_some()).then_some(
                         TagOrIdMatcher {
-                            patterns: item
+                            patterns: c
+                                .item
                                 .items
                                 .iter()
                                 .map(ToString::to_string)
-                                .chain(item.tag.map(|t| {
+                                .chain(c.item.tag.map(|t| {
                                     if t.starts_with('#') {
                                         t.to_string()
                                     } else {
@@ -1750,7 +1751,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                     durability: None,
                     enchantments: Vec::new(),
                 },
-                looking_at: looking_at.map(|l| TagOrIdMatcher {
+                looking_at: c.looking_at.map(|l| TagOrIdMatcher {
                     patterns: vec![l.to_string()],
                 }),
             },
@@ -1812,7 +1813,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 Self::AllayDropItemOnBlock(from_item_used_on_block_condition(c))
             }
             AC::ThrownItemPickedUpByPlayer(e) => {
-                Self::ThrownItemPickedUpByPlayer(from_entity_condition(&e))
+                Self::ThrownItemPickedUpByPlayer(from_entity_condition(e))
             }
             AC::ItemUsedOnBlock(c) => Self::ItemUsedOnBlock(from_item_used_on_block_condition(c)),
             AC::Location(l) => Self::Location(LocationPredicate {
@@ -1844,15 +1845,16 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
             AC::VillagerTrade => Self::VillagerTrade,
             AC::EnchantedItem => Self::EnchantedItem,
             AC::BrewedPotion => Self::BrewedPotion(None),
-            AC::ItemDurabilityChanged { item, vehicle_type } => Self::ItemDurabilityChanged {
+            AC::ItemDurabilityChanged(c) => Self::ItemDurabilityChanged {
                 item: ItemPredicate {
-                    items: (!item.items.is_empty() || item.tag.is_some()).then_some(
+                    items: (!c.item.items.is_empty() || c.item.tag.is_some()).then_some(
                         TagOrIdMatcher {
-                            patterns: item
+                            patterns: c
+                                .item
                                 .items
                                 .iter()
                                 .map(ToString::to_string)
-                                .chain(item.tag.map(|t| {
+                                .chain(c.item.tag.map(|t| {
                                     if t.starts_with('#') {
                                         t.to_string()
                                     } else {
@@ -1866,7 +1868,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                     durability: None,
                     enchantments: Vec::new(),
                 },
-                vehicle_type: vehicle_type.map(|v| TagOrIdMatcher {
+                vehicle_type: c.vehicle_type.map(|v| TagOrIdMatcher {
                     patterns: vec![v.to_string()],
                 }),
             },
@@ -1882,15 +1884,12 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                     max: None,
                 }),
             },
-            AC::FallAfterExplosion {
-                distance_y_min,
-                cause_entity,
-            } => Self::FallAfterExplosion {
-                distance_y: distance_y_min.map(|min| FloatBounds {
+            AC::FallAfterExplosion(c) => Self::FallAfterExplosion {
+                distance_y: c.distance_y_min.map(|min| FloatBounds {
                     min: Some(min),
                     max: None,
                 }),
-                cause_entity: cause_entity.map(ToString::to_string),
+                cause_entity: c.cause_entity.map(ToString::to_string),
             },
             AC::NetherTravel {
                 distance_horizontal_min,
@@ -1900,17 +1899,13 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                     max: None,
                 }),
             },
-            AC::RideEntityInLava {
-                distance_horizontal_min,
-                dimension,
-                vehicle_type,
-            } => Self::RideEntityInLava {
-                distance_horizontal: distance_horizontal_min.map(|min| FloatBounds {
+            AC::RideEntityInLava(c) => Self::RideEntityInLava {
+                distance_horizontal: c.distance_horizontal_min.map(|min| FloatBounds {
                     min: Some(min),
                     max: None,
                 }),
-                dimension: dimension.map(ToString::to_string),
-                vehicle_type: vehicle_type.map(|v| TagOrIdMatcher {
+                dimension: c.dimension.map(ToString::to_string),
+                vehicle_type: c.vehicle_type.map(|v| TagOrIdMatcher {
                     patterns: vec![v.to_string()],
                 }),
             },
@@ -1923,55 +1918,41 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 enchantments: Vec::new(),
             }),
             AC::AvoidVibration => Self::AvoidVibration,
-            AC::BeeNestDestroyed {
-                block,
-                num_bees_inside,
-            } => Self::BeeNestDestroyed {
-                block: block.map(ToString::to_string),
-                num_bees_inside,
+            AC::BeeNestDestroyed(c) => Self::BeeNestDestroyed {
+                block: c.block.map(ToString::to_string),
+                num_bees_inside: c.num_bees_inside,
             },
             AC::ChanneledLightning { victim_type } => Self::ChanneledLightning {
                 victim_type: victim_type.map(ToString::to_string),
             },
-            AC::LightningStrike {
-                bystander_type,
-                blocks_set_on_fire,
-                distance_max,
-            } => Self::LightningStrike {
-                bystander_type: bystander_type.map(ToString::to_string),
-                blocks_set_on_fire,
-                distance_max,
+            AC::LightningStrike(c) => Self::LightningStrike {
+                bystander_type: c.bystander_type.map(ToString::to_string),
+                blocks_set_on_fire: c.blocks_set_on_fire,
+                distance_max: c.distance_max,
             },
             AC::KillMobNearSculkCatalyst => Self::KillMobNearSculkCatalyst,
             AC::HeroOfTheVillage => Self::HeroOfTheVillage,
-            AC::PlayerInteractedWithEntity {
-                entity,
-                item,
-                player,
-            } => Self::PlayerInteractedWithEntity {
-                entity: entity.as_ref().map(from_entity_condition),
-                item: item.as_ref().map(from_item_condition),
-                player: player.as_ref().map(from_entity_condition),
+            AC::PlayerInteractedWithEntity(c) => Self::PlayerInteractedWithEntity {
+                entity: c.entity.as_ref().map(from_entity_condition),
+                item: c.item.as_ref().map(from_item_condition),
+                player: c.player.as_ref().map(from_entity_condition),
             },
-            AC::ThrownItemPickedUpByEntity {
-                entity,
-                item,
-                player,
-            } => Self::ThrownItemPickedUpByEntity {
-                entity: entity.as_ref().map(from_entity_condition),
-                item: item.as_ref().map(from_item_condition),
-                player: player.as_ref().map(from_entity_condition),
+            AC::ThrownItemPickedUpByEntity(c) => Self::ThrownItemPickedUpByEntity {
+                entity: c.entity.as_ref().map(from_entity_condition),
+                item: c.item.as_ref().map(from_item_condition),
+                player: c.player.as_ref().map(from_entity_condition),
             },
-            AC::PlayerShearedEquipment { entity, item } => Self::PlayerShearedEquipment {
-                entity: entity.as_ref().map(from_entity_condition),
-                item: item.as_ref().map(from_item_condition),
+            AC::PlayerShearedEquipment(c) => Self::PlayerShearedEquipment {
+                entity: c.entity.as_ref().map(from_entity_condition),
+                item: c.item.as_ref().map(from_item_condition),
             },
-            AC::StartedRiding(p) => Self::StartedRiding(p.as_ref().map(from_entity_condition)),
-            AC::SummonedEntity(e) => Self::SummonedEntity(from_entity_condition(&e)),
+            AC::StartedRiding(p) => Self::StartedRiding(p.map(from_entity_condition)),
+            AC::SummonedEntity(e) => Self::SummonedEntity(from_entity_condition(e)),
             AC::CrafterRecipeCrafted(r) => Self::CrafterRecipeCrafted(r.to_string()),
-            AC::EffectsChanged { effects, source } => Self::EffectsChanged {
+            AC::EffectsChanged(c) => Self::EffectsChanged {
                 effects: MobEffectsPredicate {
-                    effects: effects
+                    effects: c
+                        .effects
                         .iter()
                         .map(|effect| MobEffectPredicate {
                             effect: effect.effect.to_string(),
@@ -1982,7 +1963,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                         })
                         .collect(),
                 },
-                source: source.as_ref().map(from_entity_condition),
+                source: c.source.as_ref().map(from_entity_condition),
             },
             AC::SpearMobs { count } => Self::SpearMobs { count },
             AC::Impossible => Self::Impossible,
@@ -2108,13 +2089,13 @@ fn from_item_condition(i: &pumpkin_data::advancement_data::ItemCondition) -> Ite
             Some(TagOrIdMatcher { patterns })
         },
         count: (i.count_min.is_some() || i.count_max.is_some()).then_some(IntBounds {
-            min: i.count_min,
-            max: i.count_max,
+            min: i.count_min.map(i64::from),
+            max: i.count_max.map(i64::from),
         }),
         durability: (i.durability_min.is_some() || i.durability_max.is_some()).then_some(
             IntBounds {
-                min: i.durability_min,
-                max: i.durability_max,
+                min: i.durability_min.map(i64::from),
+                max: i.durability_max.map(i64::from),
             },
         ),
         enchantments: Vec::new(),

@@ -1,4 +1,3 @@
-use heck::ToShoutySnakeCase;
 use proc_macro2::TokenStream;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::resource_location::ResourceLocation;
@@ -204,20 +203,6 @@ impl Hash for AdvancementNode {
     }
 }
 
-impl ToTokens for AdvancementNode {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let parent = token_option(&self.parent);
-        let children = &self.children;
-        let value = &self.value;
-        tokens.extend(quote! {
-            AdvancementNode{
-                parent:#parent,
-                children: vec![#(#children),*],
-                value: #value,
-            }
-        })
-    }
-}
 /// Represents a node in the advancement tree used to calculate positions using the Reingold-Tilford algorithm.
 ///
 /// This structure is used internally by the positioning algorithm to compute the layout of advancements
@@ -685,15 +670,6 @@ impl Hash for AdvancementHolder {
     }
 }
 
-impl ToTokens for AdvancementHolder {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let name = format_ident!("{}", self.0.path().to_shouty_snake_case());
-        tokens.extend(quote! {
-            Advancement::#name
-        })
-    }
-}
-
 ///the item use for the icon of the display
 ///
 ///(doesn't support custom items has the vanilla advancement does not use custom items)
@@ -771,35 +747,6 @@ impl AdvancementTree {
     }
 }
 
-impl ToTokens for AdvancementTree {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let node_count = self.nodes.len();
-        let nodes = self.nodes.iter().map(|(k, v)| {
-            let key = identifier_to_tokens(k);
-            quote! { (#key, #v) }
-        });
-        let nodes_vector = &self.nodes_vector;
-        let roots = &self.roots;
-        let tasks = &self.tasks;
-        tokens.extend(quote! {
-            LazyLock::new(|| {
-                const NODE_IDS: [(Identifier, usize); #node_count] = [#(#nodes),*];
-                let nodes: BTreeMap<Identifier, usize> = NODE_IDS.into_iter().collect();
-                let nodes_vector = vec![#(#nodes_vector),*];
-                let roots = vec![#(#roots),*];
-                let tasks = vec![#(#tasks),*];
-                AdvancementTree {
-                    nodes,
-                    nodes_vector,
-                    roots,
-                    tasks,
-                }
-                .with_datapack_advancements()
-            })
-        })
-    }
-}
-
 ///Convert a identifier to its token form
 fn identifier_to_tokens(identifier: &Identifier) -> TokenStream {
     let namespace = identifier.namespace();
@@ -856,13 +803,6 @@ fn opt_f64_tokens(opt: Option<f64>) -> TokenStream {
     }
 }
 
-fn opt_i64_tokens(opt: Option<i64>) -> TokenStream {
-    match opt {
-        Some(v) => quote! { Some(#v) },
-        None => quote! { None },
-    }
-}
-
 fn opt_i32_tokens(opt: Option<i32>) -> TokenStream {
     match opt {
         Some(v) => quote! { Some(#v) },
@@ -904,18 +844,18 @@ fn generate_item_condition_tokens(val: &serde_json::Value) -> TokenStream {
         }
     }
     let count_min = val.get("count").and_then(|c| match c {
-        serde_json::Value::Number(n) => n.as_i64(),
-        serde_json::Value::Object(m) => m.get("min").and_then(|v| v.as_i64()),
+        serde_json::Value::Number(n) => n.as_i64().map(|v| v as i32),
+        serde_json::Value::Object(m) => m.get("min").and_then(|v| v.as_i64()).map(|v| v as i32),
         _ => None,
     });
     let count_max = val.get("count").and_then(|c| match c {
-        serde_json::Value::Number(n) => n.as_i64(),
-        serde_json::Value::Object(m) => m.get("max").and_then(|v| v.as_i64()),
+        serde_json::Value::Number(n) => n.as_i64().map(|v| v as i32),
+        serde_json::Value::Object(m) => m.get("max").and_then(|v| v.as_i64()).map(|v| v as i32),
         _ => None,
     });
     let tag_tok = opt_str_tokens(tag);
-    let cmin_tok = opt_i64_tokens(count_min);
-    let cmax_tok = opt_i64_tokens(count_max);
+    let cmin_tok = opt_i32_tokens(count_min);
+    let cmax_tok = opt_i32_tokens(count_max);
 
     quote! {
         ItemCondition {
@@ -1361,12 +1301,12 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 quote! { AdvancementCondition::KillMobNearSculkCatalyst }
             }
             "minecraft:hero_of_the_village" => quote! { AdvancementCondition::HeroOfTheVillage },
-            "minecraft:started_riding" => quote! { AdvancementCondition::StartedRiding },
+            "minecraft:started_riding" => quote! { AdvancementCondition::StartedRiding(None) },
             "minecraft:effects_changed" => quote! {
-                AdvancementCondition::EffectsChanged {
+                AdvancementCondition::EffectsChanged(&EffectsChangedCondition {
                     effects: &[],
                     source: None,
-                }
+                })
             },
             "minecraft:impossible" => quote! { AdvancementCondition::Impossible },
             _ => quote! { AdvancementCondition::Empty },
@@ -1410,7 +1350,7 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         "minecraft:consume_item" => {
             let item_val = val.get("item").unwrap_or(val);
             let item_tok = generate_item_condition_tokens(item_val);
-            quote! { AdvancementCondition::ConsumeItem(#item_tok) }
+            quote! { AdvancementCondition::ConsumeItem(&#item_tok) }
         }
         "minecraft:placed_block" => {
             let mut block = val
@@ -1439,10 +1379,10 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             }
             let b_tok = opt_str_tokens(block);
             quote! {
-                AdvancementCondition::PlacedBlock {
+                AdvancementCondition::PlacedBlock(&PlacedBlockCondition {
                     block: #b_tok,
                     item: None,
-                }
+                })
             }
         }
         "minecraft:item_used_on_block" => {
@@ -1455,11 +1395,11 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         }
         "minecraft:entity_hurt_player" => {
             let dmg_tok = extract_damage_condition_tokens(val);
-            quote! { AdvancementCondition::EntityHurtPlayer(#dmg_tok) }
+            quote! { AdvancementCondition::EntityHurtPlayer(&#dmg_tok) }
         }
         "minecraft:player_hurt_entity" => {
             let dmg_tok = extract_damage_condition_tokens(val);
-            quote! { AdvancementCondition::PlayerHurtEntity(#dmg_tok) }
+            quote! { AdvancementCondition::PlayerHurtEntity(&#dmg_tok) }
         }
         "minecraft:enter_block" => {
             let b = val
@@ -1488,7 +1428,7 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         "minecraft:fishing_rod_hooked" => {
             let item_val = val.get("item").unwrap_or(val);
             let item_tok = generate_item_condition_tokens(item_val);
-            quote! { AdvancementCondition::FishingRodHooked(#item_tok) }
+            quote! { AdvancementCondition::FishingRodHooked(&#item_tok) }
         }
         "minecraft:using_item" => {
             let item_val = val.get("item").unwrap_or(val);
@@ -1505,23 +1445,23 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 });
             let look_tok = opt_str_tokens(looking_at);
             quote! {
-                AdvancementCondition::UsingItem {
+                AdvancementCondition::UsingItem(&UsingItemCondition {
                     item: #item_tok,
                     looking_at: #look_tok,
-                }
+                })
             }
         }
         "minecraft:used_totem" => {
             let item_val = val.get("item").unwrap_or(val);
             let item_tok = generate_item_condition_tokens(item_val);
-            quote! { AdvancementCondition::UsedTotem(#item_tok) }
+            quote! { AdvancementCondition::UsedTotem(&#item_tok) }
         }
         "minecraft:changed_dimension" => {
             let from = val.get("from").and_then(|v| v.as_str());
             let to = val.get("to").and_then(|v| v.as_str());
             let from_tok = opt_str_tokens(from);
             let to_tok = opt_str_tokens(to);
-            quote! { AdvancementCondition::ChangedDimension { from: #from_tok, to: #to_tok } }
+            quote! { AdvancementCondition::ChangedDimension(&ChangedDimensionCondition { from: #from_tok, to: #to_tok }) }
         }
         "minecraft:construct_beacon" => {
             let lvl = val.get("level").and_then(|l| match l {
@@ -1548,7 +1488,7 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             let sig_tok = opt_i32_tokens(sig);
             let dist_tok = opt_f64_tokens(dist);
             quote! {
-                AdvancementCondition::TargetHit(TargetHitCondition {
+                AdvancementCondition::TargetHit(&TargetHitCondition {
                     signal_strength: #sig_tok,
                     distance_min: #dist_tok,
                 })
@@ -1556,15 +1496,15 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         }
         "minecraft:player_killed_entity" => {
             let entity_tok = generate_entity_condition_tokens(val);
-            quote! { AdvancementCondition::PlayerKilledEntity(#entity_tok) }
+            quote! { AdvancementCondition::PlayerKilledEntity(&#entity_tok) }
         }
         "minecraft:tame_animal" => {
             let entity_tok = generate_entity_condition_tokens(val);
-            quote! { AdvancementCondition::TameAnimal(#entity_tok) }
+            quote! { AdvancementCondition::TameAnimal(&#entity_tok) }
         }
         "minecraft:thrown_item_picked_up_by_player" => {
             let entity_tok = generate_entity_condition_tokens(val);
-            quote! { AdvancementCondition::ThrownItemPickedUpByPlayer(#entity_tok) }
+            quote! { AdvancementCondition::ThrownItemPickedUpByPlayer(&#entity_tok) }
         }
         "minecraft:bred_animals" => {
             let parent_tok = val.get("parent").map(generate_entity_condition_tokens);
@@ -1610,10 +1550,10 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 .and_then(|t| t.as_str());
             let vt_tok = opt_str_tokens(vtype);
             quote! {
-                AdvancementCondition::ItemDurabilityChanged {
+                AdvancementCondition::ItemDurabilityChanged(&ItemDurabilityChangedCondition {
                     item: #item_tok,
                     vehicle_type: #vt_tok,
-                }
+                })
             }
         }
         "minecraft:levitation" => {
@@ -1651,10 +1591,10 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             let d_tok = opt_f64_tokens(dist);
             let c_tok = opt_str_tokens(cause);
             quote! {
-                AdvancementCondition::FallAfterExplosion {
+                AdvancementCondition::FallAfterExplosion(&FallAfterExplosionCondition {
                     distance_y_min: #d_tok,
                     cause_entity: #c_tok,
-                }
+                })
             }
         }
         "minecraft:nether_travel" => {
@@ -1694,17 +1634,17 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             let dim_tok = opt_str_tokens(dim);
             let vt_tok = opt_str_tokens(vtype);
             quote! {
-                AdvancementCondition::RideEntityInLava {
+                AdvancementCondition::RideEntityInLava(&RideEntityInLavaCondition {
                     distance_horizontal_min: #d_tok,
                     dimension: #dim_tok,
                     vehicle_type: #vt_tok,
-                }
+                })
             }
         }
         "minecraft:shot_crossbow" => {
             let item_val = val.get("item").unwrap_or(val);
             let item_tok = generate_item_condition_tokens(item_val);
-            quote! { AdvancementCondition::ShotCrossbow(#item_tok) }
+            quote! { AdvancementCondition::ShotCrossbow(&#item_tok) }
         }
         "minecraft:avoid_vibration" => quote! { AdvancementCondition::AvoidVibration },
         "minecraft:bee_nest_destroyed" => {
@@ -1719,10 +1659,10 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             let b_tok = opt_str_tokens(block);
             let bees_tok = opt_i32_tokens(bees);
             quote! {
-                AdvancementCondition::BeeNestDestroyed {
+                AdvancementCondition::BeeNestDestroyed(&BeeNestDestroyedCondition {
                     block: #b_tok,
                     num_bees_inside: #bees_tok,
-                }
+                })
             }
         }
         "minecraft:channeled_lightning" => {
@@ -1766,11 +1706,11 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             let f_tok = opt_i32_tokens(fire);
             let md_tok = opt_f64_tokens(max_dist);
             quote! {
-                AdvancementCondition::LightningStrike {
+                AdvancementCondition::LightningStrike(&LightningStrikeCondition {
                     bystander_type: #b_tok,
                     blocks_set_on_fire: #f_tok,
                     distance_max: #md_tok,
-                }
+                })
             }
         }
         "minecraft:kill_mob_near_sculk_catalyst" => {
@@ -1794,11 +1734,11 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 None => quote! { None },
             };
             quote! {
-                AdvancementCondition::PlayerInteractedWithEntity {
+                AdvancementCondition::PlayerInteractedWithEntity(&EntityInteractionCondition {
                     entity: #e_tok,
                     item: #i_tok,
                     player: #p_tok,
-                }
+                })
             }
         }
         "minecraft:thrown_item_picked_up_by_entity" => {
@@ -1818,11 +1758,11 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 None => quote! { None },
             };
             quote! {
-                AdvancementCondition::ThrownItemPickedUpByEntity {
+                AdvancementCondition::ThrownItemPickedUpByEntity(&EntityInteractionCondition {
                     entity: #e_tok,
                     item: #i_tok,
                     player: #p_tok,
-                }
+                })
             }
         }
         "minecraft:player_sheared_equipment" => {
@@ -1837,16 +1777,16 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 None => quote! { None },
             };
             quote! {
-                AdvancementCondition::PlayerShearedEquipment {
+                AdvancementCondition::PlayerShearedEquipment(&PlayerShearedEquipmentCondition {
                     entity: #e_tok,
                     item: #i_tok,
-                }
+                })
             }
         }
         "minecraft:started_riding" => {
             let player_tok = val.get("player").map(generate_entity_condition_tokens);
             let p_tok = match player_tok {
-                Some(t) => quote! { Some(#t) },
+                Some(t) => quote! { Some(&#t) },
                 None => quote! { None },
             };
             quote! { AdvancementCondition::StartedRiding(#p_tok) }
@@ -1854,7 +1794,7 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         "minecraft:summoned_entity" => {
             let ent_val = val.get("entity").unwrap_or(val);
             let ent_tok = generate_entity_condition_tokens(ent_val);
-            quote! { AdvancementCondition::SummonedEntity(#ent_tok) }
+            quote! { AdvancementCondition::SummonedEntity(&#ent_tok) }
         }
         "minecraft:crafter_recipe_crafted" => {
             let r = val
@@ -1881,10 +1821,10 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
                 .map(generate_entity_condition_tokens)
                 .map_or_else(|| quote! { None }, |source| quote! { Some(#source) });
             quote! {
-                AdvancementCondition::EffectsChanged {
+                AdvancementCondition::EffectsChanged(&EffectsChangedCondition {
                     effects: &[#(#effects),*],
                     source: #source_tok,
-                }
+                })
             }
         }
         "minecraft:spear_mobs" => {
@@ -1918,13 +1858,8 @@ pub(crate) fn build() -> TokenStream {
     let mut advancements: BTreeMap<String, AdvancementStruct> = BTreeMap::new();
     collect_advancements(&base_path, &base_path, &mut advancements);
 
-    let mut variants = TokenStream::new();
-    let mut name_to_type = TokenStream::new();
-    let mut minecraft_name_to_type = TokenStream::new();
-    let mut minecraft_namespaces = TokenStream::new();
-    let mut advancement_list = TokenStream::new();
     let capacity = advancements.len();
-    //construct the tree
+    // Construct the tree
     let mut tree = AdvancementTree::default();
     tree.add_all(
         advancements
@@ -1937,17 +1872,41 @@ pub(crate) fn build() -> TokenStream {
             TreeNodePosition::run(&mut tree, index);
         }
     }
-    let advancement_tree = quote! {
-        pub static ADVANCEMENT_TREE : LazyLock<AdvancementTree> = #tree;
-    };
-    let advancements_holder = tree.nodes_vector.into_iter().map(|node| node.value);
-    for AdvancementHolder(identifier, advancement) in advancements_holder {
+
+    // Build compact .rodata tree topology tables
+    let mut tree_parents: Vec<u16> = Vec::with_capacity(capacity);
+    let mut tree_children_flat: Vec<u16> = Vec::new();
+    let mut tree_children_ranges: Vec<(u16, u16)> = Vec::with_capacity(capacity);
+    for node in &tree.nodes_vector {
+        tree_parents.push(node.parent.map_or(u16::MAX, |p| p as u16));
+        let start = tree_children_flat.len() as u16;
+        for &c in &node.children {
+            tree_children_flat.push(c as u16);
+        }
+        tree_children_ranges.push((start, node.children.len() as u16));
+    }
+    let tree_children_range_toks = tree_children_ranges
+        .iter()
+        .map(|(start, len)| quote! { (#start, #len) });
+
+    // Sorted index table for O(log N) binary search in from_name / from_minecraft_name
+    let mut sorted_by_name: Vec<(String, u16)> = tree
+        .nodes_vector
+        .iter()
+        .enumerate()
+        .map(|(idx, node)| (node.value.0.path().to_string(), idx as u16))
+        .collect();
+    sorted_by_name.sort_by(|a, b| a.0.cmp(&b.0));
+    let by_name_indices: Vec<u16> = sorted_by_name.into_iter().map(|(_, idx)| idx).collect();
+
+    let mut advancement_entries = TokenStream::new();
+    for node in tree.nodes_vector {
+        let AdvancementHolder(identifier, advancement) = node.value;
         let raw_name = identifier.path();
-        let format_name = format_ident!("{}", raw_name.to_shouty_snake_case());
 
         let parent = if let Some(identifier) = &advancement.parent {
             let parent = identifier_to_tokens(identifier);
-            quote! {Some(#parent)}
+            quote! { Some(#parent) }
         } else {
             quote! { None }
         };
@@ -1956,9 +1915,17 @@ pub(crate) fn build() -> TokenStream {
             Some(display) => quote! { Some(&#display) },
             None => quote! { None },
         };
-        let reward = advancement.rewards;
+        let reward = if advancement.rewards.experience == 0
+            && advancement.rewards.recipes.is_empty()
+            && advancement.rewards.loot.is_empty()
+        {
+            quote! { &EMPTY_REWARD }
+        } else {
+            let r = advancement.rewards;
+            quote! { &#r }
+        };
         let requirements = advancement.requirements.iter().map(|inner_req| {
-            quote! { &[#(#inner_req),*]}
+            quote! { &[#(#inner_req),*] }
         });
         let criteria_names: Vec<&String> = advancement.criteria.keys().collect();
         let criteria_defs = advancement.criteria.iter().map(|(name, crit)| {
@@ -1972,49 +1939,40 @@ pub(crate) fn build() -> TokenStream {
                 }
             }
         });
-        variants.extend([quote! {
-            pub const #format_name: &Self = &Self {
+        advancement_entries.extend(quote! {
+            Advancement {
                 id: Identifier::vanilla_static(#raw_name),
-                parent : #parent,
-                send_telemetry : #send_telemetry,
-                display : #display,
-                reward : &#reward,
+                parent: #parent,
+                send_telemetry: #send_telemetry,
+                display: #display,
+                reward: #reward,
                 requirements: &[#(#requirements),*],
                 criteria: &[#(#criteria_names),*],
                 criteria_definitions: &[#(#criteria_defs),*],
-            };
-        }]);
-        let minecraft_name = identifier.to_string();
-
-        name_to_type.extend(quote! { #raw_name => Some(Self::#format_name), });
-        minecraft_name_to_type.extend(quote! { #minecraft_name => Some(Self::#format_name), });
-        minecraft_namespaces.extend(quote! { Identifier::vanilla_static(#raw_name),});
-        advancement_list.extend(quote! {Self::#format_name, });
+            },
+        });
     }
 
     quote! {
-        use pumpkin_util::text::TextComponent;
-        use crate::item_stack::ItemStack;
-        use crate::item::Item;
         use crate::advancement_data::*;
-        use std::sync::LazyLock;
+        use crate::item::Item;
+        use crate::item_stack::ItemStack;
         use pumpkin_util::identifier::Identifier;
-        use pumpkin_util::text::{color::NamedColor,
-            style::Style,
-            hover::HoverEvent,
-            color::Color};
-        use std::hash::{Hash,Hasher};
-        use std::fmt::Display;
+        use pumpkin_util::text::TextComponent;
+        use pumpkin_util::text::{color::Color, hover::HoverEvent, style::Style};
         use std::collections::BTreeMap;
+        use std::fmt::Display;
+        use std::hash::{Hash, Hasher};
+        use std::sync::LazyLock;
 
         pub struct Advancement {
-            pub id : Identifier,
-            pub parent : Option<Identifier>,
-            pub send_telemetry : bool,
-            pub display : Option<&'static AdvancementDisplay>,
-            pub reward : &'static AdvancementReward,
-            pub requirements: &'static[&'static[&'static str]],
-            pub criteria: &'static[&'static str],
+            pub id: Identifier,
+            pub parent: Option<Identifier>,
+            pub send_telemetry: bool,
+            pub display: Option<&'static AdvancementDisplay>,
+            pub reward: &'static AdvancementReward,
+            pub requirements: &'static [&'static [&'static str]],
+            pub criteria: &'static [&'static str],
             pub criteria_definitions: &'static [AdvancementCriterion],
         }
 
@@ -2038,9 +1996,23 @@ pub(crate) fn build() -> TokenStream {
 
         impl Eq for Advancement {}
 
-        impl Advancement {
-            #variants
+        static EMPTY_REWARD: AdvancementReward = AdvancementReward {
+            experience: 0,
+            recipes: &[],
+            loot: &[],
+        };
 
+        static ADVANCEMENTS: [Advancement; #capacity] = [
+            #advancement_entries
+        ];
+
+        static BY_NAME: [u16; #capacity] = [#(#by_name_indices),*];
+
+        static TREE_PARENTS: [u16; #capacity] = [#(#tree_parents),*];
+        static TREE_CHILDREN_FLAT: &[u16] = &[#(#tree_children_flat),*];
+        static TREE_CHILDREN_RANGES: [(u16, u16); #capacity] = [#(#tree_children_range_toks),*];
+
+        impl Advancement {
             pub fn option_name(&self) -> Option<TextComponent> {
                 match self.display {
                     Some(display) => {
@@ -2052,48 +2024,85 @@ pub(crate) fn build() -> TokenStream {
                         text.0.style.hover_event = Some(HoverEvent::show_text(over));
                         Some(text.wrap_in_square_brackets().color(color))
                     }
-                    None => None
+                    None => None,
                 }
             }
 
             pub fn name(&self) -> TextComponent {
-                self.option_name().unwrap_or(TextComponent::text(self.id.to_string()))
+                self.option_name()
+                    .unwrap_or_else(|| TextComponent::text(self.id.to_string()))
             }
 
             pub fn from_name(name: &str) -> Option<&'static Self> {
-                    match name {
-                        #name_to_type
-                        _ => datapack_advancement(name)
-                    }
+                if let Ok(pos) = BY_NAME
+                    .binary_search_by_key(&name, |&idx| ADVANCEMENTS[usize::from(idx)].id.path.as_ref())
+                {
+                    return Some(&ADVANCEMENTS[usize::from(BY_NAME[pos])]);
                 }
-
+                datapack_advancement(name)
+            }
 
             pub fn from_minecraft_name(name: &str) -> Option<&'static Self> {
-                match name {
-                    #minecraft_name_to_type
-                    _ => datapack_advancement(name)
+                if let Some(path) = name.strip_prefix("minecraft:")
+                    && let Ok(pos) = BY_NAME.binary_search_by_key(&path, |&idx| {
+                        ADVANCEMENTS[usize::from(idx)].id.path.as_ref()
+                    })
+                {
+                    return Some(&ADVANCEMENTS[usize::from(BY_NAME[pos])]);
                 }
+                datapack_advancement(name)
             }
 
             pub fn get_advancements_list() -> [&'static Advancement; #capacity] {
-                [#advancement_list]
+                std::array::from_fn(|i| &ADVANCEMENTS[i])
             }
 
-            const IDENTIFIERS: [Identifier; #capacity] = [#minecraft_namespaces];
-
-            pub const fn get_identifier_list() -> [Identifier;#capacity] {
-                Self::IDENTIFIERS
+            pub fn get_identifier_list() -> [Identifier; #capacity] {
+                std::array::from_fn(|i| ADVANCEMENTS[i].id.clone())
             }
 
-            pub const fn is_root(&self) -> bool{
+            pub const fn is_root(&self) -> bool {
                 self.parent.is_none()
             }
 
             pub fn get_criterion(&self, name: &str) -> Option<&'static AdvancementCriterion> {
                 self.criteria_definitions.iter().find(|c| c.name == name)
             }
-
         }
-        #advancement_tree
+
+        pub static ADVANCEMENT_TREE: LazyLock<AdvancementTree> = LazyLock::new(|| {
+            let mut nodes = BTreeMap::new();
+            let mut nodes_vector = Vec::with_capacity(ADVANCEMENTS.len());
+            let mut roots = Vec::new();
+            let mut tasks = Vec::new();
+            for (i, adv) in ADVANCEMENTS.iter().enumerate() {
+                nodes.insert(adv.id.clone(), i);
+                let raw_parent = TREE_PARENTS[i];
+                let parent = if raw_parent == u16::MAX {
+                    roots.push(i);
+                    None
+                } else {
+                    tasks.push(i);
+                    Some(usize::from(raw_parent))
+                };
+                let (start, len) = TREE_CHILDREN_RANGES[i];
+                let children = TREE_CHILDREN_FLAT[usize::from(start)..(usize::from(start) + usize::from(len))]
+                    .iter()
+                    .map(|&c| usize::from(c))
+                    .collect();
+                nodes_vector.push(AdvancementNode {
+                    parent,
+                    children,
+                    value: adv,
+                });
+            }
+            AdvancementTree {
+                nodes,
+                nodes_vector,
+                roots,
+                tasks,
+            }
+            .with_datapack_advancements()
+        });
     }
 }
