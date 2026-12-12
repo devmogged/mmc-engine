@@ -1470,6 +1470,8 @@ impl GenerationSchedule {
                             });
                         }
                         crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
+                        super::generation_cache::clear_light_engine_pool();
+                        crate::chunk::format::zstd::clear_compressor_pool();
                     }
                     reclaim_os_heap();
                     self.heap_trim_pending = false;

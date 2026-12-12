@@ -36,7 +36,7 @@ pub mod anvil;
 pub mod linear;
 pub mod pump;
 pub mod pump_v2;
-mod zstd;
+pub(crate) mod zstd;
 
 /// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
 /// Everything else a chunk carries is data this server does not model, and it

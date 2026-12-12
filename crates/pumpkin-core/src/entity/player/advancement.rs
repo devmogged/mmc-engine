@@ -217,22 +217,46 @@ impl std::fmt::Debug for ActiveCriterionListener {
     }
 }
 
-static VANILLA_CONDITIONS_CACHE: std::sync::LazyLock<
-    HashMap<(&'static Advancement, &'static str), Arc<predicate::CriterionConditions>>,
-> = std::sync::LazyLock::new(|| {
-    let mut map = HashMap::new();
+static TRIGGER_LISTENERS_CACHE: std::sync::LazyLock<
+    std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<[ActiveCriterionListener]>>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(rustc_hash::FxHashMap::default()));
+
+/// Returns the shared list of advancement criteria bound to `trigger_type`,
+/// parsing and caching only triggers that actually fire at runtime.
+pub(crate) fn listeners_for_trigger(trigger_type: &str) -> Arc<[ActiveCriterionListener]> {
+    if let Some(cached) = TRIGGER_LISTENERS_CACHE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(trigger_type)
+        .cloned()
+    {
+        return cached;
+    }
+
+    let mut built = Vec::new();
     for node in &ADVANCEMENT_TREE.nodes_vector {
         for crit in node.value.criteria_definitions {
-            let parsed = crate::data::datapack::advancement_loader::datapack_conditions(
-                &node.value.id,
-                crit.name,
-            )
-            .unwrap_or_else(|| Arc::new(predicate::CriterionConditions::from(crit.conditions)));
-            map.insert((node.value, crit.name), parsed);
+            if crit.trigger == trigger_type {
+                let conditions = crate::data::datapack::advancement_loader::datapack_conditions(
+                    &node.value.id,
+                    crit.name,
+                )
+                .unwrap_or_else(|| Arc::new(predicate::CriterionConditions::from(crit.conditions)));
+                built.push(ActiveCriterionListener {
+                    advancement: node.value,
+                    criterion: crit.name,
+                    conditions,
+                });
+            }
         }
     }
-    map
-});
+
+    let arc: Arc<[ActiveCriterionListener]> = built.into_boxed_slice().into();
+    let mut guard = TRIGGER_LISTENERS_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(guard.entry(trigger_type.to_owned()).or_insert(arc))
+}
 
 /// Manages a player's collection of advancements.
 ///
@@ -248,8 +272,6 @@ pub struct PlayerAdvancement {
     pub last_selected_tab: Option<&'static Advancement>,
     /// A weak reference to the player who owns these advancements.
     pub player: Weak<Player>,
-    /// Active criteria listeners keyed by trigger identifier (e.g. `minecraft:inventory_changed`).
-    pub active_listeners: HashMap<&'static str, Vec<ActiveCriterionListener>>,
 }
 
 /// The state changes produced by awarding an advancement criterion.
@@ -290,7 +312,7 @@ impl PlayerAdvancement {
     /// Creates a new instance of `PlayerAdvancement`.
     #[must_use]
     pub fn new(manager: Arc<AdvancementManager>, uuid: Uuid) -> Self {
-        let mut pa = Self {
+        Self {
             progress: AdvancementProgressMap::default(),
             path: manager.advancement_path.join(format!("{uuid}.json")),
             manager,
@@ -300,10 +322,7 @@ impl PlayerAdvancement {
             visible: HashSet::default(),
             progress_changed: HashSet::default(),
             last_selected_tab: None,
-            active_listeners: HashMap::default(),
-        };
-        pa.register_all_listeners();
-        pa
+        }
     }
 
     /// Associates the `PlayerAdvancement` data with the given player.
@@ -312,96 +331,23 @@ impl PlayerAdvancement {
     }
 
     /// Registers active listeners for all incomplete criteria across all advancements.
-    pub fn register_all_listeners(&mut self) {
-        self.active_listeners.clear();
-        for node in &ADVANCEMENT_TREE.nodes_vector {
-            self.register_listeners(node.value);
-        }
-    }
+    ///
+    /// Listeners are now resolved lazily per trigger against `self.progress`, so no
+    /// per-player listener table needs to be populated eagerly.
+    pub const fn register_all_listeners(&mut self) {}
 
     /// Registers listeners for any incomplete criteria of the given advancement.
-    pub fn register_listeners(&mut self, advancement: &'static Advancement) {
-        if !self.manager.enabled {
-            return;
-        }
-        if let Some(progress) = self.progress.map.get(advancement) {
-            if !progress.is_done() {
-                for criterion_def in advancement.criteria_definitions {
-                    if !progress.is_criterion_done(criterion_def.name) {
-                        let conditions = VANILLA_CONDITIONS_CACHE
-                            .get(&(advancement, criterion_def.name))
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                Arc::new(predicate::CriterionConditions::from(
-                                    criterion_def.conditions,
-                                ))
-                            });
-                        self.active_listeners
-                            .entry(criterion_def.trigger)
-                            .or_default()
-                            .push(ActiveCriterionListener {
-                                advancement,
-                                criterion: criterion_def.name,
-                                conditions,
-                            });
-                    }
-                }
-            }
-        } else {
-            // Not in progress map means 0 criteria completed: register all criteria
-            for criterion_def in advancement.criteria_definitions {
-                let conditions = VANILLA_CONDITIONS_CACHE
-                    .get(&(advancement, criterion_def.name))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        Arc::new(predicate::CriterionConditions::from(
-                            criterion_def.conditions,
-                        ))
-                    });
-                self.active_listeners
-                    .entry(criterion_def.trigger)
-                    .or_default()
-                    .push(ActiveCriterionListener {
-                        advancement,
-                        criterion: criterion_def.name,
-                        conditions,
-                    });
-            }
-        }
-    }
+    pub const fn register_listeners(&mut self, _advancement: &'static Advancement) {}
 
     /// Unregisters listeners for completed criteria or for a completed advancement.
-    pub fn unregister_listeners(&mut self, advancement: &'static Advancement) {
-        let Some(progress) = self.progress.map.get(advancement) else {
-            return;
-        };
-        let adv_done = progress.is_done();
-        for criterion_def in advancement.criteria_definitions {
-            if (adv_done || progress.is_criterion_done(criterion_def.name))
-                && let Some(listeners) = self.active_listeners.get_mut(criterion_def.trigger)
-            {
-                listeners.retain(|l| {
-                    !(l.advancement == advancement && l.criterion == criterion_def.name)
-                });
-            }
-        }
-    }
+    pub const fn unregister_listeners(&mut self, _advancement: &'static Advancement) {}
 
     /// Unregisters a single criterion listener for the given advancement.
-    pub fn unregister_criterion_listener(
+    pub const fn unregister_criterion_listener(
         &mut self,
-        advancement: &'static Advancement,
-        criterion: &str,
+        _advancement: &'static Advancement,
+        _criterion: &str,
     ) {
-        if let Some(criterion_def) = advancement.get_criterion(criterion) {
-            if let Some(listeners) = self.active_listeners.get_mut(criterion_def.trigger) {
-                listeners.retain(|l| !(l.advancement == advancement && l.criterion == criterion));
-            }
-        } else {
-            for listeners in self.active_listeners.values_mut() {
-                listeners.retain(|l| !(l.advancement == advancement && l.criterion == criterion));
-            }
-        }
     }
 
     /// Returns whether advancement saving is enabled for this player.
@@ -413,7 +359,6 @@ impl PlayerAdvancement {
 
     ///reload the advancements from the file
     pub fn reload(&mut self) -> Result<(), AdvancementDataError> {
-        self.active_listeners.clear();
         self.progress.clear();
         self.visible.clear();
         self.roots_to_update.clear();
