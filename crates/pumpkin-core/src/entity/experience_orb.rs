@@ -474,7 +474,6 @@ impl EntityBase for ExperienceOrbEntity {
     }
 
     fn tick_isolated(&self, _caller: &dyn EntityBase, _server: &Server) {
-        self.entity.tick_count.fetch_add(1, Ordering::Relaxed);
         self.orb_age.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -508,7 +507,7 @@ impl EntityBase for ExperienceOrbEntity {
         {
             let delta = u32::try_from(elapsed).unwrap_or(u32::MAX);
             self.entity.tick_count.fetch_add(
-                i32::try_from(elapsed.saturating_mul(2)).unwrap_or(i32::MAX),
+                i32::try_from(elapsed).unwrap_or(i32::MAX),
                 Ordering::Relaxed,
             );
             self.orb_age.fetch_add(delta, Ordering::Relaxed);
@@ -618,7 +617,6 @@ impl EntityBase for ExperienceOrbEntity {
             self.follow_nearby_player();
             followed = true;
             if entity.velocity.load() == Vector3::default() {
-                entity.tick_count.fetch_add(1, Ordering::Relaxed);
                 let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
                 if age >= 6000 {
                     entity.remove();
