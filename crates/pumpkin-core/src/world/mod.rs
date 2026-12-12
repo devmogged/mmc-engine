@@ -630,6 +630,12 @@ impl Drop for EntityTickSnapshotGuard<'_> {
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
 #[repr(C)]
+struct ActiveLoadedChunksCache {
+    active_chunks_gen: u64,
+    loaded_chunks_gen: u64,
+    chunks: Arc<FxHashSet<Vector2<i32>>>,
+}
+
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
@@ -696,6 +702,7 @@ pub struct World {
     pub spawn_state: ArcSwap<SpawnState>,
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
+    active_loaded_chunks_cache: std::sync::Mutex<ActiveLoadedChunksCache>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     /// Spatial bounds `[mid_x, mid_y, mid_z, radius_sq]` for mobs with an active path.
     navigating_mobs_map: DashMap<i32, NavMobEntry>,
@@ -1257,6 +1264,11 @@ impl World {
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
+            active_loaded_chunks_cache: std::sync::Mutex::new(ActiveLoadedChunksCache {
+                active_chunks_gen: u64::MAX,
+                loaded_chunks_gen: u64::MAX,
+                chunks: Arc::default(),
+            }),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             navigating_mobs_map: DashMap::new(),
             navigating_mobs_dirty: std::sync::atomic::AtomicBool::new(false),
@@ -1428,81 +1440,111 @@ impl World {
             || game_test_len != tracker.last_game_test_len
             || dragon_arena_center != tracker.dragon_arena_center;
 
-        let mut active_chunks = self
-            .active_chunks
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut newly_active = Vec::new();
         let mut migrations = Vec::new();
         let mut loaded_for_poi = FxHashSet::default();
-        let mut current_players = FxHashSet::default();
 
-        let spectators_generate_chunks =
-            self.level_info.load().game_rules.spectators_generate_chunks;
+        let level_info = self.level_info.load();
+        let spectators_generate_chunks = level_info.game_rules.spectators_generate_chunks;
+        let spawn_mobs = level_info.game_rules.spawn_mobs;
 
+        let mut active_player_count = 0usize;
+        let mut players_changed = false;
         for player in players.iter() {
             if player.is_spectator() && !spectators_generate_chunks {
                 continue;
             }
+            active_player_count += 1;
             let id = player.gameprofile.id;
-            current_players.insert(id);
             let area = ActivePlayerArea {
                 center: player.get_entity().chunk_pos.load(),
                 simulation_distance: sim_dist,
             };
             if tracker.players.get(&id) != Some(&area) {
+                players_changed = true;
+                break;
+            }
+        }
+        if active_player_count != tracker.players.len() {
+            players_changed = true;
+        }
+
+        if players_changed || forced_changed {
+            let mut active_chunks = self
+                .active_chunks
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if players_changed {
+                let mut current_players = FxHashSet::default();
+                for player in players.iter() {
+                    if player.is_spectator() && !spectators_generate_chunks {
+                        continue;
+                    }
+                    let id = player.gameprofile.id;
+                    current_players.insert(id);
+                    let area = ActivePlayerArea {
+                        center: player.get_entity().chunk_pos.load(),
+                        simulation_distance: sim_dist,
+                    };
+                    if tracker.players.get(&id) != Some(&area) {
+                        self.active_chunks_gen.fetch_add(1, Relaxed);
+                        tracker.update_player(
+                            id,
+                            area,
+                            Arc::make_mut(&mut active_chunks),
+                            &mut newly_active,
+                        );
+                    }
+                }
+                if tracker.players.len() != current_players.len() {
+                    let removed_players: Vec<_> = tracker
+                        .players
+                        .keys()
+                        .filter(|id| !current_players.contains(id))
+                        .copied()
+                        .collect();
+                    for id in removed_players {
+                        self.active_chunks_gen.fetch_add(1, Relaxed);
+                        tracker.remove_player(id, Arc::make_mut(&mut active_chunks));
+                    }
+                }
+            }
+            if forced_changed {
+                let mut forced_chunks = self
+                    .forced_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                tracker.last_forced_len = forced_chunks.len();
+                let leases = self
+                    .game_test_forced_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                tracker.last_game_test_len = leases.len();
+                forced_chunks.extend(leases.keys().copied());
+                drop(leases);
+                tracker.dragon_arena_center = dragon_arena_center;
+                if let Some(center) = dragon_arena_center {
+                    forced_chunks.extend(
+                        pumpkin_data::chunk_view_lut::get_chebyshev_square(
+                            dragon_fight::ARENA_TICKET_LEVEL,
+                        )
+                        .iter()
+                        .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
+                    );
+                }
                 self.active_chunks_gen.fetch_add(1, Relaxed);
-                tracker.update_player(
-                    id,
-                    area,
+                tracker.sync_forced_chunks(
+                    &forced_chunks,
                     Arc::make_mut(&mut active_chunks),
                     &mut newly_active,
                 );
             }
         }
-        if tracker.players.len() != current_players.len() {
-            let removed_players: Vec<_> = tracker
-                .players
-                .keys()
-                .filter(|id| !current_players.contains(id))
-                .copied()
-                .collect();
-            for id in removed_players {
-                self.active_chunks_gen.fetch_add(1, Relaxed);
-                tracker.remove_player(id, Arc::make_mut(&mut active_chunks));
-            }
-        }
-        if forced_changed {
-            let mut forced_chunks = self
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            tracker.last_forced_len = forced_chunks.len();
-            let leases = self
-                .game_test_forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            tracker.last_game_test_len = leases.len();
-            forced_chunks.extend(leases.keys().copied());
-            drop(leases);
-            tracker.dragon_arena_center = dragon_arena_center;
-            if let Some(center) = dragon_arena_center {
-                forced_chunks.extend(
-                    pumpkin_data::chunk_view_lut::get_chebyshev_square(
-                        dragon_fight::ARENA_TICKET_LEVEL,
-                    )
-                    .iter()
-                    .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
-                );
-            }
-            self.active_chunks_gen.fetch_add(1, Relaxed);
-            tracker.sync_forced_chunks(
-                &forced_chunks,
-                Arc::make_mut(&mut active_chunks),
-                &mut newly_active,
-            );
-        }
+        let active_chunks = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         for pos in newly_active {
             loaded_for_poi.insert(pos);
@@ -1585,12 +1627,16 @@ impl World {
         for pos in ready {
             self.post_process_generation(pos);
         }
-        let spawnable_chunks = self.count_natural_spawn_chunks(
-            players
-                .iter()
-                .filter(|player| spectators_generate_chunks || !player.is_spectator())
-                .map(|player| player.get_entity().chunk_pos.load()),
-        );
+        let spawnable_chunks = if spawn_mobs {
+            self.count_natural_spawn_chunks(
+                players
+                    .iter()
+                    .filter(|player| spectators_generate_chunks || !player.is_spectator())
+                    .map(|player| player.get_entity().chunk_pos.load()),
+            )
+        } else {
+            0
+        };
         for pos in loaded_for_poi {
             self.index_test_instance_pois(pos);
         }
@@ -1649,11 +1695,15 @@ impl World {
             }
         }
 
-        self.spawn_state.store(Arc::new(SpawnState::new(
-            spawnable_chunks,
-            &self.entities,
-            self,
-        )));
+        if spawn_mobs && spawnable_chunks > 0 {
+            self.spawn_state.store(Arc::new(SpawnState::new(
+                spawnable_chunks,
+                &self.entities,
+                self,
+            )));
+        } else if self.spawn_state.load().spawnable_chunk_count() != 0 {
+            self.spawn_state.store(Arc::new(SpawnState::empty()));
+        }
     }
 
     fn ready_post_processing(
@@ -3131,22 +3181,40 @@ impl World {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let active_loaded_chunks: Arc<rustc_hash::FxHashSet<Vector2<i32>>> = if active_chunks
-            .iter()
-            .all(|chunk| self.level.is_chunk_loaded(chunk))
-        {
-            Arc::clone(&active_chunks)
-        } else {
-            let mut loaded = rustc_hash::FxHashSet::with_capacity_and_hasher(
-                active_chunks.len(),
-                rustc_hash::FxBuildHasher,
-            );
-            for &chunk in active_chunks.iter() {
-                if self.level.is_chunk_loaded(&chunk) {
-                    loaded.insert(chunk);
-                }
+        let active_chunks_gen = self.active_chunks_gen.load(Relaxed);
+        let loaded_chunks_gen = self.level.loaded_chunks_gen.load(Ordering::Acquire);
+        let active_loaded_chunks: Arc<rustc_hash::FxHashSet<Vector2<i32>>> = {
+            let mut cache = self
+                .active_loaded_chunks_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.active_chunks_gen == active_chunks_gen
+                && cache.loaded_chunks_gen == loaded_chunks_gen
+            {
+                Arc::clone(&cache.chunks)
+            } else {
+                let computed = if active_chunks
+                    .iter()
+                    .all(|chunk| self.level.is_chunk_loaded(chunk))
+                {
+                    Arc::clone(&active_chunks)
+                } else {
+                    let mut loaded = rustc_hash::FxHashSet::with_capacity_and_hasher(
+                        active_chunks.len(),
+                        rustc_hash::FxBuildHasher,
+                    );
+                    for &chunk in active_chunks.iter() {
+                        if self.level.is_chunk_loaded(&chunk) {
+                            loaded.insert(chunk);
+                        }
+                    }
+                    Arc::new(loaded)
+                };
+                cache.active_chunks_gen = active_chunks_gen;
+                cache.loaded_chunks_gen = loaded_chunks_gen;
+                cache.chunks = Arc::clone(&computed);
+                computed
             }
-            Arc::new(loaded)
         };
 
         let t_entities = std::time::Instant::now();
@@ -3173,17 +3241,21 @@ impl World {
                 current_sleep_tick,
                 allow_sleeping,
             );
-            let tickable = awake_indices
+            let tickable: Vec<&Arc<dyn EntityBase>> = awake_indices
                 .iter()
                 .map(|&idx| &entities_to_tick[idx])
                 .collect();
-            let idle = idle_indices
-                .iter()
-                .map(|&idx| {
-                    let base = entities_to_tick[idx].get_entity();
-                    (base.entity_id, base.bounding_box.load())
-                })
-                .collect();
+            let idle = if tickable.is_empty() {
+                Vec::new()
+            } else {
+                idle_indices
+                    .iter()
+                    .map(|&idx| {
+                        let base = entities_to_tick[idx].get_entity();
+                        (base.entity_id, base.bounding_box.load())
+                    })
+                    .collect()
+            };
             (tickable, idle)
         };
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
@@ -3748,22 +3820,24 @@ impl World {
         self.entity_tracker.update_all(self);
 
         let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
-        if self.block_entities.len() < active_chunks.len() {
-            for chunk_block_entities in &self.block_entities {
-                if active_chunks.contains(chunk_block_entities.key()) {
-                    for be in chunk_block_entities.values() {
-                        if be.needs_tick() {
-                            block_entities.push(Arc::clone(be));
+        if !self.block_entities.is_empty() {
+            if self.block_entities.len() < active_chunks.len() {
+                for chunk_block_entities in &self.block_entities {
+                    if active_chunks.contains(chunk_block_entities.key()) {
+                        for be in chunk_block_entities.values() {
+                            if be.needs_tick() {
+                                block_entities.push(Arc::clone(be));
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            for chunk_pos in active_chunks.iter() {
-                if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
-                    for be in chunk_block_entities.values() {
-                        if be.needs_tick() {
-                            block_entities.push(Arc::clone(be));
+            } else {
+                for chunk_pos in active_chunks.iter() {
+                    if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
+                        for be in chunk_block_entities.values() {
+                            if be.needs_tick() {
+                                block_entities.push(Arc::clone(be));
+                            }
                         }
                     }
                 }
@@ -3772,46 +3846,48 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
-        // Hoppers may touch other block entities during their turn.
-        let block_entity_ticks = self
-            .block_entity_tick_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let serial_hoppers: Vec<_> = if block_entities.is_empty() {
-            Vec::new()
-        } else {
-            let _watch_guard = self.enter_watched_sections_snapshot();
-            block_entities
-                .par_chunks(16)
-                .flat_map_iter(|chunk| {
-                    let _mutation_batch = self.enter_block_mutation_batch();
-                    let _chunk_cache = self.enter_chunk_lookup_cache();
-                    let mut hoppers = Vec::new();
-                    for be in chunk {
-                        if be
-                            .as_any()
-                            .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
-                            .is_some_and(|hopper| hopper.has_journaled_content_endpoint(self))
-                        {
-                            hoppers.push(be);
-                        } else {
-                            be.tick(self);
+        if !block_entities.is_empty() {
+            // Hoppers may touch other block entities during their turn.
+            let block_entity_ticks = self
+                .block_entity_tick_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let serial_hoppers: Vec<_> = {
+                let _watch_guard = self.enter_watched_sections_snapshot();
+                block_entities
+                    .par_chunks(16)
+                    .flat_map_iter(|chunk| {
+                        let _mutation_batch = self.enter_block_mutation_batch();
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let mut hoppers = Vec::new();
+                        for be in chunk {
+                            if be
+                                .as_any()
+                                .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
+                                .is_some_and(|hopper| hopper.has_journaled_content_endpoint(self))
+                            {
+                                hoppers.push(be);
+                            } else {
+                                be.tick(self);
+                            }
                         }
+                        hoppers
+                    })
+                    .collect()
+            };
+            // A journaled hopper needs to checkpoint its own inventory. Run it
+            // only after the parallel workers finish, still under the same fence.
+            if !serial_hoppers.is_empty() {
+                self.with_serial_block_entity_ticks(&block_entity_ticks, || {
+                    for be in serial_hoppers {
+                        be.tick(self);
                     }
-                    hoppers
-                })
-                .collect()
-        };
-        // A journaled hopper needs to checkpoint its own inventory. Run it
-        // only after the parallel workers finish, still under the same fence.
-        self.with_serial_block_entity_ticks(&block_entity_ticks, || {
-            for be in serial_hoppers {
-                be.tick(self);
+                });
             }
-        });
-        drop(block_entity_ticks);
-        // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_comparator_updates(&block_entities);
+            drop(block_entity_ticks);
+            // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
+            self.flush_comparator_updates(&block_entities);
+        }
         let block_entity_elapsed = t_be.elapsed();
 
         drop(suppress_parallel_light);
@@ -4614,16 +4690,25 @@ impl World {
         // Batch these cheap lookups and atomic increments to avoid waking Rayon
         // workers for tiny tasks every tick, while retaining parallelism for large sets.
         let t4 = dbg_timing.then(std::time::Instant::now);
-        let loaded_chunks = self.level.loaded_chunks.clone();
-        let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
-        active_chunks_vec
-            .par_iter()
-            .with_min_len(INHABITED_TIME_BATCH_SIZE)
-            .for_each(|pos| {
-                if let Some(chunk) = loaded_chunks.get(pos) {
+        let active_chunks_len = active_chunks.len();
+        if active_chunks_len <= INHABITED_TIME_BATCH_SIZE {
+            for pos in active_chunks.iter() {
+                if let Some(chunk) = self.level.loaded_chunks.get(pos) {
                     chunk.inhabited_time.fetch_add(1, Relaxed);
                 }
-            });
+            }
+        } else {
+            let loaded_chunks = &self.level.loaded_chunks;
+            let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
+            active_chunks_vec
+                .par_iter()
+                .with_min_len(INHABITED_TIME_BATCH_SIZE)
+                .for_each(|pos| {
+                    if let Some(chunk) = loaded_chunks.get(pos) {
+                        chunk.inhabited_time.fetch_add(1, Relaxed);
+                    }
+                });
+        }
         if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t0, t1, t2, t3, t4) {
             let total = t0.elapsed();
             if total.as_millis() >= 25 {
@@ -4637,7 +4722,7 @@ impl World {
                     t2.duration_since(t1).saturating_sub(t_part),
                     t3.duration_since(t2),
                     t4.elapsed(),
-                    active_chunks_vec.len()
+                    active_chunks_len
                 );
             }
         }

@@ -687,6 +687,11 @@ fn spawn_category(entity: &dyn EntityBase) -> &'static MobCategory {
 
 impl SpawnState {
     #[must_use]
+    pub const fn spawnable_chunk_count(&self) -> i32 {
+        self.spawnable_chunk_count
+    }
+
+    #[must_use]
     pub fn empty() -> Self {
         Self {
             spawnable_chunk_count: 0,
