@@ -213,44 +213,52 @@ impl Region<'_> {
         pos: Vector3<i32>,
         expected: u32,
         next: u32,
-        mut payload: NbtCompound,
+        payload: NbtCompound,
     ) -> bool {
         let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
             return false;
         };
-        if old.to_state().has_block_entity()
-            || pumpkin_data::content::state(old.as_u32())
-                .is_some_and(|entry| entry.entity.is_some())
-        {
-            return false;
-        }
-        let id = pumpkin_data::content::state(new.as_u32()).map_or_else(
-            || {
-                BLOCK_ENTITY_TYPES
-                    .get(new.to_state().block_entity_type as usize)
-                    .map(|name| format!("minecraft:{name}"))
-            },
-            |entry| entry.entity.map(str::to_owned),
-        );
-        let Some(id) = id else {
-            return false;
-        };
-        let chunk = self.cache.get_center_chunk_mut();
-        if chunk.pending_block_entities.iter().any(|nbt| {
-            nbt.get_int("x") == Some(pos.x)
-                && nbt.get_int("y") == Some(pos.y)
-                && nbt.get_int("z") == Some(pos.z)
-        }) {
-            return false;
-        }
-        payload.put_string("id", id);
-        payload.put_int("x", pos.x);
-        payload.put_int("y", pos.y);
-        payload.put_int("z", pos.z);
-        chunk.set_generation_block_state(&pos, new.to_state());
-        chunk.add_block_entity(payload);
-        true
+        initialize_native_entity(self.cache.get_center_chunk_mut(), pos, old, new, payload)
     }
+}
+
+pub(crate) fn initialize_native_entity(
+    chunk: &mut ProtoChunk,
+    pos: Vector3<i32>,
+    old: BlockStateId,
+    new: BlockStateId,
+    mut payload: NbtCompound,
+) -> bool {
+    if old.to_state().has_block_entity()
+        || pumpkin_data::content::state(old.as_u32()).is_some_and(|entry| entry.entity.is_some())
+    {
+        return false;
+    }
+    let id = pumpkin_data::content::state(new.as_u32()).map_or_else(
+        || {
+            BLOCK_ENTITY_TYPES
+                .get(new.to_state().block_entity_type as usize)
+                .map(|name| format!("minecraft:{name}"))
+        },
+        |entry| entry.entity.map(str::to_owned),
+    );
+    let Some(id) = id else {
+        return false;
+    };
+    if chunk.pending_block_entities.iter().any(|nbt| {
+        nbt.get_int("x") == Some(pos.x)
+            && nbt.get_int("y") == Some(pos.y)
+            && nbt.get_int("z") == Some(pos.z)
+    }) {
+        return false;
+    }
+    payload.put_string("id", id);
+    payload.put_int("x", pos.x);
+    payload.put_int("y", pos.y);
+    payload.put_int("z", pos.z);
+    chunk.set_generation_block_state(&pos, new.to_state());
+    chunk.add_block_entity(payload);
+    true
 }
 
 pub(crate) fn replace_native_state(
