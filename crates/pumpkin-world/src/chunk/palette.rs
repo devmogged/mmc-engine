@@ -97,8 +97,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
 
     #[inline]
     const fn get_packed4(nibbles: &[u8], idx: usize) -> u8 {
-        let byte = nibbles[idx >> 1];
-        if idx & 1 == 0 { byte & 0x0F } else { byte >> 4 }
+        (nibbles[idx >> 1] >> ((idx & 1) << 2)) & 0x0F
     }
 
     #[inline]
@@ -111,6 +110,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
         }
     }
 
+    #[inline]
     fn get(&self, x: usize, y: usize, z: usize) -> V {
         debug_assert!(x < DIM);
         debug_assert!(y < DIM);
@@ -836,6 +836,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         }))
     }
 
+    #[inline]
     pub fn get(&self, x: usize, y: usize, z: usize) -> V {
         match self {
             Self::Homogeneous(value) => *value,

@@ -500,3 +500,122 @@ impl AttributeRegistry {
         }
     }
 }
+
+use std::sync::{LockResult, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+/// Lazy, lock-free-on-unmodified-reads attribute storage for `LivingEntity`.
+pub struct LazyAttributes {
+    defaults: &'static [(Attributes, f64)],
+    initialized: AtomicBool,
+    dirty: AtomicBool,
+    inner: RwLock<FxHashMap<u8, AttributeInstance>>,
+}
+
+impl LazyAttributes {
+    #[must_use]
+    pub fn new(defaults: &'static [(Attributes, f64)]) -> Self {
+        Self {
+            defaults,
+            initialized: AtomicBool::new(false),
+            dirty: AtomicBool::new(false),
+            inner: RwLock::new(FxHashMap::default()),
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn default_base(&self, attribute: &Attributes) -> f64 {
+        self.defaults
+            .iter()
+            .find(|a| a.0.id == attribute.id)
+            .map_or(attribute.default_value, |a| a.1)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ensure_initialized_locked(&self, map: &mut FxHashMap<u8, AttributeInstance>) {
+        if !self.initialized.load(Ordering::Relaxed) {
+            map.reserve(self.defaults.len());
+            for (attr, base) in self.defaults {
+                map.entry(attr.id)
+                    .or_insert_with(|| AttributeInstance::new(*base));
+            }
+            self.initialized.store(true, Ordering::Release);
+        }
+    }
+
+    fn ensure_initialized(&self) {
+        if !self.initialized.load(Ordering::Acquire) {
+            let mut map = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+            self.ensure_initialized_locked(&mut map);
+        }
+    }
+
+    pub fn read(&self) -> LockResult<RwLockReadGuard<'_, FxHashMap<u8, AttributeInstance>>> {
+        self.ensure_initialized();
+        self.inner.read()
+    }
+
+    pub fn read_ignore_poison(&self) -> RwLockReadGuard<'_, FxHashMap<u8, AttributeInstance>> {
+        self.ensure_initialized();
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, FxHashMap<u8, AttributeInstance>>> {
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        self.ensure_initialized_locked(&mut guard);
+        self.dirty.store(true, Ordering::Release);
+        Ok(guard)
+    }
+
+    pub fn write_ignore_poison(&self) -> RwLockWriteGuard<'_, FxHashMap<u8, AttributeInstance>> {
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        self.ensure_initialized_locked(&mut guard);
+        self.dirty.store(true, Ordering::Release);
+        guard
+    }
+
+    pub fn into_inner(self) -> LockResult<FxHashMap<u8, AttributeInstance>> {
+        self.ensure_initialized();
+        self.inner.into_inner()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get_value(&self, attribute: &Attributes) -> f64 {
+        if !self.initialized.load(Ordering::Acquire) {
+            return attribute.sanitize_value(self.default_base(attribute));
+        }
+        let map = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        map.get(&attribute.id)
+            .map_or(attribute.default_value, |instance| {
+                instance.sanitized_value(attribute)
+            })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get_base(&self, attribute: &Attributes) -> f64 {
+        if !self.initialized.load(Ordering::Acquire) {
+            return self.default_base(attribute);
+        }
+        let map = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(instance) = map.get(&attribute.id) {
+            return instance.base_value;
+        }
+        self.default_base(attribute)
+    }
+
+    #[inline]
+    pub fn drain_dirty(&self) -> Vec<u8> {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        self.inner
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter_mut()
+            .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
+            .collect()
+    }
+}
