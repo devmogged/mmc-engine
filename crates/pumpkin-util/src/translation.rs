@@ -115,19 +115,41 @@ pub fn add_translation_file<P: Into<String>>(namespace: P, file_path: P, locale:
 ///
 /// # Returns
 /// The localized translation. Falls back to `en_us` or the key itself if not found.
+static BEDROCK_TRANSLATIONS: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
+    let mut map = HashMap::new();
+    for line in BEDROCK_EN_US_LANG.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('/') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            map.insert(key.trim().to_lowercase(), value.trim());
+        }
+    }
+    map.shrink_to_fit();
+    map
+});
+
 pub fn get_translation(key: &str, locale: Locale) -> String {
-    let translations = TRANSLATIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = key.to_lowercase();
-    translations[locale as usize].get(&key).map_or_else(
-        || {
-            translations[Locale::EnUs as usize]
-                .get(&key)
-                .map_or(key, Clone::clone)
-        },
-        Clone::clone,
-    )
+    {
+        let translations = TRANSLATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(found) = translations[locale as usize]
+            .get(&key)
+            .or_else(|| translations[Locale::EnUs as usize].get(&key))
+        {
+            return found.clone();
+        }
+    }
+    let bare = key
+        .strip_prefix("minecraft:")
+        .or_else(|| key.strip_prefix("pumpkin:"))
+        .unwrap_or(&key);
+    BEDROCK_TRANSLATIONS
+        .get(bare)
+        .map_or(key, |&value| value.to_owned())
 }
 
 /// What a `%` in a translation string introduces.
@@ -430,20 +452,9 @@ pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]
             array[Locale::PlPl as usize].insert(format!("pumpkin:{key}"), value);
         }
 
-        for line in BEDROCK_EN_US_LANG.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('/') {
-                continue;
-            }
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim().to_lowercase();
-                let value = value.trim().to_string();
-                array[Locale::EnUs as usize].insert(key.clone(), value.clone());
-                // Preserve Java's minecraft: entries; Bedrock still has its bare keys.
-                array[Locale::EnUs as usize]
-                    .entry(format!("minecraft:{key}"))
-                    .or_insert_with(|| value.clone());
-                array[Locale::EnUs as usize].insert(format!("pumpkin:{key}"), value);
+        for map in &mut array {
+            if !map.is_empty() {
+                map.shrink_to_fit();
             }
         }
 
