@@ -4,6 +4,7 @@ use pumpkin_nbt::deserializer::{NbtReadHelper, NbtReadHelperBedrock};
 use pumpkin_util::math::{experience::Experience, vector3::Vector3};
 use quote::{ToTokens, format_ident, quote};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -783,7 +784,11 @@ impl BlockState {
     }
 
     /// Emits the `BlockState { … }` struct literal token stream for code generation.
-    fn to_tokens(&self) -> TokenStream {
+    fn to_tokens(
+        &self,
+        shape_pool: &mut Vec<u16>,
+        shape_map: &mut HashMap<Vec<u16>, (u16, u8)>,
+    ) -> TokenStream {
         let mut tokens = TokenStream::new();
         let id = self.id;
         let state_flags = LitInt::new(&self.state_flags.to_string(), Span::call_site());
@@ -804,14 +809,28 @@ impl BlockState {
             quote! { u16::MAX }
         };
 
-        let collision_shapes = self
-            .collision_shapes
-            .iter()
-            .map(|shape_id| LitInt::new(&shape_id.to_string(), Span::call_site()));
-        let outline_shapes = self
-            .outline_shapes
-            .iter()
-            .map(|shape_id| LitInt::new(&shape_id.to_string(), Span::call_site()));
+        let intern_slice = |pool: &mut Vec<u16>,
+                            map: &mut HashMap<Vec<u16>, (u16, u8)>,
+                            slice: &[u16]|
+         -> (u16, u8) {
+            if slice.is_empty() {
+                return (0, 0);
+            }
+            if let Some(&entry) = map.get(slice) {
+                return entry;
+            }
+            let offset = u16::try_from(pool.len()).expect("SHAPE_INDEX_POOL offset exceeds u16");
+            let len = u8::try_from(slice.len()).expect("shape slice len exceeds u8");
+            pool.extend_from_slice(slice);
+            map.insert(slice.to_vec(), (offset, len));
+            (offset, len)
+        };
+        let (col_off, col_len) = intern_slice(shape_pool, shape_map, &self.collision_shapes);
+        let (out_off, out_len) = intern_slice(shape_pool, shape_map, &self.outline_shapes);
+        let col_off_lit = LitInt::new(&col_off.to_string(), Span::call_site());
+        let col_len_lit = LitInt::new(&col_len.to_string(), Span::call_site());
+        let out_off_lit = LitInt::new(&out_off.to_string(), Span::call_site());
+        let out_len_lit = LitInt::new(&out_len.to_string(), Span::call_site());
         let piston_behavior = &self.piston_behavior.to_tokens();
         let sound_type = LitInt::new(&self.sound_type.to_string(), Span::call_site());
 
@@ -824,8 +843,8 @@ impl BlockState {
                 luminance: #luminance,
                 piston_behavior: #piston_behavior,
                 hardness: #hardness,
-                collision_shapes: &[#(#collision_shapes),*],
-                outline_shapes: &[#(#outline_shapes),*],
+                collision_shapes: ShapeSlice::new(#col_off_lit, #col_len_lit),
+                outline_shapes: ShapeSlice::new(#out_off_lit, #out_len_lit),
                 opacity: #opacity,
                 sound_type: #sound_type,
                 block_entity_type: #block_entity_type,
@@ -1372,6 +1391,8 @@ pub fn build() -> TokenStream {
     let mut raw_id_from_state_id_array = Vec::new();
     let mut type_from_raw_id_array = Vec::new();
     let mut flat_states = Vec::new();
+    let mut shape_pool: Vec<u16> = Vec::new();
+    let mut shape_map: HashMap<Vec<u16>, (u16, u8)> = HashMap::new();
 
     let mut property_enums: BTreeMap<String, PropertyStruct> = BTreeMap::new();
     for generated_property in &generated_properties {
@@ -1530,7 +1551,7 @@ pub fn build() -> TokenStream {
             if waterlogged_multiplier.is_some_and(|m| (i as u16 / m) % 2 == 0) {
                 flat_state.state_flags |= BlockState::IS_WATERLOGGED;
             }
-            flat_states.push(flat_state.to_tokens());
+            flat_states.push(flat_state.to_tokens(&mut shape_pool, &mut shape_map));
 
             let mut matched_be_id = air_be_network_id;
 
@@ -1666,6 +1687,10 @@ pub fn build() -> TokenStream {
     let type_from_raw_id_items = quote! { #(#type_from_raw_id_vec),* };
 
     assert_eq!(max_state_id, flat_states.len());
+    let shape_pool_len = shape_pool.len();
+    let shape_pool_tokens = shape_pool
+        .iter()
+        .map(|s| LitInt::new(&s.to_string(), Span::call_site()));
 
     let Bitset {
         items,
@@ -1814,6 +1839,10 @@ pub fn build() -> TokenStream {
             #(#shapes),*
         ];
 
+        pub static SHAPE_INDEX_POOL: [u16; #shape_pool_len] = [
+            #(#shape_pool_tokens),*
+        ];
+
         pub const SOUND_TYPES: &[SoundType] = &[
             #(#sound_types),*
         ];
@@ -1899,7 +1928,7 @@ pub fn build() -> TokenStream {
 
         mod mappings {
             use super::NoteblockInstrument;
-            use crate::block_state::PistonBehavior;
+            use crate::block_state::{PistonBehavior, ShapeSlice};
             use crate::{Block, BlockId, BlockState, BlockStateId};
             use phf;
 
