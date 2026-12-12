@@ -206,12 +206,12 @@ impl FindTopSurface {
                     continue;
                 }
                 if *top_y >= band_min_y {
-                    let start_iy = ((*top_y).min(band_max_y) - band_min_y) / cell_height;
+                    let start_y_idx = ((*top_y).min(band_max_y) - band_min_y) / cell_height;
                     let base = col * size_y;
                     let mut found = false;
-                    for iy in (0..=start_iy as usize).rev() {
-                        if band_buf[base + iy] > 0.0 {
-                            buffer[col] = (band_min_y + iy as i32 * cell_height) as f32;
+                    for y_idx in (0..=start_y_idx as usize).rev() {
+                        if band_buf[base + y_idx] > 0.0 {
+                            buffer[col] = (band_min_y + y_idx as i32 * cell_height) as f32;
                             *top_y = i32::MIN;
                             remaining -= 1;
                             found = true;
