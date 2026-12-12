@@ -23,6 +23,16 @@ thread_local! {
     };
 }
 
+/// Releases the pooled ore feature scratch buffers cached on the calling thread.
+pub(crate) fn clear_thread_local_ore_scratch() {
+    let _ = ORE_SCRATCH.try_with(|cell| {
+        if let Ok(mut scratch) = cell.try_borrow_mut() {
+            scratch.bit_set = Vec::new();
+            scratch.ds = Vec::new();
+        }
+    });
+}
+
 pub struct OreFeature {
     pub size: i32,
     pub discard_chance_on_air_exposure: f32,

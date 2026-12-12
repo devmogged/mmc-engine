@@ -254,6 +254,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Releases the pooled aquifer scratch buffers cached on the calling thread.
+pub(crate) fn clear_thread_local_aquifer_scratch() {
+    let _ = AQUIFER_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+}
+
 pub struct WorldAquiferSampler {
     fluid_level_sampler: StandardChunkFluidLevelSampler,
     start_x: i32,

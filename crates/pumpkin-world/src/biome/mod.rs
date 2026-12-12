@@ -435,6 +435,15 @@ thread_local! {
         RefCell::default();
 }
 
+/// Releases the per-thread biome runtime leaf cache map.
+pub(crate) fn clear_thread_local_biome_cache() {
+    let _ = LAST_RUNTIME_LEAF.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            *map = FxHashMap::default();
+        }
+    });
+}
+
 fn direct_biome(tree: &'static ClimateTree, point: &TargetPoint) -> &'static Biome {
     LAST_RUNTIME_LEAF.with_borrow_mut(|cache| {
         cache
