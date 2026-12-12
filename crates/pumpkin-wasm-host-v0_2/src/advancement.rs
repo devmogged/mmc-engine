@@ -51,9 +51,9 @@ pub fn to_wasm_advancement_info(
         id: advancement.id.to_string(),
         parent_id: advancement.parent.as_ref().map(ToString::to_string),
         criteria: advancement
-            .criteria
+            .criteria_definitions
             .iter()
-            .map(ToString::to_string)
+            .map(|c| c.name.to_string())
             .collect(),
         display,
     })

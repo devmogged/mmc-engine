@@ -83,9 +83,9 @@ impl ClientPacket for CUpdateAdvancements {
             }
 
             if *version < JavaMinecraftVersion::V_1_20_2 {
-                write.write_var_int(&VarInt(adv.criteria.len() as i32))?;
-                for crit in adv.criteria {
-                    write.write_string(crit)?;
+                write.write_var_int(&VarInt(adv.criteria_definitions.len() as i32))?;
+                for crit in adv.criteria_definitions {
+                    write.write_string(crit.name)?;
                 }
             }
 

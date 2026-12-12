@@ -290,8 +290,8 @@ fn get_advancements(target: &Advancement, mode: Mode) -> Vec<&Advancement> {
 }
 
 fn add_children(parent: &AdvancementNode, output: &mut Vec<&Advancement>) {
-    for child in &parent.children {
-        let node = &ADVANCEMENT_TREE.nodes_vector[*child];
+    for &child in parent.children.as_ref() {
+        let node = &ADVANCEMENT_TREE.nodes_vector[usize::from(child)];
         output.push(node.value);
         add_children(node, output);
     }
@@ -451,7 +451,11 @@ pub fn perform_criterion(
     advancement: &'static Advancement,
     criterion: &str,
 ) -> Result<i32, CommandSyntaxError> {
-    if !advancement.criteria.contains(&criterion) {
+    if !advancement
+        .criteria_definitions
+        .iter()
+        .any(|c| c.name == criterion)
+    {
         return Err(
             ERROR_CRITERION_NOT_FOUND.create_without_context_args_slice(&[
                 advancement.name(),
@@ -564,10 +568,10 @@ impl SuggestionProvider for CriterionSuggestionProvider {
     ) -> SuggestionProviderResult {
         let suggestion = ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)
             .ok()
-            .map(|adv| adv.criteria)
+            .map(|adv| adv.criteria_definitions)
             .into_iter()
             .flatten()
-            .map(ToString::to_string);
+            .map(|c| c.name.to_string());
         builder.filter_and_suggest_iter(suggestion).build()
     }
 }

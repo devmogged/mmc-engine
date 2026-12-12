@@ -1665,6 +1665,28 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 });
                 Self::InventoryChanged(InventoryChangedPredicate { items, slots })
             }
+            AC::InventoryChangedItem(item) => Self::InventoryChanged(InventoryChangedPredicate {
+                items: vec![ItemPredicate {
+                    items: Some(TagOrIdMatcher {
+                        patterns: vec![(*item).to_string()],
+                    }),
+                    count: None,
+                    durability: None,
+                    enchantments: Vec::new(),
+                }],
+                slots: None,
+            }),
+            AC::InventoryChangedTag(tag) => Self::InventoryChanged(InventoryChangedPredicate {
+                items: vec![ItemPredicate {
+                    items: Some(TagOrIdMatcher {
+                        patterns: vec![format!("#{tag}")],
+                    }),
+                    count: None,
+                    durability: None,
+                    enchantments: Vec::new(),
+                }],
+                slots: None,
+            }),
             AC::RecipeUnlocked(r) => Self::RecipeUnlocked(RecipePredicate {
                 recipes: vec![r.to_string()],
             }),
