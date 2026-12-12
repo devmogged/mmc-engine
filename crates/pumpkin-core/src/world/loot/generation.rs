@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+mod enchanting;
+
 use super::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
     DynamicLootPool, DynamicLootTable, Item, ItemStack, LootCondition, LootContextParameters,
@@ -694,6 +696,10 @@ impl Generator<'_, '_> {
                         let (item, count) = smelt(stack.item, stack.count);
                         stack.item = item;
                         stack.count = count;
+                    }
+                    LootFunctionKind::EnchantWithLevels { levels, options } => {
+                        let level = self.number_int(levels);
+                        enchanting::apply(&mut stack, &mut self.rng, level, &options);
                     }
                     LootFunctionKind::SetStewEffect(effects) => {
                         if stack.item != &Item::SUSPICIOUS_STEW || effects.is_empty() {
