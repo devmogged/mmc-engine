@@ -500,14 +500,14 @@ pub(crate) fn build() -> TokenStream {
                         use super::Tag;
                         #(#tag_entries)*
                     }
-                    static #dict_name: TagMap = TagMap(&[
+                    static #dict_name: TagMap<'static> = TagMap(&[
                         #(#tag_map_entries),*
                     ]);
                 });
                 latest_match_arms.push(quote! { RegistryKey::#key_pascal => &#dict_name });
             } else {
                 all_version_code.push(quote! {
-                    static #dict_name: TagMap = TagMap(&[
+                    static #dict_name: TagMap<'static> = TagMap(&[
                         #(#tag_map_entries),*
                     ]);
                 });
@@ -518,7 +518,7 @@ pub(crate) fn build() -> TokenStream {
         if !is_latest {
             all_version_code.push(quote! {
                 #[allow(non_snake_case, unreachable_patterns)]
-                const fn #fn_name(key: RegistryKey) -> Option<&'static TagMap> {
+                const fn #fn_name(key: RegistryKey) -> Option<&'static TagMap<'static>> {
                     match key {
                         #(#ver_cat_match_arms,)*
                         _ => None,
@@ -556,9 +556,9 @@ pub(crate) fn build() -> TokenStream {
         pub type Tag = (&'static [&'static str], &'static [u16], &'static str);
 
         #[derive(Copy, Clone, Debug)]
-        pub struct TagMap(pub &'static [(&'static str, &'static Tag)]);
+        pub struct TagMap<'a>(pub &'a [(&'a str, &'static Tag)]);
 
-        impl TagMap {
+        impl<'a> TagMap<'a> {
             #[must_use]
             pub fn get(&self, key: &str) -> Option<&&'static Tag> {
                 self.0
@@ -568,12 +568,12 @@ pub(crate) fn build() -> TokenStream {
             }
 
             #[must_use]
-            pub fn entries(&self) -> TagEntries {
+            pub fn entries(&self) -> TagEntries<'a> {
                 TagEntries(self.0.iter())
             }
 
             #[must_use]
-            pub fn keys(&self) -> TagKeys {
+            pub fn keys(&self) -> TagKeys<'a> {
                 TagKeys(self.0.iter())
             }
 
@@ -588,10 +588,10 @@ pub(crate) fn build() -> TokenStream {
             }
         }
 
-        pub struct TagEntries(std::slice::Iter<'static, (&'static str, &'static Tag)>);
+        pub struct TagEntries<'a>(std::slice::Iter<'a, (&'a str, &'static Tag)>);
 
-        impl Iterator for TagEntries {
-            type Item = (&'static &'static str, &'static &'static Tag);
+        impl<'a> Iterator for TagEntries<'a> {
+            type Item = (&'a &'a str, &'a &'static Tag);
 
             fn next(&mut self) -> Option<Self::Item> {
                 self.0.next().map(|(k, v)| (k, v))
@@ -602,12 +602,12 @@ pub(crate) fn build() -> TokenStream {
             }
         }
 
-        impl ExactSizeIterator for TagEntries {}
+        impl ExactSizeIterator for TagEntries<'_> {}
 
-        pub struct TagKeys(std::slice::Iter<'static, (&'static str, &'static Tag)>);
+        pub struct TagKeys<'a>(std::slice::Iter<'a, (&'a str, &'static Tag)>);
 
-        impl Iterator for TagKeys {
-            type Item = &'static &'static str;
+        impl<'a> Iterator for TagKeys<'a> {
+            type Item = &'a &'a str;
 
             fn next(&mut self) -> Option<Self::Item> {
                 self.0.next().map(|(k, _)| k)
@@ -618,7 +618,7 @@ pub(crate) fn build() -> TokenStream {
             }
         }
 
-        impl ExactSizeIterator for TagKeys {}
+        impl ExactSizeIterator for TagKeys<'_> {}
 
         #registry_key_enum
 
@@ -627,7 +627,7 @@ pub(crate) fn build() -> TokenStream {
         #(#all_version_code)*
 
         #[must_use]
-        pub const fn get_latest_map(key: RegistryKey) -> &'static TagMap {
+        pub const fn get_latest_map(key: RegistryKey) -> &'static TagMap<'static> {
             match key {
                 #(#latest_match_arms,)*
             }
@@ -676,7 +676,7 @@ pub(crate) fn build() -> TokenStream {
         }
 
         #[must_use]
-        pub const fn get_registry_key_tags(version: JavaMinecraftVersion, tag_category: RegistryKey) -> Option<&'static TagMap> {
+        pub const fn get_registry_key_tags(version: JavaMinecraftVersion, tag_category: RegistryKey) -> Option<&'static TagMap<'static>> {
             if !tag_category.is_valid_for_version(version) {
                 return None;
             }

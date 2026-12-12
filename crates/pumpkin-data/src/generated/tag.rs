@@ -3,8 +3,8 @@ use pumpkin_util::version::JavaMinecraftVersion;
 #[doc = r" Member names, member ids and the tag's own name (`namespace:path`)."]
 pub type Tag = (&'static [&'static str], &'static [u16], &'static str);
 #[derive(Copy, Clone, Debug)]
-pub struct TagMap(pub &'static [(&'static str, &'static Tag)]);
-impl TagMap {
+pub struct TagMap<'a>(pub &'a [(&'a str, &'static Tag)]);
+impl<'a> TagMap<'a> {
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&&'static Tag> {
         self.0
@@ -13,11 +13,11 @@ impl TagMap {
             .map(|i| &self.0[i].1)
     }
     #[must_use]
-    pub fn entries(&self) -> TagEntries {
+    pub fn entries(&self) -> TagEntries<'a> {
         TagEntries(self.0.iter())
     }
     #[must_use]
-    pub fn keys(&self) -> TagKeys {
+    pub fn keys(&self) -> TagKeys<'a> {
         TagKeys(self.0.iter())
     }
     #[must_use]
@@ -29,9 +29,9 @@ impl TagMap {
         self.0.is_empty()
     }
 }
-pub struct TagEntries(std::slice::Iter<'static, (&'static str, &'static Tag)>);
-impl Iterator for TagEntries {
-    type Item = (&'static &'static str, &'static &'static Tag);
+pub struct TagEntries<'a>(std::slice::Iter<'a, (&'a str, &'static Tag)>);
+impl<'a> Iterator for TagEntries<'a> {
+    type Item = (&'a &'a str, &'a &'static Tag);
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next().map(|(k, v)| (k, v))
     }
@@ -39,10 +39,10 @@ impl Iterator for TagEntries {
         self.0.size_hint()
     }
 }
-impl ExactSizeIterator for TagEntries {}
-pub struct TagKeys(std::slice::Iter<'static, (&'static str, &'static Tag)>);
-impl Iterator for TagKeys {
-    type Item = &'static &'static str;
+impl ExactSizeIterator for TagEntries<'_> {}
+pub struct TagKeys<'a>(std::slice::Iter<'a, (&'a str, &'static Tag)>);
+impl<'a> Iterator for TagKeys<'a> {
+    type Item = &'a &'a str;
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next().map(|(k, _)| k)
     }
@@ -50,7 +50,7 @@ impl Iterator for TagKeys {
         self.0.size_hint()
     }
 }
-impl ExactSizeIterator for TagKeys {}
+impl ExactSizeIterator for TagKeys<'_> {}
 #[derive(Eq, PartialEq, Hash, Debug, Clone, Copy)]
 pub enum RegistryKey {
     BannerPattern,
@@ -250,7 +250,7 @@ pub mod BannerPattern {
     pub const MINECRAFT_PATTERN_ITEM_SKULL: Tag =
         (&["skull"], &[24u16], "minecraft:pattern_item/skull");
 }
-static BANNERPATTERN_TAGS: TagMap = TagMap(&[
+static BANNERPATTERN_TAGS: TagMap<'static> = TagMap(&[
     (
         "minecraft:no_item_required",
         &BannerPattern::MINECRAFT_NO_ITEM_REQUIRED,
@@ -25791,7 +25791,7 @@ pub mod Block {
         "minecraft:wool_stairs",
     );
 }
-static BLOCK_TAGS: TagMap = TagMap(&[
+static BLOCK_TAGS: TagMap<'static> = TagMap(&[
     ("c:barrels", &Block::C_BARRELS),
     ("c:barrels/wooden", &Block::C_BARRELS_WOODEN),
     ("c:bars", &Block::C_BARS),
@@ -27254,7 +27254,7 @@ pub mod DamageType {
     );
     pub const MINECRAFT_WITHER_IMMUNE_TO: Tag = (&["drown"], &[6u16], "minecraft:wither_immune_to");
 }
-static DAMAGETYPE_TAGS: TagMap = TagMap(&[
+static DAMAGETYPE_TAGS: TagMap<'static> = TagMap(&[
     (
         "minecraft:always_hurts_ender_dragons",
         &DamageType::MINECRAFT_ALWAYS_HURTS_ENDER_DRAGONS,
@@ -27386,7 +27386,7 @@ pub mod Dialog {
         (&[], &[], "minecraft:pause_screen_additions");
     pub const MINECRAFT_QUICK_ACTIONS: Tag = (&[], &[], "minecraft:quick_actions");
 }
-static DIALOG_TAGS: TagMap = TagMap(&[
+static DIALOG_TAGS: TagMap<'static> = TagMap(&[
     (
         "minecraft:pause_screen_additions",
         &Dialog::MINECRAFT_PAUSE_SCREEN_ADDITIONS,
@@ -27880,7 +27880,7 @@ pub mod Enchantment {
         "minecraft:treasure",
     );
 }
-static ENCHANTMENT_TAGS: TagMap = TagMap(&[
+static ENCHANTMENT_TAGS: TagMap<'static> = TagMap(&[
     (
         "c:entity_auxiliary_movement_enhancements",
         &Enchantment::C_ENTITY_AUXILIARY_MOVEMENT_ENHANCEMENTS,
@@ -28680,7 +28680,7 @@ pub mod EntityType {
         "minecraft:zombies",
     );
 }
-static ENTITYTYPE_TAGS: TagMap = TagMap(&[
+static ENTITYTYPE_TAGS: TagMap<'static> = TagMap(&[
     ("c:boats", &EntityType::C_BOATS),
     ("c:bosses", &EntityType::C_BOSSES),
     (
@@ -28916,7 +28916,7 @@ pub mod Fluid {
         "minecraft:water",
     );
 }
-static FLUID_TAGS: TagMap = TagMap(&[
+static FLUID_TAGS: TagMap<'static> = TagMap(&[
     ("c:beetroot_soup", &Fluid::C_BEETROOT_SOUP),
     ("c:experience", &Fluid::C_EXPERIENCE),
     ("c:gaseous", &Fluid::C_GASEOUS),
@@ -29131,7 +29131,7 @@ pub mod GameEvent {
         "minecraft:warden_can_listen",
     );
 }
-static GAMEEVENT_TAGS: TagMap = TagMap(&[
+static GAMEEVENT_TAGS: TagMap<'static> = TagMap(&[
     (
         "minecraft:allay_can_listen",
         &GameEvent::MINECRAFT_ALLAY_CAN_LISTEN,
@@ -29195,7 +29195,7 @@ pub mod Instrument {
         "minecraft:screaming_goat_horns",
     );
 }
-static INSTRUMENT_TAGS: TagMap = TagMap(&[
+static INSTRUMENT_TAGS: TagMap<'static> = TagMap(&[
     ("minecraft:goat_horns", &Instrument::MINECRAFT_GOAT_HORNS),
     (
         "minecraft:regular_goat_horns",
@@ -41430,7 +41430,7 @@ pub mod Item {
     pub const MINECRAFT_ZOMBIE_HORSE_FOOD: Tag =
         (&["red_mushroom"], &[318u16], "minecraft:zombie_horse_food");
 }
-static ITEM_TAGS: TagMap = TagMap(&[
+static ITEM_TAGS: TagMap<'static> = TagMap(&[
     ("c:animal_foods", &Item::C_ANIMAL_FOODS),
     ("c:armors", &Item::C_ARMORS),
     ("c:armors/horse", &Item::C_ARMORS_HORSE),
@@ -42393,7 +42393,7 @@ pub mod PaintingVariant {
         "minecraft:placeable",
     );
 }
-static PAINTINGVARIANT_TAGS: TagMap =
+static PAINTINGVARIANT_TAGS: TagMap<'static> =
     TagMap(&[("minecraft:placeable", &PaintingVariant::MINECRAFT_PLACEABLE)]);
 static POINTOFINTERESTTYPE_TAG_REFERENCES: &[(&str, &[&str])] =
     &[("minecraft:village", &["minecraft:acquirable_job_site"])];
@@ -42451,7 +42451,7 @@ pub mod PointOfInterestType {
         "minecraft:village",
     );
 }
-static POINTOFINTERESTTYPE_TAGS: TagMap = TagMap(&[
+static POINTOFINTERESTTYPE_TAGS: TagMap<'static> = TagMap(&[
     (
         "minecraft:acquirable_job_site",
         &PointOfInterestType::MINECRAFT_ACQUIRABLE_JOB_SITE,
@@ -42529,7 +42529,7 @@ pub mod Potion {
         "minecraft:tradeable",
     );
 }
-static POTION_TAGS: TagMap = TagMap(&[
+static POTION_TAGS: TagMap<'static> = TagMap(&[
     (
         "c:hidden_from_recipe_viewers",
         &Potion::C_HIDDEN_FROM_RECIPE_VIEWERS,
@@ -42566,7 +42566,7 @@ pub mod Timeline {
     );
     pub const MINECRAFT_UNIVERSAL: Tag = (&["villager_schedule"], &[3u16], "minecraft:universal");
 }
-static TIMELINE_TAGS: TagMap = TagMap(&[
+static TIMELINE_TAGS: TagMap<'static> = TagMap(&[
     ("minecraft:in_end", &Timeline::MINECRAFT_IN_END),
     ("minecraft:in_nether", &Timeline::MINECRAFT_IN_NETHER),
     ("minecraft:in_overworld", &Timeline::MINECRAFT_IN_OVERWORLD),
@@ -43409,7 +43409,7 @@ pub mod VillagerTrade {
         "minecraft:weaponsmith/level_5",
     );
 }
-static VILLAGERTRADE_TAGS: TagMap = TagMap(&[
+static VILLAGERTRADE_TAGS: TagMap<'static> = TagMap(&[
     (
         "minecraft:armorer/level_1",
         &VillagerTrade::MINECRAFT_ARMORER_LEVEL_1,
@@ -45778,7 +45778,7 @@ pub mod WorldgenBiome {
         "minecraft:without_zombie_sieges",
     );
 }
-static WORLDGENBIOME_TAGS: TagMap = TagMap(&[
+static WORLDGENBIOME_TAGS: TagMap<'static> = TagMap(&[
     (
         "c:hidden_from_locator_selection",
         &WorldgenBiome::C_HIDDEN_FROM_LOCATOR_SELECTION,
@@ -46280,7 +46280,7 @@ pub mod WorldgenConfiguredFeature {
         "minecraft:can_spawn_from_bone_meal",
     );
 }
-static WORLDGENCONFIGUREDFEATURE_TAGS: TagMap = TagMap(&[(
+static WORLDGENCONFIGUREDFEATURE_TAGS: TagMap<'static> = TagMap(&[(
     "minecraft:can_spawn_from_bone_meal",
     &WorldgenConfiguredFeature::MINECRAFT_CAN_SPAWN_FROM_BONE_MEAL,
 )]);
@@ -46303,7 +46303,7 @@ pub mod WorldgenFlatLevelGeneratorPreset {
         "minecraft:visible",
     );
 }
-static WORLDGENFLATLEVELGENERATORPRESET_TAGS: TagMap = TagMap(&[(
+static WORLDGENFLATLEVELGENERATORPRESET_TAGS: TagMap<'static> = TagMap(&[(
     "minecraft:visible",
     &WorldgenFlatLevelGeneratorPreset::MINECRAFT_VISIBLE,
 )]);
@@ -46498,7 +46498,7 @@ pub mod WorldgenStructure {
         "minecraft:village",
     );
 }
-static WORLDGENSTRUCTURE_TAGS: TagMap = TagMap(&[
+static WORLDGENSTRUCTURE_TAGS: TagMap<'static> = TagMap(&[
     (
         "c:hidden_from_displayers",
         &WorldgenStructure::C_HIDDEN_FROM_DISPLAYERS,
@@ -46666,7 +46666,7 @@ pub mod WorldgenWorldPreset {
         "minecraft:normal",
     );
 }
-static WORLDGENWORLDPRESET_TAGS: TagMap = TagMap(&[
+static WORLDGENWORLDPRESET_TAGS: TagMap<'static> = TagMap(&[
     (
         "minecraft:extended",
         &WorldgenWorldPreset::MINECRAFT_EXTENDED,
@@ -46674,7 +46674,7 @@ static WORLDGENWORLDPRESET_TAGS: TagMap = TagMap(&[
     ("minecraft:normal", &WorldgenWorldPreset::MINECRAFT_NORMAL),
 ]);
 #[must_use]
-pub const fn get_latest_map(key: RegistryKey) -> &'static TagMap {
+pub const fn get_latest_map(key: RegistryKey) -> &'static TagMap<'static> {
     match key {
         RegistryKey::BannerPattern => &BANNERPATTERN_TAGS,
         RegistryKey::Block => &BLOCK_TAGS,
@@ -46751,7 +46751,7 @@ pub fn get_tag_references(tag_category: RegistryKey, tag: &str) -> &'static [&'s
 pub const fn get_registry_key_tags(
     version: JavaMinecraftVersion,
     tag_category: RegistryKey,
-) -> Option<&'static TagMap> {
+) -> Option<&'static TagMap<'static>> {
     if !tag_category.is_valid_for_version(version) {
         return None;
     }
