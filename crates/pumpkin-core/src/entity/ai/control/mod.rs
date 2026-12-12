@@ -47,6 +47,10 @@ pub trait MoveControlTrait: Control {
 }
 
 pub trait LookControlTrait: Control {
+    fn active_target(&self) -> Option<Vector3<f64>> {
+        None
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         None
     }

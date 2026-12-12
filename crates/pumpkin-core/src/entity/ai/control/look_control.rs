@@ -105,6 +105,10 @@ impl LookControl {
 }
 
 impl LookControlTrait for LookControl {
+    fn active_target(&self) -> Option<Vector3<f64>> {
+        (self.look_at_timer > 0).then_some(self.position)
+    }
+
     fn wanted_position(&self) -> Option<Vector3<f64>> {
         Some(self.position)
     }
