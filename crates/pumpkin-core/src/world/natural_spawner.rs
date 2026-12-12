@@ -1414,9 +1414,31 @@ pub fn is_right_distance_to_player_and_spawn_point(
                 .contains_block(pos.0.x, pos.0.z))
 }
 
-struct StructureSpawnPool {
+struct SpawnPool {
     vanilla: &'static [Spawner],
     added: Option<Arc<[EmbedderSpawn]>>,
+}
+
+impl SpawnPool {
+    /// Like ChunkGenerator.getMobsAt, a structure replaces the entire biome pool,
+    /// even when it has no entries from the embedder.
+    fn resolve(
+        structure: Option<Self>,
+        biome: impl FnOnce() -> &'static Biome,
+        category: &'static MobCategory,
+    ) -> Self {
+        structure.unwrap_or_else(|| {
+            let biome = biome();
+            Self {
+                vanilla: pool(biome, category),
+                added: Some(embedder_entries(biome, category)),
+            }
+        })
+    }
+
+    fn choose(&self) -> Option<SpawnEntry> {
+        choose_weighted(self.vanilla, self.added.as_deref().unwrap_or_default())
+    }
 }
 
 fn structure_spawn_pool_in_bounds(
@@ -1425,7 +1447,7 @@ fn structure_spawn_pool_in_bounds(
     pos: &BlockPos,
     below_is_nether_bricks: bool,
     entries: Option<StructureSpawnEntries>,
-) -> Option<StructureSpawnPool> {
+) -> Option<SpawnPool> {
     use pumpkin_data::structures::{BoundingBoxType, Structure, StructureKeys};
 
     let piece_entries = |entry: &pumpkin_world::chunk::ChunkStructureBounds| {
@@ -1451,7 +1473,7 @@ fn structure_spawn_pool_in_bounds(
         })
         && let Some(native) = native_pool(StructureKeys::Fortress)
     {
-        return Some(StructureSpawnPool {
+        return Some(SpawnPool {
             vanilla: native.spawns,
             added: piece_entries(fortress),
         });
@@ -1464,7 +1486,7 @@ fn structure_spawn_pool_in_bounds(
         });
         let added = piece_entries(entry);
         if native.is_some() || added.is_some() {
-            return Some(StructureSpawnPool {
+            return Some(SpawnPool {
                 vanilla: native.map_or(&[], |entry| entry.spawns),
                 added,
             });
@@ -1477,7 +1499,7 @@ fn structure_spawn_pool_at(
     world: &World,
     category: &'static MobCategory,
     pos: &BlockPos,
-) -> Option<StructureSpawnPool> {
+) -> Option<SpawnPool> {
     world.level.with_structure_spawn_bounds(pos, |bounds| {
         let below_is_nether_bricks = category == &MobCategory::MONSTER
             && bounds
@@ -1584,12 +1606,7 @@ fn choose_spawn_entry_fast(
                     })
             },
         );
-        let (vanilla, added) = structure_pool.map_or_else(
-            || (pool(biome, category), None),
-            |structure| (structure.vanilla, structure.added),
-        );
-        let added = added.unwrap_or_else(|| embedder_entries(biome, category));
-        choose_weighted(vanilla, &added)
+        SpawnPool::resolve(structure_pool, || biome, category).choose()
     }
 }
 
@@ -1605,12 +1622,12 @@ pub fn choose_spawn_entry(
     {
         None
     } else {
-        let (vanilla, added) = structure_spawn_pool_at(world, category, block_pos).map_or_else(
-            || (pool(biome, category), None),
-            |structure| (structure.vanilla, structure.added),
-        );
-        let added = added.unwrap_or_else(|| embedder_entries(biome, category));
-        choose_weighted(vanilla, &added)
+        SpawnPool::resolve(
+            structure_spawn_pool_at(world, category, block_pos),
+            || biome,
+            category,
+        )
+        .choose()
     }
 }
 
@@ -1672,16 +1689,16 @@ pub fn is_valid_spawn_position_for_entry(
             entity_type.summonable && can_spawn_mob_at(world, category, spawner.r#type, block_pos)
         }
         SpawnEntry::Embedder(spawn) => {
-            let added = EMBEDDER_STRUCTURE_SPAWNS
-                .get()
-                .and_then(|_| structure_spawn_pool_at(world, category, block_pos))
-                .and_then(|structure| structure.added)
-                .unwrap_or_else(|| {
-                    embedder_entries(world.level.get_rough_biome(block_pos), category)
-                });
-            added
-                .iter()
-                .any(|other| other.id == spawn.id && other.index == spawn.index && other.weight > 0)
+            let spawns = SpawnPool::resolve(
+                structure_spawn_pool_at(world, category, block_pos),
+                || world.level.get_rough_biome(block_pos),
+                category,
+            );
+            spawns.added.is_some_and(|added| {
+                added.iter().any(|other| {
+                    other.id == spawn.id && other.index == spawn.index && other.weight > 0
+                })
+            })
         }
     };
     if !in_pool {
