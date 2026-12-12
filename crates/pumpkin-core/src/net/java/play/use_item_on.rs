@@ -23,12 +23,52 @@ impl JavaClient {
 
     /// Native interaction dispatch. Automation has no packet sequence or client
     /// gesture to reconcile, but shares the same events and block/item callbacks.
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn use_item_on(
         player: &Arc<Player>,
         use_item_on: &SUseItemOn,
         server: &Arc<Server>,
         client: Option<&Self>,
+    ) -> Result<BlockActionResult, BlockPlacingError> {
+        Self::dispatch_use_item_on(player, use_item_on, server, client, None)
+    }
+
+    /// Apply a secondary use from an admitted block interaction. The caller
+    /// validates the area and permissions. Do not start another use ray.
+    #[must_use]
+    pub fn use_secondary_block(
+        player: &Arc<Player>,
+        hand: Hand,
+        position: BlockPos,
+        expected: pumpkin_data::BlockStateId,
+    ) -> bool {
+        let world = player.world();
+        let Some(server) = world.server.upgrade() else {
+            return false;
+        };
+        if player.is_spectator() || world.get_block_state_id_if_loaded(&position) != Some(expected)
+        {
+            return false;
+        }
+        let hit = SUseItemOn {
+            hand: VarInt(i32::from(hand.packet_id())),
+            position,
+            face: VarInt(i32::from(BlockDirection::Up.to_index())),
+            cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+            inside_block: true,
+            is_against_world_border: false,
+            sequence: VarInt(0),
+        };
+        Self::dispatch_use_item_on(player, &hit, &server, None, Some(expected))
+            .is_ok_and(|result| result.consumes_action())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn dispatch_use_item_on(
+        player: &Arc<Player>,
+        use_item_on: &SUseItemOn,
+        server: &Arc<Server>,
+        client: Option<&Self>,
+        secondary: Option<pumpkin_data::BlockStateId>,
     ) -> Result<BlockActionResult, BlockPlacingError> {
         let local_gesture = crate::net::java::PreUseGesture::default();
         let gesture = client.map_or(&local_gesture, |client| &client.pre_use_gesture);
@@ -38,7 +78,7 @@ impl JavaClient {
         let mut placed_position = None;
         let mut pair_hand_after = None;
 
-        if !player.can_interact_with_block_at(&position, 1.0) {
+        if secondary.is_none() && !player.can_interact_with_block_at(&position, 1.0) {
             // TODO: maybe log?
             return Err(BlockPlacingError::BlockOutOfReach);
         }
@@ -101,8 +141,9 @@ impl JavaClient {
 
         let mut item = inventory.get_stack_in_hand(hand);
         let before = item.clone();
-        let item_id = item.item.id;
-        player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
+        if secondary.is_none() {
+            player.increment_stat(StatisticCategory::Used, item.item.id as i32, 1);
+        }
 
         let entity = &player.get_entity();
         let world = entity.world.load_full();
@@ -128,6 +169,15 @@ impl JavaClient {
             }
         }}
 
+        if let Some(expected) = secondary
+            && (world.get_block_state_id_if_loaded(&position) != Some(expected)
+                || player.is_spectator()
+                || !Arc::ptr_eq(&world, &player.world())
+                || !inventory.get_stack_in_hand(hand).are_equal(&before))
+        {
+            return Ok(BlockActionResult::Fail);
+        }
+
         let equipment_slot = if matches!(hand, Hand::Right) {
             EquipmentSlot::MAIN_HAND
         } else {
@@ -150,7 +200,7 @@ impl JavaClient {
             None
         };
         let pre_ray = gesture.offer(hand, || {
-            if use_item_on.is_against_world_border {
+            if secondary.is_some() || use_item_on.is_against_world_border {
                 return None;
             }
             if fence {
@@ -183,6 +233,9 @@ impl JavaClient {
                     .is_some_and(|behaviour| behaviour.allows_sneak_use(block))
             },
         ) else {
+            if pre_result.consumes_action() {
+                gesture.finish_action();
+            }
             if pre_result.consumes_action() || !item.are_equal(&before) {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
             }
@@ -210,6 +263,7 @@ impl JavaClient {
                 server,
             );
             if result.consumes_action() {
+                gesture.finish_action();
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
                 if !matches!(result, BlockActionResult::ConsumeWithHandCommit) {
                     if block.id.as_u16() >= pumpkin_data::BlockId::COUNT
@@ -308,13 +362,16 @@ impl JavaClient {
             if pumpkin_data::content::item(before.item.id)
                 .is_some_and(|entry| entry.block.is_some())
                 && let Some(equippable) = before.get_data_component::<EquippableImpl>()
-                && gesture.finish_placement()
+                && gesture.finish_action()
                 && let Some(slot) = inventory.equipment_slot_index(equippable.slot)
             {
                 player.sync_hand_slot(slot, inventory.get_stack(slot));
             }
         }
 
+        if item_result.consumes_action() {
+            gesture.finish_action();
+        }
         if item_result.consumes_action() || !item.are_equal(&before) {
             trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
         }

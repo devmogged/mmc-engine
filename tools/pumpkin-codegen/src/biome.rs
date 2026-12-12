@@ -60,7 +60,97 @@ enum BiomeTree {
     },
 }
 
+#[derive(Clone, Copy, Default)]
+struct FlatNode {
+    min: [i16; 7],
+    max: [i16; 7],
+    child_or_leaf: i16,
+    len: u16,
+}
+
+impl FlatNode {
+    fn into_token_stream(self) -> TokenStream {
+        let min = self.min;
+        let max = self.max;
+        let child_or_leaf = self.child_or_leaf;
+        let len = self.len;
+        quote! {
+            FlatBiomeNode {
+                min: [#(#min),*],
+                max: [#(#max),*],
+                child_or_leaf: #child_or_leaf,
+                len: #len,
+            }
+        }
+    }
+}
+
 impl BiomeTree {
+    /// Flattens this biome tree into a compact, 32-byte-per-node `i16` array for `.rodata`.
+    fn flatten(&self, biome_ids: &BTreeMap<String, u8>) -> (Vec<FlatNode>, usize) {
+        fn flatten_children(
+            children: &[BiomeTree],
+            biome_ids: &BTreeMap<String, u8>,
+            out: &mut Vec<FlatNode>,
+        ) -> usize {
+            let start = out.len();
+            out.resize(start + children.len(), FlatNode::default());
+            for (i, child) in children.iter().enumerate() {
+                let params = match child {
+                    BiomeTree::Leaf { parameters, .. } | BiomeTree::Branch { parameters, .. } => {
+                        parameters
+                    }
+                };
+                let min = std::array::from_fn(|d| {
+                    i16::try_from(params[d].min).expect("biome parameter min out of i16 range")
+                });
+                let max = std::array::from_fn(|d| {
+                    i16::try_from(params[d].max).expect("biome parameter max out of i16 range")
+                });
+                match child {
+                    BiomeTree::Leaf { biome, .. } => {
+                        let stem = biome.strip_prefix("minecraft:").unwrap_or(biome);
+                        let biome_id = *biome_ids
+                            .get(stem)
+                            .unwrap_or_else(|| panic!("Unknown biome in biome tree: {biome}"));
+                        out[start + i] = FlatNode {
+                            min,
+                            max,
+                            child_or_leaf: !i16::from(biome_id),
+                            len: 0,
+                        };
+                    }
+                    BiomeTree::Branch {
+                        nodes: grand_children,
+                        ..
+                    } => {
+                        let child_start = flatten_children(grand_children, biome_ids, out);
+                        out[start + i] = FlatNode {
+                            min,
+                            max,
+                            child_or_leaf: i16::try_from(child_start)
+                                .expect("flat biome node index out of i16 range"),
+                            len: u16::try_from(grand_children.len())
+                                .expect("flat biome branch len out of u16 range"),
+                        };
+                    }
+                }
+            }
+            start
+        }
+
+        let Self::Branch {
+            nodes: root_children,
+            ..
+        } = self
+        else {
+            panic!("BiomeTree root must be a Branch");
+        };
+        let mut out = Vec::new();
+        flatten_children(root_children, biome_ids, &mut out);
+        (out, root_children.len())
+    }
+
     /// Converts this biome tree node into a `TokenStream` for use in generated code.
     fn into_token_stream(self) -> TokenStream {
         match self {
@@ -142,11 +232,13 @@ pub fn build() -> TokenStream {
             .expect("Failed to parse biomes.json");
 
     let mut variants = TokenStream::new();
-    let mut name_to_type = TokenStream::new();
-    let mut id_to_type = TokenStream::new();
     let mut all_variants = TokenStream::new();
+    let biome_count = biomes.len();
+    let mut biome_by_id: Vec<Option<u8>> = vec![None; biome_count];
 
-    for (name, biome) in biomes {
+    let biome_ids: BTreeMap<String, u8> = biomes.iter().map(|(k, v)| (k.clone(), v.id)).collect();
+
+    for (all_idx, (name, biome)) in biomes.into_iter().enumerate() {
         let full_name = format!("minecraft:{name}");
         let be_network_id = bedrock_biomes
             .get(&full_name)
@@ -255,17 +347,23 @@ pub fn build() -> TokenStream {
             }
         };
 
-        let spawn_costs: Vec<_> = biome
+        let mut spawn_costs: Vec<_> = biome
             .spawn_costs
             .iter()
             .map(|(name, cost)| {
                 let cost_token = cost.to_tokens();
                 let entity_type = name.strip_prefix("minecraft:").unwrap();
-                quote! {
-                    #entity_type => #cost_token
-                }
+                (entity_type, cost_token)
             })
             .collect();
+        spawn_costs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let spawn_costs_tokens = spawn_costs
+            .into_iter()
+            .map(|(entity_type, cost_token)| quote! { (#entity_type, #cost_token) });
+
+        let spawn_costs_expr = quote! {
+            SpawnCostsLookup::Vanilla(&[#(#spawn_costs_tokens),*])
+        };
 
         let temperature_modifier = match temperature_modifier {
             TemperatureModifier::Frozen => quote! { TemperatureModifier::Frozen },
@@ -290,18 +388,39 @@ pub fn build() -> TokenStream {
                 carvers: &[#(#carvers),*],
                 creature_spawn_probability: #creature_spawn_probability,
                 spawners: #spawners,
-                spawn_costs: SpawnCostsLookup::Vanilla(&phf::phf_map! {
-                    #(#spawn_costs),*
-                }),
+                spawn_costs: #spawn_costs_expr,
             };
         }]);
 
-        name_to_type.extend(quote! { #name => Some(&Self::#format_name), });
-        id_to_type.extend(quote! { #index => Some(&Self::#format_name), });
+        assert!(
+            usize::from(biome.id) < biome_count && biome_by_id[usize::from(biome.id)].is_none(),
+            "Biome IDs must be dense 0..biomes.len()"
+        );
+        biome_by_id[usize::from(biome.id)] = Some(all_idx as u8);
         all_variants.extend(quote! { &Self::#format_name, });
     }
+    let biome_by_id_tokens: Vec<LitInt> = biome_by_id
+        .into_iter()
+        .map(|slot| {
+            LitInt::new(
+                &slot.expect("dense biome id").to_string(),
+                Span::call_site(),
+            )
+        })
+        .collect();
 
-    let overworld_tree = biome_trees.overworld.into_token_stream();
+    let (overworld_flat_nodes, overworld_root_len) = biome_trees.overworld.flatten(&biome_ids);
+    let overworld_node_count = overworld_flat_nodes.len();
+    let overworld_flat_tokens: Vec<_> = overworld_flat_nodes
+        .into_iter()
+        .map(FlatNode::into_token_stream)
+        .collect();
+    let (nether_flat_nodes, nether_root_len) = biome_trees.nether.flatten(&biome_ids);
+    let nether_node_count = nether_flat_nodes.len();
+    let nether_flat_tokens: Vec<_> = nether_flat_nodes
+        .into_iter()
+        .map(FlatNode::into_token_stream)
+        .collect();
     let nether_tree = biome_trees.nether.into_token_stream();
     quote! {
         use crate::biome::de::Deserialize;
@@ -386,14 +505,17 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Debug)]
         pub enum SpawnCostsLookup {
-            Vanilla(&'static phf::Map<&'static str, SpawnCosts>),
+            Vanilla(&'static [(&'static str, SpawnCosts)]),
             Runtime(BTreeMap<String, SpawnCosts>),
         }
 
         impl SpawnCostsLookup {
             pub fn get(&self, entity_id: &str) -> Option<&SpawnCosts> {
                 match self {
-                    Self::Vanilla(costs) => costs.get(entity_id),
+                    Self::Vanilla(costs) => costs
+                        .binary_search_by_key(&entity_id, |&(id, _)| id)
+                        .ok()
+                        .map(|idx| &costs[idx].1),
                     Self::Runtime(costs) => costs.get(entity_id),
                 }
             }
@@ -464,10 +586,10 @@ pub fn build() -> TokenStream {
                 if let Some(id) = RUNTIME_BIOMES.get().and_then(|registry| registry.by_name.get(name)) {
                     return Self::from_id(*id);
                 }
-                match name {
-                    #name_to_type
-                    _ => None
-                }
+                Self::ALL
+                    .binary_search_by_key(&name, |biome| biome.registry_id)
+                    .ok()
+                    .map(|idx| Self::ALL[idx])
             }
 
             pub fn from_id(id: u8) -> Option<&'static Self> {
@@ -478,12 +600,15 @@ pub fn build() -> TokenStream {
             }
 
             pub const fn vanilla_from_id(id: u8) -> Option<&'static Self> {
-                match id {
-                    #id_to_type
-                    _ => None
+                if (id as usize) < BIOME_BY_ID.len() {
+                    Some(Self::ALL[BIOME_BY_ID[id as usize] as usize])
+                } else {
+                    None
                 }
             }
         }
+
+        const BIOME_BY_ID: [u8; #biome_count] = [#(#biome_by_id_tokens),*];
 
         impl Taggable for Biome {
             #[inline]
@@ -845,7 +970,38 @@ pub fn build() -> TokenStream {
             }
         }
 
-        pub const OVERWORLD_BIOME_SOURCE: BiomeTree = #overworld_tree;
+        #[repr(C, align(32))]
+        #[derive(Clone, Copy, Debug)]
+        pub struct FlatBiomeNode {
+            pub min: [i16; 7],
+            pub max: [i16; 7],
+            /// `< 0` for a leaf (`biome_id = (!child_or_leaf) as u8`); `>= 0` for a branch's first child index.
+            pub child_or_leaf: i16,
+            pub len: u16,
+        }
+
+        const _: () = assert!(std::mem::size_of::<FlatBiomeNode>() == 32);
+
+        #[derive(Clone, Copy, Debug)]
+        pub struct StaticFlatBiomeTree {
+            pub nodes: &'static [FlatBiomeNode],
+            pub root_len: usize,
+        }
+
+        static OVERWORLD_FLAT_BIOME_NODES: [FlatBiomeNode; #overworld_node_count] =
+            [#(#overworld_flat_tokens),*];
+        pub const OVERWORLD_FLAT_BIOME_TREE: StaticFlatBiomeTree = StaticFlatBiomeTree {
+            nodes: &OVERWORLD_FLAT_BIOME_NODES,
+            root_len: #overworld_root_len,
+        };
+
+        static NETHER_FLAT_BIOME_NODES: [FlatBiomeNode; #nether_node_count] =
+            [#(#nether_flat_tokens),*];
+        pub const NETHER_FLAT_BIOME_TREE: StaticFlatBiomeTree = StaticFlatBiomeTree {
+            nodes: &NETHER_FLAT_BIOME_NODES,
+            root_len: #nether_root_len,
+        };
+
         pub const NETHER_BIOME_SOURCE: BiomeTree = #nether_tree;
     }
 }

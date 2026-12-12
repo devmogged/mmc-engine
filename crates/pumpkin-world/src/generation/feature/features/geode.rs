@@ -86,16 +86,9 @@ impl GeodeFeature {
     ) -> bool {
         let origin = pos;
         let num_points = self.distribution_points.get(random);
-        let noise = DoublePerlinNoiseSampler::new(
-            &mut LegacyRand::from_seed(chunk.get_center_chunk().world_seed),
-            GEODE_NOISE_OCTAVE,
-            &[1.0],
-            false,
-        );
 
-        // Precompute sets of raw block ids for fast lookups
+        // Precompute invalid block ids before sampling distribution points.
         let invalid_raw_ids: HashSet<BlockId> = self.invalid_blocks.block_ids();
-        let cannot_replace_raw_ids: HashSet<BlockId> = self.cannot_replace.block_ids();
 
         let mut points: Vec<(BlockPos, i32)> = Vec::with_capacity(num_points as usize);
         let mut crack_points: Vec<BlockPos> = Vec::new();
@@ -164,6 +157,13 @@ impl GeodeFeature {
             }
         }
 
+        let noise = DoublePerlinNoiseSampler::new(
+            &mut LegacyRand::from_seed(chunk.get_center_chunk().world_seed),
+            GEODE_NOISE_OCTAVE,
+            &[1.0],
+            false,
+        );
+        let cannot_replace_raw_ids: HashSet<BlockId> = self.cannot_replace.block_ids();
         let mut potential_crystal_placements: Vec<BlockPos> = Vec::new();
 
         // Determine which blocks can be replaced
@@ -190,7 +190,6 @@ impl GeodeFeature {
                 point_inside.0.z as f64,
             )) * self.noise_multiplier;
             let mut dist_sum_shell = 0.0;
-            let mut dist_sum_crack = 0.0;
             for (pt, off) in &points {
                 let dx = (point_inside.0.x - pt.0.x) as f64;
                 let dy = (point_inside.0.y - pt.0.y) as f64;
@@ -198,22 +197,25 @@ impl GeodeFeature {
                 let dist_sq = dx * dx + dy * dy + dz * dz;
                 dist_sum_shell += 1.0 / (dist_sq + (*off as f64)).sqrt() + noise_offset;
             }
-            for pt in &crack_points {
-                let dx = (point_inside.0.x - pt.0.x) as f64;
-                let dy = (point_inside.0.y - pt.0.y) as f64;
-                let dz = (point_inside.0.z - pt.0.z) as f64;
-                let dist_sq = dx * dx + dy * dy + dz * dz;
-                dist_sum_crack +=
-                    1.0 / (dist_sq + self.crack_point_offset as f64).sqrt() + noise_offset;
-            }
             if matches!(
                 dist_sum_shell.partial_cmp(&outer_crust),
                 Some(Ordering::Greater | Ordering::Equal)
             ) {
-                if should_generate_crack
-                    && dist_sum_crack >= crack_size
-                    && dist_sum_shell < inner_air
-                {
+                let carve_crack = if should_generate_crack && dist_sum_shell < inner_air {
+                    let mut dist_sum_crack = 0.0;
+                    for pt in &crack_points {
+                        let dx = (point_inside.0.x - pt.0.x) as f64;
+                        let dy = (point_inside.0.y - pt.0.y) as f64;
+                        let dz = (point_inside.0.z - pt.0.z) as f64;
+                        let dist_sq = dx * dx + dy * dy + dz * dz;
+                        dist_sum_crack +=
+                            1.0 / (dist_sq + self.crack_point_offset as f64).sqrt() + noise_offset;
+                    }
+                    dist_sum_crack >= crack_size
+                } else {
+                    false
+                };
+                if carve_crack {
                     // Carve crack
                     Self::safe_set_block(
                         chunk,

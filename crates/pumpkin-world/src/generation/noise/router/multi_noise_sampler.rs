@@ -69,6 +69,9 @@ impl<'a> MultiNoiseSampler<'a> {
     }
 
     pub fn fill_volume(&mut self, volume: DensityVolume) {
+        // Return previously pooled buffers to thread-local storage before acquiring new ones.
+        self.buffers = None;
+        self.volume = None;
         let indices = [
             self.temperature,
             self.humidity,
@@ -273,5 +276,47 @@ impl<'a> MultiNoiseSampler<'a> {
         }
 
         component_stack.into_boxed_slice()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generation::generator::{GeneratorInit, VanillaGenerator};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::world_seed::Seed;
+
+    /// The stronghold ring search fills one 57x57 quart grid at y = 0, far wider than a chunk.
+    #[test]
+    fn wide_flat_volume_matches_point_sampling() {
+        let generator = VanillaGenerator::new(Seed(20_261_126), Dimension::OVERWORLD);
+        let router = &generator.base_router.multi_noise;
+        let mut filled = MultiNoiseSampler::generate(router);
+        let mut point = MultiNoiseSampler::generate(router);
+        let step = biome_coords::to_block(1);
+        for (center_x, center_z) in [(2, 2), (-1_203, 877), (4_410, -3_366)] {
+            filled.fill_volume(DensityVolume::new(
+                57,
+                1,
+                57,
+                biome_coords::to_block(center_x - 28),
+                0,
+                biome_coords::to_block(center_z - 28),
+                step,
+                step,
+                step,
+            ));
+            for z in -28..=28 {
+                for x in -28..=28 {
+                    assert_eq!(
+                        filled.sample(center_x + x, 0, center_z + z),
+                        point.sample(center_x + x, 0, center_z + z),
+                        "quart ({}, 0, {})",
+                        center_x + x,
+                        center_z + z
+                    );
+                }
+            }
+        }
     }
 }

@@ -127,6 +127,14 @@ pub fn install_armor_wear_hook(hook: ArmorWearHook) -> bool {
 type DeathTickHook = fn(&dyn EntityBase, u8);
 static DEATH_TICK_HOOK: std::sync::OnceLock<DeathTickHook> = std::sync::OnceLock::new();
 
+type LivingFallHook = fn(&dyn EntityBase, f64) -> f64;
+static LIVING_FALL_HOOK: std::sync::OnceLock<LivingFallHook> = std::sync::OnceLock::new();
+
+/// Adjust a living entity's fall before immunity, passenger propagation and damage.
+pub fn install_living_fall_hook(hook: LivingFallHook) -> bool {
+    LIVING_FALL_HOOK.set(hook).is_ok()
+}
+
 type EquipmentDropPolicy = fn(&ItemStack, bool, u32) -> Option<f32>;
 static EQUIPMENT_DROP_POLICY: std::sync::OnceLock<EquipmentDropPolicy> = std::sync::OnceLock::new();
 
@@ -138,6 +146,14 @@ pub fn install_equipment_drop_policy(hook: EquipmentDropPolicy) -> bool {
 /// Observe the native death animation counter before entity removal.
 pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
     DEATH_TICK_HOOK.set(hook).is_ok()
+}
+
+pub(crate) fn notify_death_tick(caller: &dyn EntityBase, time: u8) {
+    if !caller.get_entity().is_removed()
+        && let Some(hook) = DEATH_TICK_HOOK.get()
+    {
+        hook(caller, time);
+    }
 }
 
 /// Presentation of native mob loot released after the death animation.
@@ -3062,6 +3078,9 @@ impl LivingEntity {
         fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
+        let fall_distance = LIVING_FALL_HOOK
+            .get()
+            .map_or(fall_distance, |hook| hook(caller, fall_distance));
         let may_fly = caller.get_player().is_some_and(|player| {
             player
                 .abilities
@@ -5812,10 +5831,9 @@ impl EntityBase for LivingEntity {
                 // respawn. Removing one here breaks reconnecting while dead.
                 return;
             }
-            if !self.entity.is_removed()
-                && let Some(hook) = DEATH_TICK_HOOK.get()
-            {
-                hook(caller, time);
+            // The dragon reports its own saved DragonDeathTime from tick_death.
+            if self.entity.entity_type != &EntityType::ENDER_DRAGON {
+                notify_death_tick(caller, time);
             }
             // Vanilla `LivingEntity.tickDeath` sends the POOF (60) particle event
             // once the death animation finished; the death event (3) was already

@@ -409,7 +409,7 @@ impl PoolElementKind {
                     pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                         .map_or_else(
                             || resolve_template(template, None).map(|t| t.size.y),
-                            |meta| Some(meta.size[1]),
+                            |meta| Some(i32::from(meta.size[1])),
                         )
                 },
                 |t| Some(t.size.y),
@@ -433,7 +433,13 @@ impl PoolElementKind {
                         pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                             .map_or_else(
                                 || resolve_template(template, None).map(|t| t.size),
-                                |meta| Some(Vector3::new(meta.size[0], meta.size[1], meta.size[2])),
+                                |meta| {
+                                    Some(Vector3::new(
+                                        i32::from(meta.size[0]),
+                                        i32::from(meta.size[1]),
+                                        i32::from(meta.size[2]),
+                                    ))
+                                },
                             )
                     },
                     |t| Some(t.size),
@@ -490,7 +496,7 @@ impl PoolElementKind {
                 if let Some(meta) =
                     pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                 {
-                    out.extend(meta.jigsaws.iter().map(JigsawBlock::from));
+                    out.extend(meta.jigsaws().iter().map(JigsawBlock::from));
                 } else if let Some(template) = resolve_template(template, inline_template.as_ref())
                 {
                     out.extend_from_slice(template.jigsaw_blocks());
@@ -932,14 +938,14 @@ impl From<&pumpkin_data::structure_metadata::StaticJigsawBlock> for JigsawBlock 
     fn from(static_jigsaw: &pumpkin_data::structure_metadata::StaticJigsawBlock) -> Self {
         Self {
             pos: BlockPos(pumpkin_util::math::vector3::Vector3::new(
-                static_jigsaw.pos[0],
-                static_jigsaw.pos[1],
-                static_jigsaw.pos[2],
+                i32::from(static_jigsaw.pos[0]),
+                i32::from(static_jigsaw.pos[1]),
+                i32::from(static_jigsaw.pos[2]),
             )),
-            name: Cow::Borrowed(static_jigsaw.name),
-            target: Cow::Borrowed(static_jigsaw.target),
-            pool: Cow::Borrowed(static_jigsaw.pool),
-            final_state: Cow::Borrowed(static_jigsaw.final_state),
+            name: Cow::Borrowed(static_jigsaw.name()),
+            target: Cow::Borrowed(static_jigsaw.target()),
+            pool: Cow::Borrowed(static_jigsaw.pool()),
+            final_state: Cow::Borrowed(static_jigsaw.final_state()),
             joint: match static_jigsaw.joint {
                 pumpkin_data::structure_metadata::StaticJigsawJointType::Aligned => {
                     JigsawJointType::Aligned
@@ -950,8 +956,8 @@ impl From<&pumpkin_data::structure_metadata::StaticJigsawBlock> for JigsawBlock 
             },
             facing: static_jigsaw.facing,
             up: static_jigsaw.up,
-            selection_priority: static_jigsaw.selection_priority,
-            placement_priority: static_jigsaw.placement_priority,
+            selection_priority: i32::from(static_jigsaw.selection_priority),
+            placement_priority: i32::from(static_jigsaw.placement_priority),
         }
     }
 }

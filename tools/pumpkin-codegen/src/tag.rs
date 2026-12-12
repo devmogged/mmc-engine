@@ -432,7 +432,7 @@ pub(crate) fn build() -> TokenStream {
             }
 
             for (tag_name, values) in tag_map {
-                let ids: Vec<u16> = values
+                let mut ids: Vec<u16> = values
                     .iter()
                     .filter_map(|v| match key.as_str() {
                         "block" => block_id_map.get(v).copied(),
@@ -445,6 +445,8 @@ pub(crate) fn build() -> TokenStream {
                         _ => datapack_id_maps.get(&key).and_then(|m| m.get(v).copied()),
                     })
                     .collect();
+                ids.sort_unstable();
+                ids.dedup();
 
                 let tag_const_name = format_ident!(
                     "{}",
@@ -455,10 +457,10 @@ pub(crate) fn build() -> TokenStream {
                     tag_entries.push(quote! {
                         pub const #tag_const_name: Tag = (&[#(#values),*], &[#(#ids),*], #tag_name);
                     });
-                    tag_map_entries.push(quote! { #tag_name => &#key_pascal::#tag_const_name });
+                    tag_map_entries.push(quote! { (#tag_name, &#key_pascal::#tag_const_name) });
                 } else {
                     tag_map_entries
-                        .push(quote! { #tag_name => &(&[#(#values),*], &[#(#ids),*], #tag_name) });
+                        .push(quote! { (#tag_name, &(&[#(#values),*], &[#(#ids),*], #tag_name)) });
                 }
             }
 
@@ -469,42 +471,45 @@ pub(crate) fn build() -> TokenStream {
                         .get(&key)
                         .into_iter()
                         .flatten()
-                        .map(|(name, values)| quote! { #name => &[#(#values),*] });
+                        .map(|(name, values)| quote! { (#name, &[#(#values),*]) });
                     latest_tag_modules.push(quote! {
-                        static #definitions: phf::Map<&'static str, &'static [&'static str]> = phf::phf_map! {
+                        static #definitions: &[(&str, &[&str])] = &[
                             #(#direct_entries),*
-                        };
+                        ];
                     });
                 }
-                let refs_name =
-                    format_ident!("{}_TAG_REFERENCES", key.to_pascal_case().to_uppercase());
-                let ref_entries = references
+                let ref_entries: Vec<_> = references
                     .get(&key)
                     .into_iter()
                     .flatten()
-                    .map(|(tag_name, refs)| quote! { #tag_name => &[#(#refs),*] });
-                latest_tag_modules.push(quote! {
-                    static #refs_name: phf::Map<&'static str, &'static [&'static str]> = phf::phf_map! {
-                        #(#ref_entries),*
-                    };
-                });
-                reference_match_arms.push(quote! { RegistryKey::#key_pascal => &#refs_name });
+                    .map(|(tag_name, refs)| quote! { (#tag_name, &[#(#refs),*]) })
+                    .collect();
+                if !ref_entries.is_empty() {
+                    let refs_name =
+                        format_ident!("{}_TAG_REFERENCES", key.to_pascal_case().to_uppercase());
+                    latest_tag_modules.push(quote! {
+                        static #refs_name: &[(&str, &[&str])] = &[
+                            #(#ref_entries),*
+                        ];
+                    });
+                    reference_match_arms.push(quote! { RegistryKey::#key_pascal => #refs_name });
+                }
                 latest_tag_modules.push(quote! {
                     #[allow(non_snake_case)]
                     pub mod #key_pascal {
                         use super::Tag;
                         #(#tag_entries)*
                     }
-                    static #dict_name: phf::Map<&'static str, &'static Tag> = phf::phf_map! {
+                    static #dict_name: TagMap<'static> = TagMap(&[
                         #(#tag_map_entries),*
-                    };
+                    ]);
                 });
                 latest_match_arms.push(quote! { RegistryKey::#key_pascal => &#dict_name });
             } else {
                 all_version_code.push(quote! {
-                    static #dict_name: phf::Map<&'static str, &'static Tag> = phf::phf_map! {
+                    static #dict_name: TagMap<'static> = TagMap(&[
                         #(#tag_map_entries),*
-                    };
+                    ]);
                 });
                 ver_cat_match_arms.push(quote! { RegistryKey::#key_pascal => Some(&#dict_name) });
             }
@@ -513,7 +518,7 @@ pub(crate) fn build() -> TokenStream {
         if !is_latest {
             all_version_code.push(quote! {
                 #[allow(non_snake_case, unreachable_patterns)]
-                const fn #fn_name(key: RegistryKey) -> Option<&'static phf::Map<&'static str, &'static Tag>> {
+                const fn #fn_name(key: RegistryKey) -> Option<&'static TagMap<'static>> {
                     match key {
                         #(#ver_cat_match_arms,)*
                         _ => None,
@@ -550,6 +555,71 @@ pub(crate) fn build() -> TokenStream {
         /// Member names, member ids and the tag's own name (`namespace:path`).
         pub type Tag = (&'static [&'static str], &'static [u16], &'static str);
 
+        #[derive(Copy, Clone, Debug)]
+        pub struct TagMap<'a>(pub &'a [(&'a str, &'static Tag)]);
+
+        impl<'a> TagMap<'a> {
+            #[must_use]
+            pub fn get(&self, key: &str) -> Option<&&'static Tag> {
+                self.0
+                    .binary_search_by_key(&key, |&(k, _)| k)
+                    .ok()
+                    .map(|i| &self.0[i].1)
+            }
+
+            #[must_use]
+            pub fn entries(&self) -> TagEntries<'a> {
+                TagEntries(self.0.iter())
+            }
+
+            #[must_use]
+            pub fn keys(&self) -> TagKeys<'a> {
+                TagKeys(self.0.iter())
+            }
+
+            #[must_use]
+            pub const fn len(&self) -> usize {
+                self.0.len()
+            }
+
+            #[must_use]
+            pub const fn is_empty(&self) -> bool {
+                self.0.is_empty()
+            }
+        }
+
+        pub struct TagEntries<'a>(std::slice::Iter<'a, (&'a str, &'static Tag)>);
+
+        impl<'a> Iterator for TagEntries<'a> {
+            type Item = (&'a &'a str, &'a &'static Tag);
+
+            fn next(&mut self) -> Option<Self::Item> {
+                self.0.next().map(|(k, v)| (k, v))
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.0.size_hint()
+            }
+        }
+
+        impl ExactSizeIterator for TagEntries<'_> {}
+
+        pub struct TagKeys<'a>(std::slice::Iter<'a, (&'a str, &'static Tag)>);
+
+        impl<'a> Iterator for TagKeys<'a> {
+            type Item = &'a &'a str;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                self.0.next().map(|(k, _)| k)
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.0.size_hint()
+            }
+        }
+
+        impl ExactSizeIterator for TagKeys<'_> {}
+
         #registry_key_enum
 
         #(#latest_tag_modules)*
@@ -557,7 +627,7 @@ pub(crate) fn build() -> TokenStream {
         #(#all_version_code)*
 
         #[must_use]
-        pub const fn get_latest_map(key: RegistryKey) -> &'static phf::Map<&'static str, &'static Tag> {
+        pub const fn get_latest_map(key: RegistryKey) -> &'static TagMap<'static> {
             match key {
                 #(#latest_match_arms,)*
             }
@@ -573,30 +643,40 @@ pub(crate) fn build() -> TokenStream {
             get_latest_map(tag_category).get(tag).map(|t| t.1)
         }
 
+        fn lookup_str_slice(
+            table: &'static [(&'static str, &'static [&'static str])],
+            key: &str,
+        ) -> &'static [&'static str] {
+            table
+                .binary_search_by_key(&key, |&(k, _)| k)
+                .map_or(&[], |i| table[i].1)
+        }
+
         /// Direct vanilla item tag entries, including unexpanded nested references.
         #[must_use]
         pub fn get_item_tag_definition(tag: &str) -> &'static [&'static str] {
-            ITEM_TAG_DEFINITIONS.get(tag).copied().unwrap_or_default()
+            lookup_str_slice(ITEM_TAG_DEFINITIONS, tag)
         }
 
         /// Direct vanilla block tag entries, including unexpanded nested references.
         #[must_use]
         pub fn get_block_tag_definition(tag: &str) -> &'static [&'static str] {
-            BLOCK_TAG_DEFINITIONS.get(tag).copied().unwrap_or_default()
+            lookup_str_slice(BLOCK_TAG_DEFINITIONS, tag)
         }
 
         /// The tags a generated tag names directly with `#`. Its members already include theirs;
         /// this lets datapacks that extend a nested tag reach the tags around it.
         #[must_use]
         pub fn get_tag_references(tag_category: RegistryKey, tag: &str) -> &'static [&'static str] {
-            let references: &'static phf::Map<&'static str, &'static [&'static str]> = match tag_category {
+            let references: &'static [(&'static str, &'static [&'static str])] = match tag_category {
                 #(#reference_match_arms,)*
+                _ => return &[],
             };
-            references.get(tag).copied().unwrap_or_default()
+            lookup_str_slice(references, tag)
         }
 
         #[must_use]
-        pub const fn get_registry_key_tags(version: JavaMinecraftVersion, tag_category: RegistryKey) -> Option<&'static phf::Map<&'static str, &'static Tag>> {
+        pub const fn get_registry_key_tags(version: JavaMinecraftVersion, tag_category: RegistryKey) -> Option<&'static TagMap<'static>> {
             if !tag_category.is_valid_for_version(version) {
                 return None;
             }
@@ -624,7 +704,7 @@ pub(crate) fn build() -> TokenStream {
                         .and_then(|stripped| get_tag_ids(Self::tag_key(), stripped))
                 });
                 match ids {
-                    Some(ids) => Some(added || (ids.contains(&id) && !crate::tag_overlay::is_removed(Self::tag_key(), id, &full))),
+                    Some(ids) => Some(added || (ids.binary_search(&id).is_ok() && !crate::tag_overlay::is_removed(Self::tag_key(), id, &full))),
                     None => added.then_some(true),
                 }
             }
@@ -632,7 +712,7 @@ pub(crate) fn build() -> TokenStream {
             #[must_use]
             fn has_tag(&self, tag: &'static Tag) -> bool {
                 let id = self.registry_id();
-                (tag.1.contains(&id) && !crate::tag_overlay::is_removed(Self::tag_key(), id, tag.2))
+                (tag.1.binary_search(&id).is_ok() && !crate::tag_overlay::is_removed(Self::tag_key(), id, tag.2))
                     || crate::tag_overlay::contains(Self::tag_key(), id, tag.2)
             }
 

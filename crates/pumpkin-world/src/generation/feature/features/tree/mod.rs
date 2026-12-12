@@ -131,7 +131,15 @@ impl TreeFeature {
             (max_y - min_y + 1) as usize,
             (max_z - min_z + 1) as usize,
         );
-        let mut shape = vec![false; x_span * y_span * z_span];
+        let total_cells = x_span * y_span * z_span;
+        let mut stack_shape = [false; 4096];
+        let mut heap_shape = Vec::new();
+        let shape: &mut [bool] = if total_cells <= stack_shape.len() {
+            &mut stack_shape[..total_cells]
+        } else {
+            heap_shape.resize(total_cells, false);
+            &mut heap_shape
+        };
 
         let get_index = |x: i32, y: i32, z: i32| -> Option<usize> {
             (x >= min_x && x <= max_x && y >= min_y && y <= max_y && z >= min_z && z <= max_z).then(
@@ -160,7 +168,7 @@ impl TreeFeature {
             while smallest_distance >= 7 || !to_check[smallest_distance].is_empty() {
                 if smallest_distance >= 7 {
                     Self::update_shape_at_edge(
-                        chunk, &shape, min_x, min_y, min_z, x_span, y_span, z_span,
+                        chunk, shape, min_x, min_y, min_z, x_span, y_span, z_span,
                     );
                     return;
                 }

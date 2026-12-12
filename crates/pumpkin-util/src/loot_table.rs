@@ -2,6 +2,86 @@ use std::borrow::Cow;
 pub mod parser;
 pub use serde_json::Value as LootPredicateValue;
 
+#[must_use]
+pub fn parse_static_predicate(json: &str) -> LootPredicateValue {
+    serde_json::from_str(json).unwrap_or(LootPredicateValue::Null)
+}
+
+/// Lazily parsed JSON predicate stored as a static string slice, avoiding
+/// per-predicate `LazyLock` statics and initializer closures in generated data.
+#[derive(Clone, Copy, Debug)]
+pub struct StaticLootPredicate(pub &'static str);
+
+impl StaticLootPredicate {
+    #[must_use]
+    pub fn get(self) -> &'static LootPredicateValue {
+        use std::collections::HashMap;
+        use std::sync::{OnceLock, RwLock};
+
+        static CACHE: OnceLock<RwLock<HashMap<(usize, usize), &'static LootPredicateValue>>> =
+            OnceLock::new();
+        let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        let key = (self.0.as_ptr() as usize, self.0.len());
+        if let Ok(guard) = cache.read()
+            && let Some(&value) = guard.get(&key)
+        {
+            return value;
+        }
+        if let Ok(mut guard) = cache.write() {
+            return guard
+                .entry(key)
+                .or_insert_with(|| Box::leak(Box::new(parse_static_predicate(self.0))));
+        }
+        Box::leak(Box::new(parse_static_predicate(self.0)))
+    }
+}
+
+impl std::ops::Deref for StaticLootPredicate {
+    type Target = LootPredicateValue;
+
+    fn deref(&self) -> &Self::Target {
+        self.get()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LootEnchantedBonus {
+    pub enchantment: &'static str,
+    pub unenchanted_chance: f32,
+    pub enchanted_chance_base: f32,
+    pub enchanted_chance_per_level_above_first: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LootTableBonus {
+    pub enchantment: &'static str,
+    pub chances: &'static [f32],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LootLocationCheck {
+    pub offset: [i32; 3],
+    pub predicate: StaticLootPredicate,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LootDamageSourceTag {
+    pub tag: &'static str,
+    pub expected: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LootTimeCheck {
+    pub value: StaticLootPredicate,
+    pub period: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LootValueCheck {
+    pub value: LootNumberProvider,
+    pub range: StaticLootPredicate,
+}
+
 /// Conditions required for an entry or pool to be eligible for loot generation.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum LootCondition {
@@ -22,20 +102,12 @@ pub enum LootCondition {
         base: f32,
         per_level_above_first: f32,
     },
-    RandomChanceWithEnchantedBonus {
-        enchantment: &'static str,
-        unenchanted_chance: f32,
-        enchanted_chance_base: f32,
-        enchanted_chance_per_level_above_first: f32,
-    },
+    RandomChanceWithEnchantedBonus(&'static LootEnchantedBonus),
     RandomChanceWithLooting {
         chance: f32,
         looting_multiplier: f32,
     },
-    TableBonus {
-        enchantment: &'static str,
-        chances: &'static [f32],
-    },
+    TableBonus(&'static LootTableBonus),
     AllOf(&'static [Self]),
     AnyOf(&'static [Self]),
     Inverted(&'static Self),
@@ -43,31 +115,19 @@ pub enum LootCondition {
     DirectAttackerWeaponEnchantment(&'static str),
     EntityProperties {
         target: LootEntityTarget,
-        predicate: &'static std::sync::LazyLock<serde_json::Value>,
+        predicate: StaticLootPredicate,
     },
-    MatchBlock(&'static std::sync::LazyLock<serde_json::Value>),
-    LocationCheck {
-        offset: [i32; 3],
-        predicate: &'static std::sync::LazyLock<serde_json::Value>,
-    },
-    MatchTool(&'static std::sync::LazyLock<serde_json::Value>),
+    MatchBlock(StaticLootPredicate),
+    LocationCheck(&'static LootLocationCheck),
+    MatchTool(StaticLootPredicate),
     WeatherCheck {
         raining: Option<bool>,
         thundering: Option<bool>,
     },
-    DamageSourceTag {
-        tag: &'static str,
-        expected: bool,
-    },
-    DamageSourceProperties(&'static std::sync::LazyLock<serde_json::Value>),
-    TimeCheck {
-        value: &'static std::sync::LazyLock<serde_json::Value>,
-        period: Option<u64>,
-    },
-    ValueCheck {
-        value: LootNumberProvider,
-        range: &'static std::sync::LazyLock<serde_json::Value>,
-    },
+    DamageSourceTag(&'static LootDamageSourceTag),
+    DamageSourceProperties(StaticLootPredicate),
+    TimeCheck(&'static LootTimeCheck),
+    ValueCheck(&'static LootValueCheck),
     Reference(&'static str),
 }
 
@@ -267,17 +327,15 @@ impl From<LootCondition> for DynamicLootCondition {
                 base,
                 per_level_above_first,
             },
-            LootCondition::RandomChanceWithEnchantedBonus {
-                enchantment,
-                unenchanted_chance,
-                enchanted_chance_base,
-                enchanted_chance_per_level_above_first,
-            } => Self::RandomChanceWithEnchantedBonus {
-                enchantment: enchantment.into(),
-                unenchanted_chance,
-                enchanted_chance_base,
-                enchanted_chance_per_level_above_first,
-            },
+            LootCondition::RandomChanceWithEnchantedBonus(bonus) => {
+                Self::RandomChanceWithEnchantedBonus {
+                    enchantment: bonus.enchantment.into(),
+                    unenchanted_chance: bonus.unenchanted_chance,
+                    enchanted_chance_base: bonus.enchanted_chance_base,
+                    enchanted_chance_per_level_above_first: bonus
+                        .enchanted_chance_per_level_above_first,
+                }
+            }
             LootCondition::RandomChanceWithLooting {
                 chance,
                 looting_multiplier,
@@ -285,12 +343,9 @@ impl From<LootCondition> for DynamicLootCondition {
                 chance,
                 looting_multiplier,
             },
-            LootCondition::TableBonus {
-                enchantment,
-                chances,
-            } => Self::TableBonus {
-                enchantment: enchantment.into(),
-                chances: chances.into(),
+            LootCondition::TableBonus(bonus) => Self::TableBonus {
+                enchantment: bonus.enchantment.into(),
+                chances: bonus.chances.into(),
             },
             LootCondition::AllOf(conditions) => {
                 Self::AllOf(conditions.iter().copied().map(Self::from).collect())
@@ -305,14 +360,14 @@ impl From<LootCondition> for DynamicLootCondition {
             }
             LootCondition::EntityProperties { target, predicate } => Self::EntityProperties {
                 target,
-                predicate: (**predicate).clone(),
+                predicate: predicate.get().clone(),
             },
-            LootCondition::LocationCheck { offset, predicate } => Self::LocationCheck {
-                offset,
-                predicate: (**predicate).clone(),
+            LootCondition::LocationCheck(check) => Self::LocationCheck {
+                offset: check.offset,
+                predicate: check.predicate.get().clone(),
             },
-            LootCondition::MatchBlock(predicate) => Self::MatchBlock((**predicate).clone()),
-            LootCondition::MatchTool(predicate) => Self::MatchTool((**predicate).clone()),
+            LootCondition::MatchBlock(predicate) => Self::MatchBlock(predicate.get().clone()),
+            LootCondition::MatchTool(predicate) => Self::MatchTool(predicate.get().clone()),
             LootCondition::WeatherCheck {
                 raining,
                 thundering,
@@ -320,20 +375,20 @@ impl From<LootCondition> for DynamicLootCondition {
                 raining,
                 thundering,
             },
-            LootCondition::DamageSourceTag { tag, expected } => Self::DamageSourceTag {
-                tag: tag.into(),
-                expected,
+            LootCondition::DamageSourceTag(check) => Self::DamageSourceTag {
+                tag: check.tag.into(),
+                expected: check.expected,
             },
             LootCondition::DamageSourceProperties(predicate) => {
-                Self::DamageSourceProperties((**predicate).clone())
+                Self::DamageSourceProperties(predicate.get().clone())
             }
-            LootCondition::TimeCheck { value, period } => Self::TimeCheck {
-                value: (**value).clone(),
-                period,
+            LootCondition::TimeCheck(check) => Self::TimeCheck {
+                value: check.value.get().clone(),
+                period: check.period,
             },
-            LootCondition::ValueCheck { value, range } => Self::ValueCheck {
-                value,
-                range: (**range).clone(),
+            LootCondition::ValueCheck(check) => Self::ValueCheck {
+                value: check.value,
+                range: check.range.get().clone(),
             },
             LootCondition::Reference(name) => Self::Reference(name.to_string()),
         }

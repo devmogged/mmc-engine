@@ -542,10 +542,12 @@ impl ZombieEntityBase {
         let Some(villager) = killed.cast_any().downcast_ref::<VillagerEntity>() else {
             return true;
         };
-        if difficulty != Difficulty::Hard && mob.get_random().random::<bool>() {
+        // NeoForge's conversion event runs before the Normal difficulty roll.
+        let guaranteed = GUARANTEED_INFECTION.load(Ordering::Relaxed);
+        if !guaranteed && difficulty != Difficulty::Hard && mob.get_random().random::<bool>() {
             return true;
         }
-        convert_villager_to_zombie_villager(entity, &world, villager).is_none()
+        convert_villager_to_zombie_villager(entity, &world, villager, guaranteed).is_none()
     }
 
     pub fn on_offspring_spawned_from_egg(&self, offspring: &dyn Mob) {
@@ -580,15 +582,23 @@ fn set_chicken_jockey(chicken: &dyn EntityBase) {
     }
 }
 
+static GUARANTEED_INFECTION: AtomicBool = AtomicBool::new(false);
+
+/// Allow a content rule to take over eligible zombie villager conversions.
+pub fn enable_guaranteed_infection() {
+    GUARANTEED_INFECTION.store(true, Ordering::Relaxed);
+}
+
 fn convert_villager_to_zombie_villager(
     zombie: &Entity,
     world: &Arc<World>,
     villager: &VillagerEntity,
+    guaranteed: bool,
 ) -> Option<Arc<dyn EntityBase>> {
     convert_to(
         villager,
         &EntityType::ZOMBIE_VILLAGER,
-        ConversionParams::single(true, true),
+        ConversionParams::single(!guaranteed, true),
         |converted| {
             let zombie_villager = converted.cast_any().downcast_ref::<ZombieVillagerEntity>();
             if let Some(zombie_villager) = zombie_villager {
@@ -605,7 +615,13 @@ fn convert_villager_to_zombie_villager(
             if let Some(zombie_villager) = zombie_villager {
                 zombie_villager.copy_villager(villager);
             }
-            if !zombie.is_silent() {
+            if guaranteed {
+                world.sync_world_event(
+                    WorldEvent::SoundZombieInfected,
+                    villager.get_entity().block_pos.load(),
+                    0,
+                );
+            } else if !zombie.is_silent() {
                 world.sync_world_event(WorldEvent::SoundZombieInfected, zombie.block_pos.load(), 0);
             }
         },

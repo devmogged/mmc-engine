@@ -6,100 +6,11 @@ use crate::tag::Enchantment as EnchantmentTag;
 use crate::tag::EntityType as EntityTypeTag;
 use crate::tag::Item as ItemTag;
 use crate::tag::{RegistryKey, Tag, Taggable};
-use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
+use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, StaticLootPredicate};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 use std::hash::{Hash, Hasher};
 use std::slice::Iter;
-static LOOT_PREDICATE_0: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [(
-            "minecraft:entity_type".to_owned(),
-            LootPredicateValue::String("#minecraft:sensitive_to_bane_of_arthropods".to_owned()),
-        )]
-        .into_iter()
-        .collect(),
-    )
-});
-static LOOT_PREDICATE_1: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [("is_direct".to_owned(), LootPredicateValue::Bool(true))]
-            .into_iter()
-            .collect(),
-    )
-});
-static LOOT_PREDICATE_2: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [(
-            "minecraft:location".to_owned(),
-            LootPredicateValue::Object(
-                [("can_see_sky".to_owned(), LootPredicateValue::Bool(true))]
-                    .into_iter()
-                    .collect(),
-            ),
-        )]
-        .into_iter()
-        .collect(),
-    )
-});
-static LOOT_PREDICATE_3: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [(
-            "minecraft:entity_type".to_owned(),
-            LootPredicateValue::String("minecraft:trident".to_owned()),
-        )]
-        .into_iter()
-        .collect(),
-    )
-});
-static LOOT_PREDICATE_4: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [("is_direct".to_owned(), LootPredicateValue::Bool(true))]
-            .into_iter()
-            .collect(),
-    )
-});
-static LOOT_PREDICATE_5: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [(
-            "minecraft:entity_type".to_owned(),
-            LootPredicateValue::String("minecraft:player".to_owned()),
-        )]
-        .into_iter()
-        .collect(),
-    )
-});
-static LOOT_PREDICATE_6: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    LootPredicateValue::Object(
-        [
-            (
-                "minecraft:flags".to_owned(),
-                LootPredicateValue::Object(
-                    [("is_flying".to_owned(), LootPredicateValue::Bool(false))]
-                        .into_iter()
-                        .collect(),
-                ),
-            ),
-            (
-                "minecraft:movement".to_owned(),
-                LootPredicateValue::Object(
-                    [(
-                        "fall_distance".to_owned(),
-                        LootPredicateValue::Object(
-                            [("min".to_owned(), LootPredicateValue::from(1.5f64))]
-                                .into_iter()
-                                .collect(),
-                        ),
-                    )]
-                    .into_iter()
-                    .collect(),
-                ),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    )
-});
 #[derive(Clone, Debug, PartialEq)]
 pub enum LevelBasedValue {
     Constant(f32),
@@ -640,9 +551,13 @@ impl Enchantment {
                 requirements: Some(LootCondition::AllOf(&[
                     LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_0,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"#minecraft:sensitive_to_bane_of_arthropods\"}",
+                        ),
                     },
-                    LootCondition::DamageSourceProperties(&LOOT_PREDICATE_1),
+                    LootCondition::DamageSourceProperties(StaticLootPredicate(
+                        "{\"is_direct\":true}",
+                    )),
                 ])),
             }],
             projectile_count: &[],
@@ -870,11 +785,15 @@ impl Enchantment {
                     },
                     LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_2,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:location\":{\"can_see_sky\":true}}",
+                        ),
                     },
                     LootCondition::EntityProperties {
                         target: LootEntityTarget::DirectAttacker,
-                        predicate: &LOOT_PREDICATE_3,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:trident\"}",
+                        ),
                     },
                 ])),
             }],
@@ -1146,7 +1065,9 @@ impl Enchantment {
                         per_level_above_first: 4f32,
                     },
                 },
-                requirements: Some(LootCondition::DamageSourceProperties(&LOOT_PREDICATE_4)),
+                requirements: Some(LootCondition::DamageSourceProperties(StaticLootPredicate(
+                    "{\"is_direct\":true}",
+                ))),
             }],
             projectile_count: &[],
             projectile_spread: &[],
@@ -1604,7 +1525,9 @@ impl Enchantment {
                 }),
                 requirements: Some(LootCondition::EntityProperties {
                     target: LootEntityTarget::Attacker,
-                    predicate: &LOOT_PREDICATE_5,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:entity_type\":\"minecraft:player\"}",
+                    ),
                 }),
             }],
             fishing_time_reduction: &[],
@@ -2902,7 +2825,9 @@ impl Enchantment {
                 },
                 requirements: Some(LootCondition::EntityProperties {
                     target: LootEntityTarget::DirectAttacker,
-                    predicate: &LOOT_PREDICATE_6,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:flags\":{\"is_flying\":false},\"minecraft:movement\":{\"fall_distance\":{\"min\":1.5}}}",
+                    ),
                 }),
             }],
             projectile_count: &[],
@@ -3266,5 +3191,70 @@ impl Enchantment {
         } else {
             self.modify_durability_change(level, damage);
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sharpness_damage() {
+        let mut dmg = 0.0;
+        Enchantment::SHARPNESS.modify_damage_against(1, &mut dmg, None);
+        assert_eq!(dmg, 1.0);
+        let mut dmg5 = 0.0;
+        Enchantment::SHARPNESS.modify_damage_against(5, &mut dmg5, None);
+        assert_eq!(dmg5, 3.0);
+    }
+    #[test]
+    fn smite_damage() {
+        let mut dmg = 0.0;
+        Enchantment::SMITE.modify_damage_against(
+            1,
+            &mut dmg,
+            Some(&crate::entity::EntityType::ZOMBIE),
+        );
+        assert_eq!(dmg, 2.5);
+        let mut dmg_pig = 0.0;
+        Enchantment::SMITE.modify_damage_against(
+            1,
+            &mut dmg_pig,
+            Some(&crate::entity::EntityType::PIG),
+        );
+        assert_eq!(dmg_pig, 0.0);
+    }
+    #[test]
+    fn protection_absorb() {
+        let mut prot = 0.0;
+        Enchantment::PROTECTION.modify_damage_protection_against(
+            4,
+            &crate::damage::DamageType::GENERIC,
+            &mut prot,
+        );
+        assert_eq!(prot, 4.0);
+        let mut fire_prot = 0.0;
+        Enchantment::FIRE_PROTECTION.modify_damage_protection_against(
+            4,
+            &crate::damage::DamageType::IN_FIRE,
+            &mut fire_prot,
+        );
+        assert_eq!(fire_prot, 8.0);
+    }
+    #[test]
+    fn primary_items() {
+        assert!(Enchantment::SHARPNESS.primary_items.is_some());
+        assert!(Enchantment::SHARPNESS.is_primary_item(&crate::item::Item::DIAMOND_SWORD));
+        assert!(!Enchantment::SHARPNESS.is_primary_item(&crate::item::Item::BOOK));
+    }
+    #[test]
+    fn knockback() {
+        let mut kb = 0.0;
+        Enchantment::KNOCKBACK.modify_knockback(2, &mut kb);
+        assert_eq!(kb, 2.0);
+    }
+    #[test]
+    fn breach_armor_effectiveness() {
+        let mut eff = 1.0;
+        Enchantment::BREACH.modify_armor_effectiveness(4, &mut eff);
+        assert!((eff - 0.4).abs() < 1e-5);
     }
 }

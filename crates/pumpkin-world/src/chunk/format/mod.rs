@@ -1760,6 +1760,12 @@ impl LightContainer {
     }
 
     fn from_bytes(data: &[u8]) -> Self {
+        assert_eq!(
+            data.len(),
+            Self::ARRAY_SIZE,
+            "Data length must be {}",
+            Self::ARRAY_SIZE
+        );
         let data =
             Self::shared_bytes(data).map_or_else(|| Cow::Owned(data.to_vec()), Cow::Borrowed);
         Self::Full(data)
@@ -1813,7 +1819,24 @@ impl LightContainer {
 
     #[inline]
     const fn index(x: usize, y: usize, z: usize) -> usize {
-        y * 16 * 16 + z * 16 + x
+        ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
+    }
+
+    /// Returns `Some(level)` in O(1) when this container is known to hold a single uniform
+    /// light level (`Empty` or borrowed from `UNIFORM_LIGHT_BYTES`), or `None` for owned buffers.
+    #[inline]
+    #[must_use]
+    pub fn uniform_value(&self) -> Option<u8> {
+        match self {
+            Self::Empty(default) => Some(*default),
+            Self::Full(Cow::Borrowed(bytes)) => {
+                debug_assert_eq!(bytes.len(), Self::ARRAY_SIZE);
+                // SAFETY: Every `Cow::Borrowed` in `LightContainer::Full` points to a
+                // 2048-byte entry in `UNIFORM_LIGHT_BYTES`.
+                Some(unsafe { *bytes.get_unchecked(0) } & 0x0F)
+            }
+            Self::Full(Cow::Owned(_)) => None,
+        }
     }
 
     #[inline]
@@ -1822,7 +1845,12 @@ impl LightContainer {
         match self {
             Self::Full(data) => {
                 let index = Self::index(x, y, z);
-                (data[index >> 1] >> (4 * (index & 1))) & 0x0F
+                let byte_idx = index >> 1;
+                debug_assert_eq!(data.len(), Self::ARRAY_SIZE);
+                // SAFETY: `index` is masked to 0..4096 so `byte_idx < 2048 == ARRAY_SIZE`,
+                // and every `LightContainer::Full` buffer has length `ARRAY_SIZE`.
+                let byte = unsafe { *data.get_unchecked(byte_idx) };
+                (byte >> (4 * (index & 1))) & 0x0F
             }
             Self::Empty(default) => *default,
         }
@@ -1833,12 +1861,20 @@ impl LightContainer {
         match self {
             Self::Full(data) => {
                 let index = Self::index(x, y, z);
+                let byte_idx = index >> 1;
                 let shift = 4 * (index & 1);
                 let mask = 0x0F << shift;
-                let byte = data[index >> 1];
+                debug_assert_eq!(data.len(), Self::ARRAY_SIZE);
+                // SAFETY: `byte_idx < 2048 == ARRAY_SIZE` and `data.len() == ARRAY_SIZE`.
+                let byte = unsafe { *data.get_unchecked(byte_idx) };
                 let updated = (byte & !mask) | (value << shift);
                 if updated != byte {
-                    data.to_mut()[index >> 1] = updated;
+                    let slice = data.to_mut();
+                    debug_assert_eq!(slice.len(), Self::ARRAY_SIZE);
+                    // SAFETY: `byte_idx < 2048 == ARRAY_SIZE` and `slice.len() == ARRAY_SIZE`.
+                    unsafe {
+                        *slice.get_unchecked_mut(byte_idx) = updated;
+                    }
                 }
             }
             Self::Empty(default) => {
@@ -1859,6 +1895,7 @@ impl LightContainer {
         y_end: usize,
         value: u8,
     ) {
+        let y_end = y_end.min(16);
         if y_start >= y_end {
             return;
         }
@@ -1873,12 +1910,17 @@ impl LightContainer {
                     return;
                 }
                 let data = data.to_mut();
-                let shift = 4 * (x & 1);
+                debug_assert_eq!(data.len(), Self::ARRAY_SIZE);
+                let lx = x & 15;
+                let lz = z & 15;
+                let shift = 4 * (lx & 1);
                 let mask = 0x0F << shift;
                 let val = (value & 0x0F) << shift;
-                let mut byte_idx = (y_start * 256 + z * 16 + x) >> 1;
+                let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
                 for _ in y_start..y_end {
-                    data[byte_idx] = (data[byte_idx] & !mask) | val;
+                    // SAFETY: `y < 16`, `lx < 16`, `lz < 16`, so `byte_idx < 2048 == ARRAY_SIZE`.
+                    let slot = unsafe { data.get_unchecked_mut(byte_idx) };
+                    *slot = (*slot & !mask) | val;
                     byte_idx += 128;
                 }
             }

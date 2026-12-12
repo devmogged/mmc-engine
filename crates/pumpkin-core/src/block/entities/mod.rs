@@ -639,20 +639,38 @@ fn journaled_vanilla_entity_kind(state: BlockStateId, kind: &str) -> bool {
 }
 
 /// Validate the exact replayable saved representation, not merely its type.
+///
+/// For native entities outside the component-placement allowlist, accept only
+/// the fresh default image. This supports transactions that replace a content
+/// cell with a vanilla block without copying arbitrary block-entity data.
 #[must_use]
 pub fn valid_journaled_vanilla_entity(
     state: BlockStateId,
     position: BlockPos,
     tag: &NbtCompound,
 ) -> bool {
-    if !tag
-        .get_string("id")
-        .is_some_and(|id| journaled_vanilla_entity_kind(state, id))
+    if !state.is_vanilla()
         || tag.get_int("x") != Some(position.0.x)
         || tag.get_int("y") != Some(position.0.y)
         || tag.get_int("z") != Some(position.0.z)
     {
         return false;
+    }
+    let Some(id) = tag.get_string("id") else {
+        return false;
+    };
+    if !journaled_vanilla_entity_kind(state, id) {
+        let Some(default) = create_block_entity_for_state(state, position) else {
+            return false;
+        };
+        if default.resource_location() != id {
+            return false;
+        }
+        let mut image = NbtCompound::new();
+        default.write_internal(&mut image);
+        if &image != tag {
+            return false;
+        }
     }
     let Some(entity) = block_entity_from_nbt(tag) else {
         return false;
@@ -769,5 +787,50 @@ pub fn create_block_entity(
         ))),
         "map" => Some(Arc::new(map::MapBlockEntity::new(position, 0))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::position::BlockPos;
+    use std::sync::Arc;
+
+    #[test]
+    fn fresh_native_entities_accept_only_exact_default_images() {
+        use pumpkin_data::Block;
+
+        let position = BlockPos::new(1, 100, -2);
+        for block in [&Block::CHEST, &Block::FURNACE, &Block::HOPPER] {
+            let state = block.default_state.id;
+            let entity = super::create_block_entity_for_state(state, position).unwrap();
+            let mut tag = NbtCompound::new();
+            entity.write_internal(&mut tag);
+            assert!(super::valid_journaled_vanilla_entity(state, position, &tag));
+            assert!(!super::valid_journaled_vanilla_entity(
+                state,
+                position.up(),
+                &tag
+            ));
+            assert!(!super::valid_journaled_vanilla_entity(
+                Block::STONE.default_state.id,
+                position,
+                &tag
+            ));
+            let mut forged = tag.clone();
+            forged.put_int("moddedmc:unexpected", 1);
+            assert!(!super::valid_journaled_vanilla_entity(
+                state, position, &forged
+            ));
+            let inventory = Arc::clone(&entity).get_inventory().unwrap();
+            inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+            let mut nonempty = NbtCompound::new();
+            entity.write_internal(&mut nonempty);
+            assert_ne!(tag, nonempty);
+            assert!(!super::valid_journaled_vanilla_entity(
+                state, position, &nonempty
+            ));
+        }
     }
 }

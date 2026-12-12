@@ -275,33 +275,24 @@ pub enum AdvancementCondition {
     RecipeUnlocked(&'static str),
     RecipeCrafted(&'static str),
     PlayerGeneratesContainerLoot(&'static str),
-    ChangedDimension {
-        from: Option<&'static str>,
-        to: Option<&'static str>,
-    },
-    ConsumeItem(ItemCondition),
-    PlacedBlock {
-        block: Option<&'static str>,
-        item: Option<&'static str>,
-    },
+    ChangedDimension(&'static ChangedDimensionCondition),
+    ConsumeItem(&'static ItemCondition),
+    PlacedBlock(&'static PlacedBlockCondition),
     EnterBlock(&'static str),
     SlideDownBlock(&'static str),
-    PlayerKilledEntity(EntityCondition),
+    PlayerKilledEntity(&'static EntityCondition),
     BredAnimals(&'static BredAnimalsCondition),
-    TameAnimal(EntityCondition),
+    TameAnimal(&'static EntityCondition),
     FilledBucket(&'static str),
-    FishingRodHooked(ItemCondition),
-    UsingItem {
-        item: ItemCondition,
-        looking_at: Option<&'static str>,
-    },
-    UsedTotem(ItemCondition),
-    EntityHurtPlayer(DamageCondition),
-    PlayerHurtEntity(DamageCondition),
-    TargetHit(TargetHitCondition),
+    FishingRodHooked(&'static ItemCondition),
+    UsingItem(&'static UsingItemCondition),
+    UsedTotem(&'static ItemCondition),
+    EntityHurtPlayer(&'static DamageCondition),
+    PlayerHurtEntity(&'static DamageCondition),
+    TargetHit(&'static TargetHitCondition),
     ConstructBeacon(BeaconCondition),
     AllayDropItemOnBlock(&'static ItemUsedOnBlockCondition),
-    ThrownItemPickedUpByPlayer(EntityCondition),
+    ThrownItemPickedUpByPlayer(&'static EntityCondition),
     ItemUsedOnBlock(&'static ItemUsedOnBlockCondition),
     Location(&'static LocationCondition),
     KilledByArrow,
@@ -312,65 +303,34 @@ pub enum AdvancementCondition {
     VillagerTrade,
     EnchantedItem,
     BrewedPotion,
-    ItemDurabilityChanged {
-        item: ItemCondition,
-        vehicle_type: Option<&'static str>,
-    },
+    ItemDurabilityChanged(&'static ItemDurabilityChangedCondition),
     Levitation {
         distance_y_min: Option<f64>,
     },
     FallFromHeight {
         distance_y_min: Option<f64>,
     },
-    FallAfterExplosion {
-        distance_y_min: Option<f64>,
-        cause_entity: Option<&'static str>,
-    },
+    FallAfterExplosion(&'static FallAfterExplosionCondition),
     NetherTravel {
         distance_horizontal_min: Option<f64>,
     },
-    RideEntityInLava {
-        distance_horizontal_min: Option<f64>,
-        dimension: Option<&'static str>,
-        vehicle_type: Option<&'static str>,
-    },
-    ShotCrossbow(ItemCondition),
+    RideEntityInLava(&'static RideEntityInLavaCondition),
+    ShotCrossbow(&'static ItemCondition),
     AvoidVibration,
-    BeeNestDestroyed {
-        block: Option<&'static str>,
-        num_bees_inside: Option<i32>,
-    },
+    BeeNestDestroyed(&'static BeeNestDestroyedCondition),
     ChanneledLightning {
         victim_type: Option<&'static str>,
     },
-    LightningStrike {
-        bystander_type: Option<&'static str>,
-        blocks_set_on_fire: Option<i32>,
-        distance_max: Option<f64>,
-    },
+    LightningStrike(&'static LightningStrikeCondition),
     KillMobNearSculkCatalyst,
     HeroOfTheVillage,
-    PlayerInteractedWithEntity {
-        entity: Option<EntityCondition>,
-        item: Option<ItemCondition>,
-        player: Option<EntityCondition>,
-    },
-    ThrownItemPickedUpByEntity {
-        entity: Option<EntityCondition>,
-        item: Option<ItemCondition>,
-        player: Option<EntityCondition>,
-    },
-    PlayerShearedEquipment {
-        entity: Option<EntityCondition>,
-        item: Option<ItemCondition>,
-    },
-    StartedRiding(Option<EntityCondition>),
-    SummonedEntity(EntityCondition),
+    PlayerInteractedWithEntity(&'static EntityInteractionCondition),
+    ThrownItemPickedUpByEntity(&'static EntityInteractionCondition),
+    PlayerShearedEquipment(&'static PlayerShearedEquipmentCondition),
+    StartedRiding(Option<&'static EntityCondition>),
+    SummonedEntity(&'static EntityCondition),
     CrafterRecipeCrafted(&'static str),
-    EffectsChanged {
-        effects: &'static [MobEffectCondition],
-        source: Option<EntityCondition>,
-    },
+    EffectsChanged(&'static EffectsChangedCondition),
     SpearMobs {
         count: Option<i32>,
     },
@@ -380,19 +340,88 @@ pub enum AdvancementCondition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ChangedDimensionCondition {
+    pub from: Option<&'static str>,
+    pub to: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PlacedBlockCondition {
+    pub block: Option<&'static str>,
+    pub item: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct UsingItemCondition {
+    pub item: ItemCondition,
+    pub looking_at: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ItemDurabilityChangedCondition {
+    pub item: ItemCondition,
+    pub vehicle_type: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct FallAfterExplosionCondition {
+    pub distance_y_min: Option<f64>,
+    pub cause_entity: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct RideEntityInLavaCondition {
+    pub distance_horizontal_min: Option<f64>,
+    pub dimension: Option<&'static str>,
+    pub vehicle_type: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct BeeNestDestroyedCondition {
+    pub block: Option<&'static str>,
+    pub num_bees_inside: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct LightningStrikeCondition {
+    pub bystander_type: Option<&'static str>,
+    pub blocks_set_on_fire: Option<i32>,
+    pub distance_max: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct EntityInteractionCondition {
+    pub entity: Option<EntityCondition>,
+    pub item: Option<ItemCondition>,
+    pub player: Option<EntityCondition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct PlayerShearedEquipmentCondition {
+    pub entity: Option<EntityCondition>,
+    pub item: Option<ItemCondition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct EffectsChangedCondition {
+    pub effects: &'static [MobEffectCondition],
+    pub source: Option<EntityCondition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct InventoryChangedCondition {
     pub items: &'static [ItemCondition],
-    pub slots: Option<InventorySlotsCondition>,
+    pub slots: Option<&'static InventorySlotsCondition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ItemCondition {
     pub items: &'static [&'static str],
     pub tag: Option<&'static str>,
-    pub count_min: Option<i64>,
-    pub count_max: Option<i64>,
-    pub durability_min: Option<i64>,
-    pub durability_max: Option<i64>,
+    pub count_min: Option<i32>,
+    pub count_max: Option<i32>,
+    pub durability_min: Option<i32>,
+    pub durability_max: Option<i32>,
     pub enchantments: &'static [EnchantmentCondition],
 }
 

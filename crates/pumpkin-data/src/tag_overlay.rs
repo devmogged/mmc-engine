@@ -17,7 +17,8 @@ struct Overlay {
     removed: Memberships,
 }
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+static HAS_ADDED: AtomicBool = AtomicBool::new(false);
+static HAS_REMOVED: AtomicBool = AtomicBool::new(false);
 static EXTRA: RwLock<Option<Overlay>> = RwLock::new(None);
 static ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
 static ENCHANTMENT_SUPPORT: RwLock<Option<HashMap<String, HashMap<String, bool>>>> =
@@ -157,7 +158,7 @@ pub fn item_tag_contains(tag: &str, id: u16) -> bool {
         Some(tags) => tags
             .get(tag)
             .is_some_and(|ids| ids.binary_search(&id).is_ok()),
-        None => generated_item_tag_ids(tag).is_some_and(|ids| ids.contains(&id)),
+        None => generated_item_tag_ids(tag).is_some_and(|ids| ids.binary_search(&id).is_ok()),
     }
 }
 
@@ -208,7 +209,8 @@ pub fn set_with_removals(
         })
         .collect();
     tag_to_id.shrink_to_fit();
-    let active = !memberships.is_empty() || !removed.is_empty();
+    let has_added = !memberships.is_empty();
+    let has_removed = !removed.is_empty();
     *EXTRA
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Overlay {
@@ -217,13 +219,14 @@ pub fn set_with_removals(
         block_tags,
         removed,
     });
-    ACTIVE.store(active, Ordering::Release);
+    HAS_ADDED.store(has_added, Ordering::Release);
+    HAS_REMOVED.store(has_removed, Ordering::Release);
 }
 
 /// Whether a datapack removed a generated membership.
 #[must_use]
 pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
-    if !ACTIVE.load(Ordering::Acquire) {
+    if !HAS_REMOVED.load(Ordering::Acquire) {
         return false;
     }
     EXTRA
@@ -231,11 +234,9 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|overlay| {
+            let tags = overlay.removed.get(&(key, id))?;
             let tag_id = *overlay.tag_to_id.get(tag)?;
-            overlay
-                .removed
-                .get(&(key, id))
-                .map(|tags| tags.binary_search(&tag_id).is_ok())
+            Some(tags.binary_search(&tag_id).is_ok())
         })
         .unwrap_or(false)
 }
@@ -243,7 +244,7 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
 /// Whether a datapack added entry `id` of `key` to `tag` (`namespace:path`).
 #[must_use]
 pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
-    if !ACTIVE.load(Ordering::Acquire) {
+    if !HAS_ADDED.load(Ordering::Acquire) {
         return false;
     }
     EXTRA
@@ -251,11 +252,9 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|overlay| {
+            let tags = overlay.memberships.get(&(key, id))?;
             let tag_id = *overlay.tag_to_id.get(tag)?;
-            overlay
-                .memberships
-                .get(&(key, id))
-                .map(|tags| tags.binary_search(&tag_id).is_ok())
+            Some(tags.binary_search(&tag_id).is_ok())
         })
         .unwrap_or(false)
 }
@@ -263,7 +262,7 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
 /// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
 #[must_use]
 pub fn members(key: RegistryKey, tag: &str) -> Vec<u16> {
-    if !ACTIVE.load(Ordering::Acquire) {
+    if !HAS_ADDED.load(Ordering::Acquire) {
         return Vec::new();
     }
     let mut ids: Vec<u16> = EXTRA

@@ -446,33 +446,38 @@ pub fn build() -> TokenStream {
             .expect("Failed to parse entities.json");
 
     let mut consts = TokenStream::new();
-    let mut type_from_raw_id_arms = TokenStream::new();
-    let mut type_from_name = TokenStream::new();
     let mut all_variants = TokenStream::new();
+    let entity_count = json.len();
+    let mut entity_by_id: Vec<Option<u16>> = vec![None; entity_count];
 
-    for (name, entity) in &json {
-        let id = entity.id as u8;
-        let id_lit = LitInt::new(&id.to_string(), proc_macro2::Span::call_site());
+    for (all_idx, (name, entity)) in json.iter().enumerate() {
         let upper_name = format_ident!("{}", name.to_uppercase());
-
         let entity_tokens = NamedEntityType(name, entity).to_token_stream();
 
         consts.extend(quote! {
             pub const #upper_name: EntityType = #entity_tokens;
         });
 
-        type_from_raw_id_arms.extend(quote! {
-            #id_lit => Some(&Self::#upper_name),
-        });
-
-        type_from_name.extend(quote! {
-            #name => Some(&Self::#upper_name),
-        });
+        let id = usize::from(entity.id);
+        assert!(
+            id < entity_count && entity_by_id[id].is_none(),
+            "EntityType IDs must be dense 0..json.len()"
+        );
+        entity_by_id[id] = Some(all_idx as u16);
 
         all_variants.extend(quote! {
             &Self::#upper_name,
         })
     }
+    let entity_by_id_tokens: Vec<LitInt> = entity_by_id
+        .into_iter()
+        .map(|slot| {
+            LitInt::new(
+                &slot.expect("dense entity id").to_string(),
+                proc_macro2::Span::call_site(),
+            )
+        })
+        .collect();
     quote! {
         use crate::data_component_impl::IDSetContent;
         use crate::tag::Taggable;
@@ -721,18 +726,19 @@ pub fn build() -> TokenStream {
             pub const ALL: &'static [&'static Self] = &[#all_variants];
 
             pub const fn from_raw(id: u16) -> Option<&'static Self> {
-                match id {
-                    #type_from_raw_id_arms
-                    _ => None
+                if (id as usize) < ENTITY_TYPE_BY_ID.len() {
+                    Some(Self::ALL[ENTITY_TYPE_BY_ID[id as usize] as usize])
+                } else {
+                    None
                 }
             }
 
             pub fn from_name(name: &str) -> Option<&'static Self> {
                 let name = name.strip_prefix("minecraft:").unwrap_or(name);
-                match name {
-                    #type_from_name
-                    _ => None
-                }
+                Self::ALL
+                    .binary_search_by_key(&name, |entity| entity.resource_name)
+                    .ok()
+                    .map(|idx| Self::ALL[idx])
             }
 
             #[must_use]
@@ -766,6 +772,8 @@ pub fn build() -> TokenStream {
                 self.get_spawn_bounding_box(x, y, z)
             }
         }
+
+        const ENTITY_TYPE_BY_ID: [u16; #entity_count] = [#(#entity_by_id_tokens),*];
 
         impl IDSetContent for EntityType {
             fn registry_id(&self) -> u16 {

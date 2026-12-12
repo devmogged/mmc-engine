@@ -254,6 +254,173 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    pub(crate) fn get_in_section(
+        &self,
+        section_index: usize,
+        local_x: usize,
+        local_y: usize,
+        local_z: usize,
+    ) -> BlockStateId {
+        let Some(section) = self.sections.get(section_index) else {
+            return BlockStateId::AIR;
+        };
+        let local = ((local_x & 15) << 8) | ((local_y & 15) << 4) | (local_z & 15);
+        match section {
+            GenerationSection::Air => BlockStateId::AIR,
+            GenerationSection::Uniform(state) => *state,
+            GenerationSection::Packed4(p) => {
+                let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
+                p.palette[usize::from(idx)]
+            }
+            GenerationSection::Indexed8 { palette, indices } => {
+                palette[usize::from(indices[local])]
+            }
+            GenerationSection::Compact(cells) => cells[local].widen(),
+            GenerationSection::Wide(cells) => cells[local],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) fn for_each_luminous_in_section(
+        &self,
+        section_index: usize,
+        x_lo: i32,
+        x_hi: i32,
+        z_lo: i32,
+        z_hi: i32,
+        sec_y0: i32,
+        sec_y1: i32,
+        mut col_top_fn: impl FnMut(usize, usize) -> i32,
+        mut emit: impl FnMut(i32, i32, i32, u8),
+    ) {
+        let Some(section) = self.sections.get(section_index) else {
+            return;
+        };
+        match section {
+            GenerationSection::Air => {}
+            GenerationSection::Uniform(state) => {
+                let emission = state.to_state().luminance;
+                if emission == 0 {
+                    return;
+                }
+                for z in z_lo..z_hi {
+                    let local_z = (z & 15) as usize;
+                    for x in x_lo..x_hi {
+                        let local_x = (x & 15) as usize;
+                        let col_top = col_top_fn(local_x, local_z).min(sec_y1);
+                        for y in sec_y0..col_top {
+                            emit(x, y, z, emission);
+                        }
+                    }
+                }
+            }
+            GenerationSection::Packed4(p) => {
+                let mut lum = [0u8; 16];
+                let mut any = false;
+                for (i, state) in p.palette[..usize::from(p.palette_len)].iter().enumerate() {
+                    let e = state.to_state().luminance;
+                    lum[i] = e;
+                    any |= e > 0;
+                }
+                if !any {
+                    return;
+                }
+                for z in z_lo..z_hi {
+                    let local_z = (z & 15) as usize;
+                    for x in x_lo..x_hi {
+                        let local_x = (x & 15) as usize;
+                        let col_top = col_top_fn(local_x, local_z).min(sec_y1);
+                        let base_xz = (local_x << 8) | local_z;
+                        for y in sec_y0..col_top {
+                            let local = base_xz | (((y & 15) as usize) << 4);
+                            let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
+                            let emission = lum[usize::from(idx)];
+                            if emission > 0 {
+                                emit(x, y, z, emission);
+                            }
+                        }
+                    }
+                }
+            }
+            GenerationSection::Indexed8 { palette, indices } => {
+                let mut lum = [0u8; 256];
+                let mut any = false;
+                for (i, state) in palette.iter().enumerate() {
+                    let e = state.to_state().luminance;
+                    lum[i] = e;
+                    any |= e > 0;
+                }
+                if !any {
+                    return;
+                }
+                for z in z_lo..z_hi {
+                    let local_z = (z & 15) as usize;
+                    for x in x_lo..x_hi {
+                        let local_x = (x & 15) as usize;
+                        let col_top = col_top_fn(local_x, local_z).min(sec_y1);
+                        let base_xz = (local_x << 8) | local_z;
+                        for y in sec_y0..col_top {
+                            let local = base_xz | (((y & 15) as usize) << 4);
+                            let emission = lum[usize::from(indices[local])];
+                            if emission > 0 {
+                                emit(x, y, z, emission);
+                            }
+                        }
+                    }
+                }
+            }
+            GenerationSection::Compact(cells) => {
+                let mut last_zero = CompactBlockStateId::AIR;
+                for z in z_lo..z_hi {
+                    let local_z = (z & 15) as usize;
+                    for x in x_lo..x_hi {
+                        let local_x = (x & 15) as usize;
+                        let col_top = col_top_fn(local_x, local_z).min(sec_y1);
+                        let base_xz = (local_x << 8) | local_z;
+                        for y in sec_y0..col_top {
+                            let local = base_xz | (((y & 15) as usize) << 4);
+                            let compact = cells[local];
+                            if compact == CompactBlockStateId::AIR || compact == last_zero {
+                                continue;
+                            }
+                            let emission = compact.widen().to_state().luminance;
+                            if emission == 0 {
+                                last_zero = compact;
+                                continue;
+                            }
+                            emit(x, y, z, emission);
+                        }
+                    }
+                }
+            }
+            GenerationSection::Wide(cells) => {
+                let mut last_zero = BlockStateId::AIR;
+                for z in z_lo..z_hi {
+                    let local_z = (z & 15) as usize;
+                    for x in x_lo..x_hi {
+                        let local_x = (x & 15) as usize;
+                        let col_top = col_top_fn(local_x, local_z).min(sec_y1);
+                        let base_xz = (local_x << 8) | local_z;
+                        for y in sec_y0..col_top {
+                            let local = base_xz | (((y & 15) as usize) << 4);
+                            let state_id = cells[local];
+                            if state_id == BlockStateId::AIR || state_id == last_zero {
+                                continue;
+                            }
+                            let emission = state_id.to_state().luminance;
+                            if emission == 0 {
+                                last_zero = state_id;
+                                continue;
+                            }
+                            emit(x, y, z, emission);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
     fn get(&self, index: usize) -> Option<BlockStateId> {
         let section = self.sections.get(index / BlockPalette::VOLUME)?;
         let local = index % BlockPalette::VOLUME;
@@ -1345,6 +1512,25 @@ impl ProtoChunk {
     #[inline]
     pub(crate) const fn num_sections(&self) -> usize {
         self.flat_block_map.sections.len()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_section_air(&self, section_index: usize) -> bool {
+        self.flat_block_map.is_section_air(section_index)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get_block_state_in_section(
+        &self,
+        section_index: usize,
+        local_x: usize,
+        local_y: usize,
+        local_z: usize,
+    ) -> BlockStateId {
+        self.flat_block_map
+            .get_in_section(section_index, local_x, local_y, local_z)
     }
 
     #[inline]

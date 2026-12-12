@@ -1,6 +1,6 @@
 use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicU8, Ordering},
+    Arc, OnceLock, Weak,
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 use pumpkin_data::BlockState;
@@ -44,6 +44,28 @@ use crate::entity::{
 use crate::world::World;
 use pumpkin_util::Difficulty;
 
+/// Inclusive base count and independent bonus per parent fed a golden carrot.
+pub struct PigLitter {
+    pub base: [u32; 2],
+    pub golden_carrot_bonus: Option<[u32; 2]>,
+}
+
+static LITTER: OnceLock<PigLitter> = OnceLock::new();
+
+pub fn has_pig_litter() -> bool {
+    LITTER.get().is_some()
+}
+
+pub fn set_pig_litter(rule: PigLitter) {
+    let _ = LITTER.set(rule);
+}
+
+fn accepts_golden_carrots() -> bool {
+    LITTER
+        .get()
+        .is_some_and(|rule| rule.golden_carrot_bonus.is_some())
+}
+
 /// Represents a Pig, a common passive mob that provides porkchops.
 ///
 /// Wiki: <https://minecraft.wiki/w/Pig>
@@ -53,6 +75,7 @@ pub struct PigEntity {
     pub steering: ItemBasedSteering,
     pub variant: AtomicU8,
     pub sound_variant: AtomicU8,
+    ate_golden_carrot: AtomicBool,
 }
 
 impl PigEntity {
@@ -63,6 +86,7 @@ impl PigEntity {
             ageable_data: crate::entity::ageable::AgeableData::default(),
             steering: ItemBasedSteering::new(pumpkin_data::tracked_data::pig::DATA_BOOST_TIME),
             variant: AtomicU8::new(PigVariant::default().id()),
+            ate_golden_carrot: AtomicBool::new(false),
             sound_variant: AtomicU8::new(PigSoundVariant::Classic as u8),
         };
         let mob_arc = Arc::new(pig);
@@ -89,6 +113,14 @@ impl PigEntity {
                     false,
                 )),
             );
+            if accepts_golden_carrots()
+                && !Item::GOLDEN_CARROT.has_tag(&tag::Item::MINECRAFT_PIG_FOOD)
+            {
+                goal_selector.add_goal(
+                    4,
+                    Box::new(TemptGoal::new(1.2, &[&Item::GOLDEN_CARROT], false)),
+                );
+            }
             goal_selector.add_goal(5, Box::new(FollowParentGoal::new(1.1)));
             goal_selector.add_goal(6, Box::new(WanderAroundGoal::water_avoiding(1.0)));
             goal_selector.add_goal(
@@ -168,6 +200,25 @@ impl Animal for PigEntity {
 
     fn is_food(&self, item_stack: &ItemStack) -> bool {
         item_stack.item.has_tag(&tag::Item::MINECRAFT_PIG_FOOD)
+            || (accepts_golden_carrots() && item_stack.item == &Item::GOLDEN_CARROT)
+    }
+
+    fn litter_size(&self, partner: &dyn EntityBase) -> u32 {
+        let (Some(rule), Some(other)) = (LITTER.get(), partner.cast_any().downcast_ref::<Self>())
+        else {
+            return 1;
+        };
+        let mut rng = self.get_random();
+        let mut roll = |[a, b]: [u32; 2]| rng.random_range(a.min(b)..=a.max(b));
+        let mut size = roll(rule.base);
+        if let Some(bonus) = rule.golden_carrot_bonus {
+            for parent in [self, other] {
+                if parent.ate_golden_carrot.load(Ordering::Relaxed) {
+                    size = size.saturating_add(roll(bonus));
+                }
+            }
+        }
+        size
     }
 
     fn get_breed_offspring(&self, partner: &dyn EntityBase) -> Arc<dyn EntityBase> {
@@ -235,6 +286,9 @@ impl Mob for PigEntity {
     }
 
     fn mob_ai_step(&self) {
+        if self.ate_golden_carrot.load(Ordering::Relaxed) && !self.mob_entity.is_in_love() {
+            self.ate_golden_carrot.store(false, Ordering::Relaxed);
+        }
         if let Some(rider) = self.mob_controlling_passenger()
             && let Some(player) = rider.get_player()
         {
@@ -299,6 +353,9 @@ impl Mob for PigEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
+        if self.mob_entity.is_in_love() && self.ate_golden_carrot.load(Ordering::Relaxed) {
+            nbt.put_bool("AteGoldenCarrot", true);
+        }
         nbt.put_string("variant", self.variant_name());
         nbt.put_string(
             "sound_variant",
@@ -307,6 +364,10 @@ impl Mob for PigEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        self.ate_golden_carrot.store(
+            nbt.get_bool("AteGoldenCarrot").unwrap_or(false),
+            Ordering::Relaxed,
+        );
         self.mob_entity
             .read_legacy_saddle(nbt.get_bool("Saddle") == Some(true));
         if let Some(variant_str) = nbt.get_string("variant") {
@@ -375,7 +436,12 @@ impl Mob for PigEntity {
             }
             return true;
         }
+        let golden_carrot = item_stack.item == &Item::GOLDEN_CARROT && accepts_golden_carrots();
         if self.animal_interact(player, item_stack) {
+            self.ate_golden_carrot.store(
+                golden_carrot && self.mob_entity.is_in_love(),
+                Ordering::Relaxed,
+            );
             return true;
         }
         self.is_equippable_in_slot(item_stack, &EquipmentSlot::SADDLE)

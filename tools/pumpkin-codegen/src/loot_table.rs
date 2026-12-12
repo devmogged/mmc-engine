@@ -29,39 +29,7 @@ where
 }
 
 #[derive(Default)]
-pub(crate) struct Generator {
-    pub(crate) predicates: TokenStream,
-    predicate_count: usize,
-}
-
-fn json_tokens(value: &Value) -> TokenStream {
-    match value {
-        Value::Null => quote! { LootPredicateValue::Null },
-        Value::Bool(value) => quote! { LootPredicateValue::Bool(#value) },
-        Value::Number(value) => {
-            if let Some(value) = value.as_i64() {
-                quote! { LootPredicateValue::from(#value) }
-            } else if let Some(value) = value.as_u64() {
-                quote! { LootPredicateValue::from(#value) }
-            } else {
-                let value = value.as_f64().unwrap();
-                quote! { LootPredicateValue::from(#value) }
-            }
-        }
-        Value::String(value) => quote! { LootPredicateValue::String(#value.to_owned()) },
-        Value::Array(values) => {
-            let values = values.iter().map(json_tokens);
-            quote! { LootPredicateValue::Array(vec![#(#values),*]) }
-        }
-        Value::Object(values) => {
-            let values = values.iter().map(|(key, value)| {
-                let value = json_tokens(value);
-                quote! { (#key.to_owned(), #value) }
-            });
-            quote! { LootPredicateValue::Object([#(#values),*].into_iter().collect()) }
-        }
-    }
-}
+pub(crate) struct Generator;
 
 fn number_tokens(provider: LootNumberProvider) -> TokenStream {
     match provider {
@@ -99,11 +67,8 @@ fn bonus_tokens(formula: LootBonusFormula) -> TokenStream {
 
 impl Generator {
     fn predicate(&mut self, predicate: &Value) -> TokenStream {
-        let name = format_ident!("LOOT_PREDICATE_{}", self.predicate_count);
-        self.predicate_count += 1;
-        let predicate = json_tokens(predicate);
-        self.predicates.extend(quote! {static #name: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| #predicate);});
-        quote! { &#name }
+        let json = serde_json::to_string(predicate).unwrap();
+        quote! { StaticLootPredicate(#json) }
     }
 
     pub(crate) fn condition(&mut self, condition: &DynamicLootCondition) -> TokenStream {
@@ -134,7 +99,7 @@ impl Generator {
                 enchanted_chance_base,
                 enchanted_chance_per_level_above_first,
             } => {
-                quote! { LootCondition::RandomChanceWithEnchantedBonus { enchantment: #enchantment, unenchanted_chance: #unenchanted_chance, enchanted_chance_base: #enchanted_chance_base, enchanted_chance_per_level_above_first: #enchanted_chance_per_level_above_first } }
+                quote! { LootCondition::RandomChanceWithEnchantedBonus(&LootEnchantedBonus { enchantment: #enchantment, unenchanted_chance: #unenchanted_chance, enchanted_chance_base: #enchanted_chance_base, enchanted_chance_per_level_above_first: #enchanted_chance_per_level_above_first }) }
             }
             DynamicLootCondition::RandomChanceWithLooting {
                 chance,
@@ -146,7 +111,7 @@ impl Generator {
                 enchantment,
                 chances,
             } => {
-                quote! { LootCondition::TableBonus { enchantment: #enchantment, chances: &[#(#chances),*] } }
+                quote! { LootCondition::TableBonus(&LootTableBonus { enchantment: #enchantment, chances: &[#(#chances),*] }) }
             }
             DynamicLootCondition::AllOf(conditions) => {
                 let conditions: Vec<_> = conditions
@@ -181,7 +146,7 @@ impl Generator {
             }
             DynamicLootCondition::LocationCheck { offset, predicate } => {
                 let predicate = self.predicate(predicate);
-                quote! {LootCondition::LocationCheck {offset: [#(#offset),*], predicate: #predicate}}
+                quote! {LootCondition::LocationCheck(&LootLocationCheck {offset: [#(#offset),*], predicate: #predicate})}
             }
             DynamicLootCondition::MatchBlock(predicate) => {
                 let predicate = self.predicate(predicate);
@@ -203,7 +168,7 @@ impl Generator {
                 quote! {LootCondition::WeatherCheck {raining: #raining, thundering: #thundering}}
             }
             DynamicLootCondition::DamageSourceTag { tag, expected } => {
-                quote! { LootCondition::DamageSourceTag { tag: #tag, expected: #expected } }
+                quote! { LootCondition::DamageSourceTag(&LootDamageSourceTag { tag: #tag, expected: #expected }) }
             }
             DynamicLootCondition::DamageSourceProperties(predicate) => {
                 let predicate = self.predicate(predicate);
@@ -212,12 +177,12 @@ impl Generator {
             DynamicLootCondition::TimeCheck { value, period } => {
                 let v = self.predicate(value);
                 let period = period.map_or_else(|| quote! {None}, |p| quote! {Some(#p)});
-                quote! { LootCondition::TimeCheck { value: #v, period: #period } }
+                quote! { LootCondition::TimeCheck(&LootTimeCheck { value: #v, period: #period }) }
             }
             DynamicLootCondition::ValueCheck { value, range } => {
                 let val = number_tokens(*value);
                 let r = self.predicate(range);
-                quote! { LootCondition::ValueCheck { value: #val, range: #r } }
+                quote! { LootCondition::ValueCheck(&LootValueCheck { value: #val, range: #r }) }
             }
             DynamicLootCondition::Reference(name) => {
                 quote! { LootCondition::Reference(#name) }
@@ -378,7 +343,6 @@ pub fn build() -> TokenStream {
         let name = format_ident!("{}", key.replace('/', "_").to_shouty_snake_case());
         let table = generator.table(table);
         declarations.extend(quote! { pub static #name: LootTable = #table; });
-        lookup.push((format!("minecraft:{key}"), name.clone()));
         lookup.push((key.clone(), name));
     }
     lookup.sort_by(|a, b| a.0.cmp(&b.0));
@@ -401,19 +365,16 @@ pub fn build() -> TokenStream {
             .replace('\\', "/");
         let key = format!("minecraft:{key}");
         let value: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-        let value = json_tokens(&value);
-        let name = format_ident!("LOOT_NAMED_PREDICATE_{}", predicate_rows.len());
-        declarations.extend(quote! { static #name: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| #value); });
-        predicate_rows.push(quote! { #key => Some(&#name), });
+        let json = serde_json::to_string(&value).unwrap();
+        predicate_rows.push(quote! { #key => Some(StaticLootPredicate(#json).get()), });
     }
-    let predicates = generator.predicates;
     quote! {
         pub use pumpkin_util::loot_table::*;
-        #predicates
         #declarations
         static LOOT_TABLES_BY_KEY: [(&str, &LootTable); #count] = [#(#rows),*];
         #[must_use]
         pub fn get_loot_table(key: &str) -> Option<&'static LootTable> {
+            let key = key.strip_prefix("minecraft:").unwrap_or(key);
             LOOT_TABLES_BY_KEY.binary_search_by_key(&key, |&(key, _)| key).ok().map(|index| LOOT_TABLES_BY_KEY[index].1)
         }
         #[must_use]

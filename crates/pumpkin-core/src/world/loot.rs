@@ -334,21 +334,21 @@ fn check_condition(
     match cond {
         LootCondition::None => true,
         LootCondition::Never => false,
-        LootCondition::LocationCheck { offset, predicate } => {
-            predicates::matches_location(offset, predicate, params)
+        LootCondition::LocationCheck(check) => {
+            predicates::matches_location(check.offset, check.predicate.get(), params)
         }
-        LootCondition::MatchBlock(predicate) => predicates::matches_block(predicate, params),
-        LootCondition::MatchTool(predicate) => predicates::matches_tool(predicate, params),
+        LootCondition::MatchBlock(predicate) => predicates::matches_block(predicate.get(), params),
+        LootCondition::MatchTool(predicate) => predicates::matches_tool(predicate.get(), params),
         LootCondition::WeatherCheck {
             raining,
             thundering,
         } => weather_matches(params, raining, thundering),
         LootCondition::EntityProperties { target, predicate } => {
-            predicates::matches_entity(target, predicate, params)
+            predicates::matches_entity(target, predicate.get(), params)
         }
-        LootCondition::DamageSourceTag { tag, expected } => params
+        LootCondition::DamageSourceTag(check) => params
             .damage_type
-            .is_some_and(|damage| damage.is_tagged_with(tag) == Some(expected)),
+            .is_some_and(|damage| damage.is_tagged_with(check.tag) == Some(check.expected)),
         LootCondition::Inverted(condition) => {
             !check_condition(*condition, has_silk_touch, has_shears, params, rng)
         }
@@ -366,17 +366,13 @@ fn check_condition(
             base,
             per_level_above_first,
         } => rng.next_f32() < enchantment_level_chance(base, per_level_above_first, params),
-        LootCondition::RandomChanceWithEnchantedBonus {
-            enchantment,
-            unenchanted_chance,
-            enchanted_chance_base,
-            enchanted_chance_per_level_above_first,
-        } => {
-            let level = attacker_enchantment_level(params, enchantment);
+        LootCondition::RandomChanceWithEnchantedBonus(bonus) => {
+            let level = attacker_enchantment_level(params, bonus.enchantment);
             let chance = if level > 0 {
-                enchanted_chance_base + enchanted_chance_per_level_above_first * (level - 1) as f32
+                bonus.enchanted_chance_base
+                    + bonus.enchanted_chance_per_level_above_first * (level - 1) as f32
             } else {
-                unenchanted_chance
+                bonus.unenchanted_chance
             };
             rng.next_f32() < chance
         }
@@ -388,13 +384,11 @@ fn check_condition(
             let chance = chance + (level as f32) * looting_multiplier;
             rng.next_f32() < chance
         }
-        LootCondition::TableBonus {
-            enchantment,
-            chances,
-        } => {
-            let index = (tool_enchantment_level(params, enchantment).max(0) as usize)
-                .min(chances.len().saturating_sub(1));
-            chances
+        LootCondition::TableBonus(bonus) => {
+            let index = (tool_enchantment_level(params, bonus.enchantment).max(0) as usize)
+                .min(bonus.chances.len().saturating_sub(1));
+            bonus
+                .chances
                 .get(index)
                 .is_some_and(|chance| rng.next_f32() < *chance)
         }
@@ -413,13 +407,13 @@ fn check_condition(
             direct_attacker_weapon_has_enchantment(params, tag)
         }
         LootCondition::DamageSourceProperties(predicate) => {
-            predicates::matches_damage_source(predicate, params)
+            predicates::matches_damage_source(predicate.get(), params)
         }
-        LootCondition::TimeCheck { value, period } => {
-            predicates::matches_time(value, period, params)
+        LootCondition::TimeCheck(check) => {
+            predicates::matches_time(check.value.get(), check.period, params)
         }
-        LootCondition::ValueCheck { value, range } => {
-            predicates::matches_value(value, range, params, rng)
+        LootCondition::ValueCheck(check) => {
+            predicates::matches_value(check.value, check.range.get(), params, rng)
         }
         LootCondition::Reference(name) => evaluate_predicate(name, params),
     }
