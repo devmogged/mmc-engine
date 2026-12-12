@@ -1259,8 +1259,6 @@ pub fn build() -> TokenStream {
         id_to_type.extend(quote! { #id => Some(&Self::#format_name), });
     }
 
-    let requirements_predicates = requirements_generator.predicates;
-
     quote! {
         use crate::item::Item;
         use crate::tag::Enchantment as EnchantmentTag;
@@ -1269,13 +1267,11 @@ pub fn build() -> TokenStream {
         use crate::tag::EntityType as EntityTypeTag;
         use crate::tag::{RegistryKey, Tag, Taggable};
         use crate::data_component_impl::EnchantmentsImpl;
-        use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
+        use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, StaticLootPredicate};
         use pumpkin_util::text::TextComponent;
         use pumpkin_util::text::color::NamedColor;
         use std::hash::{Hash, Hasher};
         use std::slice::Iter;
-
-        #requirements_predicates
 
         #[derive(Clone, Debug, PartialEq)]
         pub enum LevelBasedValue {
