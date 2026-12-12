@@ -514,6 +514,21 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             }
             regions.remove(&pos);
         }
+        if regions.capacity() > regions.len().saturating_mul(2).max(16) {
+            regions.shrink_to_fit();
+        }
+    }
+
+    /// Drops all clean, unreferenced cached region entries immediately (used during idle heap trim).
+    fn evict_all_clean(&self) {
+        let mut regions = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        regions.retain(|_, entry| Arc::strong_count(entry) > 1 || entry.has_staged());
+        if regions.capacity() > regions.len().saturating_mul(2).max(16) {
+            regions.shrink_to_fit();
+        }
     }
 
     async fn flush_entries(&self, sync: bool, only_due: bool) -> Result<(), String> {
@@ -740,6 +755,10 @@ where
         let result = self.flush_entries(true, false).await;
         self.evict();
         result
+    }
+
+    fn evict_idle(&self) {
+        self.evict_all_clean();
     }
 
     async fn is_chunk_generated(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
@@ -1086,6 +1105,14 @@ where
             Self::Linear(io) => io.flush_all().await,
             Self::Anvil(io) => io.flush_all().await,
             Self::Pump(io) => io.flush_all().await,
+        }
+    }
+
+    fn evict_idle(&self) {
+        match self {
+            Self::Linear(io) => io.evict_idle(),
+            Self::Anvil(io) => io.evict_idle(),
+            Self::Pump(io) => io.evict_idle(),
         }
     }
 

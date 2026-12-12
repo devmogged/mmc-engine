@@ -1463,6 +1463,12 @@ impl GenerationSchedule {
                         if self.unload_chunks.is_empty() && self.unload_chunks.capacity() > 64 {
                             self.unload_chunks.shrink_to_fit();
                         }
+                        if self.chunk_map.capacity()
+                            > self.chunk_map.len().saturating_mul(2).max(256)
+                        {
+                            self.chunk_map.shrink_to_fit();
+                        }
+                        level.evict_idle_io_caches();
                         if let Some(world_gen) = level.world_gen_if_initialized() {
                             world_gen.clear_transient_caches();
                         }
