@@ -630,6 +630,12 @@ impl Drop for EntityTickSnapshotGuard<'_> {
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
 #[repr(C)]
+struct ActiveLoadedChunksCache {
+    active_chunks_gen: u64,
+    loaded_chunks_gen: u64,
+    chunks: Arc<FxHashSet<Vector2<i32>>>,
+}
+
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
@@ -696,7 +702,7 @@ pub struct World {
     pub spawn_state: ArcSwap<SpawnState>,
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
-    active_loaded_chunks_cache: std::sync::Mutex<(u64, u64, Arc<FxHashSet<Vector2<i32>>>)>,
+    active_loaded_chunks_cache: std::sync::Mutex<ActiveLoadedChunksCache>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     /// Spatial bounds `[mid_x, mid_y, mid_z, radius_sq]` for mobs with an active path.
     navigating_mobs_map: DashMap<i32, NavMobEntry>,
@@ -1258,7 +1264,11 @@ impl World {
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
-            active_loaded_chunks_cache: std::sync::Mutex::new((u64::MAX, u64::MAX, Arc::default())),
+            active_loaded_chunks_cache: std::sync::Mutex::new(ActiveLoadedChunksCache {
+                active_chunks_gen: u64::MAX,
+                loaded_chunks_gen: u64::MAX,
+                chunks: Arc::default(),
+            }),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             navigating_mobs_map: DashMap::new(),
             navigating_mobs_dirty: std::sync::atomic::AtomicBool::new(false),
@@ -3178,8 +3188,10 @@ impl World {
                 .active_loaded_chunks_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.0 == active_chunks_gen && cache.1 == loaded_chunks_gen {
-                Arc::clone(&cache.2)
+            if cache.active_chunks_gen == active_chunks_gen
+                && cache.loaded_chunks_gen == loaded_chunks_gen
+            {
+                Arc::clone(&cache.chunks)
             } else {
                 let computed = if active_chunks
                     .iter()
@@ -3198,9 +3210,9 @@ impl World {
                     }
                     Arc::new(loaded)
                 };
-                cache.0 = active_chunks_gen;
-                cache.1 = loaded_chunks_gen;
-                cache.2 = Arc::clone(&computed);
+                cache.active_chunks_gen = active_chunks_gen;
+                cache.loaded_chunks_gen = loaded_chunks_gen;
+                cache.chunks = Arc::clone(&computed);
                 computed
             }
         };
