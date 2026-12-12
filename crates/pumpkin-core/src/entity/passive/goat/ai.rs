@@ -379,3 +379,14 @@ fn ram_activity() -> ActivityData {
         ],
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn goat_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(GOAT_META, build_goat_activity);
+    }
+}

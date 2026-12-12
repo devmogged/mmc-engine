@@ -422,3 +422,14 @@ impl Behavior for ArmadilloBallUp {
         "ArmadilloBallUp"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn armadillo_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(ARMADILLO_META, build_armadillo_activity);
+    }
+}

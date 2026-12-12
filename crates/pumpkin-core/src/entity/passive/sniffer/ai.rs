@@ -661,3 +661,14 @@ impl Behavior for Scenting {
         "Scenting"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn sniffer_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(SNIFFER_META, build_sniffer_activity);
+    }
+}

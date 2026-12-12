@@ -394,3 +394,14 @@ fn is_acceptable_landing_spot(mob: &dyn Mob, target_pos: BlockPos) -> bool {
     long_jump::lands_on_trapdoor(mob, target_pos)
         || long_jump::default_acceptable_landing_spot(mob, target_pos)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn frog_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(FROG_META, build_frog_activity);
+    }
+}

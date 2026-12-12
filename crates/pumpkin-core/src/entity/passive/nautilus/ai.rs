@@ -370,3 +370,19 @@ fn build_zombie_nautilus_activity(activity: Activity) -> Option<ActivityData> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn nautilus_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(NAUTILUS_META, build_nautilus_activity);
+    }
+
+    #[test]
+    fn zombie_nautilus_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(NAUTILUS_META, build_zombie_nautilus_activity);
+    }
+}

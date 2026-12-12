@@ -389,3 +389,14 @@ impl Behavior for PlayDead {
         "PlayDead"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn axolotl_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(AXOLOTL_META, build_axolotl_activity);
+    }
+}

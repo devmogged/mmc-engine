@@ -179,6 +179,33 @@ pub fn activity_memory_mask(
     mask
 }
 
+/// Checks that each lazy activity's conditions and erase list match the activity it builds.
+#[cfg(test)]
+pub(crate) fn assert_lazy_meta_matches(
+    meta: &[LazyActivityMeta<'_>],
+    build: impl Fn(Activity) -> Option<ActivityData>,
+) {
+    for entry in meta {
+        let data = build(entry.activity);
+        assert!(data.is_some(), "{:?} has no builder", entry.activity);
+        if let Some(data) = data {
+            assert_eq!(data.activity, entry.activity);
+            assert_eq!(
+                data.conditions.as_slice(),
+                entry.conditions,
+                "{:?}",
+                entry.activity
+            );
+            assert_eq!(
+                data.memories_to_erase_when_stopped.as_slice(),
+                entry.memories_to_erase,
+                "{:?}",
+                entry.activity
+            );
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Brain {
     identity: Option<Arc<()>>,
