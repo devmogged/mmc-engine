@@ -140,6 +140,14 @@ pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
     DEATH_TICK_HOOK.set(hook).is_ok()
 }
 
+pub(crate) fn notify_death_tick(caller: &dyn EntityBase, time: u8) {
+    if !caller.get_entity().is_removed()
+        && let Some(hook) = DEATH_TICK_HOOK.get()
+    {
+        hook(caller, time);
+    }
+}
+
 /// Presentation of native mob loot released after the death animation.
 #[derive(Clone, Copy)]
 pub struct DeathDropOptions {
@@ -5812,11 +5820,7 @@ impl EntityBase for LivingEntity {
                 // respawn. Removing one here breaks reconnecting while dead.
                 return;
             }
-            if !self.entity.is_removed()
-                && let Some(hook) = DEATH_TICK_HOOK.get()
-            {
-                hook(caller, time);
-            }
+            notify_death_tick(caller, time);
             // Vanilla `LivingEntity.tickDeath` sends the POOF (60) particle event
             // once the death animation finished; the death event (3) was already
             // broadcast in `on_death`. Sending it again here would restart the

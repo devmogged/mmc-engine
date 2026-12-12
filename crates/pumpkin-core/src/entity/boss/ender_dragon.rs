@@ -956,6 +956,9 @@ impl EnderDragonEntity {
         let risen = pos + Vector3::new(0.0, 0.1, 0.0);
         entity.set_pos(risen);
         entity.velocity.store(Vector3::default());
+        if let Ok(tick) = u8::try_from(death_time) {
+            crate::entity::living::notify_death_tick(self, tick);
+        }
         if death_time >= DEATH_TIMER_MAX {
             if mob_drops {
                 ExperienceOrbEntity::spawn(&world, risen, xp_count / 5);
