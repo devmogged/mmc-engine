@@ -15,6 +15,7 @@ use crate::{
     ProtoChunk,
     generation::{
         native_features::{initialize_native_entity, replace_native_state},
+        proto_chunk::GenerationCache,
         structure::{
             piece::StructurePieceType,
             structures::{
@@ -98,6 +99,7 @@ impl Pieces {
         }
         self.collector.add_piece(Box::new(Piece {
             metadata: StructurePiece::new(StructurePieceType::Native, bounds, 0),
+            floor: None,
             payload: payload.to_vec(),
             handler: self.handler,
         }));
@@ -140,6 +142,7 @@ pub(super) fn find_start(
 
 struct Piece {
     metadata: StructurePiece,
+    floor: Option<i32>,
     payload: Vec<u8>,
     handler: &'static dyn Handler,
 }
@@ -160,27 +163,41 @@ impl StructurePieceBase for Piece {
     fn place(
         &mut self,
         chunk: &mut ProtoChunk,
+        block_registry: &dyn WorldPortalExt,
+        random: &mut RandomGenerator,
+        seed: i64,
+        chunk_box: &BlockBox,
+    ) {
+        self.place_in_cache(chunk, block_registry, random, seed, chunk_box);
+    }
+
+    fn place_in_cache(
+        &mut self,
+        cache: &mut dyn GenerationCache,
         _block_registry: &dyn WorldPortalExt,
         random: &mut RandomGenerator,
         seed: i64,
         chunk_box: &BlockBox,
     ) {
-        let bounds = self.metadata.bounding_box;
-        self.handler.place(
-            &mut Region {
-                chunk,
-                bounds,
-                chunk_box: *chunk_box,
-                random,
-                seed,
-            },
-            &self.payload,
-        );
+        let mut region = Region {
+            cache,
+            bounds: self.metadata.bounding_box,
+            floor: None,
+            chunk_box: *chunk_box,
+            random,
+            seed,
+        };
+        if let Some(y) = self.floor {
+            region.align_floor(y);
+        }
+        self.handler.place(&mut region, &self.payload);
+        self.floor = region.floor;
     }
 }
 
 pub struct Region<'a> {
-    chunk: &'a mut ProtoChunk,
+    cache: &'a mut dyn GenerationCache,
+    floor: Option<i32>,
     pub bounds: BlockBox,
     pub chunk_box: BlockBox,
     random: &'a mut RandomGenerator,
@@ -188,10 +205,56 @@ pub struct Region<'a> {
 }
 
 impl Region<'_> {
+    fn in_footprint(&self, x: i32, z: i32) -> bool {
+        (self.bounds.min.x..=self.bounds.max.x).contains(&x)
+            && (self.bounds.min.z..=self.bounds.max.z).contains(&z)
+    }
+
+    /// Inspect generated terrain under this piece without widening the write bounds.
+    #[must_use]
+    pub fn terrain(&self, pos: Vector3<i32>) -> Option<BlockStateId> {
+        if !self.in_footprint(pos.x, pos.z) {
+            return None;
+        }
+        self.cache.native_feature_state(&pos)
+    }
+
+    #[must_use]
+    pub fn ocean_floor(&self, x: i32, z: i32) -> Option<i32> {
+        if !self.in_footprint(x, z) {
+            return None;
+        }
+        self.cache.native_feature_ocean_floor_height(x, z)
+    }
+
+    #[must_use]
+    pub const fn floor(&self) -> Option<i32> {
+        self.floor
+    }
+
+    /// Resolve the vertical offset once for every chunk sharing this piece.
+    pub fn align_floor(&mut self, y: i32) -> bool {
+        if let Some(floor) = self.floor {
+            return y == floor;
+        }
+        let Some(top) = y.checked_add(self.bounds.max.y - self.bounds.min.y) else {
+            return false;
+        };
+        let chunk = self.cache.get_center_chunk();
+        let bottom = i32::from(chunk.bottom_y());
+        if y < bottom || top >= bottom + i32::from(chunk.height()) {
+            return false;
+        }
+        self.bounds.min.y = y;
+        self.bounds.max.y = top;
+        self.floor = Some(y);
+        true
+    }
+
     #[must_use]
     pub fn read(&self, pos: Vector3<i32>) -> Option<BlockStateId> {
         (self.bounds.contains_pos(&pos) && self.chunk_box.contains_pos(&pos))
-            .then(|| self.chunk.get_block_state(&pos))
+            .then(|| self.cache.get_center_chunk().get_block_state(&pos))
     }
 
     #[must_use]
@@ -214,7 +277,7 @@ impl Region<'_> {
         let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
             return false;
         };
-        replace_native_state(self.chunk, &pos, old, new)
+        replace_native_state(self.cache.get_center_chunk_mut(), &pos, old, new)
     }
 
     /// Initialize a fresh block entity inside both the piece and the current chunk.
@@ -228,7 +291,7 @@ impl Region<'_> {
         let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
             return false;
         };
-        initialize_native_entity(self.chunk, pos, old, new, payload)
+        initialize_native_entity(self.cache.get_center_chunk_mut(), pos, old, new, payload)
     }
 
     pub fn next_i64(&mut self) -> i64 {
@@ -237,8 +300,9 @@ impl Region<'_> {
 
     /// Fill the biome palettes of chunk sections intersecting the inclusive Y interval.
     pub fn fill_biome_sections(&mut self, min_y: i32, max_y: i32, biome: &'static Biome) -> bool {
-        let bottom = i32::from(self.chunk.bottom_y());
-        let height = i32::from(self.chunk.height());
+        let chunk = self.cache.get_center_chunk_mut();
+        let bottom = i32::from(chunk.bottom_y());
+        let height = i32::from(chunk.height());
         if min_y < bottom || max_y >= bottom + height || min_y > max_y {
             return false;
         }
@@ -247,7 +311,7 @@ impl Region<'_> {
         let last_quart = ((max_y - bottom) / 16 + 1) * 4;
         let biome_height = height as usize / 4;
         // Each X slice stores four contiguous Z cells per quart Y.
-        for column in self.chunk.flat_biome_map.chunks_exact_mut(biome_height * 4) {
+        for column in chunk.flat_biome_map.chunks_exact_mut(biome_height * 4) {
             column[first_quart as usize * 4..last_quart as usize * 4].fill(biome.id);
         }
         true
@@ -269,14 +333,24 @@ fn structure_entities_respect_chunk_bounds_and_preserve_loot() {
         Dimension::OVERWORLD,
     )));
     let mut chunk = ProtoChunk::new(0, 0, &generator);
+    chunk.stage = crate::chunk_system::StagedChunkEnum::Carvers;
     let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
     let mut region = Region {
-        chunk: &mut chunk,
+        cache: &mut chunk,
+        floor: None,
         bounds: BlockBox::new(1, 0, 1, 17, 4, 4),
         chunk_box: BlockBox::new(0, 0, 0, 15, 4, 15),
         random: &mut random,
         seed: 42,
     };
+    assert!(region.terrain(Vector3::new(1, 10, 1)).is_some());
+    assert!(region.terrain(Vector3::new(0, 10, 1)).is_none());
+    assert!(region.terrain(Vector3::new(17, 10, 1)).is_none());
+    assert!(!region.align_floor(i32::MAX));
+    assert!(region.align_floor(1));
+    assert_eq!(region.bounds.max.y, 5);
+    assert!(region.read(Vector3::new(1, 0, 1)).is_none());
+    assert!(!region.align_floor(2));
     let air = Block::AIR.default_state.id.as_u32();
     let barrel = Block::BARREL.default_state.id.as_u32();
     let pos = Vector3::new(1, 1, 1);
