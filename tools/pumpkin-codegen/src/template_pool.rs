@@ -1,6 +1,6 @@
 use heck::ToPascalCase;
 use proc_macro2::TokenStream;
-use quote::{ToTokens, format_ident, quote};
+use quote::{ToTokens, quote};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -165,31 +165,25 @@ pub fn build() -> TokenStream {
 
     visit_dir(pool_dir, pool_dir, &mut pools);
 
-    let mut const_defs = TokenStream::new();
-    let mut lookup_arms = TokenStream::new();
+    let mut pool_entries = TokenStream::new();
     let mut all_names = Vec::new();
 
     for (name, pool) in &pools {
-        let ident_name = name.replace(['/', '-'], "_").to_uppercase();
-        let const_name = format_ident!("{}", ident_name);
         let id_str = format!("minecraft:{name}");
         let fallback = &pool.fallback;
         let elements = &pool.elements;
 
-        const_defs.extend(quote!(
-            pub const #const_name: StaticTemplatePool = StaticTemplatePool {
+        pool_entries.extend(quote!(
+            StaticTemplatePool {
                 id: #id_str,
                 fallback: #fallback,
                 elements: &[#(#elements),*],
-            };
-        ));
-
-        lookup_arms.extend(quote!(
-            #name => Some(&Self::#const_name),
+            },
         ));
 
         all_names.push(name.clone());
     }
+    let pool_count = pools.len();
 
     let all_names_tokens: Vec<TokenStream> = all_names
         .iter()
@@ -232,16 +226,20 @@ pub fn build() -> TokenStream {
             pub elements: &'static [StaticPoolElement],
         }
 
-        impl StaticTemplatePool {
-            #const_defs
+        static TEMPLATE_POOLS: [StaticTemplatePool; #pool_count] = [
+            #pool_entries
+        ];
 
+        impl StaticTemplatePool {
             #[must_use]
             pub fn get(name: &str) -> Option<&'static Self> {
                 let stripped = name.strip_prefix("minecraft:").unwrap_or(name);
-                match stripped {
-                    #lookup_arms
-                    _ => None,
-                }
+                TEMPLATE_POOLS
+                    .binary_search_by_key(&stripped, |pool| {
+                        pool.id.strip_prefix("minecraft:").unwrap_or(pool.id)
+                    })
+                    .ok()
+                    .map(|idx| &TEMPLATE_POOLS[idx])
             }
 
             #[must_use]

@@ -232,13 +232,13 @@ pub fn build() -> TokenStream {
             .expect("Failed to parse biomes.json");
 
     let mut variants = TokenStream::new();
-    let mut name_to_type = TokenStream::new();
-    let mut id_to_type = TokenStream::new();
     let mut all_variants = TokenStream::new();
+    let biome_count = biomes.len();
+    let mut biome_by_id: Vec<Option<u8>> = vec![None; biome_count];
 
     let biome_ids: BTreeMap<String, u8> = biomes.iter().map(|(k, v)| (k.clone(), v.id)).collect();
 
-    for (name, biome) in biomes {
+    for (all_idx, (name, biome)) in biomes.into_iter().enumerate() {
         let full_name = format!("minecraft:{name}");
         let be_network_id = bedrock_biomes
             .get(&full_name)
@@ -359,6 +359,16 @@ pub fn build() -> TokenStream {
             })
             .collect();
 
+        let spawn_costs_expr = if spawn_costs.is_empty() {
+            quote! { SpawnCostsLookup::Vanilla(&EMPTY_SPAWN_COSTS) }
+        } else {
+            quote! {
+                SpawnCostsLookup::Vanilla(&phf::phf_map! {
+                    #(#spawn_costs),*
+                })
+            }
+        };
+
         let temperature_modifier = match temperature_modifier {
             TemperatureModifier::Frozen => quote! { TemperatureModifier::Frozen },
             TemperatureModifier::None => quote! { TemperatureModifier::None },
@@ -382,16 +392,26 @@ pub fn build() -> TokenStream {
                 carvers: &[#(#carvers),*],
                 creature_spawn_probability: #creature_spawn_probability,
                 spawners: #spawners,
-                spawn_costs: SpawnCostsLookup::Vanilla(&phf::phf_map! {
-                    #(#spawn_costs),*
-                }),
+                spawn_costs: #spawn_costs_expr,
             };
         }]);
 
-        name_to_type.extend(quote! { #name => Some(&Self::#format_name), });
-        id_to_type.extend(quote! { #index => Some(&Self::#format_name), });
+        assert!(
+            usize::from(biome.id) < biome_count && biome_by_id[usize::from(biome.id)].is_none(),
+            "Biome IDs must be dense 0..biomes.len()"
+        );
+        biome_by_id[usize::from(biome.id)] = Some(all_idx as u8);
         all_variants.extend(quote! { &Self::#format_name, });
     }
+    let biome_by_id_tokens: Vec<LitInt> = biome_by_id
+        .into_iter()
+        .map(|slot| {
+            LitInt::new(
+                &slot.expect("dense biome id").to_string(),
+                Span::call_site(),
+            )
+        })
+        .collect();
 
     let (overworld_flat_nodes, overworld_root_len) = biome_trees.overworld.flatten(&biome_ids);
     let overworld_node_count = overworld_flat_nodes.len();
@@ -567,10 +587,10 @@ pub fn build() -> TokenStream {
                 if let Some(id) = RUNTIME_BIOMES.get().and_then(|registry| registry.by_name.get(name)) {
                     return Self::from_id(*id);
                 }
-                match name {
-                    #name_to_type
-                    _ => None
-                }
+                Self::ALL
+                    .binary_search_by_key(&name, |biome| biome.registry_id)
+                    .ok()
+                    .map(|idx| Self::ALL[idx])
             }
 
             pub fn from_id(id: u8) -> Option<&'static Self> {
@@ -581,12 +601,17 @@ pub fn build() -> TokenStream {
             }
 
             pub const fn vanilla_from_id(id: u8) -> Option<&'static Self> {
-                match id {
-                    #id_to_type
-                    _ => None
+                if (id as usize) < BIOME_BY_ID.len() {
+                    Some(Self::ALL[BIOME_BY_ID[id as usize] as usize])
+                } else {
+                    None
                 }
             }
         }
+
+        const EMPTY_SPAWN_COSTS: phf::Map<&'static str, SpawnCosts> = phf::phf_map! {};
+
+        const BIOME_BY_ID: [u8; #biome_count] = [#(#biome_by_id_tokens),*];
 
         impl Taggable for Biome {
             #[inline]

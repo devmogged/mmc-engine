@@ -27,8 +27,8 @@ pub struct StaticTemplatePool {
     pub fallback: &'static str,
     pub elements: &'static [StaticPoolElement],
 }
-impl StaticTemplatePool {
-    pub const ABANDONED_CAMP_CAMP_BAMBOO_JUNGLE: StaticTemplatePool = StaticTemplatePool {
+static TEMPLATE_POOLS: [StaticTemplatePool; 245usize] = [
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/bamboo_jungle",
         fallback: "minecraft:empty",
         elements: &[
@@ -474,8 +474,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_BIRCH_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/birch_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -921,8 +921,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_CHERRY_GROVE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/cherry_grove",
         fallback: "minecraft:empty",
         elements: &[
@@ -1368,8 +1368,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_DAPPLED_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/dappled_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -1815,8 +1815,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_FLOWER_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/flower_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -2262,8 +2262,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -2709,8 +2709,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_MEADOW: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/meadow",
         fallback: "minecraft:empty",
         elements: &[
@@ -3156,456 +3156,455 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_OLD_GROWTH_BIRCH_FOREST: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:abandoned_camp/camp/old_growth_birch_forest",
-            fallback: "minecraft:empty",
-            elements: &[
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_1",
-                        processors: "",
-                        legacy: true,
-                    },
+    },
+    StaticTemplatePool {
+        id: "minecraft:abandoned_camp/camp/old_growth_birch_forest",
+        fallback: "minecraft:empty",
+        elements: &[
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_10",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_11",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_11",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_12",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_12",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_13",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_13",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_14",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_14",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_15",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_15",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_1",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_10",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_11",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_11",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_12",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_12",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_13",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_13",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_14",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_14",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_15",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_15",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_1",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_10",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_11",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_11",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_12",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_12",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_13",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_13",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_14",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_14",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_15",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_15",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_1",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_birch_forest/campsite_old_growth_birch_forest_4",
+                    processors: "",
+                    legacy: true,
                 },
-            ],
-        };
-    pub const ABANDONED_CAMP_CAMP_OLD_GROWTH_PINE_TAIGA: StaticTemplatePool = StaticTemplatePool {
+            },
+        ],
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/old_growth_pine_taiga",
         fallback: "minecraft:empty",
         elements: &[
@@ -4051,456 +4050,455 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_OLD_GROWTH_SPRUCE_TAIGA: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga",
-            fallback: "minecraft:empty",
-            elements: &[
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_1",
-                        processors: "",
-                        legacy: true,
-                    },
+    },
+    StaticTemplatePool {
+        id: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga",
+        fallback: "minecraft:empty",
+        elements: &[
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_10",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_11",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_11",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_12",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_12",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_13",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_13",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_14",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_14",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_15",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_chest_15",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_1",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_10",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_11",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_11",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_12",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_12",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_13",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_13",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_14",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_14",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_15",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_barrel_15",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_1",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_10",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_11",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_11",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_12",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_12",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_13",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_13",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_14",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_14",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/default/campsite_default_special_15",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/default/campsite_default_special_15",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_1",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/camp/old_growth_spruce_taiga/campsite_old_growth_spruce_taiga_4",
+                    processors: "",
+                    legacy: true,
                 },
-            ],
-        };
-    pub const ABANDONED_CAMP_CAMP_PALE_GARDEN: StaticTemplatePool = StaticTemplatePool {
+            },
+        ],
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/pale_garden",
         fallback: "minecraft:empty",
         elements: &[
@@ -4946,8 +4944,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_SAVANNA: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/savanna",
         fallback: "minecraft:empty",
         elements: &[
@@ -5393,8 +5391,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_SNOWY_TAIGA: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/snowy_taiga",
         fallback: "minecraft:empty",
         elements: &[
@@ -5840,8 +5838,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_SPARSE_JUNGLE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/sparse_jungle",
         fallback: "minecraft:empty",
         elements: &[
@@ -6287,8 +6285,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_SWAMP: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/swamp",
         fallback: "minecraft:empty",
         elements: &[
@@ -6734,8 +6732,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_TAIGA: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/taiga",
         fallback: "minecraft:empty",
         elements: &[
@@ -7181,8 +7179,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_WINDSWEPT_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/windswept_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -7628,8 +7626,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_CAMP_WOODED_BADLANDS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/camp/wooded_badlands",
         fallback: "minecraft:empty",
         elements: &[
@@ -8075,8 +8073,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_BAMBOO_JUNGLE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/bamboo_jungle",
         fallback: "minecraft:empty",
         elements: &[
@@ -8171,8 +8169,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_BIRCH_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/birch_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -8267,8 +8265,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_CHERRY_GROVE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/cherry_grove",
         fallback: "minecraft:empty",
         elements: &[
@@ -8363,8 +8361,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_DAPPLED_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/dappled_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -8459,8 +8457,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_FLOWER_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/flower_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -8555,8 +8553,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -8651,8 +8649,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_MEADOW: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/meadow",
         fallback: "minecraft:empty",
         elements: &[
@@ -8747,105 +8745,104 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_OLD_GROWTH_BIRCH_FOREST: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:abandoned_camp/tent/old_growth_birch_forest",
-            fallback: "minecraft:empty",
-            elements: &[
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_1",
-                        processors: "",
-                        legacy: true,
-                    },
+    },
+    StaticTemplatePool {
+        id: "minecraft:abandoned_camp/tent/old_growth_birch_forest",
+        fallback: "minecraft:empty",
+        elements: &[
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_birch_forest/tent_old_growth_birch_forest_10",
+                    processors: "",
+                    legacy: true,
                 },
-            ],
-        };
-    pub const ABANDONED_CAMP_TENT_OLD_GROWTH_PINE_TAIGA: StaticTemplatePool = StaticTemplatePool {
+            },
+        ],
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/old_growth_pine_taiga",
         fallback: "minecraft:empty",
         elements: &[
@@ -8940,105 +8937,104 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_OLD_GROWTH_SPRUCE_TAIGA: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga",
-            fallback: "minecraft:empty",
-            elements: &[
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_1",
-                        processors: "",
-                        legacy: true,
-                    },
+    },
+    StaticTemplatePool {
+        id: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga",
+        fallback: "minecraft:empty",
+        elements: &[
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_1",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_2",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_2",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_3",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_3",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_4",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_4",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_5",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_5",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_6",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_6",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_7",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_7",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_8",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_8",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_9",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_9",
+                    processors: "",
+                    legacy: true,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_10",
-                        processors: "",
-                        legacy: true,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:abandoned_camp/tent/old_growth_spruce_taiga/tent_old_growth_spruce_taiga_10",
+                    processors: "",
+                    legacy: true,
                 },
-            ],
-        };
-    pub const ABANDONED_CAMP_TENT_PALE_GARDEN: StaticTemplatePool = StaticTemplatePool {
+            },
+        ],
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/pale_garden",
         fallback: "minecraft:empty",
         elements: &[
@@ -9133,8 +9129,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_SAVANNA: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/savanna",
         fallback: "minecraft:empty",
         elements: &[
@@ -9229,8 +9225,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_SNOWY_TAIGA: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/snowy_taiga",
         fallback: "minecraft:empty",
         elements: &[
@@ -9325,8 +9321,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_SPARSE_JUNGLE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/sparse_jungle",
         fallback: "minecraft:empty",
         elements: &[
@@ -9421,8 +9417,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_SWAMP: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/swamp",
         fallback: "minecraft:empty",
         elements: &[
@@ -9517,8 +9513,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_TAIGA: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/taiga",
         fallback: "minecraft:empty",
         elements: &[
@@ -9613,8 +9609,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_WINDSWEPT_FOREST: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/windswept_forest",
         fallback: "minecraft:empty",
         elements: &[
@@ -9709,8 +9705,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TENT_WOODED_BADLANDS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/tent/wooded_badlands",
         fallback: "minecraft:empty",
         elements: &[
@@ -9805,8 +9801,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ABANDONED_CAMP_TREES_ACACIA: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/acacia",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9814,8 +9810,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:acacia_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_BAMBOO: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/bamboo",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9823,8 +9819,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:bamboo_in_structure"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_BIRCH: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/birch",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9832,8 +9828,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:birch_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_BIRCH_BEES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/birch_bees",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9841,8 +9837,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:birch_bees_002"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_CHERRY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/cherry",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9850,8 +9846,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:cherry_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_CHERRY_BEES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/cherry_bees",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9859,8 +9855,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:cherry_bees_005"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_FANCY_OAK: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/fancy_oak",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9868,8 +9864,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:fancy_oak_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_FANCY_OAK_BEES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/fancy_oak_bees",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9877,8 +9873,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:fancy_oak_bees_002"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_JUNGLE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/jungle",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9886,8 +9882,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:jungle_tree"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_MEGA_JUNGLE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/mega_jungle",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9895,8 +9891,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:mega_jungle_tree_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_MEGA_PINE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/mega_pine",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9904,8 +9900,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:mega_pine_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_OAK: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/oak",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9913,8 +9909,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:oak_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_ORANGE_POPLAR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/orange_poplar",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9922,8 +9918,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:orange_poplar"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_PALE_OAK: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/pale_oak",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9931,8 +9927,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:pale_oak_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_PINE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/pine",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9940,8 +9936,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:pine_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_RED_POPLAR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/red_poplar",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9949,8 +9945,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:red_poplar"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_SPRUCE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/spruce",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9958,8 +9954,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:spruce_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_SPRUCE_ON_SNOW: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/spruce_on_snow",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9967,8 +9963,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:spruce_on_snow"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_SUPER_BIRCH_BEES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/super_birch_bees",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9976,8 +9972,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:super_birch_bees_0002"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_THICK_SPRUCE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/thick_spruce",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9985,8 +9981,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:mega_spruce_checked"),
         }],
-    };
-    pub const ABANDONED_CAMP_TREES_YELLOW_POPLAR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:abandoned_camp/trees/yellow_poplar",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -9994,8 +9990,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:yellow_poplar"),
         }],
-    };
-    pub const ANCIENT_CITY_CITY_ENTRANCE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:ancient_city/city/entrance",
         fallback: "minecraft:empty",
         elements: &[
@@ -10054,8 +10050,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ANCIENT_CITY_CITY_CENTER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:ancient_city/city_center",
         fallback: "minecraft:empty",
         elements: &[
@@ -10087,8 +10083,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ANCIENT_CITY_CITY_CENTER_WALLS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:ancient_city/city_center/walls",
         fallback: "minecraft:empty",
         elements: &[
@@ -10183,8 +10179,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ANCIENT_CITY_SCULK: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:ancient_city/sculk",
         fallback: "minecraft:empty",
         elements: &[
@@ -10199,8 +10195,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const ANCIENT_CITY_STRUCTURES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:ancient_city/structures",
         fallback: "minecraft:empty",
         elements: &[
@@ -10393,8 +10389,8 @@ impl StaticTemplatePool {
                 }]),
             },
         ],
-    };
-    pub const ANCIENT_CITY_WALLS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:ancient_city/walls",
         fallback: "minecraft:empty",
         elements: &[
@@ -10543,8 +10539,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const ANCIENT_CITY_WALLS_NO_CORNERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:ancient_city/walls/no_corners",
         fallback: "minecraft:empty",
         elements: &[
@@ -10621,8 +10617,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_BLOCKS_GOLD: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/blocks/gold",
         fallback: "minecraft:empty",
         elements: &[
@@ -10645,8 +10641,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_BRIDGE_BRIDGE_PIECES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/bridge/bridge_pieces",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -10658,8 +10654,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_BRIDGE_CONNECTORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/bridge/connectors",
         fallback: "minecraft:empty",
         elements: &[
@@ -10682,8 +10678,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_BRIDGE_LEGS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/bridge/legs",
         fallback: "minecraft:empty",
         elements: &[
@@ -10706,8 +10702,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_BRIDGE_RAMPART_PLATES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/bridge/rampart_plates",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -10719,8 +10715,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_BRIDGE_RAMPARTS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/bridge/ramparts",
         fallback: "minecraft:empty",
         elements: &[
@@ -10743,8 +10739,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_BRIDGE_STARTING_PIECES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/bridge/starting_pieces",
         fallback: "minecraft:empty",
         elements: &[
@@ -10767,8 +10763,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_BRIDGE_WALLS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/bridge/walls",
         fallback: "minecraft:empty",
         elements: &[
@@ -10791,8 +10787,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_CONNECTORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/connectors",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -10804,8 +10800,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_HOGLIN_STABLE_LARGE_STABLES_INNER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/large_stables/inner",
         fallback: "minecraft:empty",
         elements: &[
@@ -10855,8 +10851,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_LARGE_STABLES_OUTER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/large_stables/outer",
         fallback: "minecraft:empty",
         elements: &[
@@ -10906,60 +10902,59 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_MIRRORED_STARTING_PIECES: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:bastion/hoglin_stable/mirrored_starting_pieces",
-            fallback: "minecraft:empty",
-            elements: &[
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_0_mirrored",
-                        processors: "minecraft:stable_degradation",
-                        legacy: false,
-                    },
+    },
+    StaticTemplatePool {
+        id: "minecraft:bastion/hoglin_stable/mirrored_starting_pieces",
+        fallback: "minecraft:empty",
+        elements: &[
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_0_mirrored",
+                    processors: "minecraft:stable_degradation",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_1_mirrored",
-                        processors: "minecraft:stable_degradation",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_1_mirrored",
+                    processors: "minecraft:stable_degradation",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_2_mirrored",
-                        processors: "minecraft:stable_degradation",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_2_mirrored",
+                    processors: "minecraft:stable_degradation",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_3_mirrored",
-                        processors: "minecraft:stable_degradation",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_3_mirrored",
+                    processors: "minecraft:stable_degradation",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_4_mirrored",
-                        processors: "minecraft:stable_degradation",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:bastion/hoglin_stable/starting_pieces/stairs_4_mirrored",
+                    processors: "minecraft:stable_degradation",
+                    legacy: false,
                 },
-            ],
-        };
-    pub const BASTION_HOGLIN_STABLE_POSTS: StaticTemplatePool = StaticTemplatePool {
+            },
+        ],
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/posts",
         fallback: "minecraft:empty",
         elements: &[
@@ -10982,8 +10977,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_RAMPART_PLATES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/rampart_plates",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -10995,8 +10990,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_HOGLIN_STABLE_RAMPARTS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/ramparts",
         fallback: "minecraft:empty",
         elements: &[
@@ -11028,8 +11023,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_SMALL_STABLES_INNER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/small_stables/inner",
         fallback: "minecraft:empty",
         elements: &[
@@ -11070,8 +11065,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_SMALL_STABLES_OUTER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/small_stables/outer",
         fallback: "minecraft:empty",
         elements: &[
@@ -11112,8 +11107,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_STAIRS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/stairs",
         fallback: "minecraft:empty",
         elements: &[
@@ -11253,8 +11248,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_STARTING_PIECES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/starting_pieces",
         fallback: "minecraft:empty",
         elements: &[
@@ -11304,8 +11299,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_HOGLIN_STABLE_WALL_BASES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/wall_bases",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -11317,8 +11312,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_HOGLIN_STABLE_WALLS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/hoglin_stable/walls",
         fallback: "minecraft:empty",
         elements: &[
@@ -11341,8 +11336,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_MOBS_HOGLIN: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/mobs/hoglin",
         fallback: "minecraft:empty",
         elements: &[
@@ -11365,8 +11360,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_MOBS_PIGLIN: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/mobs/piglin",
         fallback: "minecraft:empty",
         elements: &[
@@ -11407,8 +11402,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_MOBS_PIGLIN_MELEE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/mobs/piglin_melee",
         fallback: "minecraft:empty",
         elements: &[
@@ -11440,8 +11435,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_STARTS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/starts",
         fallback: "minecraft:empty",
         elements: &[
@@ -11482,8 +11477,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_BASES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/bases",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -11495,8 +11490,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_TREASURE_BASES_CENTERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/bases/centers",
         fallback: "minecraft:empty",
         elements: &[
@@ -11537,8 +11532,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_BRAINS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/brains",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -11550,8 +11545,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_TREASURE_CONNECTORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/connectors",
         fallback: "minecraft:empty",
         elements: &[
@@ -11583,8 +11578,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_CORNERS_BOTTOM: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/corners/bottom",
         fallback: "minecraft:empty",
         elements: &[
@@ -11607,8 +11602,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_CORNERS_EDGES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/corners/edges",
         fallback: "minecraft:empty",
         elements: &[
@@ -11640,8 +11635,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_CORNERS_MIDDLE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/corners/middle",
         fallback: "minecraft:empty",
         elements: &[
@@ -11664,8 +11659,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_CORNERS_TOP: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/corners/top",
         fallback: "minecraft:empty",
         elements: &[
@@ -11688,8 +11683,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_ENTRANCES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/entrances",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -11701,8 +11696,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_TREASURE_EXTENSIONS_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/extensions/houses",
         fallback: "minecraft:empty",
         elements: &[
@@ -11725,8 +11720,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_EXTENSIONS_LARGE_POOL: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/extensions/large_pool",
         fallback: "minecraft:empty",
         elements: &[
@@ -11812,8 +11807,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_EXTENSIONS_SMALL_POOL: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/extensions/small_pool",
         fallback: "minecraft:empty",
         elements: &[
@@ -11881,8 +11876,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_RAMPARTS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/ramparts",
         fallback: "minecraft:empty",
         elements: &[
@@ -11941,8 +11936,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_ROOFS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/roofs",
         fallback: "minecraft:empty",
         elements: &[
@@ -11974,8 +11969,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_STAIRS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/stairs",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -11987,8 +11982,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_TREASURE_WALLS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/walls",
         fallback: "minecraft:empty",
         elements: &[
@@ -12011,8 +12006,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_WALLS_BOTTOM: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/walls/bottom",
         fallback: "minecraft:empty",
         elements: &[
@@ -12053,8 +12048,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_WALLS_MID: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/walls/mid",
         fallback: "minecraft:empty",
         elements: &[
@@ -12086,8 +12081,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_WALLS_OUTER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/walls/outer",
         fallback: "minecraft:empty",
         elements: &[
@@ -12146,8 +12141,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_TREASURE_WALLS_TOP: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/treasure/walls/top",
         fallback: "minecraft:empty",
         elements: &[
@@ -12179,8 +12174,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_CENTER_PIECES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/center_pieces",
         fallback: "minecraft:empty",
         elements: &[
@@ -12212,8 +12207,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_EDGE_WALL_UNITS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/edge_wall_units",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12225,8 +12220,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_UNITS_EDGES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/edges",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12238,8 +12233,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_UNITS_FILLERS_STAGE_0: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/fillers/stage_0",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12251,8 +12246,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_UNITS_LARGE_RAMPARTS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/large_ramparts",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12264,8 +12259,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_UNITS_PATHWAYS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/pathways",
         fallback: "minecraft:empty",
         elements: &[
@@ -12288,8 +12283,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_RAMPART_PLATES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/rampart_plates",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12301,8 +12296,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_UNITS_RAMPARTS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/ramparts",
         fallback: "minecraft:empty",
         elements: &[
@@ -12334,8 +12329,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_STAGES_ROT_STAGE_1: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/stages/rot/stage_1",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12347,8 +12342,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_UNITS_STAGES_STAGE_0: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/stages/stage_0",
         fallback: "minecraft:empty",
         elements: &[
@@ -12389,8 +12384,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_STAGES_STAGE_1: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/stages/stage_1",
         fallback: "minecraft:empty",
         elements: &[
@@ -12431,8 +12426,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_STAGES_STAGE_2: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/stages/stage_2",
         fallback: "minecraft:empty",
         elements: &[
@@ -12455,8 +12450,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_STAGES_STAGE_3: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/stages/stage_3",
         fallback: "minecraft:empty",
         elements: &[
@@ -12497,8 +12492,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const BASTION_UNITS_WALL_UNITS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/wall_units",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12510,8 +12505,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const BASTION_UNITS_WALLS_WALL_BASES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:bastion/units/walls/wall_bases",
         fallback: "minecraft:empty",
         elements: &[
@@ -12534,13 +12529,13 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const EMPTY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:empty",
         fallback: "minecraft:empty",
         elements: &[],
-    };
-    pub const PILLAGER_OUTPOST_BASE_PLATES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:pillager_outpost/base_plates",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12552,8 +12547,8 @@ impl StaticTemplatePool {
                 legacy: true,
             },
         }],
-    };
-    pub const PILLAGER_OUTPOST_FEATURE_PLATES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:pillager_outpost/feature_plates",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12565,8 +12560,8 @@ impl StaticTemplatePool {
                 legacy: true,
             },
         }],
-    };
-    pub const PILLAGER_OUTPOST_FEATURES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:pillager_outpost/features",
         fallback: "minecraft:empty",
         elements: &[
@@ -12639,8 +12634,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const PILLAGER_OUTPOST_TOWERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:pillager_outpost/towers",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -12659,8 +12654,8 @@ impl StaticTemplatePool {
                 },
             ]),
         }],
-    };
-    pub const TRAIL_RUINS_BUILDINGS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trail_ruins/buildings",
         fallback: "minecraft:empty",
         elements: &[
@@ -12800,8 +12795,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRAIL_RUINS_BUILDINGS_GROUPED: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trail_ruins/buildings/grouped",
         fallback: "minecraft:empty",
         elements: &[
@@ -12986,8 +12981,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRAIL_RUINS_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trail_ruins/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -13055,8 +13050,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRAIL_RUINS_ROADS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trail_ruins/roads",
         fallback: "minecraft:empty",
         elements: &[
@@ -13124,8 +13119,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRAIL_RUINS_TOWER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trail_ruins/tower",
         fallback: "minecraft:empty",
         elements: &[
@@ -13175,8 +13170,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRAIL_RUINS_TOWER_ADDITIONS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trail_ruins/tower/additions",
         fallback: "minecraft:empty",
         elements: &[
@@ -13406,8 +13401,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRAIL_RUINS_TOWER_TOWER_TOP: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trail_ruins/tower/tower_top",
         fallback: "minecraft:empty",
         elements: &[
@@ -13457,8 +13452,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_ATRIUM: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/atrium",
         fallback: "minecraft:empty",
         elements: &[
@@ -13526,8 +13521,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBER_ADDON: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chamber/addon",
         fallback: "minecraft:empty",
         elements: &[
@@ -13622,8 +13617,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBER_ASSEMBLY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chamber/assembly",
         fallback: "minecraft:empty",
         elements: &[
@@ -13817,8 +13812,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBER_END: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chamber/end",
         fallback: "minecraft:empty",
         elements: &[
@@ -13841,8 +13836,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBER_ENTRANCE_CAP: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chamber/entrance_cap",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -13854,8 +13849,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBER_ERUPTION: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chamber/eruption",
         fallback: "minecraft:empty",
         elements: &[
@@ -13950,8 +13945,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBER_PEDESTAL: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chamber/pedestal",
         fallback: "minecraft:empty",
         elements: &[
@@ -14082,8 +14077,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBER_SLANTED: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chamber/slanted",
         fallback: "minecraft:empty",
         elements: &[
@@ -14205,8 +14200,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHAMBERS_END: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chambers/end",
         fallback: "minecraft:trial_chambers/hallway/fallback",
         elements: &[
@@ -14247,8 +14242,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CHESTS_CONTENTS_SUPPLY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chests/contents/supply",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -14260,8 +14255,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_CHESTS_SUPPLY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/chests/supply",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -14273,8 +14268,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_CORRIDOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/corridor",
         fallback: "minecraft:empty",
         elements: &[
@@ -14360,8 +14355,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CORRIDOR_SLICES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/corridor/slices",
         fallback: "minecraft:empty",
         elements: &[
@@ -14438,8 +14433,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CORRIDORS_ADDON_LOWER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/corridors/addon/lower",
         fallback: "minecraft:empty",
         elements: &[
@@ -14494,8 +14489,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CORRIDORS_ADDON_MIDDLE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/corridors/addon/middle",
         fallback: "minecraft:empty",
         elements: &[
@@ -14523,65 +14518,64 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_CORRIDORS_ADDON_MIDDLE_UPPER: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:trial_chambers/corridors/addon/middle_upper",
-            fallback: "minecraft:empty",
-            elements: &[
-                StaticPoolElement {
-                    weight: 6u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Empty,
+    },
+    StaticTemplatePool {
+        id: "minecraft:trial_chambers/corridors/addon/middle_upper",
+        fallback: "minecraft:empty",
+        elements: &[
+            StaticPoolElement {
+                weight: 6u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Empty,
+            },
+            StaticPoolElement {
+                weight: 2u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:trial_chambers/corridor/addon/open_walkway_upper",
+                    processors: "",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 2u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:trial_chambers/corridor/addon/open_walkway_upper",
-                        processors: "",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:trial_chambers/corridor/addon/chandelier_upper",
+                    processors: "",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:trial_chambers/corridor/addon/chandelier_upper",
-                        processors: "",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:trial_chambers/corridor/addon/decoration_upper",
+                    processors: "",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:trial_chambers/corridor/addon/decoration_upper",
-                        processors: "",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:trial_chambers/corridor/addon/head_upper",
+                    processors: "",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:trial_chambers/corridor/addon/head_upper",
-                        processors: "",
-                        legacy: false,
-                    },
+            },
+            StaticPoolElement {
+                weight: 1u32,
+                projection: TemplatePoolProjection::Rigid,
+                kind: StaticPoolElementKind::Single {
+                    location: "minecraft:trial_chambers/corridor/addon/reward_upper",
+                    processors: "",
+                    legacy: false,
                 },
-                StaticPoolElement {
-                    weight: 1u32,
-                    projection: TemplatePoolProjection::Rigid,
-                    kind: StaticPoolElementKind::Single {
-                        location: "minecraft:trial_chambers/corridor/addon/reward_upper",
-                        processors: "",
-                        legacy: false,
-                    },
-                },
-            ],
-        };
-    pub const TRIAL_CHAMBERS_DECOR: StaticTemplatePool = StaticTemplatePool {
+            },
+        ],
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -14690,8 +14684,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_DECOR_BED: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/decor/bed",
         fallback: "minecraft:empty",
         elements: &[
@@ -14840,8 +14834,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_DECOR_CHAMBER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/decor/chamber",
         fallback: "minecraft:empty",
         elements: &[
@@ -14860,8 +14854,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_DECOR_DISPOSAL: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/decor/disposal",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -14873,8 +14867,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_DISPENSERS_CHAMBER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/dispensers/chamber",
         fallback: "minecraft:empty",
         elements: &[
@@ -14911,8 +14905,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_ENTRANCE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/entrance",
         fallback: "minecraft:empty",
         elements: &[
@@ -14944,8 +14938,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_HALLWAY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/hallway",
         fallback: "minecraft:trial_chambers/hallway/fallback",
         elements: &[
@@ -15220,8 +15214,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_HALLWAY_FALLBACK: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/hallway/fallback",
         fallback: "minecraft:empty",
         elements: &[
@@ -15262,8 +15256,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_REWARD_ALL: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/reward/all",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15275,8 +15269,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_REWARD_CONTENTS_DEFAULT: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/reward/contents/default",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15288,8 +15282,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_REWARD_OMINOUS_VAULT: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/reward/ominous_vault",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15301,8 +15295,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_ALL: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/all",
         fallback: "minecraft:empty",
         elements: &[
@@ -15334,8 +15328,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_BREEZE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/breeze",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15347,8 +15341,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_CONTENTS_BREEZE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/contents/breeze",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15360,8 +15354,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_MELEE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/melee",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15373,8 +15367,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_MELEE_HUSK: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/melee/husk",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15386,8 +15380,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_MELEE_SPIDER: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/melee/spider",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15399,8 +15393,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_MELEE_ZOMBIE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/melee/zombie",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15412,8 +15406,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_RANGED: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/ranged",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15425,22 +15419,21 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_RANGED_POISON_SKELETON: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:trial_chambers/spawner/ranged/poison_skeleton",
-            fallback: "minecraft:empty",
-            elements: &[StaticPoolElement {
-                weight: 1u32,
-                projection: TemplatePoolProjection::Rigid,
-                kind: StaticPoolElementKind::Single {
-                    location: "minecraft:trial_chambers/spawner/ranged/poison_skeleton",
-                    processors: "",
-                    legacy: false,
-                },
-            }],
-        };
-    pub const TRIAL_CHAMBERS_SPAWNER_RANGED_SKELETON: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
+        id: "minecraft:trial_chambers/spawner/ranged/poison_skeleton",
+        fallback: "minecraft:empty",
+        elements: &[StaticPoolElement {
+            weight: 1u32,
+            projection: TemplatePoolProjection::Rigid,
+            kind: StaticPoolElementKind::Single {
+                location: "minecraft:trial_chambers/spawner/ranged/poison_skeleton",
+                processors: "",
+                legacy: false,
+            },
+        }],
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/ranged/skeleton",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15452,8 +15445,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_RANGED_STRAY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/ranged/stray",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15465,8 +15458,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/slow_ranged",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15478,36 +15471,34 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED_POISON_SKELETON: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:trial_chambers/spawner/slow_ranged/poison_skeleton",
-            fallback: "minecraft:empty",
-            elements: &[StaticPoolElement {
-                weight: 1u32,
-                projection: TemplatePoolProjection::Rigid,
-                kind: StaticPoolElementKind::Single {
-                    location: "minecraft:trial_chambers/spawner/slow_ranged/poison_skeleton",
-                    processors: "",
-                    legacy: false,
-                },
-            }],
-        };
-    pub const TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED_SKELETON: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:trial_chambers/spawner/slow_ranged/skeleton",
-            fallback: "minecraft:empty",
-            elements: &[StaticPoolElement {
-                weight: 1u32,
-                projection: TemplatePoolProjection::Rigid,
-                kind: StaticPoolElementKind::Single {
-                    location: "minecraft:trial_chambers/spawner/slow_ranged/skeleton",
-                    processors: "",
-                    legacy: false,
-                },
-            }],
-        };
-    pub const TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED_STRAY: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
+        id: "minecraft:trial_chambers/spawner/slow_ranged/poison_skeleton",
+        fallback: "minecraft:empty",
+        elements: &[StaticPoolElement {
+            weight: 1u32,
+            projection: TemplatePoolProjection::Rigid,
+            kind: StaticPoolElementKind::Single {
+                location: "minecraft:trial_chambers/spawner/slow_ranged/poison_skeleton",
+                processors: "",
+                legacy: false,
+            },
+        }],
+    },
+    StaticTemplatePool {
+        id: "minecraft:trial_chambers/spawner/slow_ranged/skeleton",
+        fallback: "minecraft:empty",
+        elements: &[StaticPoolElement {
+            weight: 1u32,
+            projection: TemplatePoolProjection::Rigid,
+            kind: StaticPoolElementKind::Single {
+                location: "minecraft:trial_chambers/spawner/slow_ranged/skeleton",
+                processors: "",
+                legacy: false,
+            },
+        }],
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/slow_ranged/stray",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15519,8 +15510,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/small_melee",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15532,50 +15523,47 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_BABY_ZOMBIE: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:trial_chambers/spawner/small_melee/baby_zombie",
-            fallback: "minecraft:empty",
-            elements: &[StaticPoolElement {
-                weight: 1u32,
-                projection: TemplatePoolProjection::Rigid,
-                kind: StaticPoolElementKind::Single {
-                    location: "minecraft:trial_chambers/spawner/small_melee/baby_zombie",
-                    processors: "",
-                    legacy: false,
-                },
-            }],
-        };
-    pub const TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_CAVE_SPIDER: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:trial_chambers/spawner/small_melee/cave_spider",
-            fallback: "minecraft:empty",
-            elements: &[StaticPoolElement {
-                weight: 1u32,
-                projection: TemplatePoolProjection::Rigid,
-                kind: StaticPoolElementKind::Single {
-                    location: "minecraft:trial_chambers/spawner/small_melee/cave_spider",
-                    processors: "",
-                    legacy: false,
-                },
-            }],
-        };
-    pub const TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_SILVERFISH: StaticTemplatePool =
-        StaticTemplatePool {
-            id: "minecraft:trial_chambers/spawner/small_melee/silverfish",
-            fallback: "minecraft:empty",
-            elements: &[StaticPoolElement {
-                weight: 1u32,
-                projection: TemplatePoolProjection::Rigid,
-                kind: StaticPoolElementKind::Single {
-                    location: "minecraft:trial_chambers/spawner/small_melee/silverfish",
-                    processors: "",
-                    legacy: false,
-                },
-            }],
-        };
-    pub const TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_SLIME: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
+        id: "minecraft:trial_chambers/spawner/small_melee/baby_zombie",
+        fallback: "minecraft:empty",
+        elements: &[StaticPoolElement {
+            weight: 1u32,
+            projection: TemplatePoolProjection::Rigid,
+            kind: StaticPoolElementKind::Single {
+                location: "minecraft:trial_chambers/spawner/small_melee/baby_zombie",
+                processors: "",
+                legacy: false,
+            },
+        }],
+    },
+    StaticTemplatePool {
+        id: "minecraft:trial_chambers/spawner/small_melee/cave_spider",
+        fallback: "minecraft:empty",
+        elements: &[StaticPoolElement {
+            weight: 1u32,
+            projection: TemplatePoolProjection::Rigid,
+            kind: StaticPoolElementKind::Single {
+                location: "minecraft:trial_chambers/spawner/small_melee/cave_spider",
+                processors: "",
+                legacy: false,
+            },
+        }],
+    },
+    StaticTemplatePool {
+        id: "minecraft:trial_chambers/spawner/small_melee/silverfish",
+        fallback: "minecraft:empty",
+        elements: &[StaticPoolElement {
+            weight: 1u32,
+            projection: TemplatePoolProjection::Rigid,
+            kind: StaticPoolElementKind::Single {
+                location: "minecraft:trial_chambers/spawner/small_melee/silverfish",
+                processors: "",
+                legacy: false,
+            },
+        }],
+    },
+    StaticTemplatePool {
         id: "minecraft:trial_chambers/spawner/small_melee/slime",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15587,8 +15575,8 @@ impl StaticTemplatePool {
                 legacy: false,
             },
         }],
-    };
-    pub const VILLAGE_COMMON_ANIMALS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/common/animals",
         fallback: "minecraft:empty",
         elements: &[
@@ -15679,8 +15667,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_COMMON_BUTCHER_ANIMALS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/common/butcher_animals",
         fallback: "minecraft:empty",
         elements: &[
@@ -15721,8 +15709,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_COMMON_CATS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/common/cats",
         fallback: "minecraft:empty",
         elements: &[
@@ -15822,8 +15810,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_COMMON_IRON_GOLEM: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/common/iron_golem",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15835,8 +15823,8 @@ impl StaticTemplatePool {
                 legacy: true,
             },
         }],
-    };
-    pub const VILLAGE_COMMON_SHEEP: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/common/sheep",
         fallback: "minecraft:empty",
         elements: &[
@@ -15859,8 +15847,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_COMMON_WELL_BOTTOMS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/common/well_bottoms",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15872,8 +15860,8 @@ impl StaticTemplatePool {
                 legacy: true,
             },
         }],
-    };
-    pub const VILLAGE_DESERT_CAMEL: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/camel",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -15885,8 +15873,8 @@ impl StaticTemplatePool {
                 legacy: true,
             },
         }],
-    };
-    pub const VILLAGE_DESERT_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -15915,8 +15903,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_DESERT_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/houses",
         fallback: "minecraft:village/desert/terminators",
         elements: &[
@@ -16178,8 +16166,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_DESERT_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/streets",
         fallback: "minecraft:village/desert/terminators",
         elements: &[
@@ -16283,8 +16271,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_DESERT_TERMINATORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/terminators",
         fallback: "minecraft:empty",
         elements: &[
@@ -16307,8 +16295,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_DESERT_TOWN_CENTERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/town_centers",
         fallback: "minecraft:empty",
         elements: &[
@@ -16367,8 +16355,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_DESERT_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -16400,8 +16388,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_DESERT_ZOMBIE_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/zombie/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -16430,8 +16418,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_DESERT_ZOMBIE_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/zombie/houses",
         fallback: "minecraft:village/desert/zombie/terminators",
         elements: &[
@@ -16693,8 +16681,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_DESERT_ZOMBIE_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/zombie/streets",
         fallback: "minecraft:village/desert/zombie/terminators",
         elements: &[
@@ -16798,8 +16786,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_DESERT_ZOMBIE_TERMINATORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/zombie/terminators",
         fallback: "minecraft:empty",
         elements: &[
@@ -16822,8 +16810,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_DESERT_ZOMBIE_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/desert/zombie/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -16846,8 +16834,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -16881,8 +16869,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/houses",
         fallback: "minecraft:village/plains/terminators",
         elements: &[
@@ -17216,8 +17204,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/streets",
         fallback: "minecraft:village/plains/terminators",
         elements: &[
@@ -17366,8 +17354,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_TERMINATORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/terminators",
         fallback: "minecraft:empty",
         elements: &[
@@ -17408,8 +17396,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_TOWN_CENTERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/town_centers",
         fallback: "minecraft:empty",
         elements: &[
@@ -17486,8 +17474,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_TREES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/trees",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -17495,8 +17483,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:oak"),
         }],
-    };
-    pub const VILLAGE_PLAINS_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -17528,8 +17516,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_ZOMBIE_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/zombie/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -17563,8 +17551,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_ZOMBIE_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/zombie/houses",
         fallback: "minecraft:village/plains/terminators",
         elements: &[
@@ -17889,8 +17877,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_ZOMBIE_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/zombie/streets",
         fallback: "minecraft:village/plains/terminators",
         elements: &[
@@ -18039,8 +18027,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_PLAINS_ZOMBIE_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/plains/zombie/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -18063,8 +18051,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -18098,8 +18086,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/houses",
         fallback: "minecraft:village/savanna/terminators",
         elements: &[
@@ -18388,8 +18376,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/streets",
         fallback: "minecraft:village/savanna/terminators",
         elements: &[
@@ -18565,8 +18553,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_TERMINATORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/terminators",
         fallback: "minecraft:empty",
         elements: &[
@@ -18616,8 +18604,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_TOWN_CENTERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/town_centers",
         fallback: "minecraft:empty",
         elements: &[
@@ -18694,8 +18682,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_TREES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/trees",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -18703,8 +18691,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:acacia"),
         }],
-    };
-    pub const VILLAGE_SAVANNA_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -18736,8 +18724,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_ZOMBIE_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/zombie/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -18771,8 +18759,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_ZOMBIE_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/zombie/houses",
         fallback: "minecraft:village/savanna/zombie/terminators",
         elements: &[
@@ -19061,8 +19049,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_ZOMBIE_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/zombie/streets",
         fallback: "minecraft:village/savanna/zombie/terminators",
         elements: &[
@@ -19238,8 +19226,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_ZOMBIE_TERMINATORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/zombie/terminators",
         fallback: "minecraft:empty",
         elements: &[
@@ -19289,8 +19277,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SAVANNA_ZOMBIE_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/savanna/zombie/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -19313,8 +19301,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -19366,8 +19354,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/houses",
         fallback: "minecraft:village/snowy/terminators",
         elements: &[
@@ -19647,8 +19635,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/streets",
         fallback: "minecraft:village/snowy/terminators",
         elements: &[
@@ -19797,8 +19785,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_TERMINATORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/terminators",
         fallback: "minecraft:empty",
         elements: &[
@@ -19839,8 +19827,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_TOWN_CENTERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/town_centers",
         fallback: "minecraft:empty",
         elements: &[
@@ -19899,8 +19887,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_TREES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/trees",
         fallback: "minecraft:empty",
         elements: &[StaticPoolElement {
@@ -19908,8 +19896,8 @@ impl StaticTemplatePool {
             projection: TemplatePoolProjection::Rigid,
             kind: StaticPoolElementKind::Feature("minecraft:spruce"),
         }],
-    };
-    pub const VILLAGE_SNOWY_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -19941,8 +19929,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_ZOMBIE_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/zombie/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -19994,8 +19982,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_ZOMBIE_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/zombie/houses",
         fallback: "minecraft:village/snowy/terminators",
         elements: &[
@@ -20275,8 +20263,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_ZOMBIE_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/zombie/streets",
         fallback: "minecraft:village/snowy/terminators",
         elements: &[
@@ -20425,8 +20413,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_SNOWY_ZOMBIE_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/snowy/zombie/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -20449,8 +20437,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -20548,8 +20536,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/houses",
         fallback: "minecraft:village/taiga/terminators",
         elements: &[
@@ -20802,8 +20790,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/streets",
         fallback: "minecraft:village/taiga/terminators",
         elements: &[
@@ -20952,8 +20940,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_TERMINATORS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/terminators",
         fallback: "minecraft:empty",
         elements: &[
@@ -20994,8 +20982,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_TOWN_CENTERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/town_centers",
         fallback: "minecraft:empty",
         elements: &[
@@ -21036,8 +21024,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -21069,8 +21057,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_ZOMBIE_DECOR: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/zombie/decor",
         fallback: "minecraft:empty",
         elements: &[
@@ -21141,8 +21129,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_ZOMBIE_HOUSES: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/zombie/houses",
         fallback: "minecraft:village/taiga/terminators",
         elements: &[
@@ -21386,8 +21374,8 @@ impl StaticTemplatePool {
                 kind: StaticPoolElementKind::Empty,
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_ZOMBIE_STREETS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/zombie/streets",
         fallback: "minecraft:village/taiga/terminators",
         elements: &[
@@ -21536,8 +21524,8 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
-    pub const VILLAGE_TAIGA_ZOMBIE_VILLAGERS: StaticTemplatePool = StaticTemplatePool {
+    },
+    StaticTemplatePool {
         id: "minecraft:village/taiga/zombie/villagers",
         fallback: "minecraft:empty",
         elements: &[
@@ -21560,342 +21548,18 @@ impl StaticTemplatePool {
                 },
             },
         ],
-    };
+    },
+];
+impl StaticTemplatePool {
     #[must_use]
     pub fn get(name: &str) -> Option<&'static Self> {
         let stripped = name.strip_prefix("minecraft:").unwrap_or(name);
-        match stripped {
-            "abandoned_camp/camp/bamboo_jungle" => Some(&Self::ABANDONED_CAMP_CAMP_BAMBOO_JUNGLE),
-            "abandoned_camp/camp/birch_forest" => Some(&Self::ABANDONED_CAMP_CAMP_BIRCH_FOREST),
-            "abandoned_camp/camp/cherry_grove" => Some(&Self::ABANDONED_CAMP_CAMP_CHERRY_GROVE),
-            "abandoned_camp/camp/dappled_forest" => Some(&Self::ABANDONED_CAMP_CAMP_DAPPLED_FOREST),
-            "abandoned_camp/camp/flower_forest" => Some(&Self::ABANDONED_CAMP_CAMP_FLOWER_FOREST),
-            "abandoned_camp/camp/forest" => Some(&Self::ABANDONED_CAMP_CAMP_FOREST),
-            "abandoned_camp/camp/meadow" => Some(&Self::ABANDONED_CAMP_CAMP_MEADOW),
-            "abandoned_camp/camp/old_growth_birch_forest" => {
-                Some(&Self::ABANDONED_CAMP_CAMP_OLD_GROWTH_BIRCH_FOREST)
-            }
-            "abandoned_camp/camp/old_growth_pine_taiga" => {
-                Some(&Self::ABANDONED_CAMP_CAMP_OLD_GROWTH_PINE_TAIGA)
-            }
-            "abandoned_camp/camp/old_growth_spruce_taiga" => {
-                Some(&Self::ABANDONED_CAMP_CAMP_OLD_GROWTH_SPRUCE_TAIGA)
-            }
-            "abandoned_camp/camp/pale_garden" => Some(&Self::ABANDONED_CAMP_CAMP_PALE_GARDEN),
-            "abandoned_camp/camp/savanna" => Some(&Self::ABANDONED_CAMP_CAMP_SAVANNA),
-            "abandoned_camp/camp/snowy_taiga" => Some(&Self::ABANDONED_CAMP_CAMP_SNOWY_TAIGA),
-            "abandoned_camp/camp/sparse_jungle" => Some(&Self::ABANDONED_CAMP_CAMP_SPARSE_JUNGLE),
-            "abandoned_camp/camp/swamp" => Some(&Self::ABANDONED_CAMP_CAMP_SWAMP),
-            "abandoned_camp/camp/taiga" => Some(&Self::ABANDONED_CAMP_CAMP_TAIGA),
-            "abandoned_camp/camp/windswept_forest" => {
-                Some(&Self::ABANDONED_CAMP_CAMP_WINDSWEPT_FOREST)
-            }
-            "abandoned_camp/camp/wooded_badlands" => {
-                Some(&Self::ABANDONED_CAMP_CAMP_WOODED_BADLANDS)
-            }
-            "abandoned_camp/tent/bamboo_jungle" => Some(&Self::ABANDONED_CAMP_TENT_BAMBOO_JUNGLE),
-            "abandoned_camp/tent/birch_forest" => Some(&Self::ABANDONED_CAMP_TENT_BIRCH_FOREST),
-            "abandoned_camp/tent/cherry_grove" => Some(&Self::ABANDONED_CAMP_TENT_CHERRY_GROVE),
-            "abandoned_camp/tent/dappled_forest" => Some(&Self::ABANDONED_CAMP_TENT_DAPPLED_FOREST),
-            "abandoned_camp/tent/flower_forest" => Some(&Self::ABANDONED_CAMP_TENT_FLOWER_FOREST),
-            "abandoned_camp/tent/forest" => Some(&Self::ABANDONED_CAMP_TENT_FOREST),
-            "abandoned_camp/tent/meadow" => Some(&Self::ABANDONED_CAMP_TENT_MEADOW),
-            "abandoned_camp/tent/old_growth_birch_forest" => {
-                Some(&Self::ABANDONED_CAMP_TENT_OLD_GROWTH_BIRCH_FOREST)
-            }
-            "abandoned_camp/tent/old_growth_pine_taiga" => {
-                Some(&Self::ABANDONED_CAMP_TENT_OLD_GROWTH_PINE_TAIGA)
-            }
-            "abandoned_camp/tent/old_growth_spruce_taiga" => {
-                Some(&Self::ABANDONED_CAMP_TENT_OLD_GROWTH_SPRUCE_TAIGA)
-            }
-            "abandoned_camp/tent/pale_garden" => Some(&Self::ABANDONED_CAMP_TENT_PALE_GARDEN),
-            "abandoned_camp/tent/savanna" => Some(&Self::ABANDONED_CAMP_TENT_SAVANNA),
-            "abandoned_camp/tent/snowy_taiga" => Some(&Self::ABANDONED_CAMP_TENT_SNOWY_TAIGA),
-            "abandoned_camp/tent/sparse_jungle" => Some(&Self::ABANDONED_CAMP_TENT_SPARSE_JUNGLE),
-            "abandoned_camp/tent/swamp" => Some(&Self::ABANDONED_CAMP_TENT_SWAMP),
-            "abandoned_camp/tent/taiga" => Some(&Self::ABANDONED_CAMP_TENT_TAIGA),
-            "abandoned_camp/tent/windswept_forest" => {
-                Some(&Self::ABANDONED_CAMP_TENT_WINDSWEPT_FOREST)
-            }
-            "abandoned_camp/tent/wooded_badlands" => {
-                Some(&Self::ABANDONED_CAMP_TENT_WOODED_BADLANDS)
-            }
-            "abandoned_camp/trees/acacia" => Some(&Self::ABANDONED_CAMP_TREES_ACACIA),
-            "abandoned_camp/trees/bamboo" => Some(&Self::ABANDONED_CAMP_TREES_BAMBOO),
-            "abandoned_camp/trees/birch" => Some(&Self::ABANDONED_CAMP_TREES_BIRCH),
-            "abandoned_camp/trees/birch_bees" => Some(&Self::ABANDONED_CAMP_TREES_BIRCH_BEES),
-            "abandoned_camp/trees/cherry" => Some(&Self::ABANDONED_CAMP_TREES_CHERRY),
-            "abandoned_camp/trees/cherry_bees" => Some(&Self::ABANDONED_CAMP_TREES_CHERRY_BEES),
-            "abandoned_camp/trees/fancy_oak" => Some(&Self::ABANDONED_CAMP_TREES_FANCY_OAK),
-            "abandoned_camp/trees/fancy_oak_bees" => {
-                Some(&Self::ABANDONED_CAMP_TREES_FANCY_OAK_BEES)
-            }
-            "abandoned_camp/trees/jungle" => Some(&Self::ABANDONED_CAMP_TREES_JUNGLE),
-            "abandoned_camp/trees/mega_jungle" => Some(&Self::ABANDONED_CAMP_TREES_MEGA_JUNGLE),
-            "abandoned_camp/trees/mega_pine" => Some(&Self::ABANDONED_CAMP_TREES_MEGA_PINE),
-            "abandoned_camp/trees/oak" => Some(&Self::ABANDONED_CAMP_TREES_OAK),
-            "abandoned_camp/trees/orange_poplar" => Some(&Self::ABANDONED_CAMP_TREES_ORANGE_POPLAR),
-            "abandoned_camp/trees/pale_oak" => Some(&Self::ABANDONED_CAMP_TREES_PALE_OAK),
-            "abandoned_camp/trees/pine" => Some(&Self::ABANDONED_CAMP_TREES_PINE),
-            "abandoned_camp/trees/red_poplar" => Some(&Self::ABANDONED_CAMP_TREES_RED_POPLAR),
-            "abandoned_camp/trees/spruce" => Some(&Self::ABANDONED_CAMP_TREES_SPRUCE),
-            "abandoned_camp/trees/spruce_on_snow" => {
-                Some(&Self::ABANDONED_CAMP_TREES_SPRUCE_ON_SNOW)
-            }
-            "abandoned_camp/trees/super_birch_bees" => {
-                Some(&Self::ABANDONED_CAMP_TREES_SUPER_BIRCH_BEES)
-            }
-            "abandoned_camp/trees/thick_spruce" => Some(&Self::ABANDONED_CAMP_TREES_THICK_SPRUCE),
-            "abandoned_camp/trees/yellow_poplar" => Some(&Self::ABANDONED_CAMP_TREES_YELLOW_POPLAR),
-            "ancient_city/city/entrance" => Some(&Self::ANCIENT_CITY_CITY_ENTRANCE),
-            "ancient_city/city_center" => Some(&Self::ANCIENT_CITY_CITY_CENTER),
-            "ancient_city/city_center/walls" => Some(&Self::ANCIENT_CITY_CITY_CENTER_WALLS),
-            "ancient_city/sculk" => Some(&Self::ANCIENT_CITY_SCULK),
-            "ancient_city/structures" => Some(&Self::ANCIENT_CITY_STRUCTURES),
-            "ancient_city/walls" => Some(&Self::ANCIENT_CITY_WALLS),
-            "ancient_city/walls/no_corners" => Some(&Self::ANCIENT_CITY_WALLS_NO_CORNERS),
-            "bastion/blocks/gold" => Some(&Self::BASTION_BLOCKS_GOLD),
-            "bastion/bridge/bridge_pieces" => Some(&Self::BASTION_BRIDGE_BRIDGE_PIECES),
-            "bastion/bridge/connectors" => Some(&Self::BASTION_BRIDGE_CONNECTORS),
-            "bastion/bridge/legs" => Some(&Self::BASTION_BRIDGE_LEGS),
-            "bastion/bridge/rampart_plates" => Some(&Self::BASTION_BRIDGE_RAMPART_PLATES),
-            "bastion/bridge/ramparts" => Some(&Self::BASTION_BRIDGE_RAMPARTS),
-            "bastion/bridge/starting_pieces" => Some(&Self::BASTION_BRIDGE_STARTING_PIECES),
-            "bastion/bridge/walls" => Some(&Self::BASTION_BRIDGE_WALLS),
-            "bastion/hoglin_stable/connectors" => Some(&Self::BASTION_HOGLIN_STABLE_CONNECTORS),
-            "bastion/hoglin_stable/large_stables/inner" => {
-                Some(&Self::BASTION_HOGLIN_STABLE_LARGE_STABLES_INNER)
-            }
-            "bastion/hoglin_stable/large_stables/outer" => {
-                Some(&Self::BASTION_HOGLIN_STABLE_LARGE_STABLES_OUTER)
-            }
-            "bastion/hoglin_stable/mirrored_starting_pieces" => {
-                Some(&Self::BASTION_HOGLIN_STABLE_MIRRORED_STARTING_PIECES)
-            }
-            "bastion/hoglin_stable/posts" => Some(&Self::BASTION_HOGLIN_STABLE_POSTS),
-            "bastion/hoglin_stable/rampart_plates" => {
-                Some(&Self::BASTION_HOGLIN_STABLE_RAMPART_PLATES)
-            }
-            "bastion/hoglin_stable/ramparts" => Some(&Self::BASTION_HOGLIN_STABLE_RAMPARTS),
-            "bastion/hoglin_stable/small_stables/inner" => {
-                Some(&Self::BASTION_HOGLIN_STABLE_SMALL_STABLES_INNER)
-            }
-            "bastion/hoglin_stable/small_stables/outer" => {
-                Some(&Self::BASTION_HOGLIN_STABLE_SMALL_STABLES_OUTER)
-            }
-            "bastion/hoglin_stable/stairs" => Some(&Self::BASTION_HOGLIN_STABLE_STAIRS),
-            "bastion/hoglin_stable/starting_pieces" => {
-                Some(&Self::BASTION_HOGLIN_STABLE_STARTING_PIECES)
-            }
-            "bastion/hoglin_stable/wall_bases" => Some(&Self::BASTION_HOGLIN_STABLE_WALL_BASES),
-            "bastion/hoglin_stable/walls" => Some(&Self::BASTION_HOGLIN_STABLE_WALLS),
-            "bastion/mobs/hoglin" => Some(&Self::BASTION_MOBS_HOGLIN),
-            "bastion/mobs/piglin" => Some(&Self::BASTION_MOBS_PIGLIN),
-            "bastion/mobs/piglin_melee" => Some(&Self::BASTION_MOBS_PIGLIN_MELEE),
-            "bastion/starts" => Some(&Self::BASTION_STARTS),
-            "bastion/treasure/bases" => Some(&Self::BASTION_TREASURE_BASES),
-            "bastion/treasure/bases/centers" => Some(&Self::BASTION_TREASURE_BASES_CENTERS),
-            "bastion/treasure/brains" => Some(&Self::BASTION_TREASURE_BRAINS),
-            "bastion/treasure/connectors" => Some(&Self::BASTION_TREASURE_CONNECTORS),
-            "bastion/treasure/corners/bottom" => Some(&Self::BASTION_TREASURE_CORNERS_BOTTOM),
-            "bastion/treasure/corners/edges" => Some(&Self::BASTION_TREASURE_CORNERS_EDGES),
-            "bastion/treasure/corners/middle" => Some(&Self::BASTION_TREASURE_CORNERS_MIDDLE),
-            "bastion/treasure/corners/top" => Some(&Self::BASTION_TREASURE_CORNERS_TOP),
-            "bastion/treasure/entrances" => Some(&Self::BASTION_TREASURE_ENTRANCES),
-            "bastion/treasure/extensions/houses" => Some(&Self::BASTION_TREASURE_EXTENSIONS_HOUSES),
-            "bastion/treasure/extensions/large_pool" => {
-                Some(&Self::BASTION_TREASURE_EXTENSIONS_LARGE_POOL)
-            }
-            "bastion/treasure/extensions/small_pool" => {
-                Some(&Self::BASTION_TREASURE_EXTENSIONS_SMALL_POOL)
-            }
-            "bastion/treasure/ramparts" => Some(&Self::BASTION_TREASURE_RAMPARTS),
-            "bastion/treasure/roofs" => Some(&Self::BASTION_TREASURE_ROOFS),
-            "bastion/treasure/stairs" => Some(&Self::BASTION_TREASURE_STAIRS),
-            "bastion/treasure/walls" => Some(&Self::BASTION_TREASURE_WALLS),
-            "bastion/treasure/walls/bottom" => Some(&Self::BASTION_TREASURE_WALLS_BOTTOM),
-            "bastion/treasure/walls/mid" => Some(&Self::BASTION_TREASURE_WALLS_MID),
-            "bastion/treasure/walls/outer" => Some(&Self::BASTION_TREASURE_WALLS_OUTER),
-            "bastion/treasure/walls/top" => Some(&Self::BASTION_TREASURE_WALLS_TOP),
-            "bastion/units/center_pieces" => Some(&Self::BASTION_UNITS_CENTER_PIECES),
-            "bastion/units/edge_wall_units" => Some(&Self::BASTION_UNITS_EDGE_WALL_UNITS),
-            "bastion/units/edges" => Some(&Self::BASTION_UNITS_EDGES),
-            "bastion/units/fillers/stage_0" => Some(&Self::BASTION_UNITS_FILLERS_STAGE_0),
-            "bastion/units/large_ramparts" => Some(&Self::BASTION_UNITS_LARGE_RAMPARTS),
-            "bastion/units/pathways" => Some(&Self::BASTION_UNITS_PATHWAYS),
-            "bastion/units/rampart_plates" => Some(&Self::BASTION_UNITS_RAMPART_PLATES),
-            "bastion/units/ramparts" => Some(&Self::BASTION_UNITS_RAMPARTS),
-            "bastion/units/stages/rot/stage_1" => Some(&Self::BASTION_UNITS_STAGES_ROT_STAGE_1),
-            "bastion/units/stages/stage_0" => Some(&Self::BASTION_UNITS_STAGES_STAGE_0),
-            "bastion/units/stages/stage_1" => Some(&Self::BASTION_UNITS_STAGES_STAGE_1),
-            "bastion/units/stages/stage_2" => Some(&Self::BASTION_UNITS_STAGES_STAGE_2),
-            "bastion/units/stages/stage_3" => Some(&Self::BASTION_UNITS_STAGES_STAGE_3),
-            "bastion/units/wall_units" => Some(&Self::BASTION_UNITS_WALL_UNITS),
-            "bastion/units/walls/wall_bases" => Some(&Self::BASTION_UNITS_WALLS_WALL_BASES),
-            "empty" => Some(&Self::EMPTY),
-            "pillager_outpost/base_plates" => Some(&Self::PILLAGER_OUTPOST_BASE_PLATES),
-            "pillager_outpost/feature_plates" => Some(&Self::PILLAGER_OUTPOST_FEATURE_PLATES),
-            "pillager_outpost/features" => Some(&Self::PILLAGER_OUTPOST_FEATURES),
-            "pillager_outpost/towers" => Some(&Self::PILLAGER_OUTPOST_TOWERS),
-            "trail_ruins/buildings" => Some(&Self::TRAIL_RUINS_BUILDINGS),
-            "trail_ruins/buildings/grouped" => Some(&Self::TRAIL_RUINS_BUILDINGS_GROUPED),
-            "trail_ruins/decor" => Some(&Self::TRAIL_RUINS_DECOR),
-            "trail_ruins/roads" => Some(&Self::TRAIL_RUINS_ROADS),
-            "trail_ruins/tower" => Some(&Self::TRAIL_RUINS_TOWER),
-            "trail_ruins/tower/additions" => Some(&Self::TRAIL_RUINS_TOWER_ADDITIONS),
-            "trail_ruins/tower/tower_top" => Some(&Self::TRAIL_RUINS_TOWER_TOWER_TOP),
-            "trial_chambers/atrium" => Some(&Self::TRIAL_CHAMBERS_ATRIUM),
-            "trial_chambers/chamber/addon" => Some(&Self::TRIAL_CHAMBERS_CHAMBER_ADDON),
-            "trial_chambers/chamber/assembly" => Some(&Self::TRIAL_CHAMBERS_CHAMBER_ASSEMBLY),
-            "trial_chambers/chamber/end" => Some(&Self::TRIAL_CHAMBERS_CHAMBER_END),
-            "trial_chambers/chamber/entrance_cap" => {
-                Some(&Self::TRIAL_CHAMBERS_CHAMBER_ENTRANCE_CAP)
-            }
-            "trial_chambers/chamber/eruption" => Some(&Self::TRIAL_CHAMBERS_CHAMBER_ERUPTION),
-            "trial_chambers/chamber/pedestal" => Some(&Self::TRIAL_CHAMBERS_CHAMBER_PEDESTAL),
-            "trial_chambers/chamber/slanted" => Some(&Self::TRIAL_CHAMBERS_CHAMBER_SLANTED),
-            "trial_chambers/chambers/end" => Some(&Self::TRIAL_CHAMBERS_CHAMBERS_END),
-            "trial_chambers/chests/contents/supply" => {
-                Some(&Self::TRIAL_CHAMBERS_CHESTS_CONTENTS_SUPPLY)
-            }
-            "trial_chambers/chests/supply" => Some(&Self::TRIAL_CHAMBERS_CHESTS_SUPPLY),
-            "trial_chambers/corridor" => Some(&Self::TRIAL_CHAMBERS_CORRIDOR),
-            "trial_chambers/corridor/slices" => Some(&Self::TRIAL_CHAMBERS_CORRIDOR_SLICES),
-            "trial_chambers/corridors/addon/lower" => {
-                Some(&Self::TRIAL_CHAMBERS_CORRIDORS_ADDON_LOWER)
-            }
-            "trial_chambers/corridors/addon/middle" => {
-                Some(&Self::TRIAL_CHAMBERS_CORRIDORS_ADDON_MIDDLE)
-            }
-            "trial_chambers/corridors/addon/middle_upper" => {
-                Some(&Self::TRIAL_CHAMBERS_CORRIDORS_ADDON_MIDDLE_UPPER)
-            }
-            "trial_chambers/decor" => Some(&Self::TRIAL_CHAMBERS_DECOR),
-            "trial_chambers/decor/bed" => Some(&Self::TRIAL_CHAMBERS_DECOR_BED),
-            "trial_chambers/decor/chamber" => Some(&Self::TRIAL_CHAMBERS_DECOR_CHAMBER),
-            "trial_chambers/decor/disposal" => Some(&Self::TRIAL_CHAMBERS_DECOR_DISPOSAL),
-            "trial_chambers/dispensers/chamber" => Some(&Self::TRIAL_CHAMBERS_DISPENSERS_CHAMBER),
-            "trial_chambers/entrance" => Some(&Self::TRIAL_CHAMBERS_ENTRANCE),
-            "trial_chambers/hallway" => Some(&Self::TRIAL_CHAMBERS_HALLWAY),
-            "trial_chambers/hallway/fallback" => Some(&Self::TRIAL_CHAMBERS_HALLWAY_FALLBACK),
-            "trial_chambers/reward/all" => Some(&Self::TRIAL_CHAMBERS_REWARD_ALL),
-            "trial_chambers/reward/contents/default" => {
-                Some(&Self::TRIAL_CHAMBERS_REWARD_CONTENTS_DEFAULT)
-            }
-            "trial_chambers/reward/ominous_vault" => {
-                Some(&Self::TRIAL_CHAMBERS_REWARD_OMINOUS_VAULT)
-            }
-            "trial_chambers/spawner/all" => Some(&Self::TRIAL_CHAMBERS_SPAWNER_ALL),
-            "trial_chambers/spawner/breeze" => Some(&Self::TRIAL_CHAMBERS_SPAWNER_BREEZE),
-            "trial_chambers/spawner/contents/breeze" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_CONTENTS_BREEZE)
-            }
-            "trial_chambers/spawner/melee" => Some(&Self::TRIAL_CHAMBERS_SPAWNER_MELEE),
-            "trial_chambers/spawner/melee/husk" => Some(&Self::TRIAL_CHAMBERS_SPAWNER_MELEE_HUSK),
-            "trial_chambers/spawner/melee/spider" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_MELEE_SPIDER)
-            }
-            "trial_chambers/spawner/melee/zombie" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_MELEE_ZOMBIE)
-            }
-            "trial_chambers/spawner/ranged" => Some(&Self::TRIAL_CHAMBERS_SPAWNER_RANGED),
-            "trial_chambers/spawner/ranged/poison_skeleton" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_RANGED_POISON_SKELETON)
-            }
-            "trial_chambers/spawner/ranged/skeleton" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_RANGED_SKELETON)
-            }
-            "trial_chambers/spawner/ranged/stray" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_RANGED_STRAY)
-            }
-            "trial_chambers/spawner/slow_ranged" => Some(&Self::TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED),
-            "trial_chambers/spawner/slow_ranged/poison_skeleton" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED_POISON_SKELETON)
-            }
-            "trial_chambers/spawner/slow_ranged/skeleton" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED_SKELETON)
-            }
-            "trial_chambers/spawner/slow_ranged/stray" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_SLOW_RANGED_STRAY)
-            }
-            "trial_chambers/spawner/small_melee" => Some(&Self::TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE),
-            "trial_chambers/spawner/small_melee/baby_zombie" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_BABY_ZOMBIE)
-            }
-            "trial_chambers/spawner/small_melee/cave_spider" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_CAVE_SPIDER)
-            }
-            "trial_chambers/spawner/small_melee/silverfish" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_SILVERFISH)
-            }
-            "trial_chambers/spawner/small_melee/slime" => {
-                Some(&Self::TRIAL_CHAMBERS_SPAWNER_SMALL_MELEE_SLIME)
-            }
-            "village/common/animals" => Some(&Self::VILLAGE_COMMON_ANIMALS),
-            "village/common/butcher_animals" => Some(&Self::VILLAGE_COMMON_BUTCHER_ANIMALS),
-            "village/common/cats" => Some(&Self::VILLAGE_COMMON_CATS),
-            "village/common/iron_golem" => Some(&Self::VILLAGE_COMMON_IRON_GOLEM),
-            "village/common/sheep" => Some(&Self::VILLAGE_COMMON_SHEEP),
-            "village/common/well_bottoms" => Some(&Self::VILLAGE_COMMON_WELL_BOTTOMS),
-            "village/desert/camel" => Some(&Self::VILLAGE_DESERT_CAMEL),
-            "village/desert/decor" => Some(&Self::VILLAGE_DESERT_DECOR),
-            "village/desert/houses" => Some(&Self::VILLAGE_DESERT_HOUSES),
-            "village/desert/streets" => Some(&Self::VILLAGE_DESERT_STREETS),
-            "village/desert/terminators" => Some(&Self::VILLAGE_DESERT_TERMINATORS),
-            "village/desert/town_centers" => Some(&Self::VILLAGE_DESERT_TOWN_CENTERS),
-            "village/desert/villagers" => Some(&Self::VILLAGE_DESERT_VILLAGERS),
-            "village/desert/zombie/decor" => Some(&Self::VILLAGE_DESERT_ZOMBIE_DECOR),
-            "village/desert/zombie/houses" => Some(&Self::VILLAGE_DESERT_ZOMBIE_HOUSES),
-            "village/desert/zombie/streets" => Some(&Self::VILLAGE_DESERT_ZOMBIE_STREETS),
-            "village/desert/zombie/terminators" => Some(&Self::VILLAGE_DESERT_ZOMBIE_TERMINATORS),
-            "village/desert/zombie/villagers" => Some(&Self::VILLAGE_DESERT_ZOMBIE_VILLAGERS),
-            "village/plains/decor" => Some(&Self::VILLAGE_PLAINS_DECOR),
-            "village/plains/houses" => Some(&Self::VILLAGE_PLAINS_HOUSES),
-            "village/plains/streets" => Some(&Self::VILLAGE_PLAINS_STREETS),
-            "village/plains/terminators" => Some(&Self::VILLAGE_PLAINS_TERMINATORS),
-            "village/plains/town_centers" => Some(&Self::VILLAGE_PLAINS_TOWN_CENTERS),
-            "village/plains/trees" => Some(&Self::VILLAGE_PLAINS_TREES),
-            "village/plains/villagers" => Some(&Self::VILLAGE_PLAINS_VILLAGERS),
-            "village/plains/zombie/decor" => Some(&Self::VILLAGE_PLAINS_ZOMBIE_DECOR),
-            "village/plains/zombie/houses" => Some(&Self::VILLAGE_PLAINS_ZOMBIE_HOUSES),
-            "village/plains/zombie/streets" => Some(&Self::VILLAGE_PLAINS_ZOMBIE_STREETS),
-            "village/plains/zombie/villagers" => Some(&Self::VILLAGE_PLAINS_ZOMBIE_VILLAGERS),
-            "village/savanna/decor" => Some(&Self::VILLAGE_SAVANNA_DECOR),
-            "village/savanna/houses" => Some(&Self::VILLAGE_SAVANNA_HOUSES),
-            "village/savanna/streets" => Some(&Self::VILLAGE_SAVANNA_STREETS),
-            "village/savanna/terminators" => Some(&Self::VILLAGE_SAVANNA_TERMINATORS),
-            "village/savanna/town_centers" => Some(&Self::VILLAGE_SAVANNA_TOWN_CENTERS),
-            "village/savanna/trees" => Some(&Self::VILLAGE_SAVANNA_TREES),
-            "village/savanna/villagers" => Some(&Self::VILLAGE_SAVANNA_VILLAGERS),
-            "village/savanna/zombie/decor" => Some(&Self::VILLAGE_SAVANNA_ZOMBIE_DECOR),
-            "village/savanna/zombie/houses" => Some(&Self::VILLAGE_SAVANNA_ZOMBIE_HOUSES),
-            "village/savanna/zombie/streets" => Some(&Self::VILLAGE_SAVANNA_ZOMBIE_STREETS),
-            "village/savanna/zombie/terminators" => Some(&Self::VILLAGE_SAVANNA_ZOMBIE_TERMINATORS),
-            "village/savanna/zombie/villagers" => Some(&Self::VILLAGE_SAVANNA_ZOMBIE_VILLAGERS),
-            "village/snowy/decor" => Some(&Self::VILLAGE_SNOWY_DECOR),
-            "village/snowy/houses" => Some(&Self::VILLAGE_SNOWY_HOUSES),
-            "village/snowy/streets" => Some(&Self::VILLAGE_SNOWY_STREETS),
-            "village/snowy/terminators" => Some(&Self::VILLAGE_SNOWY_TERMINATORS),
-            "village/snowy/town_centers" => Some(&Self::VILLAGE_SNOWY_TOWN_CENTERS),
-            "village/snowy/trees" => Some(&Self::VILLAGE_SNOWY_TREES),
-            "village/snowy/villagers" => Some(&Self::VILLAGE_SNOWY_VILLAGERS),
-            "village/snowy/zombie/decor" => Some(&Self::VILLAGE_SNOWY_ZOMBIE_DECOR),
-            "village/snowy/zombie/houses" => Some(&Self::VILLAGE_SNOWY_ZOMBIE_HOUSES),
-            "village/snowy/zombie/streets" => Some(&Self::VILLAGE_SNOWY_ZOMBIE_STREETS),
-            "village/snowy/zombie/villagers" => Some(&Self::VILLAGE_SNOWY_ZOMBIE_VILLAGERS),
-            "village/taiga/decor" => Some(&Self::VILLAGE_TAIGA_DECOR),
-            "village/taiga/houses" => Some(&Self::VILLAGE_TAIGA_HOUSES),
-            "village/taiga/streets" => Some(&Self::VILLAGE_TAIGA_STREETS),
-            "village/taiga/terminators" => Some(&Self::VILLAGE_TAIGA_TERMINATORS),
-            "village/taiga/town_centers" => Some(&Self::VILLAGE_TAIGA_TOWN_CENTERS),
-            "village/taiga/villagers" => Some(&Self::VILLAGE_TAIGA_VILLAGERS),
-            "village/taiga/zombie/decor" => Some(&Self::VILLAGE_TAIGA_ZOMBIE_DECOR),
-            "village/taiga/zombie/houses" => Some(&Self::VILLAGE_TAIGA_ZOMBIE_HOUSES),
-            "village/taiga/zombie/streets" => Some(&Self::VILLAGE_TAIGA_ZOMBIE_STREETS),
-            "village/taiga/zombie/villagers" => Some(&Self::VILLAGE_TAIGA_ZOMBIE_VILLAGERS),
-            _ => None,
-        }
+        TEMPLATE_POOLS
+            .binary_search_by_key(&stripped, |pool| {
+                pool.id.strip_prefix("minecraft:").unwrap_or(pool.id)
+            })
+            .ok()
+            .map(|idx| &TEMPLATE_POOLS[idx])
     }
     #[must_use]
     pub const fn all_names() -> &'static [&'static str] {
