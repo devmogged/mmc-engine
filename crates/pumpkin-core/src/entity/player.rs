@@ -5797,7 +5797,7 @@ impl Player {
 
         self.send_health();
 
-        new_world.send_world_info(self);
+        new_world.send_arrival_world_info(self);
         new_world.send_center_chunk(self).await;
 
         if preflighted {
