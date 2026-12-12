@@ -127,6 +127,14 @@ pub fn install_armor_wear_hook(hook: ArmorWearHook) -> bool {
 type DeathTickHook = fn(&dyn EntityBase, u8);
 static DEATH_TICK_HOOK: std::sync::OnceLock<DeathTickHook> = std::sync::OnceLock::new();
 
+type LivingFallHook = fn(&dyn EntityBase, f64) -> f64;
+static LIVING_FALL_HOOK: std::sync::OnceLock<LivingFallHook> = std::sync::OnceLock::new();
+
+/// Adjust a living entity's fall before immunity, passenger propagation and damage.
+pub fn install_living_fall_hook(hook: LivingFallHook) -> bool {
+    LIVING_FALL_HOOK.set(hook).is_ok()
+}
+
 type EquipmentDropPolicy = fn(&ItemStack, bool, u32) -> Option<f32>;
 static EQUIPMENT_DROP_POLICY: std::sync::OnceLock<EquipmentDropPolicy> = std::sync::OnceLock::new();
 
@@ -3070,6 +3078,9 @@ impl LivingEntity {
         fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
+        let fall_distance = LIVING_FALL_HOOK
+            .get()
+            .map_or(fall_distance, |hook| hook(caller, fall_distance));
         let may_fly = caller.get_player().is_some_and(|player| {
             player
                 .abilities
