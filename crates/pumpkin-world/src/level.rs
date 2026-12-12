@@ -167,6 +167,7 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub loaded_chunks_gen: Arc<AtomicU64>,
     pub(crate) snapshot_epochs: Arc<SnapshotEpochs>,
     pub(crate) block_io_lock: IOLock,
     pub(crate) before_chunk_unload: Arc<OnceLock<Box<BeforeChunkUnload>>>,
@@ -463,6 +464,7 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_chunks_gen: Arc::new(AtomicU64::new(0)),
             snapshot_epochs: Arc::default(),
             block_io_lock: Arc::new((Mutex::default(), tokio::sync::Notify::new())),
             before_chunk_unload: Arc::new(OnceLock::new()),
@@ -1039,6 +1041,7 @@ impl Level {
         {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunks_gen.fetch_add(1, Ordering::Release);
         }
         if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
             self.chunks_with_scheduled_ticks.insert(pos);

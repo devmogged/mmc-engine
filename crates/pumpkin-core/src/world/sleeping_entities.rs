@@ -331,7 +331,11 @@ impl SleepingEntityScheduler {
             if preserve_sleep && base.is_sleeping() && !base.is_removed() {
                 let wake_tick = base.sleep_wake_tick.load(Ordering::Relaxed);
                 if wake_tick > current_tick {
+                    let chunk_pos = base.chunk_pos.load();
+                    let stripe = World::chunk_block_gen_stripe(chunk_pos.x, chunk_pos.y);
                     self.is_sleeping[idx] = true;
+                    self.sleep_stripe[idx] = stripe as u16;
+                    self.sleep_block_gen[idx] = world.chunk_block_change_gen_by_stripe(stripe);
                     self.sleeping_indices.push(idx);
                     if wake_tick != u64::MAX {
                         self.wake_heap.push(Reverse((wake_tick, idx)));

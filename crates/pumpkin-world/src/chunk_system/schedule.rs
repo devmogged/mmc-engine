@@ -70,6 +70,7 @@ pub struct GenerationSchedule {
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    loaded_chunks_gen: Arc<std::sync::atomic::AtomicU64>,
     snapshot_epochs: Arc<SnapshotEpochs>,
     before_chunk_unload: Arc<std::sync::OnceLock<Box<crate::level::BeforeChunkUnload>>>,
     chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
@@ -131,6 +132,8 @@ impl GenerationSchedule {
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunks_gen
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         previous
     }
@@ -140,6 +143,8 @@ impl GenerationSchedule {
         if removed.is_some() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Unloaded(pos));
+            self.loaded_chunks_gen
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         removed
     }
@@ -209,6 +214,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    loaded_chunks_gen: level_sched.loaded_chunks_gen.clone(),
                     snapshot_epochs: level_sched.snapshot_epochs.clone(),
                     before_chunk_unload: level_sched.before_chunk_unload.clone(),
                     chunks_with_scheduled_ticks: level_sched.chunks_with_scheduled_ticks.clone(),
