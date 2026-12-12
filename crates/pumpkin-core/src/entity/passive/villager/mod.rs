@@ -733,7 +733,7 @@ impl VillagerEntity {
     #[allow(clippy::too_many_lines)]
     pub fn add_trades(&self, profession: VillagerProfession, level: i32) {
         use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-        use rand::seq::{IndexedRandom, IteratorRandom};
+        use rand::seq::IteratorRandom;
         use rand::{RngExt, SeedableRng, rngs::StdRng};
         use std::borrow::Cow;
 
