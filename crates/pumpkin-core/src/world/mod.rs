@@ -4526,18 +4526,21 @@ impl World {
                 });
             }
         };
-        let needs_serial = tick_data.block_ticks.len() <= 64
-            || tick_data.block_ticks.iter().any(|tick| {
-                tick.value.id.as_u16() >= pumpkin_data::BlockId::COUNT
+        // Journaled transfers need the checkpoint gate exclusively. Keep their
+        // scheduler order and let ordinary writes take their own mutation guards.
+        let may_checkpoint = tick_data.block_ticks.iter().any(|tick| {
+            tick.value.id == Block::DROPPER.id
+                || tick.value.id == Block::DISPENSER.id
+                || (tick.value.id.as_u16() >= pumpkin_data::BlockId::COUNT
                     && self
                         .block_registry
                         .get_pumpkin_block(tick.value.id)
-                        .is_some_and(|behaviour| behaviour.needs_serial_scheduled_tick(tick.value))
-            });
+                        .is_some_and(|behaviour| behaviour.needs_serial_scheduled_tick(tick.value)))
+        });
         let mut t_part = std::time::Duration::ZERO;
         let mut island_count = 0usize;
-        if needs_serial {
-            let _mutation_batch = self.enter_block_mutation_batch();
+        if may_checkpoint || tick_data.block_ticks.len() <= 64 {
+            let _mutation_batch = (!may_checkpoint).then(|| self.enter_block_mutation_batch());
             let _chunk_cache = self.enter_chunk_lookup_cache();
             for scheduled_tick in &tick_data.block_ticks {
                 run_one_block_tick(scheduled_tick);
