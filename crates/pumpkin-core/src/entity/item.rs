@@ -997,7 +997,7 @@ impl EntityBase for ItemEntity {
             return false;
         }
         let entity = &self.entity;
-        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(2);
         if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
             return false;
         }
@@ -1104,7 +1104,7 @@ impl EntityBase for ItemEntity {
         let entity = &self.entity;
         let world = entity.world.load();
         if let Some(pos) = self.resting_pos(&world) {
-            let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+            let next_tick = entity.tick_count.load(Relaxed).wrapping_add(2);
             let entities = if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
                 MERGE_DISTANCE
             } else {
@@ -1140,7 +1140,7 @@ impl EntityBase for ItemEntity {
                 .expand(horizontal, vertical, horizontal);
             super::mob::game_event_listener_links(&world, false, &moved, &mut links);
         }
-        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(2);
         let on_ground = entity.on_ground.load(Relaxed);
         let moved_block =
             BlockPos::floored_v(entity.last_pos.load()) != BlockPos::floored_v(entity.pos.load());
