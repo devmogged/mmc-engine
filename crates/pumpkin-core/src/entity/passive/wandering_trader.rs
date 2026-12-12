@@ -26,7 +26,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
-use rand::seq::{IndexedRandom, IteratorRandom};
+use rand::seq::IteratorRandom;
 
 use super::villager::{
     apply_potion, apply_random_dye, apply_stew_effect, trigger_trade_advancement,
