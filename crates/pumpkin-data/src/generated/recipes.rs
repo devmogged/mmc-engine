@@ -83,7 +83,7 @@ pub enum CraftingRecipeTypes {
     CraftingDecoratedPot {
         category: RecipeCategoryTypes,
     },
-    CraftingSpecial(SpecialCraftingRecipe),
+    CraftingSpecial(&'static SpecialCraftingRecipe),
 }
 #[allow(dead_code)]
 #[derive(Clone, Debug, Serialize)]
@@ -1098,7 +1098,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:black_banner"),
         result: RecipeResultStruct {
             id: "minecraft:black_banner",
@@ -1434,7 +1434,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:blue_banner"),
         result: RecipeResultStruct {
             id: "minecraft:blue_banner",
@@ -1785,7 +1785,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BookCloning {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BookCloning {
         source: RecipeIngredientTypes::Simple("minecraft:written_book"),
         material: RecipeIngredientTypes::Tagged("#minecraft:book_cloning_target"),
         allowed_generations: (0i32, 1i32),
@@ -1943,7 +1943,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:brown_banner"),
         result: RecipeResultStruct {
             id: "minecraft:brown_banner",
@@ -3873,7 +3873,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:cyan_banner"),
         result: RecipeResultStruct {
             id: "minecraft:cyan_banner",
@@ -8468,7 +8468,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkRocket {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkRocket {
         shell: RecipeIngredientTypes::Simple("minecraft:paper"),
         fuel: RecipeIngredientTypes::Simple("minecraft:gunpowder"),
         star: RecipeIngredientTypes::Simple("minecraft:firework_star"),
@@ -8491,7 +8491,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkStar {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkStar {
         shapes: &[
             ("burst", RecipeIngredientTypes::Simple("minecraft:feather")),
             (
@@ -8517,7 +8517,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     }),
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkStarFade {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkStarFade {
         target: RecipeIngredientTypes::Simple("minecraft:firework_star"),
         dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
         result: RecipeResultStruct {
@@ -9017,7 +9017,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:gray_banner"),
         result: RecipeResultStruct {
             id: "minecraft:gray_banner",
@@ -9294,7 +9294,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:green_banner"),
         result: RecipeResultStruct {
             id: "minecraft:green_banner",
@@ -10274,7 +10274,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
         target: RecipeIngredientTypes::Simple("minecraft:leather_boots"),
         dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
         result: RecipeResultStruct {
@@ -10295,7 +10295,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
         target: RecipeIngredientTypes::Simple("minecraft:leather_chestplate"),
         dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
         result: RecipeResultStruct {
@@ -10316,7 +10316,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
         target: RecipeIngredientTypes::Simple("minecraft:leather_helmet"),
         dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
         result: RecipeResultStruct {
@@ -10337,7 +10337,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
         target: RecipeIngredientTypes::Simple("minecraft:leather_horse_armor"),
         dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
         result: RecipeResultStruct {
@@ -10358,7 +10358,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
         target: RecipeIngredientTypes::Simple("minecraft:leather_leggings"),
         dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
         result: RecipeResultStruct {
@@ -10418,7 +10418,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:light_blue_banner"),
         result: RecipeResultStruct {
             id: "minecraft:light_blue_banner",
@@ -10722,7 +10722,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:light_gray_banner"),
         result: RecipeResultStruct {
             id: "minecraft:light_gray_banner",
@@ -11081,7 +11081,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:lime_banner"),
         result: RecipeResultStruct {
             id: "minecraft:lime_banner",
@@ -11396,7 +11396,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:magenta_banner"),
         result: RecipeResultStruct {
             id: "minecraft:magenta_banner",
@@ -11972,7 +11972,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::MapExtending {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::MapExtending {
         map: RecipeIngredientTypes::Tagged("#minecraft:extendable_maps"),
         material: RecipeIngredientTypes::Simple("minecraft:paper"),
         result: RecipeResultStruct {
@@ -12702,7 +12702,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:orange_banner"),
         result: RecipeResultStruct {
             id: "minecraft:orange_banner",
@@ -13390,7 +13390,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:pink_banner"),
         result: RecipeResultStruct {
             id: "minecraft:pink_banner",
@@ -14610,7 +14610,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:purple_banner"),
         result: RecipeResultStruct {
             id: "minecraft:purple_banner",
@@ -15171,7 +15171,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:red_banner"),
         result: RecipeResultStruct {
             id: "minecraft:red_banner",
@@ -15620,7 +15620,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::RepairItem),
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::RepairItem),
     CraftingRecipeTypes::CraftingShaped {
         category: RecipeCategoryTypes::Restone,
         group: None,
@@ -15924,7 +15924,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::ShieldDecoration {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::ShieldDecoration {
         banner: RecipeIngredientTypes::Tagged("#minecraft:banners"),
         target: RecipeIngredientTypes::Simple("minecraft:shield"),
         result: RecipeResultStruct {
@@ -17569,7 +17569,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Imbue {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Imbue {
         source: RecipeIngredientTypes::Simple("minecraft:lingering_potion"),
         material: RecipeIngredientTypes::Simple("minecraft:arrow"),
         result: RecipeResultStruct {
@@ -19302,7 +19302,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:white_banner"),
         result: RecipeResultStruct {
             id: "minecraft:white_banner",
@@ -19622,7 +19622,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
         target: RecipeIngredientTypes::Simple("minecraft:wolf_armor"),
         dye: RecipeIngredientTypes::Tagged("#minecraft:dyes"),
         result: RecipeResultStruct {
@@ -19768,7 +19768,7 @@ pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
             components: &[],
         },
     },
-    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
         banner: RecipeIngredientTypes::Simple("minecraft:yellow_banner"),
         result: RecipeResultStruct {
             id: "minecraft:yellow_banner",
