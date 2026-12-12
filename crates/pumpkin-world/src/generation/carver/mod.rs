@@ -208,6 +208,87 @@ pub fn carve_ellipsoid<O, S>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn carve_cave_ellipsoid<O: CarverOutput + ?Sized>(
+    chunk_pos: &Vector2<i32>,
+    x: f64,
+    y: f64,
+    z: f64,
+    horizontal_radius: f64,
+    vertical_radius: f64,
+    floor_level: f64,
+    output: &mut O,
+) {
+    let center_x = (chunk_pos.x << 4) as f64 + 8.0;
+    let center_z = (chunk_pos.y << 4) as f64 + 8.0;
+    let max_delta = 16.0 + horizontal_radius * 2.0;
+
+    if (x - center_x).abs() > max_delta || (z - center_z).abs() > max_delta {
+        return;
+    }
+
+    let chunk_min_x = chunk_pos.x << 4;
+    let chunk_min_z = chunk_pos.y << 4;
+
+    let raw_min_x = ((x - horizontal_radius).floor() as i32 - chunk_min_x) - 1;
+    let raw_max_x = (x + horizontal_radius).floor() as i32 - chunk_min_x;
+    if raw_max_x < 0 || raw_min_x > 15 {
+        return;
+    }
+    let raw_min_z = ((z - horizontal_radius).floor() as i32 - chunk_min_z) - 1;
+    let raw_max_z = (z + horizontal_radius).floor() as i32 - chunk_min_z;
+    if raw_max_z < 0 || raw_min_z > 15 {
+        return;
+    }
+
+    let min_y = ((y - vertical_radius).floor() as i32 - 1).max(output.min_y());
+    let max_y = ((y + vertical_radius).floor() as i32 + 1).min(output.max_y());
+    if min_y >= max_y {
+        return;
+    }
+
+    let min_x_index = raw_min_x.max(0) as usize;
+    let max_x_index = raw_max_x.min(15) as usize;
+    let min_z_index = raw_min_z.max(0) as usize;
+    let max_z_index = raw_max_z.min(15) as usize;
+
+    let inv_hr = 1.0 / horizontal_radius;
+    let inv_vr = 1.0 / vertical_radius;
+    let min_y_bound = min_y + 1;
+
+    for x_index in min_x_index..=max_x_index {
+        let world_x = chunk_min_x + x_index as i32;
+        let xd = (world_x as f64 + 0.5 - x) * inv_hr;
+        let xd2 = xd * xd;
+        if xd2 >= 1.0 {
+            continue;
+        }
+
+        for z_index in min_z_index..=max_z_index {
+            let world_z = chunk_min_z + z_index as i32;
+            let zd = (world_z as f64 + 0.5 - z) * inv_hr;
+            let horiz2 = xd2 + zd * zd;
+
+            if horiz2 < 1.0 {
+                let max_yd = (1.0 - horiz2).sqrt();
+                let yd_lo = floor_level.max(-max_yd);
+                if yd_lo >= max_yd {
+                    continue;
+                }
+                let col_min_y =
+                    ((yd_lo * vertical_radius + y + 0.5).floor() as i32).max(min_y_bound);
+                let col_max_y = ((max_yd * vertical_radius + y + 0.5).ceil() as i32).min(max_y);
+                for world_y in (col_min_y..=col_max_y).rev() {
+                    let yd = (world_y as f64 - 0.5 - y) * inv_vr;
+                    if yd > floor_level && horiz2 + yd * yd < 1.0 {
+                        output.carve(x_index, world_y, z_index);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub trait Carver {
     #[allow(clippy::too_many_arguments)]
     fn carve<O: CarverOutput + ?Sized>(
@@ -254,6 +335,15 @@ impl LargeFeatureSeedScaler {
 thread_local! {
     static CARVING_MASK_SCRATCH: std::cell::RefCell<mask::CarvingMask> =
         const { std::cell::RefCell::new(mask::CarvingMask::empty()) };
+}
+
+/// Releases the pooled carving mask buffer cached on the calling thread.
+pub(crate) fn clear_thread_local_carving_mask() {
+    let _ = CARVING_MASK_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = mask::CarvingMask::empty();
+        }
+    });
 }
 
 #[allow(clippy::too_many_lines)]

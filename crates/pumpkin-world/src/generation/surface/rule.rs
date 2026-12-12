@@ -91,3 +91,498 @@ pub fn try_apply_condition(
     }
     None
 }
+
+use super::{
+    BiomeMaterialCondition, HoleMaterialCondition, SurfaceMaterialCondition,
+    steep_material_condition, test_noise_threshold,
+};
+use crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood;
+use pumpkin_data::{
+    chunk::Biome,
+    material_rule::{MaterialCondition, NoiseThresholdMaterialCondition, OreVeinMaterialRule},
+};
+use pumpkin_util::{
+    math::vertical_surface_type::VerticalSurfaceType,
+    random::{
+        RandomImpl, hash_block_pos, legacy_rand::LegacyRand, xoroshiro128::XoroshiroSplitter,
+    },
+};
+
+enum GradientRandom {
+    Xoroshiro(XoroshiroSplitter),
+    Legacy(u64),
+}
+
+enum CompiledCondition {
+    BiomeMask(u128),
+    Biome(&'static [&'static Biome]),
+    NoiseThreshold {
+        cond: &'static NoiseThresholdMaterialCondition,
+        cached: std::cell::Cell<(i64, bool)>,
+    },
+    NoiseThreshold3d(&'static NoiseThresholdMaterialCondition),
+    VerticalGradient {
+        true_at: i32,
+        false_at: i32,
+        inv_span: f64,
+        random: GradientRandom,
+    },
+    YAbove {
+        anchor_y: i32,
+        surface_depth_multiplier: i32,
+        add_stone_depth: bool,
+    },
+    Water {
+        offset: i32,
+        surface_depth_multiplier: i32,
+        add_stone_depth: bool,
+    },
+    Temperature,
+    Steep,
+    Not(u32),
+    Hole,
+    AbovePreliminarySurface,
+    StoneDepth {
+        offset: i32,
+        add_surface_depth: bool,
+        secondary_depth_range: i32,
+        is_ceiling: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum CompiledRule {
+    Block(&'static BlockState),
+    Badlands,
+    OreVein(&'static OreVeinMaterialRule),
+    Condition { cond: u32, then_run: u32 },
+    Sequence { start: u32, len: u32 },
+}
+
+enum FoldedCond {
+    Const(bool),
+    Dynamic(u32),
+}
+
+pub struct CompiledSurfaceRule {
+    nodes: Vec<CompiledRule>,
+    children: Vec<u32>,
+    conditions: Vec<CompiledCondition>,
+    root: Option<u32>,
+    uses_ceiling: bool,
+}
+
+impl CompiledSurfaceRule {
+    pub fn compile(
+        rule: &'static MaterialRule,
+        surface_biomes: &SurfaceBiomeNeighborhood,
+        has_ore_vein: bool,
+        context: &MaterialRuleContext,
+    ) -> Self {
+        let mut compiled = Self {
+            nodes: Vec::with_capacity(32),
+            children: Vec::with_capacity(32),
+            conditions: Vec::with_capacity(32),
+            root: None,
+            uses_ceiling: false,
+        };
+        compiled.root = compiled.compile_rule(rule, surface_biomes, has_ore_vein, context);
+        compiled
+    }
+
+    #[inline]
+    pub const fn uses_ceiling(&self) -> bool {
+        self.uses_ceiling
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn compile_condition(
+        &mut self,
+        cond: &'static MaterialCondition,
+        surface_biomes: &SurfaceBiomeNeighborhood,
+        context: &MaterialRuleContext,
+    ) -> FoldedCond {
+        let compiled = match cond {
+            MaterialCondition::Biome(biome) => {
+                if let Some(single_id) = surface_biomes.single_biome() {
+                    return FoldedCond::Const(biome.biome_is.iter().any(|b| b.id == single_id));
+                }
+                if !biome
+                    .biome_is
+                    .iter()
+                    .any(|b| surface_biomes.contains_biome(b.id))
+                {
+                    return FoldedCond::Const(false);
+                }
+                if biome.biome_is.iter().all(|b| b.id < 128) {
+                    let mut mask = 0u128;
+                    for b in biome.biome_is {
+                        mask |= 1u128 << b.id;
+                    }
+                    CompiledCondition::BiomeMask(mask)
+                } else {
+                    CompiledCondition::Biome(biome.biome_is)
+                }
+            }
+            MaterialCondition::NoiseThreshold(nt) => CompiledCondition::NoiseThreshold {
+                cond: nt,
+                cached: std::cell::Cell::new((i64::MIN, false)),
+            },
+            MaterialCondition::NoiseThreshold3d(nt) => CompiledCondition::NoiseThreshold3d(nt),
+            MaterialCondition::VerticalGradient(vg) => {
+                let min_y = i32::from(context.min_y);
+                let max_y_excl = min_y + i32::from(context.height);
+                let true_at = vg.true_at_and_below.resolve_y(
+                    context.min_y as i16,
+                    context.height,
+                    context.sea_level,
+                );
+                let false_at = vg.false_at_and_above.resolve_y(
+                    context.min_y as i16,
+                    context.height,
+                    context.sea_level,
+                );
+                if true_at >= max_y_excl - 1 {
+                    return FoldedCond::Const(true);
+                }
+                if false_at <= min_y && true_at < min_y {
+                    return FoldedCond::Const(false);
+                }
+                let inv_span = if false_at > true_at {
+                    1.0 / f64::from(false_at - true_at)
+                } else {
+                    0.0
+                };
+                let random = if context.legacy_random_source {
+                    let mut root = LegacyRand::from_seed(context.world_seed);
+                    let root_seed = root.next_i64();
+                    let mut derived =
+                        LegacyRand::from_seed((i64::from(vg.random_hash) ^ root_seed) as u64);
+                    GradientRandom::Legacy(derived.next_i64() as u64)
+                } else {
+                    GradientRandom::Xoroshiro(
+                        context
+                            .random_deriver
+                            .from_lo_and_hi(vg.random_lo, vg.random_hi)
+                            .next_splitter(),
+                    )
+                };
+                CompiledCondition::VerticalGradient {
+                    true_at,
+                    false_at,
+                    inv_span,
+                    random,
+                }
+            }
+            MaterialCondition::YAbove(ay) => CompiledCondition::YAbove {
+                anchor_y: ay.anchor.resolve_y(
+                    context.min_y as i16,
+                    context.height,
+                    context.sea_level,
+                ),
+                surface_depth_multiplier: ay.surface_depth_multiplier,
+                add_stone_depth: ay.add_stone_depth,
+            },
+            MaterialCondition::Water(w) => CompiledCondition::Water {
+                offset: w.offset,
+                surface_depth_multiplier: w.surface_depth_multiplier,
+                add_stone_depth: w.add_stone_depth,
+            },
+            MaterialCondition::Temperature => CompiledCondition::Temperature,
+            MaterialCondition::Steep => CompiledCondition::Steep,
+            MaterialCondition::Not(not) => {
+                return match self.compile_condition(not.invert, surface_biomes, context) {
+                    FoldedCond::Const(v) => FoldedCond::Const(!v),
+                    FoldedCond::Dynamic(inner) => {
+                        let idx = self.conditions.len() as u32;
+                        self.conditions.push(CompiledCondition::Not(inner));
+                        FoldedCond::Dynamic(idx)
+                    }
+                };
+            }
+            MaterialCondition::Hole(_) => CompiledCondition::Hole,
+            MaterialCondition::AbovePreliminarySurface(_) => {
+                CompiledCondition::AbovePreliminarySurface
+            }
+            MaterialCondition::StoneDepth(sd) => {
+                let is_ceiling = matches!(sd.surface_type, VerticalSurfaceType::Ceiling);
+                if is_ceiling {
+                    self.uses_ceiling = true;
+                }
+                CompiledCondition::StoneDepth {
+                    offset: sd.offset,
+                    add_surface_depth: sd.add_surface_depth,
+                    secondary_depth_range: sd.secondary_depth_range,
+                    is_ceiling,
+                }
+            }
+        };
+        let idx = self.conditions.len() as u32;
+        self.conditions.push(compiled);
+        FoldedCond::Dynamic(idx)
+    }
+
+    fn compile_rule(
+        &mut self,
+        rule: &'static MaterialRule,
+        surface_biomes: &SurfaceBiomeNeighborhood,
+        has_ore_vein: bool,
+        context: &MaterialRuleContext,
+    ) -> Option<u32> {
+        match rule {
+            MaterialRule::Badlands(_) => {
+                let idx = self.nodes.len() as u32;
+                self.nodes.push(CompiledRule::Badlands);
+                Some(idx)
+            }
+            MaterialRule::Block(block) => {
+                let idx = self.nodes.len() as u32;
+                self.nodes.push(CompiledRule::Block(block.result_state));
+                Some(idx)
+            }
+            MaterialRule::OreVein(ore_vein) => {
+                if !has_ore_vein {
+                    return None;
+                }
+                let idx = self.nodes.len() as u32;
+                self.nodes.push(CompiledRule::OreVein(ore_vein));
+                Some(idx)
+            }
+            MaterialRule::Condition(condition) => {
+                match self.compile_condition(&condition.if_true, surface_biomes, context) {
+                    FoldedCond::Const(false) => None,
+                    FoldedCond::Const(true) => {
+                        self.compile_rule(condition.then_run, surface_biomes, has_ore_vein, context)
+                    }
+                    FoldedCond::Dynamic(cond) => {
+                        let then_run = self.compile_rule(
+                            condition.then_run,
+                            surface_biomes,
+                            has_ore_vein,
+                            context,
+                        )?;
+                        let idx = self.nodes.len() as u32;
+                        self.nodes.push(CompiledRule::Condition { cond, then_run });
+                        Some(idx)
+                    }
+                }
+            }
+            MaterialRule::Sequence(sequence) => {
+                let mut local_children = Vec::with_capacity(sequence.sequence.len());
+                for seq in sequence.sequence {
+                    let Some(child) = self.compile_rule(seq, surface_biomes, has_ore_vein, context)
+                    else {
+                        continue;
+                    };
+                    match self.nodes[child as usize] {
+                        CompiledRule::Sequence { start, len } => {
+                            let s = start as usize;
+                            local_children.extend_from_slice(&self.children[s..s + len as usize]);
+                        }
+                        CompiledRule::Block(_) | CompiledRule::Badlands => {
+                            local_children.push(child);
+                            break;
+                        }
+                        _ => local_children.push(child),
+                    }
+                }
+                match local_children.len() {
+                    0 => None,
+                    1 => Some(local_children[0]),
+                    _ => {
+                        let start = self.children.len() as u32;
+                        let len = local_children.len() as u32;
+                        self.children.extend_from_slice(&local_children);
+                        let idx = self.nodes.len() as u32;
+                        self.nodes.push(CompiledRule::Sequence { start, len });
+                        Some(idx)
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn try_apply(
+        &self,
+        chunk: &mut ProtoChunk,
+        context: &mut MaterialRuleContext,
+        surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
+    ) -> Option<&'static BlockState> {
+        self.eval_rule(self.root?, chunk, context, surface_height_estimate_sampler)
+    }
+
+    #[inline]
+    fn eval_rule(
+        &self,
+        node_idx: u32,
+        chunk: &mut ProtoChunk,
+        context: &mut MaterialRuleContext,
+        surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
+    ) -> Option<&'static BlockState> {
+        match self.nodes[node_idx as usize] {
+            CompiledRule::Block(state) => Some(state),
+            CompiledRule::Badlands => Some(BadLandsMaterialRule::try_apply(context)),
+            CompiledRule::OreVein(ore_vein) => context.try_apply_ore_vein(ore_vein),
+            CompiledRule::Condition { cond, then_run } => {
+                if self.eval_cond(cond, chunk, context, surface_height_estimate_sampler) {
+                    self.eval_rule(then_run, chunk, context, surface_height_estimate_sampler)
+                } else {
+                    None
+                }
+            }
+            CompiledRule::Sequence { start, len } => {
+                let s = start as usize;
+                for &child in &self.children[s..s + len as usize] {
+                    if let Some(state) =
+                        self.eval_rule(child, chunk, context, surface_height_estimate_sampler)
+                    {
+                        return Some(state);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    #[inline]
+    #[expect(clippy::too_many_lines)]
+    fn eval_cond(
+        &self,
+        cond_idx: u32,
+        chunk: &mut ProtoChunk,
+        context: &mut MaterialRuleContext,
+        surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
+    ) -> bool {
+        match &self.conditions[cond_idx as usize] {
+            CompiledCondition::BiomeMask(mask) => {
+                let id = context.get_biome(chunk).id;
+                id < 128 && (*mask & (1u128 << id)) != 0
+            }
+            CompiledCondition::Biome(biome_is) => {
+                BiomeMaterialCondition::test(biome_is, chunk, context)
+            }
+            CompiledCondition::NoiseThreshold { cond, cached } => {
+                let key = context.unique_horizontal_pos_value;
+                let (cached_key, cached_val) = cached.get();
+                if cached_key == key {
+                    cached_val
+                } else {
+                    let result = test_noise_threshold(cond, 0, context);
+                    cached.set((key, result));
+                    result
+                }
+            }
+            CompiledCondition::NoiseThreshold3d(nt) => {
+                test_noise_threshold(nt, context.block_pos_y, context)
+            }
+            CompiledCondition::VerticalGradient {
+                true_at,
+                false_at,
+                inv_span,
+                random,
+            } => {
+                let block_y = context.block_pos_y;
+                if block_y <= *true_at {
+                    return true;
+                }
+                if block_y >= *false_at {
+                    return false;
+                }
+                let mapped = 1.0 - f64::from(block_y - *true_at) * *inv_span;
+                match random {
+                    GradientRandom::Xoroshiro(splitter) => {
+                        let mut rng =
+                            splitter.split_pos(context.block_pos_x, block_y, context.block_pos_z);
+                        f64::from(rng.next_f32()) < mapped
+                    }
+                    GradientRandom::Legacy(derived_seed) => {
+                        let pos_seed =
+                            hash_block_pos(context.block_pos_x, block_y, context.block_pos_z)
+                                as u64;
+                        let mut block_rand = LegacyRand::from_seed(pos_seed ^ *derived_seed);
+                        f64::from(block_rand.next_f32()) < mapped
+                    }
+                }
+            }
+            CompiledCondition::YAbove {
+                anchor_y,
+                surface_depth_multiplier,
+                add_stone_depth,
+            } => {
+                context.block_pos_y
+                    + if *add_stone_depth {
+                        context.stone_depth_above
+                    } else {
+                        0
+                    }
+                    >= *anchor_y + context.run_depth * *surface_depth_multiplier
+            }
+            CompiledCondition::Water {
+                offset,
+                surface_depth_multiplier,
+                add_stone_depth,
+            } => {
+                context.fluid_height == i32::MIN
+                    || context.block_pos_y
+                        + if *add_stone_depth {
+                            context.stone_depth_above
+                        } else {
+                            0
+                        }
+                        >= context.fluid_height
+                            + *offset
+                            + context.run_depth * *surface_depth_multiplier
+            }
+            CompiledCondition::Temperature => {
+                let biome = context.get_biome(chunk);
+                biome.weather.compute_temperature(
+                    context.block_pos_x as f64,
+                    context.block_pos_y,
+                    context.block_pos_z as f64,
+                    context.sea_level,
+                ) < 0.15f32
+            }
+            CompiledCondition::Steep => {
+                if let Some(steep) = context.steep_material_condition {
+                    steep
+                } else {
+                    *context.computed_steep_condition.get_or_insert_with(|| {
+                        steep_material_condition(chunk, context.block_pos_x, context.block_pos_z)
+                    })
+                }
+            }
+            CompiledCondition::Not(inner) => {
+                !self.eval_cond(*inner, chunk, context, surface_height_estimate_sampler)
+            }
+            CompiledCondition::Hole => HoleMaterialCondition::test(context),
+            CompiledCondition::AbovePreliminarySurface => {
+                SurfaceMaterialCondition::test(context, surface_height_estimate_sampler)
+            }
+            CompiledCondition::StoneDepth {
+                offset,
+                add_surface_depth,
+                secondary_depth_range,
+                is_ceiling,
+            } => {
+                let stone_depth = if *is_ceiling {
+                    context.stone_depth_below
+                } else {
+                    context.stone_depth_above
+                };
+                let depth = if *add_surface_depth {
+                    context.run_depth
+                } else {
+                    0
+                };
+                let depth_range = if *secondary_depth_range == 0 {
+                    0
+                } else {
+                    let sec = f64::from(context.get_secondary_depth());
+                    (f64::midpoint(sec, 1.0) * f64::from(*secondary_depth_range)) as i32
+                };
+                stone_depth <= 1 + *offset + depth + depth_range
+            }
+        }
+    }
+}

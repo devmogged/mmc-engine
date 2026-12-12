@@ -301,9 +301,11 @@ impl BlockBehaviour for BubbleColumnBlock {
         match reconcile_action(block, state, below_block, below_state) {
             ReconcileAction::SetBubble(kind) => {
                 let new_state = bubble_column_state(kind);
-                args.world
-                    .set_block_state(args.position, new_state, BlockFlags::NOTIFY_ALL);
-                schedule_reconcile(args.world, args.position.up(), CREATE_DELAY_TICKS);
+                if state != new_state {
+                    args.world
+                        .set_block_state(args.position, new_state, BlockFlags::NOTIFY_ALL);
+                    schedule_reconcile(args.world, args.position.up(), CREATE_DELAY_TICKS);
+                }
             }
             ReconcileAction::RestoreWater => {
                 args.world.set_block_state(

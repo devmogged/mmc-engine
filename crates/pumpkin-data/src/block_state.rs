@@ -27,10 +27,10 @@ pub struct BlockState {
     pub piston_behavior: PistonBehavior,
     /// Overrides the base block hardness for this specific state if necessary.
     pub hardness: f32,
-    /// Indices into a global voxel-shape registry for physical entity collisions.
-    pub collision_shapes: &'static [u16],
-    /// Indices into a global voxel-shape registry for the selection highlight box.
-    pub outline_shapes: &'static [u16],
+    /// Compact handle into `SHAPE_INDEX_POOL` for physical entity collisions.
+    pub collision_shapes: ShapeSlice,
+    /// Compact handle into `SHAPE_INDEX_POOL` for the selection highlight box.
+    pub outline_shapes: ShapeSlice,
     /// How much light is subtracted as it passes through this block (0 for transparent, 15 for opaque).
     pub opacity: u8,
     /// Index into [`SOUND_TYPES`], see [`Self::get_sound_type`].
@@ -39,6 +39,47 @@ pub struct BlockState {
     /// Set to `u16::MAX` if the block does not hold NBT data.
     pub block_entity_type: u16,
 }
+
+/// Compact 2-byte handle into [`crate::block_properties::SHAPE_INDEX_POOL`]
+/// (12-bit offset + 4-bit length, 0..=15). Keeps [`BlockState`] pointer-free so
+/// `BLOCK_STATES` lives in pure `.rodata` with zero dynamic relocations.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct ShapeSlice(u16);
+
+impl ShapeSlice {
+    pub const EMPTY: Self = Self(0);
+
+    #[inline]
+    #[must_use]
+    pub const fn new(offset: u16, len: u8) -> Self {
+        assert!(offset < 4096, "ShapeSlice offset exceeds 12-bit range");
+        assert!(len <= 15, "ShapeSlice length exceeds 4-bit range");
+        Self((offset << 4) | (len as u16))
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        (self.0 & 0x0F) == 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn len(self) -> usize {
+        (self.0 & 0x0F) as usize
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn as_slice(self) -> &'static [u16] {
+        let start = (self.0 >> 4) as usize;
+        let len = (self.0 & 0x0F) as usize;
+        &crate::block_properties::SHAPE_INDEX_POOL[start..start + len]
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<BlockState>() == 24);
 
 /// Helper struct to ensure the validity of `BlockStateIds` parsed from external sources.
 /// Every [`BlockStateId`] is guaranteed to correspond to a valid [`BlockState`].
@@ -312,7 +353,7 @@ impl BlockState {
     }
 
     pub fn get_block_collision_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
-        self.shapes(self.collision_shapes, false)
+        self.shapes(self.collision_shapes.as_slice(), false)
     }
 
     /// Returns block-local collision shapes with vanilla's coordinate-derived offset applied.
@@ -354,7 +395,7 @@ impl BlockState {
     }
 
     pub fn get_block_outline_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
-        let base_shapes = self.shapes(self.outline_shapes, true);
+        let base_shapes = self.shapes(self.outline_shapes.as_slice(), true);
 
         let water_shape = self
             .is_waterlogged()
@@ -389,7 +430,7 @@ impl BlockState {
 
     /// Block-local outline without fluid or position-dependent visual offsets.
     pub fn get_block_selection_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
-        self.shapes(self.outline_shapes, true)
+        self.shapes(self.outline_shapes.as_slice(), true)
     }
 
     #[must_use]

@@ -484,3 +484,92 @@ impl PathType {
         )
     }
 }
+
+impl PathType {
+    pub const ALL: [Self; PATH_TYPE_COUNT] = [
+        Self::Blocked,
+        Self::Open,
+        Self::Walkable,
+        Self::WalkableDoor,
+        Self::Trapdoor,
+        Self::PowderSnow,
+        Self::DangerPowderSnow,
+        Self::Fence,
+        Self::Lava,
+        Self::Water,
+        Self::WaterBorder,
+        Self::Rail,
+        Self::UnpassableRail,
+        Self::DangerFire,
+        Self::DamageFire,
+        Self::DangerOther,
+        Self::DamageOther,
+        Self::DoorOpen,
+        Self::DoorWoodClosed,
+        Self::DoorIronClosed,
+        Self::Breach,
+        Self::Leaves,
+        Self::StickyHoney,
+        Self::Cocoa,
+        Self::DamageCautious,
+        Self::DangerTrapdoor,
+        Self::BigMobsCloseToDanger,
+    ];
+}
+
+/// Compact zero-allocation bitset over `PathType` (27 variants fit in `u32`).
+/// Iterates in ascending discriminant order (matching `sort()` + `dedup()`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PathTypeSet(u32);
+
+impl PathTypeSet {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
+    #[inline]
+    pub const fn insert(&mut self, ty: PathType) {
+        self.0 |= 1u32 << (ty as u32);
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, ty: PathType) -> bool {
+        (self.0 & (1u32 << (ty as u32))) != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn single(self) -> Option<PathType> {
+        if self.0.is_power_of_two() {
+            let idx = self.0.trailing_zeros() as usize;
+            if idx < PATH_TYPE_COUNT {
+                return Some(PathType::ALL[idx]);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn iter(self) -> PathTypeSetIter {
+        PathTypeSetIter(self.0)
+    }
+}
+
+pub struct PathTypeSetIter(u32);
+
+impl Iterator for PathTypeSetIter {
+    type Item = PathType;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.0 == 0 {
+            return None;
+        }
+        let idx = self.0.trailing_zeros() as usize;
+        self.0 &= self.0 - 1;
+        PathType::ALL.get(idx).copied()
+    }
+}

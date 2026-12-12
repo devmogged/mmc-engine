@@ -3,8 +3,8 @@ use serde_json::Value;
 use super::{
     DynamicLootCondition as Condition, DynamicLootEntry as Entry,
     DynamicLootEntryKind as EntryKind, DynamicLootFunction as Function, DynamicLootPool as Pool,
-    DynamicLootTable as Table, LootBonusFormula, LootEntityTarget, LootFunctionKind,
-    LootNumberProvider, LootStewEffect,
+    DynamicLootTable as Table, LootBonusFormula, LootEnchantments, LootEntityTarget,
+    LootFunctionKind, LootNumberProvider, LootStewEffect,
 };
 
 const MAX_PREDICATE_DEPTH: usize = 128;
@@ -56,6 +56,32 @@ fn many(value: &Value) -> &[Value] {
     value
         .as_array()
         .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
+}
+
+fn enchant_with_levels(function: &Value) -> Option<LootFunctionKind> {
+    let options = match function.get("options") {
+        None => LootEnchantments::All,
+        Some(value) => {
+            if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
+                let id = if tag.contains(':') {
+                    tag.to_owned()
+                } else {
+                    format!("minecraft:{tag}")
+                };
+                LootEnchantments::Tag(id.into())
+            } else {
+                let ids = many(value)
+                    .iter()
+                    .map(|id| Some(id.as_str()?.to_owned().into()))
+                    .collect::<Option<Vec<_>>>()?;
+                LootEnchantments::Direct(ids.into())
+            }
+        }
+    };
+    Some(LootFunctionKind::EnchantWithLevels {
+        levels: provider(function.get("levels")?)?,
+        options,
+    })
 }
 
 fn stew_effects(function: &Value) -> Option<Vec<LootStewEffect>> {
@@ -552,6 +578,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                         LootFunctionKind::LimitCount { min, max }
                     }
                     "explosion_decay" => LootFunctionKind::ExplosionDecay,
+                    "enchant_with_levels" => enchant_with_levels(function)?,
                     "set_stew_effect" => {
                         LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
                     }

@@ -557,9 +557,9 @@ pub trait PathNavigationTrait: Send + Sync {
 }
 
 pub struct PathNavigation {
-    pub current_goal: Option<NavigatorGoal>,
+    pub current_goal: Option<Box<NavigatorGoal>>,
     pub evaluator: EvaluatorKind,
-    pub path: Option<Path>,
+    pub path: Option<Box<Path>>,
     pub speed_modifier: f64,
     pub tick_count: u32,
     pub last_stuck_check: u32,
@@ -576,7 +576,7 @@ pub struct PathNavigation {
     pub max_visited_nodes_multiplier: f32,
     pub is_stuck: bool,
     pub required_path_length: f32,
-    pub path_type_overrides: FxHashMap<PathType, f32>,
+    pub path_type_overrides: Option<Box<Vec<(PathType, f32)>>>,
     has_pending_path: bool,
     pub can_float: bool,
     pub can_walk_over_fences: bool,
@@ -635,7 +635,7 @@ impl PathNavigation {
             max_visited_nodes_multiplier: 1.0,
             is_stuck: false,
             required_path_length: 16.0,
-            path_type_overrides: FxHashMap::default(),
+            path_type_overrides: None,
             has_pending_path: false,
             can_float: false,
             can_walk_over_fences: false,
@@ -655,7 +655,7 @@ impl PathNavigation {
     }
 
     pub fn set_progress(&mut self, goal: NavigatorGoal) {
-        if self.path.as_ref().is_some_and(Path::is_fixed) {
+        if self.path.as_deref().is_some_and(Path::is_fixed) {
             self.path = None;
         }
         self.is_idle.store(false, Ordering::Relaxed);
@@ -663,7 +663,7 @@ impl PathNavigation {
         self.last_stuck_check = self.tick_count;
         self.last_stuck_check_pos = goal.current_progress;
         self.has_pending_path = true;
-        self.current_goal = Some(goal);
+        self.current_goal = Some(Box::new(goal));
         self.reset_stuck_timeout();
     }
 
@@ -680,9 +680,9 @@ impl PathNavigation {
         finder.debug.as_deref()
     }
 
-    pub const fn set_speed(&mut self, speed: f64) {
+    pub fn set_speed(&mut self, speed: f64) {
         self.speed_modifier = speed;
-        if let Some(goal) = &mut self.current_goal {
+        if let Some(goal) = self.current_goal.as_deref_mut() {
             goal.speed = speed;
         }
     }
@@ -701,7 +701,7 @@ impl PathNavigation {
             world.navigation_change_sequence.load(Ordering::Acquire),
         ));
         self.target_pos = Some(path.get_target());
-        self.path = Some(path);
+        self.path = Some(Box::new(path));
         self.sync_world_navigation_index(entity);
     }
 
@@ -739,7 +739,7 @@ impl PathNavigation {
     }
 
     fn target(&self, entity: &LivingEntity) -> Option<NavigationTarget> {
-        let path = self.path.as_ref().filter(|path| !path.is_done())?;
+        let path = self.path.as_deref().filter(|path| !path.is_done())?;
         Some(NavigationTarget {
             position: path.get_next_entity_pos(entity.entity.width())?,
             speed_modifier: self.speed_modifier,
@@ -747,14 +747,26 @@ impl PathNavigation {
     }
 
     pub fn set_pathfinding_malus(&mut self, path_type: PathType, malus: f32) {
-        self.path_type_overrides.insert(path_type, malus);
+        let overrides = self
+            .path_type_overrides
+            .get_or_insert_with(|| Box::new(Vec::new()));
+        if let Some((_, existing)) = overrides.iter_mut().find(|(ty, _)| *ty == path_type) {
+            *existing = malus;
+        } else {
+            overrides.push((path_type, malus));
+        }
     }
 
     #[must_use]
     pub fn get_pathfinding_malus(&self, path_type: PathType) -> f32 {
         self.path_type_overrides
-            .get(&path_type)
-            .copied()
+            .as_deref()
+            .and_then(|overrides| {
+                overrides
+                    .iter()
+                    .find(|(ty, _)| *ty == path_type)
+                    .map(|(_, malus)| *malus)
+            })
             .unwrap_or_else(|| path_type.get_malus())
     }
 
@@ -809,8 +821,10 @@ impl PathNavigation {
         mob_data.set_pathfinding_malus(PathType::Lava, -1.0);
         mob_data.set_pathfinding_malus(PathType::DangerOther, 8.0);
 
-        for (&path_type, &malus) in &self.path_type_overrides {
-            mob_data.set_pathfinding_malus(path_type, malus);
+        if let Some(overrides) = self.path_type_overrides.as_deref() {
+            for &(path_type, malus) in overrides {
+                mob_data.set_pathfinding_malus(path_type, malus);
+            }
         }
 
         self.evaluator.set_can_float(self.can_float);
@@ -847,12 +861,18 @@ impl PathNavigation {
         if !avoid_water {
             return self.compute_path(entity, destination, reach_range);
         }
-        let old = self.path_type_overrides.insert(PathType::Water, -1.0);
+        let old = self.path_type_overrides.as_deref().and_then(|overrides| {
+            overrides
+                .iter()
+                .find(|(ty, _)| *ty == PathType::Water)
+                .map(|(_, malus)| *malus)
+        });
+        self.set_pathfinding_malus(PathType::Water, -1.0);
         let path = self.compute_path(entity, destination, reach_range);
         if let Some(malus) = old {
-            self.path_type_overrides.insert(PathType::Water, malus);
-        } else {
-            self.path_type_overrides.remove(&PathType::Water);
+            self.set_pathfinding_malus(PathType::Water, malus);
+        } else if let Some(overrides) = self.path_type_overrides.as_deref_mut() {
+            overrides.retain(|(ty, _)| *ty != PathType::Water);
         }
         path
     }
@@ -943,7 +963,7 @@ impl PathNavigation {
             && let Some(path) = &self.path
             && !path.is_done()
         {
-            return Some(path.clone());
+            return Some((**path).clone());
         }
         let path = self.compute_path(entity, target.0.to_f64(), reach_range);
         if let Some(path) = &path {
@@ -974,7 +994,7 @@ impl PathNavigation {
             && !path.is_done()
             && targets.contains(&target)
         {
-            return Some(path.clone());
+            return Some((**path).clone());
         }
         let path = self.compute_path_to_targets(entity, targets, reach_range);
         if let Some(path) = &path {
@@ -989,7 +1009,7 @@ impl PathNavigation {
         if self.has_delayed_recomputation {
             return false;
         }
-        let Some(path) = self.path.as_ref().filter(|path| !path.is_done()) else {
+        let Some(path) = self.path.as_deref().filter(|path| !path.is_done()) else {
             return false;
         };
         let Some(end) = path.get_end_node() else {
@@ -1001,7 +1021,7 @@ impl PathNavigation {
     }
 
     fn recompute_path(&mut self, entity: &LivingEntity) {
-        if self.path.as_ref().is_some_and(Path::is_fixed) {
+        if self.path.as_deref().is_some_and(Path::is_fixed) {
             self.has_delayed_recomputation = false;
             self.stop();
             return;
@@ -1013,7 +1033,9 @@ impl PathNavigation {
             self.has_delayed_recomputation = true;
         } else if let Some(target) = self.target_pos {
             self.path = None;
-            self.path = self.create_path(entity, target.0.to_f64(), self.reach_range);
+            self.path = self
+                .create_path(entity, target.0.to_f64(), self.reach_range)
+                .map(Box::new);
             self.time_last_recompute = world_age;
             self.has_delayed_recomputation = false;
             self.sync_world_navigation_index(entity);
@@ -1026,13 +1048,13 @@ impl PathNavigation {
         }
         if self.has_pending_path {
             self.has_pending_path = false;
-            if let Some(goal) = self.current_goal {
+            if let Some(goal) = self.current_goal.as_deref() {
                 // Vanilla moveTo(Path): an equivalent route keeps the installed path and its progress.
                 match self.create_path(entity, goal.destination, 1) {
-                    Some(path) if path.same_as(self.path.as_ref()) => {}
-                    path => self.path = path,
+                    Some(path) if path.same_as(self.path.as_deref()) => {}
+                    path => self.path = path.map(Box::new),
                 }
-                if self.path.as_ref().is_some_and(|path| !path.is_done()) {
+                if self.path.as_deref().is_some_and(|path| !path.is_done()) {
                     self.trim_path(entity);
                 }
                 self.sync_world_navigation_index(entity);
@@ -1381,7 +1403,7 @@ impl PathNavigationTrait for GroundPathNavigation {
     }
 
     fn is_done(&self) -> bool {
-        self.inner.path.as_ref().is_none_or(Path::is_done)
+        self.inner.path.as_deref().is_none_or(Path::is_done)
     }
 
     fn is_in_progress(&self) -> bool {
@@ -1393,11 +1415,11 @@ impl PathNavigationTrait for GroundPathNavigation {
     }
 
     fn get_path(&self) -> Option<&Path> {
-        self.inner.path.as_ref()
+        self.inner.path.as_deref()
     }
 
     fn get_path_mut(&mut self) -> Option<&mut Path> {
-        self.inner.path.as_mut()
+        self.inner.path.as_deref_mut()
     }
 
     fn get_path_type(&mut self, entity: &LivingEntity, position: BlockPos) -> PathType {
@@ -1487,7 +1509,7 @@ impl PathNavigationTrait for GroundPathNavigation {
             if self
                 .inner
                 .path
-                .as_ref()
+                .as_deref()
                 .map_or(0, path::Path::get_node_count)
                 == 0
             {
@@ -1675,7 +1697,7 @@ impl PathNavigationTrait for FlyingPathNavigation {
     }
 
     fn is_done(&self) -> bool {
-        self.inner.path.as_ref().is_none_or(Path::is_done)
+        self.inner.path.as_deref().is_none_or(Path::is_done)
     }
 
     fn is_in_progress(&self) -> bool {
@@ -1687,11 +1709,11 @@ impl PathNavigationTrait for FlyingPathNavigation {
     }
 
     fn get_path(&self) -> Option<&Path> {
-        self.inner.path.as_ref()
+        self.inner.path.as_deref()
     }
 
     fn get_path_mut(&mut self) -> Option<&mut Path> {
-        self.inner.path.as_mut()
+        self.inner.path.as_deref_mut()
     }
 
     fn get_path_type(&mut self, entity: &LivingEntity, position: BlockPos) -> PathType {
@@ -2006,7 +2028,7 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
     }
 
     fn is_done(&self) -> bool {
-        self.inner.path.as_ref().is_none_or(Path::is_done)
+        self.inner.path.as_deref().is_none_or(Path::is_done)
     }
 
     fn is_in_progress(&self) -> bool {
@@ -2018,11 +2040,11 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
     }
 
     fn get_path(&self) -> Option<&Path> {
-        self.inner.path.as_ref()
+        self.inner.path.as_deref()
     }
 
     fn get_path_mut(&mut self) -> Option<&mut Path> {
-        self.inner.path.as_mut()
+        self.inner.path.as_deref_mut()
     }
 
     fn get_path_type(&mut self, entity: &LivingEntity, position: BlockPos) -> PathType {
@@ -2611,7 +2633,7 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
     }
 
     fn is_done(&self) -> bool {
-        self.inner.path.as_ref().is_none_or(Path::is_done)
+        self.inner.path.as_deref().is_none_or(Path::is_done)
     }
 
     fn is_in_progress(&self) -> bool {
@@ -2623,11 +2645,11 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
     }
 
     fn get_path(&self) -> Option<&Path> {
-        self.inner.path.as_ref()
+        self.inner.path.as_deref()
     }
 
     fn get_path_mut(&mut self) -> Option<&mut Path> {
-        self.inner.path.as_mut()
+        self.inner.path.as_deref_mut()
     }
 
     fn get_path_type(&mut self, entity: &LivingEntity, position: BlockPos) -> PathType {

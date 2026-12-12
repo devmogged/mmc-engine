@@ -99,8 +99,20 @@ pub struct DataItem {
     pub is_default: bool,
 }
 
+fn push_boxed_item(slot: &mut Option<Box<[DataItem]>>, new_item: DataItem) {
+    match slot.take() {
+        None => *slot = Some(Box::new([new_item])),
+        Some(existing) => {
+            let mut vec = Vec::with_capacity(existing.len() + 1);
+            vec.extend(existing.into_vec());
+            vec.push(new_item);
+            *slot = Some(vec.into_boxed_slice());
+        }
+    }
+}
+
 pub struct SynchedEntityData {
-    items: Mutex<Vec<DataItem>>,
+    items: Mutex<Option<Box<[DataItem]>>>,
     is_dirty: AtomicBool,
 }
 
@@ -115,7 +127,7 @@ impl SynchedEntityData {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            items: Mutex::new(Vec::new()),
+            items: Mutex::new(None),
             is_dirty: AtomicBool::new(false),
         }
     }
@@ -144,10 +156,13 @@ impl SynchedEntityData {
             dirty: false,
             is_default: true,
         };
-        if let Some(existing) = items.iter_mut().find(|item| item.tracked == tracked) {
+        if let Some(existing) = items
+            .as_deref_mut()
+            .and_then(|slice| slice.iter_mut().find(|item| item.tracked == tracked))
+        {
             *existing = new_item;
         } else {
-            items.push(new_item);
+            push_boxed_item(&mut items, new_item);
         }
     }
 
@@ -186,7 +201,10 @@ impl SynchedEntityData {
                 .items
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(item) = items.iter_mut().find(|item| item.tracked == tracked) {
+            if let Some(item) = items
+                .as_deref_mut()
+                .and_then(|slice| slice.iter_mut().find(|item| item.tracked == tracked))
+            {
                 if item.canonical_bytes.as_slice() == scratch.as_slice() {
                     if force {
                         if item.serializer.is_none() {
@@ -202,13 +220,16 @@ impl SynchedEntityData {
                 item.dirty = true;
                 item.is_default = false;
             } else {
-                items.push(DataItem {
-                    tracked,
-                    serializer: Some(Box::new(holder)),
-                    canonical_bytes: CanonicalBytes::from_slice(&scratch),
-                    dirty: true,
-                    is_default: false,
-                });
+                push_boxed_item(
+                    &mut items,
+                    DataItem {
+                        tracked,
+                        serializer: Some(Box::new(holder)),
+                        canonical_bytes: CanonicalBytes::from_slice(&scratch),
+                        dirty: true,
+                        is_default: false,
+                    },
+                );
             }
             self.is_dirty.store(true, Ordering::Release);
             true
@@ -232,11 +253,12 @@ impl SynchedEntityData {
             .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let items = items.as_deref()?;
         let mut buf = Vec::new();
         let mut has_any = false;
 
         let is_canonical = *version == JavaMinecraftVersion::V_26_3;
-        for item in items.iter() {
+        for item in items {
             if item.dirty {
                 if is_canonical {
                     let bytes = item.canonical_bytes.as_slice();
@@ -271,8 +293,10 @@ impl SynchedEntityData {
             .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for item in items.iter_mut() {
-            item.dirty = false;
+        if let Some(items) = items.as_deref_mut() {
+            for item in items {
+                item.dirty = false;
+            }
         }
         self.is_dirty.store(false, Ordering::Release);
     }
@@ -285,9 +309,17 @@ impl SynchedEntityData {
             .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.retain(|item| item.tracked != tracked);
-        self.is_dirty
-            .store(items.iter().any(|item| item.dirty), Ordering::Release);
+        if let Some(existing) = items.take() {
+            let mut vec = existing.into_vec();
+            vec.retain(|item| item.tracked != tracked);
+            if vec.is_empty() {
+                self.is_dirty.store(false, Ordering::Release);
+            } else {
+                let any_dirty = vec.iter().any(|item| item.dirty);
+                *items = Some(vec.into_boxed_slice());
+                self.is_dirty.store(any_dirty, Ordering::Release);
+            }
+        }
     }
 
     /// Serializes every value that differs from the default the client assumes, or
@@ -300,11 +332,12 @@ impl SynchedEntityData {
             .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let items = items.as_deref()?;
         let mut buf = Vec::new();
         let mut has_any = false;
 
         let is_canonical = *version == JavaMinecraftVersion::V_26_3;
-        for item in items.iter() {
+        for item in items {
             if !item.is_default {
                 if is_canonical {
                     let bytes = item.canonical_bytes.as_slice();

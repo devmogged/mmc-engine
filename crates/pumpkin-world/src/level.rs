@@ -167,6 +167,7 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub loaded_chunks_gen: Arc<AtomicU64>,
     pub(crate) snapshot_epochs: Arc<SnapshotEpochs>,
     pub(crate) block_io_lock: IOLock,
     pub(crate) before_chunk_unload: Arc<OnceLock<Box<BeforeChunkUnload>>>,
@@ -463,6 +464,7 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_chunks_gen: Arc::new(AtomicU64::new(0)),
             snapshot_epochs: Arc::default(),
             block_io_lock: Arc::new((Mutex::default(), tokio::sync::Notify::new())),
             before_chunk_unload: Arc::new(OnceLock::new()),
@@ -542,6 +544,11 @@ impl Level {
     #[must_use]
     pub(crate) fn world_gen_if_initialized(&self) -> Option<Arc<WorldGenerator>> {
         self.world_gen.load_full()
+    }
+
+    pub(crate) fn evict_idle_io_caches(&self) {
+        self.chunk_saver.evict_idle();
+        self.entity_saver.evict_idle();
     }
 
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
@@ -867,13 +874,65 @@ impl Level {
         });
     }
 
+    #[inline]
+    fn sample_chunk_random_ticks(
+        chunk: &ChunkData,
+        samples_per_section: usize,
+        lcg: &mut u32,
+        ticks: &mut TickData,
+    ) {
+        let mut ticking_sections = chunk.section.randomly_ticking_sections().peekable();
+        if ticking_sections.peek().is_none() {
+            return;
+        }
+        let chunk_x_base = chunk.x * 16;
+        let chunk_z_base = chunk.z * 16;
+        let sections = chunk
+            .section
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let min_y = chunk.section.min_y;
+
+        for i in ticking_sections {
+            let y_base = min_y + (i as i32 * 16);
+            sections[i].sample_random_ticks(
+                lcg,
+                samples_per_section,
+                |x_off, y_in, z_off, block_state_id| {
+                    let tick_block = has_random_ticks(block_state_id);
+                    let tick_fluid = has_random_ticking_fluid(block_state_id);
+                    if !(tick_block || tick_fluid) {
+                        return;
+                    }
+                    let custom_block = tick_block && !block_state_id.is_vanilla();
+                    let position = BlockPos::new(
+                        chunk_x_base + x_off as i32,
+                        y_base + y_in as i32,
+                        chunk_z_base + z_off as i32,
+                    );
+                    if custom_block {
+                        ticks.content_random_ticks.push((position, block_state_id));
+                    }
+                    let tick_block = tick_block && !custom_block;
+                    if tick_block || tick_fluid {
+                        ticks.random_ticks.push(RandomTickSample {
+                            position,
+                            tick_block,
+                            tick_fluid,
+                        });
+                    }
+                },
+            );
+        }
+    }
+
     pub fn get_tick_data(
         &self,
         active_chunks: &FxHashSet<Vector2<i32>>,
         random_tick_speed: i64,
     ) -> TickData {
-        let samples_per_section = random_tick_speed.max(0);
-
+        let samples_per_section = random_tick_speed.max(0) as usize;
         let mut ticks = TickData {
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
@@ -881,60 +940,51 @@ impl Level {
             content_random_ticks: Vec::new(),
         };
 
-        // 1. Process active chunks (random ticks, block entities)
         if samples_per_section > 0 && !active_chunks.is_empty() {
-            let mut rng = rand::rng();
+            let mut lcg = rand::RngExt::random::<u32>(&mut rand::rng());
             for pos in active_chunks {
                 if let Some(chunk) = self.loaded_chunks.get(pos) {
-                    let chunk = chunk.value();
-                    let chunk_x_base = chunk.x * 16;
-                    let chunk_z_base = chunk.z * 16;
-                    // Use the bitmask to skip sections
-                    let mut ticking_sections = chunk.section.randomly_ticking_sections().peekable();
-                    if ticking_sections.peek().is_some() {
-                        let sections = chunk
-                            .section
-                            .block_sections
-                            .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let min_y = chunk.section.min_y;
-
-                        for i in ticking_sections {
-                            let y_base = min_y + (i as i32 * 16);
-                            for _ in 0..samples_per_section {
-                                let r = rand::RngExt::random::<u32>(&mut rng);
-                                let x_offset = (r & 0xF) as usize;
-                                let z_offset = (r >> 8 & 0xF) as usize;
-                                let y_in_section = ((r >> 4) & 0xF) as usize;
-
-                                let block_state_id =
-                                    sections[i].get(x_offset, y_in_section, z_offset);
-                                let tick_block = has_random_ticks(block_state_id);
-                                let tick_fluid = has_random_ticking_fluid(block_state_id);
-                                let custom_block = tick_block && !block_state_id.is_vanilla();
-                                let position = BlockPos::new(
-                                    chunk_x_base + x_offset as i32,
-                                    y_base + y_in_section as i32,
-                                    chunk_z_base + z_offset as i32,
-                                );
-                                if custom_block {
-                                    ticks.content_random_ticks.push((position, block_state_id));
-                                }
-                                let tick_block = tick_block && !custom_block;
-                                if tick_block || tick_fluid {
-                                    ticks.random_ticks.push(RandomTickSample {
-                                        position,
-                                        tick_block,
-                                        tick_fluid,
-                                    });
-                                }
-                            }
-                        }
-                    }
+                    Self::sample_chunk_random_ticks(
+                        chunk.value(),
+                        samples_per_section,
+                        &mut lcg,
+                        &mut ticks,
+                    );
                 }
             }
         }
+        self.collect_scheduled_ticks(&mut ticks);
+        ticks
+    }
 
+    pub fn get_tick_data_for_chunks(
+        &self,
+        active_chunks: &[(Vector2<i32>, SyncChunk)],
+        random_tick_speed: i64,
+    ) -> TickData {
+        let samples_per_section = random_tick_speed.max(0) as usize;
+        let mut ticks = TickData {
+            block_ticks: Vec::new(),
+            fluid_ticks: Vec::new(),
+            random_ticks: if samples_per_section > 0 {
+                Vec::with_capacity(active_chunks.len() * 3)
+            } else {
+                Vec::new()
+            },
+            content_random_ticks: Vec::new(),
+        };
+
+        if samples_per_section > 0 && !active_chunks.is_empty() {
+            let mut lcg = rand::RngExt::random::<u32>(&mut rand::rng());
+            for (_, chunk) in active_chunks {
+                Self::sample_chunk_random_ticks(chunk, samples_per_section, &mut lcg, &mut ticks);
+            }
+        }
+        self.collect_scheduled_ticks(&mut ticks);
+        ticks
+    }
+
+    fn collect_scheduled_ticks(&self, ticks: &mut TickData) {
         // 2. Process chunks with scheduled ticks
         // We collect keys first to avoid holding DashSet shard lock while accessing loaded_chunks (deadlock risk)
         if !self.chunks_with_scheduled_ticks.is_empty() {
@@ -972,8 +1022,6 @@ impl Level {
                 ticks.fluid_ticks.sort_unstable();
             }
         }
-
-        ticks
     }
 
     pub fn clean_entity_chunk(self: &Arc<Self>, chunk: &Vector2<i32>) {
@@ -1039,6 +1087,7 @@ impl Level {
         {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunks_gen.fetch_add(1, Ordering::Release);
         }
         if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
             self.chunks_with_scheduled_ticks.insert(pos);
@@ -1755,13 +1804,11 @@ impl Level {
         Biome::from_id(id)
     }
 
-    pub fn with_structure_spawn_bounds<R>(
+    pub fn with_chunk_structure_spawn_bounds<R>(
         &self,
-        position: &BlockPos,
+        chunk: &ChunkData,
         f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
-    ) -> Option<R> {
-        let chunk_pos = position.chunk_position();
-        let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
+    ) -> R {
         let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
             let world_gen = self.world_gen();
             let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &*world_gen else {
@@ -1781,7 +1828,17 @@ impl Level {
                 references.iter().map(|(k, col)| (*k, col.as_ref())),
             )
         });
-        Some(f(bounds))
+        f(bounds)
+    }
+
+    pub fn with_structure_spawn_bounds<R>(
+        &self,
+        position: &BlockPos,
+        f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
+    ) -> Option<R> {
+        let chunk_pos = position.chunk_position();
+        let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
+        Some(self.with_chunk_structure_spawn_bounds(&chunk, f))
     }
 
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {

@@ -8,7 +8,7 @@ const LEVEL: i32 = 1;
 
 /// Cap pooled zstd contexts so global Rayon workers don't pin dozens of multi-megabyte
 /// hash tables indefinitely after a save burst.
-const MAX_POOLED_COMPRESSORS: usize = 2;
+const MAX_POOLED_COMPRESSORS: usize = 8;
 
 static COMPRESSOR_POOL: Mutex<Vec<CompressContext>> = Mutex::new(Vec::new());
 
@@ -38,4 +38,13 @@ pub fn compress_append(input: &[u8], out: &mut Vec<u8>) -> Result<(), CompressEr
         pool.push(ctx);
     }
     result
+}
+
+/// Releases pooled zstd compression contexts when chunk I/O and generation are idle.
+pub fn clear_compressor_pool() {
+    let mut pool = COMPRESSOR_POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pool.clear();
+    pool.shrink_to_fit();
 }

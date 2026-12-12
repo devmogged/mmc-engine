@@ -91,6 +91,9 @@ where
     /// Writes every staged chunk and syncs the region files.
     fn flush_all(&self) -> impl Future<Output = Result<(), String>> + Send + '_;
 
+    /// Drops clean, unreferenced cached region files to reclaim memory when idle.
+    fn evict_idle(&self) {}
+
     /// Checks whether a chunk exists on disk or in pending saves without loading or decoding it.
     fn is_chunk_generated<'a>(
         &'a self,
@@ -159,6 +162,14 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     }
 
     fn encode_chunk(nbt: Bytes, config: &Self::Config) -> Result<Self::Encoded, ChunkWritingError>;
+
+    fn encode_chunk_with_hash(
+        nbt: Bytes,
+        _hash: u64,
+        config: &Self::Config,
+    ) -> Result<Self::Encoded, ChunkWritingError> {
+        Self::encode_chunk(nbt, config)
+    }
 
     /// Replaces the chunk at `index`. It is readable right away and reaches the disk on the
     /// next `flush`.

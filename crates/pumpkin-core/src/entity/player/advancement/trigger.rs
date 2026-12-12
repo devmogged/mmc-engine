@@ -281,16 +281,22 @@ impl Player {
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
         let to_finish = {
-            let Some(listeners) = adv.active_listeners.get(trigger_type) else {
+            if !adv.manager.enabled {
                 return;
-            };
+            }
 
+            let listeners = super::listeners_for_trigger(trigger_type);
             if listeners.is_empty() {
                 return;
             }
 
             let mut matched = Vec::new();
-            for listener in listeners {
+            for listener in listeners.iter() {
+                if let Some(progress) = adv.progress.map.get(listener.advancement)
+                    && (progress.is_done() || progress.is_criterion_done(listener.criterion))
+                {
+                    continue;
+                }
                 if predicate_matcher(&listener.conditions) {
                     matched.push((listener.advancement, listener.criterion));
                 }

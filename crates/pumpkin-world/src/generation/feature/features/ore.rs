@@ -23,6 +23,16 @@ thread_local! {
     };
 }
 
+/// Releases the pooled ore feature scratch buffers cached on the calling thread.
+pub(crate) fn clear_thread_local_ore_scratch() {
+    let _ = ORE_SCRATCH.try_with(|cell| {
+        if let Ok(mut scratch) = cell.try_borrow_mut() {
+            scratch.bit_set = Vec::new();
+            scratch.ds = Vec::new();
+        }
+    });
+}
+
 pub struct OreFeature {
     pub size: i32,
     pub discard_chance_on_air_exposure: f32,
@@ -145,6 +155,13 @@ impl OreFeature {
                 }
             }
 
+            let cache_targets = self
+                .targets
+                .iter()
+                .all(|t| t.target.is_deterministic_state_only());
+            let mut cached_state: Option<BlockStateId> = None;
+            let mut cached_target_idx: Option<usize> = None;
+
             for &[e_val, g_val, h_val, d_val] in ds.iter() {
                 if d_val < 0.0 {
                     continue;
@@ -172,8 +189,11 @@ impl OreFeature {
                             continue;
                         }
                         let base_idx = x_off + (v_val - y_bound) * horizontal_size;
+                        let half_z = (1.0 - u2_w2).sqrt() * d_val + 1e-6;
+                        let aa_lo = ((h_val - 0.5 - half_z).floor() as i32).max(p_bound);
+                        let aa_hi = ((h_val - 0.5 + half_z).ceil() as i32).min(s_bound);
 
-                        for aa_val in p_bound..=s_bound {
+                        for aa_val in aa_lo..=aa_hi {
                             let ab_val = (aa_val as f64 + 0.5 - h_val) * inv_d;
                             if u2_w2 + ab_val * ab_val >= 1.0 {
                                 continue;
@@ -194,18 +214,55 @@ impl OreFeature {
                             let pos_vec = Vector3::new(t_val, v_val, aa_val);
                             let block_state = GenerationCache::get_block_state(chunk, &pos_vec);
 
-                            for target in &self.targets {
-                                if Self::should_place(
-                                    self.discard_chance_on_air_exposure,
-                                    chunk,
-                                    block_state,
-                                    random,
-                                    target,
-                                    &mutable_pos,
-                                ) {
-                                    chunk.set_block_state(&pos_vec, target.state);
-                                    placed_blocks_count += 1;
-                                    break;
+                            if cache_targets {
+                                if cached_state != Some(block_state) {
+                                    cached_state = Some(block_state);
+                                    cached_target_idx = self
+                                        .targets
+                                        .iter()
+                                        .position(|t| t.target.test(block_state, v_val, random));
+                                }
+                                if let Some(idx) = cached_target_idx {
+                                    let target = &self.targets[idx];
+                                    if Self::should_not_discard(
+                                        random,
+                                        self.discard_chance_on_air_exposure,
+                                    ) || !Self::is_exposed_to_air(chunk, &mutable_pos)
+                                    {
+                                        chunk.set_block_state(&pos_vec, target.state);
+                                        placed_blocks_count += 1;
+                                    } else {
+                                        // Vanilla keeps trying the later targets after an air-exposure discard.
+                                        for target in &self.targets[idx + 1..] {
+                                            if Self::should_place(
+                                                self.discard_chance_on_air_exposure,
+                                                chunk,
+                                                block_state,
+                                                random,
+                                                target,
+                                                &mutable_pos,
+                                            ) {
+                                                chunk.set_block_state(&pos_vec, target.state);
+                                                placed_blocks_count += 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                for target in &self.targets {
+                                    if Self::should_place(
+                                        self.discard_chance_on_air_exposure,
+                                        chunk,
+                                        block_state,
+                                        random,
+                                        target,
+                                        &mutable_pos,
+                                    ) {
+                                        chunk.set_block_state(&pos_vec, target.state);
+                                        placed_blocks_count += 1;
+                                        break;
+                                    }
                                 }
                             }
                         }

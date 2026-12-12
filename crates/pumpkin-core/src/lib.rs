@@ -12,10 +12,9 @@ use crate::data::VanillaData;
 use crate::logging::{
     ConsoleWriter, GzipRollingLogger, PumpkinCommandCompleter, ReadlineLogWrapper,
 };
-use crate::net::bedrock::{
-    BedrockClient,
-    nethernet::{IceSocket, NetherNetListener, load_or_create_identity_key},
-};
+use crate::net::bedrock::BedrockClient;
+#[cfg(feature = "bedrock")]
+use crate::net::bedrock::nethernet::{IceSocket, NetherNetListener, load_or_create_identity_key};
 use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
@@ -311,6 +310,7 @@ pub enum ServerSetupError {
 pub struct PumpkinServer {
     pub server: Arc<Server>,
     pub tcp_listener: Option<TcpListener>,
+    #[cfg(feature = "bedrock")]
     pub nethernet_listener: Option<NetherNetListener>,
     /// Whether this instance owns the process: on shutdown, a standalone server also stops the
     /// process, while an embedded server only ends its own world.
@@ -358,6 +358,7 @@ impl PumpkinServer {
             None
         };
 
+        #[cfg(feature = "bedrock")]
         let ice_socket = Self::bind_bedrock_ice(&server).await?;
 
         let management = server.advanced_config.networking.management.clone();
@@ -405,11 +406,13 @@ impl PumpkinServer {
                 .map_err(ServerSetupError::TickerSpawn)?;
         };
 
+        #[cfg(feature = "bedrock")]
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
 
         Ok(Self {
             server,
             tcp_listener,
+            #[cfg(feature = "bedrock")]
             nethernet_listener,
             standalone,
         })
@@ -430,6 +433,7 @@ impl PumpkinServer {
         })
     }
 
+    #[cfg(feature = "bedrock")]
     async fn bind_nethernet(
         server: &Arc<Server>,
         ice_socket: Option<IceSocket>,
@@ -461,6 +465,7 @@ impl PumpkinServer {
     }
 
     /// Binds the UDP port used by Bedrock's `NetherNet` ICE agent.
+    #[cfg(feature = "bedrock")]
     async fn bind_bedrock_ice(server: &Arc<Server>) -> Result<Option<IceSocket>, ServerSetupError> {
         let config = &server.advanced_config.networking.bedrock;
         if !config.enabled || !config.nethernet.enabled {
@@ -695,7 +700,10 @@ impl PumpkinServer {
             },
 
             // Branch for Bedrock NetherNet connections negotiated over HTTP/WebRTC.
-            nethernet_result = resolve_some(self.nethernet_listener.as_ref(), NetherNetListener::accept) => {
+            nethernet_result = self.accept_nethernet() => {
+                #[cfg(not(feature = "bedrock"))]
+                let _ = (nethernet_result, bedrock_clients);
+                #[cfg(feature = "bedrock")]
                 if let Some((session, client_addr)) = nethernet_result {
                     let client_id = *master_client_id_counter;
                     *master_client_id_counter += 1;
@@ -740,6 +748,27 @@ impl PumpkinServer {
         true
     }
 
+    #[cfg(feature = "bedrock")]
+    async fn accept_nethernet(
+        &self,
+    ) -> Option<(
+        Arc<crate::net::bedrock::nethernet::NetherNetSession>,
+        SocketAddr,
+    )> {
+        resolve_some(self.nethernet_listener.as_ref(), NetherNetListener::accept).await
+    }
+
+    #[cfg(not(feature = "bedrock"))]
+    async fn accept_nethernet(
+        &self,
+    ) -> Option<(
+        Arc<crate::net::bedrock::nethernet::NetherNetSession>,
+        SocketAddr,
+    )> {
+        std::future::pending().await
+    }
+
+    #[cfg(feature = "bedrock")]
     fn spawn_bedrock_client_task(&self, client: Arc<BedrockClient>, tasks: &Arc<TaskTracker>) {
         let server = self.server.clone();
         tasks.spawn(async move {

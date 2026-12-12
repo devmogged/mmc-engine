@@ -31,6 +31,13 @@ impl<T> ShufflingList<T> {
         Self::default()
     }
 
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+        }
+    }
+
     pub fn add(&mut self, data: T, weight: i32) {
         self.entries.push(WeightedEntry {
             data,
@@ -43,7 +50,12 @@ impl<T> ShufflingList<T> {
     pub fn shuffle<R: Rng>(&mut self, rng: &mut R) {
         for entry in &mut self.entries {
             let sample: f32 = rng.random();
-            entry.rand_weight = -f64::from(sample).powf(f64::from(1.0f32 / entry.weight as f32));
+            let base = f64::from(sample);
+            entry.rand_weight = match entry.weight {
+                1 => -base,
+                2 => -base.sqrt(),
+                w => -base.powf(f64::from(1.0f32 / w as f32)),
+            };
         }
         self.entries
             .sort_by(|a, b| a.rand_weight.total_cmp(&b.rand_weight));

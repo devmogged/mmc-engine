@@ -779,9 +779,6 @@ impl Cache {
                 }
             }
             StagedChunkEnum::Lighting => {
-                const MAX_POOLED_LIGHT_ENGINES: usize = 4;
-                static LIGHT_ENGINE_POOL: std::sync::Mutex<Vec<crate::lighting::LightEngine>> =
-                    std::sync::Mutex::new(Vec::new());
                 let mut engine = LIGHT_ENGINE_POOL
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -824,4 +821,17 @@ impl Cache {
             StagedChunkEnum::None => {}
         }
     }
+}
+
+const MAX_POOLED_LIGHT_ENGINES: usize = 4;
+static LIGHT_ENGINE_POOL: std::sync::Mutex<Vec<crate::lighting::LightEngine>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Releases pooled lighting propagators when chunk generation is idle.
+pub(crate) fn clear_light_engine_pool() {
+    let mut pool = LIGHT_ENGINE_POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pool.clear();
+    pool.shrink_to_fit();
 }

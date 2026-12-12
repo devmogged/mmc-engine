@@ -137,12 +137,83 @@ pub(crate) fn run_brain_effects(
     still_present().then_some(updates)
 }
 
+pub type LazyActivityBuilder = fn(&dyn Mob, Activity) -> Option<ActivityData>;
+
+#[derive(Clone, Copy)]
+pub struct LazyActivityMeta<'a> {
+    pub activity: Activity,
+    pub conditions: &'a [(MemoryModuleId, MemoryStatus)],
+    pub memories_to_erase: &'a [MemoryModuleId],
+}
+
+impl<'a> LazyActivityMeta<'a> {
+    #[must_use]
+    pub const fn new(
+        activity: Activity,
+        conditions: &'a [(MemoryModuleId, MemoryStatus)],
+        memories_to_erase: &'a [MemoryModuleId],
+    ) -> Self {
+        Self {
+            activity,
+            conditions,
+            memories_to_erase,
+        }
+    }
+}
+
+/// Computes the union of required memory module bitmasks across a mob's lazy activities.
+/// Intended to be cached once in a `OnceLock<u128>` per mob archetype.
+#[must_use]
+pub fn activity_memory_mask(
+    meta: &[LazyActivityMeta<'_>],
+    build: impl Fn(Activity) -> Option<ActivityData>,
+) -> u128 {
+    let mut mask = 0u128;
+    for entry in meta {
+        if let Some(data) = build(entry.activity) {
+            for (_, behavior) in data.behaviors {
+                mask |= behavior.required_memories_mask();
+            }
+        }
+    }
+    mask
+}
+
+/// Checks that each lazy activity's conditions and erase list match the activity it builds.
+#[cfg(test)]
+pub(crate) fn assert_lazy_meta_matches(
+    meta: &[LazyActivityMeta<'_>],
+    build: impl Fn(Activity) -> Option<ActivityData>,
+) {
+    for entry in meta {
+        let data = build(entry.activity);
+        assert!(data.is_some(), "{:?} has no builder", entry.activity);
+        if let Some(data) = data {
+            assert_eq!(data.activity, entry.activity);
+            assert_eq!(
+                data.conditions.as_slice(),
+                entry.conditions,
+                "{:?}",
+                entry.activity
+            );
+            assert_eq!(
+                data.memories_to_erase_when_stopped.as_slice(),
+                entry.memories_to_erase,
+                "{:?}",
+                entry.activity
+            );
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Brain {
     identity: Option<Arc<()>>,
     state: BrainState,
     sensors: Vec<SensorEntry>,
     behaviors: Vec<(i32, Vec<ActivityBehaviors>)>,
+    lazy_activity_builder: Option<LazyActivityBuilder>,
+    materialized_activities: ActivitySet,
     next_callback: Option<(BrainCursor, Arc<()>)>,
 }
 
@@ -155,8 +226,9 @@ pub enum Schedule {
 pub struct BrainState {
     memories: MemoryStore,
     effects: Vec<BrainEffect>,
-    activity_requirements: Vec<Option<ActivityConditions>>,
-    activity_memories_to_erase: Vec<Option<Box<[MemoryModuleId]>>>,
+    registered_activities: ActivitySet,
+    activity_requirements: Vec<(Activity, ActivityConditions)>,
+    activity_memories_to_erase: Vec<(Activity, Box<[MemoryModuleId]>)>,
     core_activities: ActivitySet,
     active_activities: ActivitySet,
     default_activity: Activity,
@@ -169,6 +241,7 @@ impl Default for BrainState {
         let mut state = Self {
             memories: MemoryStore::default(),
             effects: Vec::new(),
+            registered_activities: ActivitySet::default(),
             activity_requirements: Vec::new(),
             activity_memories_to_erase: Vec::new(),
             core_activities: ActivitySet::single(Activity::Core),
@@ -371,11 +444,18 @@ impl BrainState {
     }
 
     fn erase_memories_for_other_activities_than(&mut self, activity: Activity) {
+        if self.activity_memories_to_erase.is_empty() {
+            return;
+        }
         for old in self.active_activities.iter() {
             if old == activity {
                 continue;
             }
-            if let Some(Some(memories)) = self.activity_memories_to_erase.get(old as usize) {
+            if let Some((_, memories)) = self
+                .activity_memories_to_erase
+                .iter()
+                .find(|(act, _)| *act == old)
+            {
                 for id in memories {
                     self.memories.erase(*id);
                 }
@@ -385,30 +465,64 @@ impl BrainState {
 
     #[must_use]
     pub fn activity_requirements_are_met(&self, activity: Activity) -> bool {
-        let Some(Some(mask)) = self.activity_requirements.get(activity as usize) else {
+        if !self.registered_activities.contains(activity) {
             return false;
-        };
-        self.check_mask(*mask)
+        }
+        self.activity_requirements
+            .iter()
+            .find(|(act, _)| *act == activity)
+            .is_none_or(|(_, mask)| self.check_mask(*mask))
     }
 }
 
 impl Brain {
-    pub fn add_activity(&mut self, data: ActivityData) {
-        let index = data.activity as usize;
-        let slots = activity::ALL_ACTIVITIES.len();
-        if self.state.activity_requirements.len() < slots {
-            self.state.activity_requirements.resize_with(slots, || None);
+    fn register_activity_metadata(
+        &mut self,
+        activity: Activity,
+        conditions: &[(MemoryModuleId, MemoryStatus)],
+        memories_to_erase_when_stopped: &[MemoryModuleId],
+    ) {
+        self.state.registered_activities.insert(activity);
+        if conditions.is_empty() {
             self.state
+                .activity_requirements
+                .retain(|(act, _)| *act != activity);
+        } else {
+            let mask = MemoryConditionMask::from_conditions(conditions);
+            if let Some((_, existing)) = self
+                .state
+                .activity_requirements
+                .iter_mut()
+                .find(|(act, _)| *act == activity)
+            {
+                *existing = mask;
+            } else {
+                self.state.activity_requirements.push((activity, mask));
+            }
+        }
+        if !memories_to_erase_when_stopped.is_empty() {
+            let boxed = memories_to_erase_when_stopped.to_vec().into_boxed_slice();
+            if let Some((_, existing)) = self
+                .state
                 .activity_memories_to_erase
-                .resize_with(slots, || None);
+                .iter_mut()
+                .find(|(act, _)| *act == activity)
+            {
+                *existing = boxed;
+            } else {
+                self.state
+                    .activity_memories_to_erase
+                    .push((activity, boxed));
+            }
         }
-        self.state.activity_requirements[index] =
-            Some(MemoryConditionMask::from_conditions(&data.conditions));
-        if !data.memories_to_erase_when_stopped.is_empty() {
-            self.state.activity_memories_to_erase[index] =
-                Some(data.memories_to_erase_when_stopped.into_boxed_slice());
-        }
-        for (priority, behavior) in data.behaviors {
+    }
+
+    fn add_activity_behaviors(
+        &mut self,
+        activity: Activity,
+        behaviors: Vec<(i32, Box<dyn behavior::BehaviorControl>)>,
+    ) {
+        for (priority, behavior) in behaviors {
             self.state
                 .memories
                 .register_mask(behavior.required_memories_mask());
@@ -422,10 +536,10 @@ impl Brain {
             let activities = &mut self.behaviors[pos].1;
             let group = activities
                 .iter()
-                .position(|group| group.activity == data.activity)
+                .position(|group| group.activity == activity)
                 .unwrap_or_else(|| {
                     activities.push(ActivityBehaviors {
-                        activity: data.activity,
+                        activity,
                         behaviors: Vec::new(),
                     });
                     activities.len() - 1
@@ -434,6 +548,37 @@ impl Brain {
             let count = activities.len();
             activities.sort_by_key(|group| activity_slot(group.activity, count));
         }
+    }
+
+    pub fn add_activity(&mut self, data: ActivityData) {
+        self.register_activity_metadata(
+            data.activity,
+            &data.conditions,
+            &data.memories_to_erase_when_stopped,
+        );
+        self.materialized_activities.insert(data.activity);
+        self.add_activity_behaviors(data.activity, data.behaviors);
+    }
+
+    fn materialize_active_activities(&mut self, mob: &dyn Mob) -> ActivitySet {
+        let Some(builder) = self.lazy_activity_builder else {
+            return ActivitySet::default();
+        };
+        let missing = self
+            .state
+            .active_activities
+            .difference(self.materialized_activities);
+        if missing.is_empty() {
+            return ActivitySet::default();
+        }
+        for activity in missing.iter() {
+            self.materialized_activities.insert(activity);
+            if let Some(data) = builder(mob, activity) {
+                self.add_activity_behaviors(data.activity, data.behaviors);
+            }
+        }
+        self.compact();
+        missing
     }
 
     fn apply_pending_memory_clear(state: &mut BrainState, mob: &dyn Mob) {
@@ -582,6 +727,9 @@ impl Brain {
         time: i64,
         first: usize,
     ) -> Vec<BrainEffect> {
+        if first == 0 {
+            self.materialize_active_activities(mob);
+        }
         let mut offset = 0;
         for group in self
             .behaviors
@@ -608,6 +756,33 @@ impl Brain {
                     return self.take_effects_at(BrainCursor::Start(start + index + 1));
                 }
                 Self::apply_pending_memory_clear(&mut self.state, mob);
+            }
+        }
+        let newly = self.materialize_active_activities(mob);
+        if !newly.is_empty() {
+            for group in self
+                .behaviors
+                .iter_mut()
+                .flat_map(|(_, groups)| groups.iter_mut())
+            {
+                if !newly.contains(group.activity) || !self.state.is_active(group.activity) {
+                    continue;
+                }
+                for behavior in &mut group.behaviors {
+                    if behavior.status() != Status::Stopped {
+                        continue;
+                    }
+                    behavior.try_start(&mut BrainTick {
+                        state: &mut self.state,
+                        world,
+                        mob,
+                        time,
+                    });
+                    if !self.state.effects.is_empty() {
+                        return self.take_effects_at(BrainCursor::Tick(0));
+                    }
+                    Self::apply_pending_memory_clear(&mut self.state, mob);
+                }
             }
         }
         self.advance_running_behaviors(world, mob, time, 0, false)
@@ -654,9 +829,25 @@ impl Brain {
         Vec::new()
     }
 
+    fn compact(&mut self) {
+        self.sensors.shrink_to_fit();
+        self.behaviors.shrink_to_fit();
+        for (_, groups) in &mut self.behaviors {
+            groups.shrink_to_fit();
+            for group in groups {
+                group.behaviors.shrink_to_fit();
+            }
+        }
+        self.state.activity_requirements.shrink_to_fit();
+        self.state.activity_memories_to_erase.shrink_to_fit();
+    }
+
     #[must_use]
     pub const fn is_brain_dead(&self) -> bool {
-        self.state.memories.is_empty() && self.sensors.is_empty() && self.behaviors.is_empty()
+        self.state.memories.is_empty()
+            && self.sensors.is_empty()
+            && self.behaviors.is_empty()
+            && self.lazy_activity_builder.is_none()
     }
 
     #[must_use]
@@ -740,6 +931,44 @@ impl BrainProvider {
         for data in (self.activities)(mob) {
             brain.add_activity(data);
         }
+        brain.compact();
+        brain.load_packed(packed);
+        brain.set_core_activities(ActivitySet::single(Activity::Core));
+        brain.use_default_activity();
+        brain
+    }
+
+    #[must_use]
+    pub fn make_lazy_brain(
+        &self,
+        mob: &dyn Mob,
+        packed: &PackedMemories,
+        extra_memory_mask: u128,
+        lazy_metadata: &[LazyActivityMeta<'_>],
+        builder: LazyActivityBuilder,
+    ) -> Brain {
+        let mut brain = Self::empty_brain();
+        for id in self.memory_types {
+            brain.memories.register(*id);
+        }
+        brain.memories.register_mask(extra_memory_mask);
+        let mut rng = mob.get_random();
+        for ty in self.sensor_types {
+            let sensor = SensorEntry::new(*ty, &mut rng);
+            for id in sensor.requires() {
+                brain.memories.register(*id);
+            }
+            brain.sensors.push(sensor);
+        }
+        for meta in lazy_metadata {
+            brain.register_activity_metadata(
+                meta.activity,
+                meta.conditions,
+                meta.memories_to_erase,
+            );
+        }
+        brain.lazy_activity_builder = Some(builder);
+        brain.compact();
         brain.load_packed(packed);
         brain.set_core_activities(ActivitySet::single(Activity::Core));
         brain.use_default_activity();
@@ -756,6 +985,8 @@ impl BrainProvider {
             },
             sensors: Vec::new(),
             behaviors: Vec::new(),
+            lazy_activity_builder: None,
+            materialized_activities: ActivitySet::default(),
             next_callback: None,
         }
     }

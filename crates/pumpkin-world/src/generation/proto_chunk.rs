@@ -23,7 +23,7 @@ use super::{
     GlobalRandomConfig, biome_coords,
     blender::{Blender, BlenderImpl},
     feature::placed_features::PlacedFeature,
-    feature_order::select_features,
+    feature_order::select_features_into,
     generator::VanillaGenerator,
     noise::router::{
         multi_noise_sampler::MultiNoiseSampler, proto_noise_router::DoublePerlinNoiseBuilder,
@@ -55,7 +55,7 @@ use crate::generation::structure::placement::should_generate_structure;
 use crate::generation::structure::structures::{
     StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
 };
-use crate::generation::surface::rule::try_apply_material_rule;
+use crate::generation::surface::rule::CompiledSurfaceRule;
 use crate::{
     chunk::CHUNK_AREA,
     generation::{biome, positions::chunk_pos},
@@ -191,13 +191,16 @@ pub(crate) struct GenerationBlockMap {
     sections: Vec<GenerationSection>,
 }
 
+struct Packed4Section {
+    palette: [BlockStateId; 16],
+    palette_len: u8,
+    nibbles: [u8; BlockPalette::VOLUME / 2],
+}
+
 enum GenerationSection {
     Air,
     Uniform(BlockStateId),
-    Packed4 {
-        palette: Box<[BlockStateId]>,
-        nibbles: Box<[u8; BlockPalette::VOLUME / 2]>,
-    },
+    Packed4(Box<Packed4Section>),
     Indexed8 {
         palette: Box<[BlockStateId]>,
         indices: Box<[u8; BlockPalette::VOLUME]>,
@@ -223,10 +226,12 @@ impl GenerationBlockMap {
         match self.sections.get(section_index) {
             None | Some(GenerationSection::Air) => false,
             Some(GenerationSection::Uniform(state)) => state.to_state().luminance > 0,
-            Some(
-                GenerationSection::Packed4 { palette, .. }
-                | GenerationSection::Indexed8 { palette, .. },
-            ) => palette.iter().any(|state| state.to_state().luminance > 0),
+            Some(GenerationSection::Packed4(p)) => p.palette[..usize::from(p.palette_len)]
+                .iter()
+                .any(|state| state.to_state().luminance > 0),
+            Some(GenerationSection::Indexed8 { palette, .. }) => {
+                palette.iter().any(|state| state.to_state().luminance > 0)
+            }
             Some(GenerationSection::Compact(_) | GenerationSection::Wide(_)) => true,
         }
     }
@@ -255,14 +260,9 @@ impl GenerationBlockMap {
         Some(match section {
             GenerationSection::Air => BlockStateId::AIR,
             GenerationSection::Uniform(state) => *state,
-            GenerationSection::Packed4 { palette, nibbles } => {
-                let byte = nibbles[local >> 1];
-                let idx = if local & 1 == 0 {
-                    byte & 0x0F
-                } else {
-                    byte >> 4
-                };
-                palette[usize::from(idx)]
+            GenerationSection::Packed4(p) => {
+                let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
+                p.palette[usize::from(idx)]
             }
             GenerationSection::Indexed8 { palette, indices } => {
                 palette[usize::from(indices[local])]
@@ -273,15 +273,39 @@ impl GenerationBlockMap {
     }
 
     #[inline]
-    #[allow(clippy::too_many_lines)]
-    fn set(&mut self, index: usize, state: BlockStateId) {
+    fn set_if_changed(&mut self, index: usize, state: BlockStateId) -> bool {
         let section = &mut self.sections[index / BlockPalette::VOLUME];
         let local = index % BlockPalette::VOLUME;
         match section {
-            GenerationSection::Air => {
-                if state == BlockStateId::AIR {
-                    return;
+            GenerationSection::Compact(cells) => {
+                if let Some(compact) = CompactBlockStateId::try_from_state(state) {
+                    if cells[local] == compact {
+                        return false;
+                    }
+                    cells[local] = compact;
+                    return true;
                 }
+            }
+            GenerationSection::Air if state == BlockStateId::AIR => return false,
+            GenerationSection::Uniform(fill) if *fill == state => return false,
+            GenerationSection::Wide(cells) => {
+                if cells[local] == state {
+                    return false;
+                }
+                cells[local] = state;
+                return true;
+            }
+            _ => {}
+        }
+        Self::set_slow(section, local, state)
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)]
+    fn set_slow(section: &mut GenerationSection, local: usize, state: BlockStateId) -> bool {
+        match section {
+            GenerationSection::Air => {
                 if let Some(compact) = CompactBlockStateId::try_from_state(state) {
                     let mut cells = Box::new([CompactBlockStateId::AIR; BlockPalette::VOLUME]);
                     cells[local] = compact;
@@ -294,9 +318,6 @@ impl GenerationBlockMap {
             }
             GenerationSection::Uniform(fill) => {
                 let fill = *fill;
-                if state == fill {
-                    return;
-                }
                 if let (Some(c_fill), Some(c_state)) = (
                     CompactBlockStateId::try_from_state(fill),
                     CompactBlockStateId::try_from_state(state),
@@ -310,35 +331,34 @@ impl GenerationBlockMap {
                     *section = GenerationSection::Wide(wide);
                 }
             }
-            GenerationSection::Packed4 { palette, nibbles } => {
-                let cur_byte = nibbles[local >> 1];
-                let cur_idx = if local & 1 == 0 {
-                    cur_byte & 0x0F
-                } else {
-                    cur_byte >> 4
-                };
-                if palette[usize::from(cur_idx)] == state {
-                    return;
+            GenerationSection::Packed4(p) => {
+                let byte = p.nibbles[local >> 1];
+                let shift = (local & 1) << 2;
+                let cur_idx = (byte >> shift) & 0x0F;
+                if p.palette[usize::from(cur_idx)] == state {
+                    return false;
                 }
-                if let Some(pos) = palette.iter().position(|&p| p == state) {
-                    let slot = &mut nibbles[local >> 1];
-                    if local & 1 == 0 {
-                        *slot = (*slot & 0xF0) | (pos as u8 & 0x0F);
-                    } else {
-                        *slot = (*slot & 0x0F) | ((pos as u8 & 0x0F) << 4);
-                    }
-                    return;
+                let plen = usize::from(p.palette_len);
+                if let Some(pos) = p.palette[..plen].iter().position(|&id| id == state) {
+                    p.nibbles[local >> 1] = (byte & !(0x0F << shift)) | ((pos as u8) << shift);
+                    return true;
                 }
+                if plen < 16 {
+                    p.palette[plen] = state;
+                    p.palette_len = (plen + 1) as u8;
+                    p.nibbles[local >> 1] = (byte & !(0x0F << shift)) | ((plen as u8) << shift);
+                    return true;
+                }
+                let pal_slice = &p.palette[..plen];
                 let can_compact = CompactBlockStateId::try_from_state(state).is_some()
-                    && palette
+                    && pal_slice
                         .iter()
-                        .all(|&p| CompactBlockStateId::try_from_state(p).is_some());
+                        .all(|&id| CompactBlockStateId::try_from_state(id).is_some());
                 if can_compact {
                     let mut cells = Box::new([CompactBlockStateId::AIR; BlockPalette::VOLUME]);
                     for (i, cell) in cells.iter_mut().enumerate() {
-                        let b = nibbles[i >> 1];
-                        let idx = if i & 1 == 0 { b & 0x0F } else { b >> 4 };
-                        *cell = CompactBlockStateId::try_from_state(palette[usize::from(idx)])
+                        let idx = (p.nibbles[i >> 1] >> ((i & 1) << 2)) & 0x0F;
+                        *cell = CompactBlockStateId::try_from_state(pal_slice[usize::from(idx)])
                             .unwrap_or(CompactBlockStateId::AIR);
                     }
                     cells[local] = CompactBlockStateId::try_from_state(state)
@@ -347,9 +367,8 @@ impl GenerationBlockMap {
                 } else {
                     let mut wide = Box::new([BlockStateId::AIR; BlockPalette::VOLUME]);
                     for (i, cell) in wide.iter_mut().enumerate() {
-                        let b = nibbles[i >> 1];
-                        let idx = if i & 1 == 0 { b & 0x0F } else { b >> 4 };
-                        *cell = palette[usize::from(idx)];
+                        let idx = (p.nibbles[i >> 1] >> ((i & 1) << 2)) & 0x0F;
+                        *cell = pal_slice[usize::from(idx)];
                     }
                     wide[local] = state;
                     *section = GenerationSection::Wide(wide);
@@ -357,11 +376,11 @@ impl GenerationBlockMap {
             }
             GenerationSection::Indexed8 { palette, indices } => {
                 if palette[usize::from(indices[local])] == state {
-                    return;
+                    return false;
                 }
                 if let Some(pos) = palette.iter().position(|&p| p == state) {
                     indices[local] = pos as u8;
-                    return;
+                    return true;
                 }
                 let can_compact = CompactBlockStateId::try_from_state(state).is_some()
                     && palette
@@ -386,123 +405,150 @@ impl GenerationBlockMap {
                 }
             }
             GenerationSection::Compact(cells) => {
-                if let Some(compact) = CompactBlockStateId::try_from_state(state) {
-                    cells[local] = compact;
-                } else {
-                    let mut wide = Box::new(std::array::from_fn(|index| cells[index].widen()));
-                    wide[local] = state;
-                    *section = GenerationSection::Wide(wide);
-                }
+                let mut wide = Box::new(std::array::from_fn(|index| cells[index].widen()));
+                wide[local] = state;
+                *section = GenerationSection::Wide(wide);
             }
-            GenerationSection::Wide(cells) => cells[local] = state,
+            GenerationSection::Wide(cells) => {
+                cells[local] = state;
+            }
         }
+        true
+    }
+
+    #[inline]
+    fn set(&mut self, index: usize, state: BlockStateId) {
+        self.set_if_changed(index, state);
     }
 
     /// Compacts flat `Compact`/`Wide` sections into 0-byte `Uniform` or 2 KiB `Packed4`
-    /// storage so idle border `ProtoChunk`s don't hold 8–16 KiB per section.
+    /// storage in a single run-length-cached pass so idle border `ProtoChunk`s don't hold
+    /// 8–16 KiB per section.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn compact(&mut self) {
+        let mut indices = [0u8; BlockPalette::VOLUME];
         for section in &mut self.sections {
             match section {
                 GenerationSection::Air
                 | GenerationSection::Uniform(_)
-                | GenerationSection::Packed4 { .. }
+                | GenerationSection::Packed4(_)
                 | GenerationSection::Indexed8 { .. } => {}
                 GenerationSection::Compact(cells) => {
+                    let mut pal = [CompactBlockStateId::AIR; 256];
                     let first = cells[0];
-                    if cells.iter().all(|&c| c == first) {
+                    pal[0] = first;
+                    let mut plen = 1usize;
+                    let mut last_c = first;
+                    let mut last_idx = 0u8;
+                    let mut fits = true;
+                    for (dst, &c) in indices.iter_mut().zip(cells.iter()) {
+                        if c == last_c {
+                            *dst = last_idx;
+                            continue;
+                        }
+                        if let Some(pos) = pal[..plen].iter().position(|&p| p == c) {
+                            last_c = c;
+                            last_idx = pos as u8;
+                            *dst = last_idx;
+                        } else if plen < 256 {
+                            let idx = plen as u8;
+                            pal[plen] = c;
+                            plen += 1;
+                            last_c = c;
+                            last_idx = idx;
+                            *dst = idx;
+                        } else {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if !fits {
+                        continue;
+                    }
+                    if plen == 1 {
                         let id = first.widen();
                         *section = if id == BlockStateId::AIR {
                             GenerationSection::Air
                         } else {
                             GenerationSection::Uniform(id)
                         };
-                        continue;
-                    }
-                    let mut pal = [CompactBlockStateId::AIR; 256];
-                    let mut plen = 0usize;
-                    let mut fits = true;
-                    for &c in cells.iter() {
-                        if !pal[..plen].contains(&c) {
-                            if plen == 256 {
-                                fits = false;
-                                break;
-                            }
-                            pal[plen] = c;
-                            plen += 1;
+                    } else if plen <= 16 {
+                        let mut packed = Box::new(Packed4Section {
+                            palette: [BlockStateId::AIR; 16],
+                            palette_len: plen as u8,
+                            nibbles: [0u8; BlockPalette::VOLUME / 2],
+                        });
+                        for (dst, &c) in packed.palette[..plen].iter_mut().zip(&pal[..plen]) {
+                            *dst = c.widen();
                         }
-                    }
-                    if fits && plen <= 16 {
-                        let mut nibbles = Box::new([0u8; BlockPalette::VOLUME / 2]);
-                        for i in 0..BlockPalette::VOLUME / 2 {
-                            let lo = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2])
-                                .unwrap_or(0) as u8;
-                            let hi = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2 + 1])
-                                .unwrap_or(0) as u8;
-                            nibbles[i] = lo | (hi << 4);
+                        for (i, byte) in packed.nibbles.iter_mut().enumerate() {
+                            *byte = indices[i * 2] | (indices[i * 2 + 1] << 4);
                         }
+                        *section = GenerationSection::Packed4(packed);
+                    } else {
                         let palette: Box<[BlockStateId]> =
                             pal[..plen].iter().map(|c| c.widen()).collect();
-                        *section = GenerationSection::Packed4 { palette, nibbles };
-                    } else if fits {
-                        let mut indices = Box::new([0u8; BlockPalette::VOLUME]);
-                        for (dst, &cell) in indices.iter_mut().zip(cells.iter()) {
-                            *dst = pal[..plen].iter().position(|&p| p == cell).unwrap_or(0) as u8;
-                        }
-                        let palette: Box<[BlockStateId]> =
-                            pal[..plen].iter().map(|c| c.widen()).collect();
-                        *section = GenerationSection::Indexed8 { palette, indices };
+                        *section = GenerationSection::Indexed8 {
+                            palette,
+                            indices: Box::new(indices),
+                        };
                     }
                 }
                 GenerationSection::Wide(cells) => {
+                    let mut pal = [BlockStateId::AIR; 256];
                     let first = cells[0];
-                    if cells.iter().all(|&c| c == first) {
+                    pal[0] = first;
+                    let mut plen = 1usize;
+                    let mut last_c = first;
+                    let mut last_idx = 0u8;
+                    let mut fits = true;
+                    for (dst, &c) in indices.iter_mut().zip(cells.iter()) {
+                        if c == last_c {
+                            *dst = last_idx;
+                            continue;
+                        }
+                        if let Some(pos) = pal[..plen].iter().position(|&p| p == c) {
+                            last_c = c;
+                            last_idx = pos as u8;
+                            *dst = last_idx;
+                        } else if plen < 256 {
+                            let idx = plen as u8;
+                            pal[plen] = c;
+                            plen += 1;
+                            last_c = c;
+                            last_idx = idx;
+                            *dst = idx;
+                        } else {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if !fits {
+                        continue;
+                    }
+                    if plen == 1 {
                         *section = if first == BlockStateId::AIR {
                             GenerationSection::Air
                         } else {
                             GenerationSection::Uniform(first)
                         };
-                        continue;
-                    }
-                    let mut pal = [BlockStateId::AIR; 256];
-                    let mut plen = 0usize;
-                    let mut fits = true;
-                    for &c in cells.iter() {
-                        if !pal[..plen].contains(&c) {
-                            if plen == 256 {
-                                fits = false;
-                                break;
-                            }
-                            pal[plen] = c;
-                            plen += 1;
+                    } else if plen <= 16 {
+                        let mut packed = Box::new(Packed4Section {
+                            palette: [BlockStateId::AIR; 16],
+                            palette_len: plen as u8,
+                            nibbles: [0u8; BlockPalette::VOLUME / 2],
+                        });
+                        packed.palette[..plen].copy_from_slice(&pal[..plen]);
+                        for (i, byte) in packed.nibbles.iter_mut().enumerate() {
+                            *byte = indices[i * 2] | (indices[i * 2 + 1] << 4);
                         }
-                    }
-                    if fits && plen <= 16 {
-                        let mut nibbles = Box::new([0u8; BlockPalette::VOLUME / 2]);
-                        for i in 0..BlockPalette::VOLUME / 2 {
-                            let lo = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2])
-                                .unwrap_or(0) as u8;
-                            let hi = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2 + 1])
-                                .unwrap_or(0) as u8;
-                            nibbles[i] = lo | (hi << 4);
-                        }
+                        *section = GenerationSection::Packed4(packed);
+                    } else {
                         let palette: Box<[BlockStateId]> = pal[..plen].into();
-                        *section = GenerationSection::Packed4 { palette, nibbles };
-                    } else if fits {
-                        let mut indices = Box::new([0u8; BlockPalette::VOLUME]);
-                        for (dst, &cell) in indices.iter_mut().zip(cells.iter()) {
-                            *dst = pal[..plen].iter().position(|&p| p == cell).unwrap_or(0) as u8;
-                        }
-                        let palette: Box<[BlockStateId]> = pal[..plen].into();
-                        *section = GenerationSection::Indexed8 { palette, indices };
+                        *section = GenerationSection::Indexed8 {
+                            palette,
+                            indices: Box::new(indices),
+                        };
                     }
                 }
             }
@@ -526,11 +572,10 @@ impl GenerationBlockMap {
                 GenerationSection::Uniform(state) => {
                     blocks.extend(std::iter::repeat_n(state, BlockPalette::VOLUME));
                 }
-                GenerationSection::Packed4 { palette, nibbles } => {
+                GenerationSection::Packed4(p) => {
                     for i in 0..BlockPalette::VOLUME {
-                        let b = nibbles[i >> 1];
-                        let idx = if i & 1 == 0 { b & 0x0F } else { b >> 4 };
-                        blocks.push(palette[usize::from(idx)]);
+                        let idx = (p.nibbles[i >> 1] >> ((i & 1) << 2)) & 0x0F;
+                        blocks.push(p.palette[usize::from(idx)]);
                     }
                 }
                 GenerationSection::Indexed8 { palette, indices } => {
@@ -1353,10 +1398,10 @@ impl ProtoChunk {
                 return;
             }
             self.reserve_block_section(local_y);
-        } else if self.flat_block_map.get(index) == Some(block_state.id) {
+        }
+        if !self.flat_block_map.set_if_changed(index, block_state.id) {
             return;
         }
-        self.flat_block_map.set(index, block_state.id);
 
         let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
         self.update_height_map_column(hm_index, local_x, local_y, local_z, y as i16, block_state);
@@ -1694,31 +1739,53 @@ impl ProtoChunk {
         ore_random_deriver: &XoroshiroSplitter,
         surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
     ) {
-        let volume = *noise_sampler.volume();
-        let densities = noise_sampler.sample_density();
+        let full_volume = *noise_sampler.volume();
+        let cell_y = (noise_sampler.vertical_cell_block_count() as usize).max(1);
+        let slab_height = 32usize.max(cell_y).next_multiple_of(cell_y);
 
-        for z in 0..volume.size_z {
-            let block_z = volume.block_z(z);
-            for x in 0..volume.size_x {
-                let block_x = volume.block_x(x);
-                for y in (0..volume.size_y).rev() {
-                    let block_y = volume.block_y(y);
-                    let index = volume.index_unchecked(x, y, z);
-                    let (block_state, mark_fluid) = noise_sampler.sample_block_state(
-                        ore_random_deriver,
-                        &Vector3::new(block_x, block_y, block_z),
-                        densities.density[index],
-                        densities.vein_sample(index).as_ref(),
-                        surface_height_estimate_sampler,
-                    );
-                    let block_state = block_state.unwrap_or(generator.default_block);
-                    // Noise is the first stage to place blocks, so air is already there.
-                    if block_state.id != BlockStateId::AIR {
-                        self.set_block_state(block_x, block_y, block_z, block_state);
-                        if mark_fluid && block_state.is_liquid() {
-                            self.mark_pos_for_post_processing(BlockPos::new(
-                                block_x, block_y, block_z,
-                            ));
+        let mut y_end = full_volume.size_y;
+        while y_end > 0 {
+            let rem = y_end % slab_height;
+            let slab_len = if rem == 0 { slab_height } else { rem };
+            let y_start = y_end - slab_len;
+            y_end = y_start;
+
+            let volume = crate::generation::noise::router::density_volume::DensityVolume::new(
+                full_volume.size_x,
+                slab_len,
+                full_volume.size_z,
+                full_volume.min_block_x,
+                full_volume.min_block_y + y_start as i32 * full_volume.step_block_y,
+                full_volume.min_block_z,
+                full_volume.step_block_x,
+                full_volume.step_block_y,
+                full_volume.step_block_z,
+            );
+            let densities = noise_sampler.sample_density_volume(&volume);
+
+            for z in 0..volume.size_z {
+                let block_z = volume.block_z(z);
+                for x in 0..volume.size_x {
+                    let block_x = volume.block_x(x);
+                    for y in (0..volume.size_y).rev() {
+                        let block_y = volume.block_y(y);
+                        let index = volume.index_unchecked(x, y, z);
+                        let (block_state, mark_fluid) = noise_sampler.sample_block_state(
+                            ore_random_deriver,
+                            &Vector3::new(block_x, block_y, block_z),
+                            densities.density[index],
+                            densities.vein_sample(index).as_ref(),
+                            surface_height_estimate_sampler,
+                        );
+                        let block_state = block_state.unwrap_or(generator.default_block);
+                        // Noise is the first stage to place blocks, so air is already there.
+                        if block_state.id != BlockStateId::AIR {
+                            self.set_block_state(block_x, block_y, block_z, block_state);
+                            if mark_fluid && block_state.is_liquid() {
+                                self.mark_pos_for_post_processing(BlockPos::new(
+                                    block_x, block_y, block_z,
+                                ));
+                            }
                         }
                     }
                 }
@@ -1857,6 +1924,18 @@ impl ProtoChunk {
             None
         };
         context.vein_context = vein_context.as_mut();
+        let compiled_rule = CompiledSurfaceRule::compile(
+            generator.surface_rule,
+            surface_biomes,
+            context.vein_context.is_some(),
+            &context,
+        );
+        let uses_ceiling = compiled_rule.uses_ceiling() || generator.native_surface_rules.is_some();
+        let default_block_id = generator.default_block.id;
+        let default_is_solid =
+            !generator.default_block.is_air() && !generator.default_block.is_liquid();
+        let min_y_i32 = i32::from(min_y);
+        let max_y_inclusive = min_y_i32 + i32::from(self.height()) - 1;
         let has_eroded_badlands = surface_biomes.contains_biome(Biome::ERODED_BADLANDS.id);
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
@@ -1899,43 +1978,44 @@ impl ProtoChunk {
                 let mut stone_depth_above = 0;
                 let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
-                for y in (min_y as i32..=top_block).rev() {
-                    let pos = Vector3::new(x, y, z);
-                    let state_id = self.get_block_state(&pos);
+                let y_start = top_block.min(max_y_inclusive);
+                for y in (min_y_i32..=y_start).rev() {
+                    let state_id = self.get_block_state_raw(local_x, y - min_y_i32, local_z);
                     if state_id == BlockStateId::AIR {
                         stone_depth_above = 0;
                         fluid_height = i32::MIN;
                         continue;
                     }
-                    let state = state_id.to_state();
-                    if state.is_air() {
-                        stone_depth_above = 0;
-                        fluid_height = i32::MIN;
-                        continue;
-                    }
-                    if state.is_liquid() {
-                        if fluid_height == i32::MIN {
-                            fluid_height = y + 1;
+                    if !(default_is_solid && state_id == default_block_id) {
+                        let state = state_id.to_state();
+                        if state.is_air() {
+                            stone_depth_above = 0;
+                            fluid_height = i32::MIN;
+                            continue;
                         }
-                        continue;
+                        if state.is_liquid() {
+                            if fluid_height == i32::MIN {
+                                fluid_height = y + 1;
+                            }
+                            continue;
+                        }
                     }
-                    if min >= y {
-                        let shift = min_y << 4;
-                        min = shift as i32;
-
-                        for search_y in ((min_y as i32 - 1)..y).rev() {
-                            if search_y < min_y as i32 {
+                    if uses_ceiling && min >= y {
+                        min = min_y_i32;
+                        for search_y in (min_y_i32..y).rev() {
+                            let search_state_id =
+                                self.get_block_state_raw(local_x, search_y - min_y_i32, local_z);
+                            if default_is_solid && search_state_id == default_block_id {
+                                continue;
+                            }
+                            if search_state_id == BlockStateId::AIR {
                                 min = search_y + 1;
                                 break;
                             }
-
-                            let block_id = self
-                                .get_block_state(&Vector3::new(local_x, search_y, local_z))
-                                .to_block_id();
-
-                            if !(block_id != AIR_BLOCK
-                                && block_id != WATER_BLOCK
-                                && block_id != LAVA_BLOCK)
+                            let block_id = search_state_id.to_block_id();
+                            if block_id == AIR_BLOCK
+                                || block_id == WATER_BLOCK
+                                || block_id == LAVA_BLOCK
                             {
                                 min = search_y + 1;
                                 break;
@@ -1944,11 +2024,11 @@ impl ProtoChunk {
                     }
 
                     stone_depth_above += 1;
-                    let stone_depth_below = y - min + 1;
+                    let stone_depth_below = if uses_ceiling { y - min + 1 } else { 1 };
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
-                    let new_state = try_apply_material_rule(
-                        generator.surface_rule,
+                    let pos = Vector3::new(x, y, z);
+                    let new_state = compiled_rule.try_apply(
                         self,
                         &mut context,
                         surface_height_estimate_sampler,
@@ -2075,6 +2155,7 @@ impl ProtoChunk {
             }
         }
 
+        let mut selected = Vec::new();
         for step in 0..11 {
             Self::generate_structure_step(
                 cache,
@@ -2084,12 +2165,13 @@ impl ProtoChunk {
                 random_config.seed as i64,
             );
 
-            let selected = generator.feature_order.as_ref().map_or_else(
-                || select_features(&possible_biomes, step),
-                |order| order.select(&possible_biomes, step),
-            );
+            if let Some(order) = generator.feature_order.as_ref() {
+                order.select_into(&possible_biomes, step, &mut selected);
+            } else {
+                select_features_into(&possible_biomes, step, &mut selected);
+            }
 
-            for (global_index, feature_enum) in selected {
+            for &(global_index, feature_enum) in &selected {
                 if let Some(feature) = PlacedFeature::lookup(&feature_enum) {
                     let decorator_seed =
                         get_decorator_seed(population_seed, global_index as u64, step as u64);
@@ -2707,4 +2789,152 @@ fn structure_entity_position(nbt: &NbtCompound) -> Option<(i32, i32, i32)> {
             .map(|value| value.floor() as i32)
     };
     Some((coordinate(0)?, coordinate(1)?, coordinate(2)?))
+}
+
+#[cfg(test)]
+mod noise_slab_tests {
+    use super::*;
+    use crate::generation::{
+        generator::{GeneratorInit, VanillaGenerator, WorldGenerator},
+        noise::{
+            CHUNK_DIM, ChunkNoiseGenerator,
+            router::{
+                density_volume::DensityVolume,
+                surface_height_sampler::{
+                    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
+                },
+            },
+        },
+        positions::chunk_pos,
+        proto_chunk::StandardChunkFluidLevelSampler,
+    };
+    use pumpkin_data::{Block, dimension::Dimension};
+    use pumpkin_util::{math::vector3::Vector3, world_seed::Seed};
+
+    #[test]
+    #[expect(clippy::too_many_lines)]
+    fn populate_noise_slabs_match_full_volume() {
+        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            Seed(20261126),
+            Dimension::OVERWORLD,
+        )));
+        let WorldGenerator::Noise(generator) = &world_gen else {
+            unreachable!()
+        };
+        let settings = generator.settings;
+        let shape = &settings.shape;
+        let surface_config = SurfaceHeightSamplerBuilderOptions::new(
+            i32::from(shape.min_y),
+            i32::from(shape.max_y()),
+            shape.vertical_cell_block_count() as usize,
+        );
+
+        for (cx, cz) in [(0, 0), (1, -2), (-5, 7), (12, 13)] {
+            let mut chunk_slab = ProtoChunk::new(cx, cz, &world_gen);
+            let mut chunk_full = ProtoChunk::new(cx, cz, &world_gen);
+
+            let start_x = chunk_pos::start_block_x(cx);
+            let start_z = chunk_pos::start_block_z(cz);
+            let volume = DensityVolume::with_block_step(
+                CHUNK_DIM as usize,
+                shape.height as usize,
+                CHUNK_DIM as usize,
+                start_x,
+                i32::from(shape.min_y),
+                start_z,
+            );
+
+            let make_fluid = || {
+                StandardChunkFluidLevelSampler::new(
+                    FluidLevel::new(
+                        settings.sea_level,
+                        Block::from_state_id(settings.default_fluid.id),
+                    ),
+                    FluidLevel::new(-54, &Block::LAVA),
+                )
+            };
+
+            let mut sampler_slab = ChunkNoiseGenerator::new(
+                &generator.base_router.noise,
+                &generator.random_config,
+                volume,
+                shape,
+                make_fluid(),
+                settings.aquifers_enabled,
+                settings.ore_veins_enabled,
+                Vec::new(),
+                Vec::new(),
+                None,
+            );
+            let mut height_slab = SurfaceHeightEstimateSampler::generate(
+                &generator.base_router.surface_estimator,
+                &surface_config,
+            );
+            chunk_slab.populate_noise(
+                generator,
+                &mut sampler_slab,
+                &generator.random_config.ore_random_deriver,
+                &mut height_slab,
+            );
+
+            let mut sampler_full = ChunkNoiseGenerator::new(
+                &generator.base_router.noise,
+                &generator.random_config,
+                volume,
+                shape,
+                make_fluid(),
+                settings.aquifers_enabled,
+                settings.ore_veins_enabled,
+                Vec::new(),
+                Vec::new(),
+                None,
+            );
+            let mut height_full = SurfaceHeightEstimateSampler::generate(
+                &generator.base_router.surface_estimator,
+                &surface_config,
+            );
+            let densities = sampler_full.sample_density();
+            for z in 0..volume.size_z {
+                let block_z = volume.block_z(z);
+                for x in 0..volume.size_x {
+                    let block_x = volume.block_x(x);
+                    for y in (0..volume.size_y).rev() {
+                        let block_y = volume.block_y(y);
+                        let index = volume.index_unchecked(x, y, z);
+                        let (block_state, mark_fluid) = sampler_full.sample_block_state(
+                            &generator.random_config.ore_random_deriver,
+                            &Vector3::new(block_x, block_y, block_z),
+                            densities.density[index],
+                            densities.vein_sample(index).as_ref(),
+                            &mut height_full,
+                        );
+                        let block_state = block_state.unwrap_or(generator.default_block);
+                        if block_state.id != BlockStateId::AIR {
+                            chunk_full.set_block_state(block_x, block_y, block_z, block_state);
+                            if mark_fluid && block_state.is_liquid() {
+                                chunk_full.mark_pos_for_post_processing(BlockPos::new(
+                                    block_x, block_y, block_z,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let min_y = i32::from(shape.min_y);
+            let max_y = min_y + i32::from(shape.height);
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in min_y..max_y {
+                        let pos = Vector3::new(x, y, z);
+                        assert_eq!(
+                            chunk_slab.get_block_state(&pos),
+                            chunk_full.get_block_state(&pos),
+                            "mismatch at chunk ({cx}, {cz}) local ({x}, {y}, {z})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

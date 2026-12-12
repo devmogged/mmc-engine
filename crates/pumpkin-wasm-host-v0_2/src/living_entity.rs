@@ -1,6 +1,6 @@
 use super::{AccessorExt, run_blocking};
+use crate::LockIgnorePoison;
 use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
-use crate::{LockIgnorePoison, RwLockIgnorePoison};
 
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};

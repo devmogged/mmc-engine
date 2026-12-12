@@ -36,7 +36,7 @@ pub mod anvil;
 pub mod linear;
 pub mod pump;
 pub mod pump_v2;
-mod zstd;
+pub(crate) mod zstd;
 
 /// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
 /// Everything else a chunk carries is data this server does not model, and it
@@ -1781,6 +1781,20 @@ impl LightContainer {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         matches!(self, Self::Empty(_))
+    }
+
+    /// Reclaims a heap-allocated `Full` array when all nibbles have returned to a uniform level
+    /// (compacting all-zero back to `Empty(0)` so live light updates emit empty-mask bits).
+    pub fn compact_if_uniform(&mut self) {
+        if let Self::Full(Cow::Owned(data)) = self
+            && let Some(shared) = Self::shared_bytes(data)
+        {
+            if std::ptr::eq(shared.as_ptr(), UNIFORM_LIGHT_BYTES[0].as_ptr()) {
+                *self = Self::Empty(0);
+            } else {
+                *self = Self::Full(Cow::Borrowed(shared));
+            }
+        }
     }
 
     /// Returns `true` if every nibble in this section is zero.

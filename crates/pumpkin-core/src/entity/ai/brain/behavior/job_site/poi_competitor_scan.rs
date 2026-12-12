@@ -109,7 +109,7 @@ fn erase_job_site(entity: &Arc<dyn EntityBase>, tick: &mut BrainTick<'_>) {
 }
 
 fn competes_for_same_jobsite(pos: GlobalPos, poi_type: PoiType, nearby: &VillagerEntity) -> bool {
-    if nearby.mob_entity.cached_job_site.load() != Some(pos) {
+    if nearby.mob_entity.cached_job_site() != Some(pos) {
         return false;
     }
     let profession = nearby

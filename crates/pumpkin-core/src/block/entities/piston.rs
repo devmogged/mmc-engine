@@ -120,21 +120,21 @@ impl PistonBlockEntity {
         let motion = Self::dir_vec(motion_dir, delta);
         let swept = block_aabb.stretch(motion);
 
-        for entity in world.get_entities_at_box(&swept) {
+        world.visit_entities_at_box(&swept, |entity| {
             let e = entity.get_entity();
             if e.no_physics.load(Ordering::Relaxed) {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
             // Player movement is client-authoritative; vanilla still nudges them
             // via Entity.move(PISTON), but we skip them here to avoid teleport jank.
             if entity.get_player().is_some() {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
 
             let entity_aabb = e.bounding_box.load();
             let intersection = Self::intersection_size(swept, motion_dir, entity_aabb);
             if intersection <= 0.0 {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
             let push_amount = intersection.min(delta) + 0.01;
             Self::move_entity(e, motion_dir, push_amount);
@@ -147,7 +147,8 @@ impl PistonBlockEntity {
             if !self.extending && self.source {
                 Self::push_out_of_piston_body(e, &self.position, motion_dir, delta);
             }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
     }
 
     /// Vanilla `getIntersectionSize`: how much `entity` overlaps `swept` along

@@ -14,7 +14,23 @@ use crate::{
 };
 
 use rustc_hash::FxHashMap;
+use std::cell::RefCell;
 use std::sync::Arc;
+
+const MAX_RETAINED_COLLISION_CAP: usize = 512;
+
+thread_local! {
+    static COLLISION_CACHE_SCRATCH: RefCell<FxHashMap<[u64; 6], bool>> =
+        RefCell::new(FxHashMap::default());
+}
+
+fn take_collision_cache_scratch() -> FxHashMap<[u64; 6], bool> {
+    COLLISION_CACHE_SCRATCH.with(|cell| {
+        let mut map = std::mem::take(&mut *cell.borrow_mut());
+        map.clear();
+        map
+    })
+}
 
 pub struct PathfindingContext {
     path_type_cache: Option<PathTypeCache>,
@@ -30,7 +46,7 @@ impl PathfindingContext {
             path_type_cache: Some(PathTypeCache::new()),
             mob_position,
             world,
-            collision_cache: FxHashMap::default(),
+            collision_cache: take_collision_cache_scratch(),
         }
     }
 
@@ -40,7 +56,7 @@ impl PathfindingContext {
             path_type_cache: None,
             mob_position,
             world,
-            collision_cache: FxHashMap::default(),
+            collision_cache: take_collision_cache_scratch(),
         }
     }
 
@@ -50,7 +66,7 @@ impl PathfindingContext {
             path_type_cache: Some(cache),
             mob_position,
             world,
-            collision_cache: FxHashMap::default(),
+            collision_cache: take_collision_cache_scratch(),
         }
     }
 
@@ -338,5 +354,22 @@ impl PathfindingContext {
             cache.clear();
         }
         self.collision_cache.clear();
+    }
+}
+
+impl Drop for PathfindingContext {
+    fn drop(&mut self) {
+        if self.collision_cache.capacity() > 0
+            && self.collision_cache.capacity() <= MAX_RETAINED_COLLISION_CAP
+        {
+            let mut map = std::mem::take(&mut self.collision_cache);
+            map.clear();
+            let _ = COLLISION_CACHE_SCRATCH.try_with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.capacity() < map.capacity() {
+                    *slot = map;
+                }
+            });
+        }
     }
 }

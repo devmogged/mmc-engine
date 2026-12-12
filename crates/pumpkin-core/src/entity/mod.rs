@@ -67,7 +67,7 @@ use pumpkin_util::random::{RandomImpl, get_seed, legacy_rand::LegacyRand};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::{
     Arc, OnceLock, Weak,
     atomic::{
@@ -173,6 +173,36 @@ pub fn install_interaction_leash_shear_commit(hook: LeashShearCommit) -> bool {
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
+const MAX_INTERNED_SCOREBOARD_TAGS: usize = 4096;
+
+static SCOREBOARD_TAG_INTERNER: std::sync::LazyLock<
+    std::sync::RwLock<rustc_hash::FxHashSet<Arc<str>>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(rustc_hash::FxHashSet::default()));
+
+fn intern_scoreboard_tag(tag: &str) -> Arc<str> {
+    {
+        let guard = SCOREBOARD_TAG_INTERNER
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(interned) = guard.get(tag) {
+            return Arc::clone(interned);
+        }
+        if guard.len() >= MAX_INTERNED_SCOREBOARD_TAGS {
+            return Arc::from(tag);
+        }
+    }
+    let mut guard = SCOREBOARD_TAG_INTERNER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(interned) = guard.get(tag) {
+        return Arc::clone(interned);
+    }
+    let arc: Arc<str> = Arc::from(tag);
+    if guard.len() < MAX_INTERNED_SCOREBOARD_TAGS {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
 
 pub(crate) const MAX_LOADED_MOTION: f64 = 10.0;
 const MAX_HORIZONTAL_POSITION: f64 = 3.000_051_2E7;
@@ -1974,7 +2004,7 @@ struct EntityCold {
     portal_manager: std::sync::Mutex<Option<Box<PortalProcessor>>>,
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
     push_impulse: AtomicCell<Vector3<f64>>,
-    scoreboard_tags: std::sync::Mutex<HashSet<String>>,
+    movement_multiplier: AtomicCell<Vector3<f64>>,
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
@@ -2123,8 +2153,10 @@ pub struct Entity {
     pub silent: AtomicBool,
     pub air_supply: AtomicI32,
     pub has_no_gravity: AtomicBool,
-    /// Fast-path flag indicating whether `EntityCold::scoreboard_tags` is non-empty.
+    /// Fast-path flag indicating whether `scoreboard_tags` is non-empty.
     has_scoreboard_tags: AtomicBool,
+    /// Dedicated lazy container so tagging an entity never materializes `EntityCold`.
+    scoreboard_tags: std::sync::OnceLock<Box<std::sync::Mutex<Vec<Arc<str>>>>>,
     /// The data send in the Entity Spawn packet
     pub data: AtomicI32,
     /// Stores entity boolean flags (on fire, sneaking, invisible, glowing, etc.)
@@ -2138,8 +2170,8 @@ pub struct Entity {
     /// Vanilla `firstTick`: true until the first base tick has run.
     pub first_tick: AtomicBool,
     pub synched_data: synched_entity_data::SynchedEntityData,
-    /// Multiplies movement for one tick before being reset
-    pub movement_multiplier: AtomicCell<Vector3<f64>>,
+    /// Fast-path flag indicating a non-zero `EntityCold::movement_multiplier` is pending.
+    has_movement_multiplier: AtomicBool,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
     /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
@@ -2168,7 +2200,7 @@ pub struct Entity {
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
     value: AtomicCell<BoundingBox>,
-    index: std::sync::RwLock<std::sync::Weak<crate::world::EntityIndex>>,
+    index: ArcSwap<crate::world::EntityIndex>,
     is_player: bool,
     entity_id: i32,
 }
@@ -2177,7 +2209,7 @@ impl EntityBoundingBox {
     fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
         Self {
             value: AtomicCell::new(bounds),
-            index: std::sync::RwLock::new(Arc::downgrade(&world.entity_index)),
+            index: ArcSwap::from(Arc::clone(&world.entity_index)),
             is_player: entity_type == &EntityType::PLAYER,
             entity_id,
         }
@@ -2191,27 +2223,16 @@ impl EntityBoundingBox {
 
     /// Publishes bounds and their spatial index membership together.
     pub fn store(&self, bounds: BoundingBox) {
-        let index = self
-            .index
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = index.upgrade() {
-            if self.is_player {
-                index.set_player_bounds(self.entity_id, &self.value, bounds);
-            } else {
-                index.set_bounds(self.entity_id, &self.value, bounds);
-            }
+        let index = self.index.load();
+        if self.is_player {
+            index.set_player_bounds(self.entity_id, &self.value, bounds);
         } else {
-            self.value.store(bounds);
+            index.set_bounds(self.entity_id, &self.value, bounds);
         }
     }
 
     fn set_index(&self, index: &Arc<crate::world::EntityIndex>) {
-        let mut owner = self
-            .index
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *owner = Arc::downgrade(index);
+        self.index.store(Arc::clone(index));
         if self.is_player {
             index.set_player_bounds(self.entity_id, &self.value, self.value.load());
         } else {
@@ -2471,10 +2492,11 @@ impl Entity {
             air_supply: AtomicI32::new(breath::MAX_AIR),
             has_no_gravity: AtomicBool::new(false),
             has_scoreboard_tags: AtomicBool::new(false),
+            scoreboard_tags: std::sync::OnceLock::new(),
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
-            movement_multiplier: AtomicCell::new(Vector3::default()),
+            has_movement_multiplier: AtomicBool::new(false),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
@@ -2734,14 +2756,21 @@ impl Entity {
     ///
     /// Returns `false` if the entity already has the tag or already carries
     /// [`MAX_SCOREBOARD_TAGS`] tags.
+    #[inline]
+    fn scoreboard_tags_or_init(&self) -> &std::sync::Mutex<Vec<Arc<str>>> {
+        self.scoreboard_tags
+            .get_or_init(|| Box::new(std::sync::Mutex::new(Vec::new())))
+    }
+
     pub fn add_scoreboard_tag(&self, tag: &str) -> bool {
         let _mutation = self.checkpoint_mutation();
         let mut tags = self
-            .cold_or_init()
-            .scoreboard_tags
+            .scoreboard_tags_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if tags.len() < MAX_SCOREBOARD_TAGS && tags.insert(tag.to_owned()) {
+        if tags.len() < MAX_SCOREBOARD_TAGS && !tags.iter().any(|existing| existing.as_ref() == tag)
+        {
+            tags.push(intern_scoreboard_tag(tag));
             self.has_scoreboard_tags.store(true, Ordering::Release);
             true
         } else {
@@ -2757,18 +2786,21 @@ impl Entity {
             return false;
         }
         let _mutation = self.checkpoint_mutation();
-        let Some(cold) = self.cold() else {
+        let Some(tags_lock) = self.scoreboard_tags.get() else {
             return false;
         };
-        let mut tags = cold
-            .scoreboard_tags
+        let mut tags = tags_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let removed = tags.remove(tag);
-        if removed && tags.is_empty() {
-            self.has_scoreboard_tags.store(false, Ordering::Release);
-        }
-        removed
+        tags.iter()
+            .position(|existing| existing.as_ref() == tag)
+            .is_some_and(|pos| {
+                tags.swap_remove(pos);
+                if tags.is_empty() {
+                    self.has_scoreboard_tags.store(false, Ordering::Release);
+                }
+                true
+            })
     }
 
     /// Returns whether this entity currently carries `tag`.
@@ -2777,13 +2809,14 @@ impl Entity {
         if !self.has_scoreboard_tags.load(Ordering::Acquire) {
             return false;
         }
-        let Some(cold) = self.cold() else {
+        let Some(tags_lock) = self.scoreboard_tags.get() else {
             return false;
         };
-        cold.scoreboard_tags
+        tags_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(tag)
+            .iter()
+            .any(|existing| existing.as_ref() == tag)
     }
 
     /// Returns a cloned snapshot of this entity's scoreboard tags.
@@ -2791,14 +2824,14 @@ impl Entity {
         if !self.has_scoreboard_tags.load(Ordering::Acquire) {
             return Vec::new();
         }
-        let Some(cold) = self.cold() else {
+        let Some(tags_lock) = self.scoreboard_tags.get() else {
             return Vec::new();
         };
-        cold.scoreboard_tags
+        tags_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .cloned()
+            .map(|tag| tag.as_ref().to_owned())
             .collect()
     }
 
@@ -2807,14 +2840,13 @@ impl Entity {
         if !self.has_scoreboard_tags.load(Ordering::Acquire) {
             return;
         }
-        let Some(cold) = self.cold() else {
+        let Some(tags_lock) = self.scoreboard_tags.get() else {
             return;
         };
-        let tags = cold
-            .scoreboard_tags
+        let tags = tags_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        out.extend(tags.iter().cloned());
+        out.extend(tags.iter().map(|tag| tag.as_ref().to_owned()));
     }
 
     /// Copies all scoreboard tags from `source` onto this entity.
@@ -2822,22 +2854,30 @@ impl Entity {
         if !source.has_scoreboard_tags.load(Ordering::Acquire) {
             return;
         }
-        let Some(src_cold) = source.cold() else {
+        let Some(src_lock) = source.scoreboard_tags.get() else {
             return;
         };
-        let src_tags = src_cold
-            .scoreboard_tags
+        let src_tags = src_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if src_tags.is_empty() {
             return;
         }
         let mut dst_tags = self
-            .cold_or_init()
-            .scoreboard_tags
+            .scoreboard_tags_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        dst_tags.extend(src_tags.iter().cloned());
+        for tag in src_tags.iter() {
+            if dst_tags.len() >= MAX_SCOREBOARD_TAGS {
+                break;
+            }
+            if !dst_tags
+                .iter()
+                .any(|existing| existing.as_ref() == tag.as_ref())
+            {
+                dst_tags.push(Arc::clone(tag));
+            }
+        }
         if !dst_tags.is_empty() {
             self.has_scoreboard_tags.store(true, Ordering::Release);
         }
@@ -4260,7 +4300,7 @@ impl Entity {
             return;
         }
 
-        let movement_multiplier = self.movement_multiplier.swap(Vector3::default());
+        let movement_multiplier = self.take_movement_multiplier();
 
         if movement_multiplier.length_squared() > 1.0e-7 {
             motion = motion.multiply(
@@ -7275,6 +7315,47 @@ impl Entity {
             .any(|passenger| passenger.get_entity().entity_id == id)
     }
 
+    #[must_use]
+    #[inline]
+    pub fn has_movement_multiplier(&self) -> bool {
+        self.has_movement_multiplier.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn movement_multiplier(&self) -> Vector3<f64> {
+        if !self.has_movement_multiplier.load(Ordering::Acquire) {
+            return Vector3::default();
+        }
+        self.cold
+            .get()
+            .map_or_else(Vector3::default, |cold| cold.movement_multiplier.load())
+    }
+
+    #[inline]
+    pub fn set_movement_multiplier(&self, multiplier: Vector3<f64>) {
+        if multiplier == Vector3::default() {
+            if self.has_movement_multiplier.swap(false, Ordering::AcqRel)
+                && let Some(cold) = self.cold.get()
+            {
+                cold.movement_multiplier.store(Vector3::default());
+            }
+            return;
+        }
+        self.cold_or_init().movement_multiplier.store(multiplier);
+        self.has_movement_multiplier.store(true, Ordering::Release);
+    }
+
+    #[inline]
+    fn take_movement_multiplier(&self) -> Vector3<f64> {
+        if !self.has_movement_multiplier.swap(false, Ordering::AcqRel) {
+            return Vector3::default();
+        }
+        self.cold.get().map_or_else(Vector3::default, |cold| {
+            cold.movement_multiplier.swap(Vector3::default())
+        })
+    }
+
     pub fn has_vehicle(&self) -> bool {
         if !self.has_vehicle_flag.load(Ordering::Acquire) {
             return false;
@@ -8218,7 +8299,7 @@ impl Entity {
             _ => {}
         }
         self.fall_distance.store(0.0);
-        self.movement_multiplier.store(multiplier);
+        self.set_movement_multiplier(multiplier);
     }
 
     /// Acquire shared access for an ordinary mutation. Exclusive checkpoint
@@ -8371,10 +8452,9 @@ impl Entity {
         }
 
         if self.has_scoreboard_tags.load(Ordering::Acquire)
-            && let Some(cold) = self.cold()
+            && let Some(tags_lock) = self.scoreboard_tags.get()
         {
-            let tags = cold
-                .scoreboard_tags
+            let tags = tags_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !tags.is_empty() {
@@ -8382,7 +8462,7 @@ impl Entity {
                     "Tags",
                     NbtTag::List(
                         tags.iter()
-                            .map(|tag| NbtTag::String(tag.as_str().into()))
+                            .map(|tag| NbtTag::String(tag.as_ref().into()))
                             .collect(),
                     ),
                 );
@@ -8537,33 +8617,34 @@ impl Entity {
         if let Some(tag_list) = nbt.get_list("Tags") {
             if tag_list.is_empty() {
                 if self.has_scoreboard_tags.swap(false, Ordering::AcqRel)
-                    && let Some(cold) = self.cold()
+                    && let Some(tags_lock) = self.scoreboard_tags.get()
                 {
-                    cold.scoreboard_tags
+                    tags_lock
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .clear();
                 }
             } else {
                 let mut tags = self
-                    .cold_or_init()
-                    .scoreboard_tags
+                    .scoreboard_tags_or_init()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 tags.clear();
-                tags.extend(
-                    tag_list
-                        .iter()
-                        .filter_map(|tag| tag.extract_string().map(str::to_owned))
-                        .take(MAX_SCOREBOARD_TAGS),
-                );
+                for tag in tag_list.iter().filter_map(|tag| tag.extract_string()) {
+                    if tags.len() >= MAX_SCOREBOARD_TAGS {
+                        break;
+                    }
+                    if !tags.iter().any(|existing| existing.as_ref() == tag) {
+                        tags.push(intern_scoreboard_tag(tag));
+                    }
+                }
                 self.has_scoreboard_tags
                     .store(!tags.is_empty(), Ordering::Release);
             }
         } else if self.has_scoreboard_tags.swap(false, Ordering::AcqRel)
-            && let Some(cold) = self.cold()
+            && let Some(tags_lock) = self.scoreboard_tags.get()
         {
-            cold.scoreboard_tags
+            tags_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clear();

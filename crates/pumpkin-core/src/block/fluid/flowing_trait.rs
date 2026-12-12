@@ -89,17 +89,12 @@ pub trait FlowingFluid: Send + Sync {
         block_pos: &BlockPos,
     ) {
         let current_block_state_id = world.get_block_state_id(block_pos);
-        let block = Block::from_state_id(current_block_state_id);
-
-        if !self.has_fluid_at(fluid, current_block_state_id) {
-            return;
-        }
-
-        let waterlogged = block.is_waterlogged(current_block_state_id);
         let Some(current_fluid_state) = self.get_effective_props(fluid, current_block_state_id)
         else {
             return;
         };
+        let block = Block::from_state_id(current_block_state_id);
+        let waterlogged = block.is_waterlogged(current_block_state_id);
         let is_source =
             current_fluid_state.level == Level::L8 && current_fluid_state.falling != Falling::True;
         let state_for_spreading: FlowingFluidProperties;
@@ -361,6 +356,9 @@ pub trait FlowingFluid: Send + Sync {
                 if new_level <= current_level {
                     return;
                 }
+            } else if current_props.falling == Falling::True {
+                // Falling fluid (level 8) is never overwritten by a non-source horizontal flow.
+                return;
             }
         } else {
             // Replace non-fluid blocks

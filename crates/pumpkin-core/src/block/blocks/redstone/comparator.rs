@@ -207,17 +207,25 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
         }
     }
 
-    fn get_power(&self, world: &World, pos: BlockPos, state: &BlockState, block: &Block) -> u8 {
-        let mut result_signal = abstract_redstone_gate::get_power::<ComparatorLikeProperties>(
-            world, pos, state.id, block,
-        );
-
+    fn get_power(&self, world: &World, pos: BlockPos, state: &BlockState, _block: &Block) -> u8 {
         let props = ComparatorLikeProperties::from_state_id(state.id);
         let facing = props.facing;
-        // Vanilla passes `direction.getOpposite()`: the target face read from.
-        let read_from = facing.to_block_direction().opposite();
+        let facing_dir = facing.to_block_direction();
         let mut target_pos = pos.offset(facing.to_offset());
         let (target_block, target_state) = world.get_block_and_state(&target_pos);
+        if target_state.is_air() {
+            return 0;
+        }
+
+        let mut result_signal = abstract_redstone_gate::get_power_from_source(
+            world,
+            &target_pos,
+            target_block,
+            target_state,
+            facing_dir,
+        );
+        // Vanilla passes `direction.getOpposite()`: the target face read from.
+        let read_from = facing_dir.opposite();
 
         if target_state.has_analog_output_signal() {
             result_signal = world
@@ -342,16 +350,19 @@ impl ComparatorBlock {
         let mut props = ComparatorLikeProperties::from_state_id(state.id);
         if now_level != future_level || props.mode == ModeComparator::Compare {
             let now_power = props.powered;
+            let mut state_id = state.id;
 
             if now_power && !future_power {
                 props.powered = false;
-                world.set_block_state(&pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
+                state_id = props.to_state_id(block);
+                world.set_block_state(&pos, state_id, BlockFlags::NOTIFY_LISTENERS);
             } else if !now_power && future_power {
                 props.powered = true;
-                world.set_block_state(&pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
+                state_id = props.to_state_id(block);
+                world.set_block_state(&pos, state_id, BlockFlags::NOTIFY_LISTENERS);
             }
 
-            RedstoneGateBlock::update_target(self, world, pos, props.to_state_id(block), block);
+            RedstoneGateBlock::update_target(self, world, pos, state_id, block);
         }
     }
 }

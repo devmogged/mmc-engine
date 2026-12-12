@@ -1,4 +1,4 @@
-use pumpkin_data::noise_router::{Axis, WrapperType};
+use pumpkin_data::noise_router::WrapperType;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
@@ -9,15 +9,29 @@ use crate::{
 use super::{
     chunk_density_function::{Cache, ChunkSpecificNoiseFunctionComponent},
     chunk_noise_router::ChunkNoiseFunctionComponent,
-    density_function::{NoiseFunctionComponentRange, PassThrough},
+    density_function::{NoiseFunctionComponentRange, PassThrough, spline::proto_is_y_invariant},
     density_volume::{DensityBuffer, DensityVolume},
     proto_noise_router::{
-        BEARDIFIER_ZERO_CONSTANT, DependentProtoNoiseFunctionComponent,
-        IndependentProtoNoiseFunctionComponent, ProtoMultiNoiseRouter, ProtoNoiseFunctionComponent,
+        BEARDIFIER_ZERO_CONSTANT, IndependentProtoNoiseFunctionComponent, ProtoMultiNoiseRouter,
+        ProtoNoiseFunctionComponent,
     },
 };
 
+fn proto_constant_value(stack: &[ProtoNoiseFunctionComponent], mut index: usize) -> Option<f32> {
+    loop {
+        match &stack[index] {
+            ProtoNoiseFunctionComponent::Independent(
+                IndependentProtoNoiseFunctionComponent::Constant(c),
+            ) => return Some(c.min()),
+            ProtoNoiseFunctionComponent::Wrapper(w) => index = w.input_index,
+            ProtoNoiseFunctionComponent::PassThrough(pt) => index = pt.input_index(),
+            _ => return None,
+        }
+    }
+}
+
 enum SampledParameter {
+    Constant(i64),
     Column2D([i64; 16]),
     Volume3D(DensityBuffer),
 }
@@ -26,6 +40,7 @@ impl SampledParameter {
     #[inline]
     fn get(&self, index: usize, col_index: usize) -> i64 {
         match self {
+            Self::Constant(val) => *val,
             Self::Column2D(cols) => cols[col_index],
             Self::Volume3D(buf) => to_long(buf[index]),
         }
@@ -63,51 +78,58 @@ impl<'a> MultiNoiseSampler<'a> {
             self.ridges,
         ];
         let cols_len = volume.size_x * volume.size_z;
-        let component_stack = self.ensure_stack();
-        let buffers = indices.map(|index| {
-            let y_slice_coord = if cols_len <= 16 {
-                match &component_stack[index] {
-                    ChunkNoiseFunctionComponent::Dependent(
-                        DependentProtoNoiseFunctionComponent::Slice(slice),
-                    ) if matches!(slice.axis, Axis::Y) => Some(slice.coordinate),
-                    ChunkNoiseFunctionComponent::Independent(
-                        IndependentProtoNoiseFunctionComponent::Constant(_),
-                    ) => Some(volume.min_block_y),
-                    _ => None,
-                }
-            } else {
-                None
-            };
+        let proto_stack = &self.base.full_component_stack;
+        let const_values = indices.map(|index| proto_constant_value(proto_stack, index));
+        let is_2d = std::array::from_fn::<bool, 6, _>(|slot| {
+            const_values[slot].is_none()
+                && cols_len <= 16
+                && proto_is_y_invariant(proto_stack, indices[slot])
+        });
 
-            if let Some(coord_y) = y_slice_coord {
-                let volume_2d = DensityVolume::new(
-                    volume.size_x,
-                    1,
-                    volume.size_z,
-                    volume.min_block_x,
-                    coord_y,
-                    volume.min_block_z,
-                    volume.step_block_x,
-                    1,
-                    volume.step_block_z,
-                );
+        let mut buffers = [const { SampledParameter::Constant(0) }; 6];
+        let component_stack = self.ensure_stack();
+
+        // Evaluate 3D parameters first (e.g. `depth`) so shared `Cache` nodes are populated
+        // and subsequent 2D Y-invariant parameters can hit them via O(16) Y sub-slice reuse.
+        for (slot, &index) in indices.iter().enumerate() {
+            if const_values[slot].is_some() || is_2d[slot] {
+                continue;
+            }
+            let mut buffer = DensityBuffer::acquire(&volume);
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                &mut component_stack[..=index],
+                &mut buffer,
+                &volume,
+            );
+            buffers[slot] = SampledParameter::Volume3D(buffer);
+        }
+
+        let volume_2d = DensityVolume::new(
+            volume.size_x,
+            1,
+            volume.size_z,
+            volume.min_block_x,
+            volume.min_block_y,
+            volume.min_block_z,
+            volume.step_block_x,
+            volume.step_block_y,
+            volume.step_block_z,
+        );
+        for (slot, &index) in indices.iter().enumerate() {
+            if let Some(val) = const_values[slot] {
+                buffers[slot] = SampledParameter::Constant(to_long(val));
+            } else if is_2d[slot] {
                 let mut raw = [0.0f32; 16];
                 ChunkNoiseFunctionComponent::sample_volume_from_stack(
                     &mut component_stack[..=index],
                     &mut raw[..cols_len],
                     &volume_2d,
                 );
-                SampledParameter::Column2D(std::array::from_fn(|i| to_long(raw[i])))
-            } else {
-                let mut buffer = DensityBuffer::acquire(&volume);
-                ChunkNoiseFunctionComponent::sample_volume_from_stack(
-                    &mut component_stack[..=index],
-                    &mut buffer,
-                    &volume,
-                );
-                SampledParameter::Volume3D(buffer)
+                buffers[slot] =
+                    SampledParameter::Column2D(std::array::from_fn(|i| to_long(raw[i])));
             }
-        });
+        }
+
         self.volume = Some(volume);
         self.buffers = Some(buffers);
     }

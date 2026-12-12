@@ -336,8 +336,9 @@ impl TreeFeature {
             }
             let neighbor = pos.offset(dir_to_neighbor.to_offset());
             let neighbor_state = GenerationCache::get_block_state(chunk, &neighbor.0);
-            let distance = Self::leaf_distance_at(neighbor_state).unwrap_or(7) + 1;
-            if distance != 1 || props.distance != distance {
+            // `update_leaves` already computed exact distance from this tree's logs; a neighbor
+            // across the tree boundary can only reduce a leaf's distance if it is a closer log or leaf.
+            if Self::leaf_distance_at(neighbor_state).is_some_and(|d| d + 1 < props.distance) {
                 chunk.schedule_block_tick(ScheduledTick {
                     delay: 1,
                     priority: TickPriority::Normal,

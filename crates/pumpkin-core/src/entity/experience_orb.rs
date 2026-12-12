@@ -360,9 +360,7 @@ impl ExperienceOrbEntity {
         {
             return None;
         }
-        if entity.velocity.load() != Vector3::default()
-            || entity.movement_multiplier.load() != Vector3::default()
-        {
+        if entity.velocity.load() != Vector3::default() || entity.has_movement_multiplier() {
             return None;
         }
         let pos = entity.pos.load();
@@ -377,8 +375,9 @@ impl ExperienceOrbEntity {
 
     #[inline]
     fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
+        let chunk_pos = self.entity.chunk_pos.load();
         if self.resting_block_gen.load(Ordering::Relaxed)
-            == world.block_change_gen.load(Ordering::Relaxed)
+            == world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y)
         {
             self.can_rest_pos(world)
         } else {
@@ -612,7 +611,8 @@ impl EntityBase for ExperienceOrbEntity {
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = &self.entity;
         let world = entity.world.load();
-        let block_gen = world.block_change_gen.load(Ordering::Relaxed);
+        let chunk_pos = entity.chunk_pos.load();
+        let block_gen = world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y);
         let mut followed = false;
         if self.resting_block_gen.load(Ordering::Relaxed) == block_gen && self.can_rest(&world) {
             self.follow_nearby_player();
@@ -674,7 +674,8 @@ impl EntityBase for ExperienceOrbEntity {
         let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
         if age >= 6000 {
             entity.remove();
-        } else if world.block_change_gen.load(Ordering::Relaxed) == block_gen
+        } else if entity.chunk_pos.load() == chunk_pos
+            && world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y) == block_gen
             && self.can_rest(&world)
             && world.is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
         {

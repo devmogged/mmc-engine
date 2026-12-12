@@ -9,14 +9,15 @@ use rand::RngExt;
 use crate::entity::EntityBase;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::ai::brain::{
-    Brain, BrainProvider, BrainTick,
+    Brain, BrainProvider, BrainTick, LazyActivityMeta,
     activity::ActivityData,
+    activity_memory_mask,
     behavior::{
         AnimalMakeLove, AnimalPanic, BehaviorControl, ChargeAttack, CountDownCooldownTicks,
         FollowTemptation, GateBehavior, LookAtTargetSink, MoveToTargetSink, OneShot, OrderPolicy,
         RunningPolicy, Timed, random_stroll, set_walk_target_from_look_target, start_attacking,
     },
-    memory::{MemoryStatus, PackedMemories, types},
+    memory::{MemoryModuleId, MemoryStatus, PackedMemories, types},
     sensing::{SensorType, is_entity_attackable_ignoring_line_of_sight},
 };
 use crate::entity::ai::target_predicate::TargetPredicate;
@@ -98,22 +99,65 @@ pub fn set_anger_target(mob: &dyn Mob, attacker: &dyn EntityBase) {
     });
 }
 
+const NAUTILUS_FIGHT_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::ATTACK_TARGET.id(), MemoryStatus::ValuePresent),
+    (types::TEMPTING_PLAYER.id(), MemoryStatus::ValueAbsent),
+    (types::BREED_TARGET.id(), MemoryStatus::ValueAbsent),
+    (types::CHARGE_COOLDOWN_TICKS.id(), MemoryStatus::ValueAbsent),
+];
+
+const NAUTILUS_META: &[LazyActivityMeta<'static>] = &[
+    LazyActivityMeta::new(Activity::Core, &[], &[]),
+    LazyActivityMeta::new(Activity::Idle, &[], &[]),
+    LazyActivityMeta::new(Activity::Fight, NAUTILUS_FIGHT_COND, &[]),
+];
+
+fn nautilus_memory_mask() -> u128 {
+    static MASK: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| activity_memory_mask(NAUTILUS_META, build_nautilus_activity))
+}
+
+fn zombie_nautilus_memory_mask() -> u128 {
+    static MASK: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| activity_memory_mask(NAUTILUS_META, build_zombie_nautilus_activity))
+}
+
+fn build_nautilus_lazy(_mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    build_nautilus_activity(activity)
+}
+
+fn build_zombie_nautilus_lazy(_mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    build_zombie_nautilus_activity(activity)
+}
+
 pub fn make_nautilus_brain(mob: &dyn Mob, packed: &PackedMemories) -> Brain {
     BrainProvider {
         memory_types: NAUTILUS_MEMORY_TYPES,
         sensor_types: NAUTILUS_SENSOR_TYPES,
-        activities: nautilus_activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(mob, packed)
+    .make_lazy_brain(
+        mob,
+        packed,
+        nautilus_memory_mask(),
+        NAUTILUS_META,
+        build_nautilus_lazy,
+    )
 }
 
 pub fn make_zombie_nautilus_brain(mob: &dyn Mob, packed: &PackedMemories) -> Brain {
     BrainProvider {
         memory_types: NAUTILUS_MEMORY_TYPES,
         sensor_types: NAUTILUS_SENSOR_TYPES,
-        activities: zombie_nautilus_activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(mob, packed)
+    .make_lazy_brain(
+        mob,
+        packed,
+        zombie_nautilus_memory_mask(),
+        NAUTILUS_META,
+        build_zombie_nautilus_lazy,
+    )
 }
 
 pub fn fight_activity(speed_when_attacking: f32, dash_sound: Sound) -> ActivityData {
@@ -230,9 +274,9 @@ pub fn idle_stroll_gate() -> GateBehavior {
     )
 }
 
-fn nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
-    vec![
-        ActivityData::with_priority_start(
+fn build_nautilus_activity(activity: Activity) -> Option<ActivityData> {
+    match activity {
+        Activity::Core => Some(ActivityData::with_priority_start(
             Activity::Core,
             0,
             vec![
@@ -247,8 +291,8 @@ fn nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
                 Box::new(CountDownCooldownTicks::new(types::CHARGE_COOLDOWN_TICKS)),
                 Box::new(CountDownCooldownTicks::new(types::ATTACK_TARGET_COOLDOWN)),
             ],
-        ),
-        ActivityData::with_pairs(
+        )),
+        Activity::Idle => Some(ActivityData::with_pairs(
             Activity::Idle,
             vec![
                 (
@@ -275,14 +319,18 @@ fn nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
                 (3, Box::new(nautilus_start_attacking())),
                 (4, Box::new(idle_stroll_gate())),
             ],
-        ),
-        fight_activity(SPEED_WHEN_ATTACKING, Sound::EntityNautilusDash),
-    ]
+        )),
+        Activity::Fight => Some(fight_activity(
+            SPEED_WHEN_ATTACKING,
+            Sound::EntityNautilusDash,
+        )),
+        _ => None,
+    }
 }
 
-fn zombie_nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
-    vec![
-        ActivityData::with_priority_start(
+fn build_zombie_nautilus_activity(activity: Activity) -> Option<ActivityData> {
+    match activity {
+        Activity::Core => Some(ActivityData::with_priority_start(
             Activity::Core,
             0,
             vec![
@@ -294,8 +342,8 @@ fn zombie_nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
                 Box::new(CountDownCooldownTicks::new(types::CHARGE_COOLDOWN_TICKS)),
                 Box::new(CountDownCooldownTicks::new(types::ATTACK_TARGET_COOLDOWN)),
             ],
-        ),
-        ActivityData::with_pairs(
+        )),
+        Activity::Idle => Some(ActivityData::with_pairs(
             Activity::Idle,
             vec![
                 (
@@ -314,7 +362,27 @@ fn zombie_nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
                 (2, Box::new(nautilus_start_attacking())),
                 (3, Box::new(idle_stroll_gate())),
             ],
-        ),
-        fight_activity(ZOMBIE_SPEED_WHEN_ATTACKING, Sound::EntityZombieNautilusDash),
-    ]
+        )),
+        Activity::Fight => Some(fight_activity(
+            ZOMBIE_SPEED_WHEN_ATTACKING,
+            Sound::EntityZombieNautilusDash,
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn nautilus_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(NAUTILUS_META, build_nautilus_activity);
+    }
+
+    #[test]
+    fn zombie_nautilus_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(NAUTILUS_META, build_zombie_nautilus_activity);
+    }
 }

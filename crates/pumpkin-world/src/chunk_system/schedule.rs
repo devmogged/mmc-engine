@@ -70,6 +70,7 @@ pub struct GenerationSchedule {
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    loaded_chunks_gen: Arc<std::sync::atomic::AtomicU64>,
     snapshot_epochs: Arc<SnapshotEpochs>,
     before_chunk_unload: Arc<std::sync::OnceLock<Box<crate::level::BeforeChunkUnload>>>,
     chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
@@ -131,6 +132,8 @@ impl GenerationSchedule {
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunks_gen
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         previous
     }
@@ -140,6 +143,8 @@ impl GenerationSchedule {
         if removed.is_some() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Unloaded(pos));
+            self.loaded_chunks_gen
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         removed
     }
@@ -209,6 +214,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    loaded_chunks_gen: level_sched.loaded_chunks_gen.clone(),
                     snapshot_epochs: level_sched.snapshot_epochs.clone(),
                     before_chunk_unload: level_sched.before_chunk_unload.clone(),
                     chunks_with_scheduled_ticks: level_sched.chunks_with_scheduled_ticks.clone(),
@@ -1457,6 +1463,12 @@ impl GenerationSchedule {
                         if self.unload_chunks.is_empty() && self.unload_chunks.capacity() > 64 {
                             self.unload_chunks.shrink_to_fit();
                         }
+                        if self.chunk_map.capacity()
+                            > self.chunk_map.len().saturating_mul(2).max(256)
+                        {
+                            self.chunk_map.shrink_to_fit();
+                        }
+                        level.evict_idle_io_caches();
                         if let Some(world_gen) = level.world_gen_if_initialized() {
                             world_gen.clear_transient_caches();
                         }
@@ -1464,12 +1476,19 @@ impl GenerationSchedule {
                         crate::generation::structure::structures::jigsaw::clear_template_pool_cache(
                         );
                         crate::generation::structure::template::processor::clear_processor_list_cache();
+                        let clear_gen_tls = || {
+                            crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
+                            crate::generation::noise::aquifer_sampler::clear_thread_local_aquifer_scratch();
+                            crate::generation::carver::clear_thread_local_carving_mask();
+                            crate::generation::feature::features::ore::clear_thread_local_ore_scratch();
+                            crate::biome::clear_thread_local_biome_cache();
+                        };
                         if let Some(pool) = SHARED_GENERATION_POOL.get() {
-                            pool.broadcast(|_| {
-                                crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
-                            });
+                            pool.broadcast(|_| clear_gen_tls());
                         }
-                        crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
+                        clear_gen_tls();
+                        super::generation_cache::clear_light_engine_pool();
+                        crate::chunk::format::zstd::clear_compressor_pool();
                     }
                     reclaim_os_heap();
                     self.heap_trim_pending = false;

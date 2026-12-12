@@ -9,7 +9,7 @@ use pumpkin_util::math::position::BlockPos;
 use super::{VillagerEntity, VillagerProfession};
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::{
-    Brain, BrainProvider, BrainTick, Schedule,
+    Brain, BrainProvider, BrainTick, LazyActivityMeta, Schedule,
     activity::ActivityData,
     behavior::{
         BehaviorControl, DoNothing, GateBehavior, LookAtTargetSink, MoveToTargetSink, OneShot,
@@ -56,7 +56,172 @@ use crate::world::raid::Raid;
 const SPEED_MODIFIER: f32 = 0.5;
 const STROLL_SPEED_MODIFIER: f32 = 0.4;
 
+const fn profession_slot(profession: VillagerProfession) -> usize {
+    match profession {
+        VillagerProfession::None => 0,
+        VillagerProfession::Armorer => 1,
+        VillagerProfession::Butcher => 2,
+        VillagerProfession::Cartographer => 3,
+        VillagerProfession::Cleric => 4,
+        VillagerProfession::Farmer => 5,
+        VillagerProfession::Fisherman => 6,
+        VillagerProfession::Fletcher => 7,
+        VillagerProfession::Leatherworker => 8,
+        VillagerProfession::Librarian => 9,
+        VillagerProfession::Mason => 10,
+        VillagerProfession::Nitwit => 11,
+        VillagerProfession::Shepherd => 12,
+        VillagerProfession::Toolsmith => 13,
+        VillagerProfession::Weaponsmith => 14,
+    }
+}
+
+fn villager_memory_mask(profession: VillagerProfession, is_baby: bool) -> u128 {
+    static MASKS: [std::sync::OnceLock<u128>; 30] = [const { std::sync::OnceLock::new() }; 30];
+    let slot = profession_slot(profession) * 2 + usize::from(is_baby);
+    *MASKS[slot].get_or_init(|| {
+        let mut mask = 0u128;
+        let all = [
+            if is_baby {
+                Activity::Play
+            } else {
+                Activity::Work
+            },
+            Activity::Core,
+            Activity::Meet,
+            Activity::Rest,
+            Activity::Idle,
+            Activity::Panic,
+            Activity::PreRaid,
+            Activity::Raid,
+            Activity::Hide,
+        ];
+        for activity in all {
+            if let Some(data) = build_villager_activity(profession, is_baby, activity) {
+                for (_, behavior) in data.behaviors {
+                    mask |= behavior.required_memories_mask();
+                }
+            }
+        }
+        mask
+    })
+}
+
+fn build_villager_activity(
+    profession: VillagerProfession,
+    is_baby: bool,
+    activity: Activity,
+) -> Option<ActivityData> {
+    match activity {
+        Activity::Play if is_baby => Some(ActivityData::with_pairs(
+            Activity::Play,
+            get_play_package(SPEED_MODIFIER),
+        )),
+        Activity::Work if !is_baby => Some(ActivityData::with_pairs_and_conditions(
+            Activity::Work,
+            get_work_package(profession, SPEED_MODIFIER),
+            vec![(types::JOB_SITE.id(), MemoryStatus::ValuePresent)],
+        )),
+        Activity::Core => Some(ActivityData::with_pairs(
+            Activity::Core,
+            get_core_package(profession, SPEED_MODIFIER),
+        )),
+        Activity::Meet => Some(ActivityData::with_pairs_and_conditions(
+            Activity::Meet,
+            get_meet_package(SPEED_MODIFIER),
+            vec![(types::MEETING_POINT.id(), MemoryStatus::ValuePresent)],
+        )),
+        Activity::Rest => Some(ActivityData::with_pairs(
+            Activity::Rest,
+            get_rest_package(SPEED_MODIFIER),
+        )),
+        Activity::Idle => Some(ActivityData::with_pairs(
+            Activity::Idle,
+            get_idle_package(SPEED_MODIFIER),
+        )),
+        Activity::Panic => Some(ActivityData::with_pairs(
+            Activity::Panic,
+            get_panic_package(SPEED_MODIFIER),
+        )),
+        Activity::PreRaid => Some(ActivityData::with_pairs(
+            Activity::PreRaid,
+            get_pre_raid_package(SPEED_MODIFIER),
+        )),
+        Activity::Raid => Some(ActivityData::with_pairs(
+            Activity::Raid,
+            get_raid_package(SPEED_MODIFIER),
+        )),
+        Activity::Hide => Some(ActivityData::with_pairs(
+            Activity::Hide,
+            get_hide_package(SPEED_MODIFIER),
+        )),
+        _ => None,
+    }
+}
+
+fn build_lazy_activity(mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    let villager = mob.cast_any().downcast_ref::<VillagerEntity>()?;
+    let profession = villager
+        .villager_data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .profession_enum();
+    let is_baby = villager.get_mob_entity().living_entity.is_baby();
+    build_villager_activity(profession, is_baby, activity)
+}
+
 pub(super) fn make_brain(villager: &VillagerEntity, packed: &PackedMemories) -> Brain {
+    const WORK_COND: &[(
+        crate::entity::ai::brain::memory::MemoryModuleId,
+        MemoryStatus,
+    )] = &[(types::JOB_SITE.id(), MemoryStatus::ValuePresent)];
+    const MEET_COND: &[(
+        crate::entity::ai::brain::memory::MemoryModuleId,
+        MemoryStatus,
+    )] = &[(types::MEETING_POINT.id(), MemoryStatus::ValuePresent)];
+    const fn meta(
+        activity: Activity,
+        conditions: &'static [(
+            crate::entity::ai::brain::memory::MemoryModuleId,
+            MemoryStatus,
+        )],
+    ) -> LazyActivityMeta<'static> {
+        LazyActivityMeta {
+            activity,
+            conditions,
+            memories_to_erase: &[],
+        }
+    }
+    const ADULT_META: &[LazyActivityMeta<'static>] = &[
+        meta(Activity::Work, WORK_COND),
+        meta(Activity::Core, &[]),
+        meta(Activity::Meet, MEET_COND),
+        meta(Activity::Rest, &[]),
+        meta(Activity::Idle, &[]),
+        meta(Activity::Panic, &[]),
+        meta(Activity::PreRaid, &[]),
+        meta(Activity::Raid, &[]),
+        meta(Activity::Hide, &[]),
+    ];
+    const BABY_META: &[LazyActivityMeta<'static>] = &[
+        meta(Activity::Play, &[]),
+        meta(Activity::Core, &[]),
+        meta(Activity::Meet, MEET_COND),
+        meta(Activity::Rest, &[]),
+        meta(Activity::Idle, &[]),
+        meta(Activity::Panic, &[]),
+        meta(Activity::PreRaid, &[]),
+        meta(Activity::Raid, &[]),
+        meta(Activity::Hide, &[]),
+    ];
+
+    let profession = villager
+        .villager_data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .profession_enum();
+    let is_baby = villager.get_mob_entity().living_entity.is_baby();
+
     let mut brain = BrainProvider {
         memory_types: &[],
         sensor_types: &[
@@ -70,11 +235,17 @@ pub(super) fn make_brain(villager: &VillagerEntity, packed: &PackedMemories) -> 
             SensorType::SecondaryPois,
             SensorType::GolemDetected,
         ],
-        activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(villager, packed);
+    .make_lazy_brain(
+        villager,
+        packed,
+        villager_memory_mask(profession, is_baby),
+        if is_baby { BABY_META } else { ADULT_META },
+        build_lazy_activity,
+    );
 
-    brain.set_schedule(Some(if villager.get_mob_entity().living_entity.is_baby() {
+    brain.set_schedule(Some(if is_baby {
         Schedule::BabyVillager
     } else {
         Schedule::Villager
@@ -84,66 +255,6 @@ pub(super) fn make_brain(villager: &VillagerEntity, packed: &PackedMemories) -> 
     let block_pos = villager.get_entity().block_pos.load();
     brain.update_activity_from_schedule(&world, game_time, &block_pos);
     brain
-}
-
-fn activities(mob: &dyn Mob) -> Vec<ActivityData> {
-    let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() else {
-        return Vec::new();
-    };
-    let profession = villager
-        .villager_data
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .profession_enum();
-    let is_baby = villager.get_mob_entity().living_entity.is_baby();
-
-    let mut activities = Vec::new();
-    if is_baby {
-        activities.push(ActivityData::with_pairs(
-            Activity::Play,
-            get_play_package(SPEED_MODIFIER),
-        ));
-    } else {
-        activities.push(ActivityData::with_pairs_and_conditions(
-            Activity::Work,
-            get_work_package(profession, SPEED_MODIFIER),
-            vec![(types::JOB_SITE.id(), MemoryStatus::ValuePresent)],
-        ));
-    }
-    activities.push(ActivityData::with_pairs(
-        Activity::Core,
-        get_core_package(profession, SPEED_MODIFIER),
-    ));
-    activities.push(ActivityData::with_pairs_and_conditions(
-        Activity::Meet,
-        get_meet_package(SPEED_MODIFIER),
-        vec![(types::MEETING_POINT.id(), MemoryStatus::ValuePresent)],
-    ));
-    activities.push(ActivityData::with_pairs(
-        Activity::Rest,
-        get_rest_package(SPEED_MODIFIER),
-    ));
-    activities.push(ActivityData::with_pairs(
-        Activity::Idle,
-        get_idle_package(SPEED_MODIFIER),
-    ));
-    activities.push(ActivityData::with_pairs(
-        Activity::Panic,
-        get_panic_package(SPEED_MODIFIER),
-    ));
-    activities.push(ActivityData::with_pairs(
-        Activity::PreRaid,
-        get_pre_raid_package(SPEED_MODIFIER),
-    ));
-    activities.push(ActivityData::with_pairs(
-        Activity::Raid,
-        get_raid_package(SPEED_MODIFIER),
-    ));
-    activities.push(ActivityData::with_pairs(
-        Activity::Hide,
-        get_hide_package(SPEED_MODIFIER),
-    ));
-    activities
 }
 
 type Package = Vec<(i32, Box<dyn BehaviorControl>)>;

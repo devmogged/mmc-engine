@@ -720,7 +720,7 @@ impl TurtleLayEggGoal {
         turtle.set_laying_egg(false);
         turtle
             .mob_entity
-            .set_love_ticks(IN_LOVE_TICKS_AFTER_LAYING, turtle.mob_entity.breeder.load());
+            .set_love_ticks(IN_LOVE_TICKS_AFTER_LAYING, turtle.mob_entity.breeder());
     }
 }
 

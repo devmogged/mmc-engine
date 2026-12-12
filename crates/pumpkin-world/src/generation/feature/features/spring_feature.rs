@@ -34,11 +34,25 @@ impl BlockWrapper {
     }
 
     fn tag_ids(tag: &str) -> &'static [u16] {
-        let tags = get_registry_key_tags(JavaMinecraftVersion::V_26_3, RegistryKey::Block);
+        let Some(tags) = get_registry_key_tags(JavaMinecraftVersion::V_26_3, RegistryKey::Block)
+        else {
+            return &[];
+        };
         let found = if tag.contains(':') {
-            tags.and_then(|tags| tags.get(tag))
+            tags.get(tag)
         } else {
-            tags.and_then(|tags| tags.get(format!("minecraft:{tag}").as_str()))
+            const PREFIX: &[u8] = b"minecraft:";
+            let mut stack_buf = [0u8; 128];
+            let total_len = PREFIX.len() + tag.len();
+            if total_len <= stack_buf.len() {
+                stack_buf[..PREFIX.len()].copy_from_slice(PREFIX);
+                stack_buf[PREFIX.len()..total_len].copy_from_slice(tag.as_bytes());
+                std::str::from_utf8(&stack_buf[..total_len])
+                    .ok()
+                    .and_then(|key| tags.get(key))
+            } else {
+                tags.get(format!("minecraft:{tag}").as_str())
+            }
         };
         found.map_or(&[], |tag| tag.1)
     }
@@ -65,6 +79,28 @@ impl BlockWrapper {
             )
         })
     }
+
+    /// Resolves small plain-block lists (the common vanilla spring case: 1–16 block names
+    /// without `#` tags) onto the stack once so all neighbor checks avoid repeated
+    /// `Block::from_name` string-hash lookups.
+    fn resolve_inline_ids(&self) -> Option<([BlockId; 16], usize)> {
+        let entries = self.entries();
+        if entries.len() > 16 {
+            return None;
+        }
+        let mut ids = [BlockId::default(); 16];
+        let mut len = 0;
+        for entry in entries {
+            if entry.starts_with('#') {
+                return None;
+            }
+            if let Some(block) = Block::from_name(entry) {
+                ids[len] = block.id;
+                len += 1;
+            }
+        }
+        Some((ids, len))
+    }
 }
 
 impl SpringFeatureFeature {
@@ -76,88 +112,46 @@ impl SpringFeatureFeature {
         pos: BlockPos,
     ) -> bool {
         let valid_blocks = &self.valid_blocks;
+        let inline_ids = valid_blocks.resolve_inline_ids();
+        let is_valid_block = |block: &Block| match &inline_ids {
+            Some((ids, len)) => ids[..*len].contains(&block.id),
+            None => valid_blocks.contains(block),
+        };
 
-        if !valid_blocks.contains(GenerationCache::get_block_state(chunk, &pos.up().0).to_block()) {
+        if !is_valid_block(GenerationCache::get_block_state(chunk, &pos.up().0).to_block()) {
             return false;
         }
-        if self.requires_block_below
-            && !valid_blocks.contains(
-                GenerationCache::get_block_state(
-                    chunk,
-                    &pos.offset(BlockDirection::Down.to_offset()).0,
-                )
-                .to_block(),
-            )
-        {
+        let down_state = GenerationCache::get_block_state(
+            chunk,
+            &pos.offset(BlockDirection::Down.to_offset()).0,
+        );
+        let down_valid = is_valid_block(down_state.to_block());
+        if self.requires_block_below && !down_valid {
             return false;
         }
         let state = GenerationCache::get_block_state(chunk, &pos.0);
-        if !state.to_state().is_air() && !valid_blocks.contains(state.to_block()) {
+        if !state.to_state().is_air() && !is_valid_block(state.to_block()) {
             return false;
         }
 
-        let mut valid = 0;
-        if valid_blocks.contains(
-            GenerationCache::get_block_state(
-                chunk,
-                &pos.offset(BlockDirection::West.to_offset()).0,
-            )
-            .to_block(),
-        ) {
-            valid += 1;
+        let mut valid = i32::from(down_valid);
+        let mut air = i32::from(down_state.to_state().is_air());
+
+        for dir in [
+            BlockDirection::West,
+            BlockDirection::East,
+            BlockDirection::North,
+            BlockDirection::South,
+        ] {
+            let neighbor = GenerationCache::get_block_state(chunk, &pos.offset(dir.to_offset()).0);
+            if neighbor.to_state().is_air() {
+                air += 1;
+            }
+            if is_valid_block(neighbor.to_block()) {
+                valid += 1;
+            }
         }
-        if valid_blocks.contains(
-            GenerationCache::get_block_state(
-                chunk,
-                &pos.offset(BlockDirection::East.to_offset()).0,
-            )
-            .to_block(),
-        ) {
-            valid += 1;
-        }
-        if valid_blocks.contains(
-            GenerationCache::get_block_state(
-                chunk,
-                &pos.offset(BlockDirection::North.to_offset()).0,
-            )
-            .to_block(),
-        ) {
-            valid += 1;
-        }
-        if valid_blocks.contains(
-            GenerationCache::get_block_state(
-                chunk,
-                &pos.offset(BlockDirection::South.to_offset()).0,
-            )
-            .to_block(),
-        ) {
-            valid += 1;
-        }
-        if valid_blocks.contains(
-            GenerationCache::get_block_state(
-                chunk,
-                &pos.offset(BlockDirection::Down.to_offset()).0,
-            )
-            .to_block(),
-        ) {
-            valid += 1;
-        }
-        let mut air = 0;
-        if chunk.is_air(&pos.offset(BlockDirection::West.to_offset()).0) {
-            air += 1;
-        }
-        if chunk.is_air(&pos.offset(BlockDirection::East.to_offset()).0) {
-            air += 1;
-        }
-        if chunk.is_air(&pos.offset(BlockDirection::North.to_offset()).0) {
-            air += 1;
-        }
-        if chunk.is_air(&pos.offset(BlockDirection::South.to_offset()).0) {
-            air += 1;
-        }
-        if chunk.is_air(&pos.offset(BlockDirection::Down.to_offset()).0) {
-            air += 1;
-        }
+
         if valid == self.rock_count && air == self.hole_count {
             chunk.set_block_state(&pos.0, self.state);
             if let Some(fluid) =

@@ -6,8 +6,9 @@ use rand::RngExt;
 use super::GoatEntity;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::ai::brain::{
-    Brain, BrainProvider,
+    Brain, BrainProvider, LazyActivityMeta,
     activity::ActivityData,
+    activity_memory_mask,
     behavior::{
         AnimalMakeLove, AnimalPanic, CountDownCooldownTicks, DoNothing, FollowTemptation,
         LookAtTargetSink, MoveToTargetSink, Timed, baby_follow_adult,
@@ -76,13 +77,67 @@ const SENSOR_TYPES: [SensorType; 6] = [
     SensorType::FoodTemptations,
 ];
 
+const GOAT_IDLE_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::RAM_COOLDOWN_TICKS.id(), MemoryStatus::ValuePresent),
+    (
+        types::LONG_JUMP_COOLDOWN_TICKS.id(),
+        MemoryStatus::ValuePresent,
+    ),
+];
+const GOAT_LONG_JUMP_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::TEMPTING_PLAYER.id(), MemoryStatus::ValueAbsent),
+    (types::BREED_TARGET.id(), MemoryStatus::ValueAbsent),
+    (types::WALK_TARGET.id(), MemoryStatus::ValueAbsent),
+    (
+        types::LONG_JUMP_COOLDOWN_TICKS.id(),
+        MemoryStatus::ValueAbsent,
+    ),
+];
+const GOAT_RAM_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::TEMPTING_PLAYER.id(), MemoryStatus::ValueAbsent),
+    (types::BREED_TARGET.id(), MemoryStatus::ValueAbsent),
+    (types::RAM_COOLDOWN_TICKS.id(), MemoryStatus::ValueAbsent),
+];
+
+const GOAT_META: &[LazyActivityMeta<'static>] = &[
+    LazyActivityMeta::new(Activity::Core, &[], &[]),
+    LazyActivityMeta::new(Activity::Idle, GOAT_IDLE_COND, &[]),
+    LazyActivityMeta::new(Activity::LongJump, GOAT_LONG_JUMP_COND, &[]),
+    LazyActivityMeta::new(Activity::Ram, GOAT_RAM_COND, &[]),
+];
+
+fn build_goat_activity(activity: Activity) -> Option<ActivityData> {
+    match activity {
+        Activity::Core => Some(core_activity()),
+        Activity::Idle => Some(idle_activity()),
+        Activity::LongJump => Some(long_jump_activity()),
+        Activity::Ram => Some(ram_activity()),
+        _ => None,
+    }
+}
+
+fn build_lazy_activity(_mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    build_goat_activity(activity)
+}
+
+fn goat_memory_mask() -> u128 {
+    static MASK: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| activity_memory_mask(GOAT_META, build_goat_activity))
+}
+
 pub(super) fn make_brain(goat: &GoatEntity, packed: &PackedMemories) -> Brain {
     BrainProvider {
         memory_types: &MEMORY_TYPES,
         sensor_types: &SENSOR_TYPES,
-        activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(goat, packed)
+    .make_lazy_brain(
+        goat,
+        packed,
+        goat_memory_mask(),
+        GOAT_META,
+        build_lazy_activity,
+    )
 }
 
 pub(super) fn init_memories(brain: &mut Brain, goat: &GoatEntity) {
@@ -99,15 +154,6 @@ pub(super) fn init_memories(brain: &mut Brain, goat: &GoatEntity) {
 
 pub(super) fn update_activity(brain: &mut Brain) {
     brain.set_active_activity_to_first_valid(&[Activity::Ram, Activity::LongJump, Activity::Idle]);
-}
-
-fn activities(_mob: &dyn Mob) -> Vec<ActivityData> {
-    vec![
-        core_activity(),
-        idle_activity(),
-        long_jump_activity(),
-        ram_activity(),
-    ]
 }
 
 fn is_screaming(mob: &dyn Mob) -> bool {
@@ -332,4 +378,15 @@ fn ram_activity() -> ActivityData {
             (types::RAM_COOLDOWN_TICKS.id(), MemoryStatus::ValueAbsent),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn goat_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(GOAT_META, build_goat_activity);
+    }
 }

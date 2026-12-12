@@ -8,8 +8,9 @@ use rand::RngExt;
 use super::FrogEntity;
 use super::shoot_tongue::ShootTongue;
 use crate::entity::ai::brain::{
-    Brain, BrainProvider, BrainState,
+    Brain, BrainProvider, BrainState, LazyActivityMeta,
     activity::ActivityData,
+    activity_memory_mask,
     behavior::{
         AnimalMakeLove, AnimalPanic, BehaviorControl, CountDownCooldownTicks, FollowTemptation,
         GateBehavior, LookAtTargetSink, MoveToTargetSink, OrderPolicy, RunningPolicy, Timed,
@@ -37,6 +38,61 @@ const MAX_JUMP_VELOCITY_MULTIPLIER: f32 = 3.571_428_8;
 const SPEED_MULTIPLIER_WHEN_TEMPTED: f32 = 1.25;
 const PREFERRED_BLOCKS_CHANCE: f32 = 0.5;
 
+const FROG_IDLE_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::LONG_JUMP_MID_JUMP.id(), MemoryStatus::ValueAbsent),
+    (types::IS_IN_WATER.id(), MemoryStatus::ValueAbsent),
+];
+const FROG_SWIM_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::LONG_JUMP_MID_JUMP.id(), MemoryStatus::ValueAbsent),
+    (types::IS_IN_WATER.id(), MemoryStatus::ValuePresent),
+];
+const FROG_LAY_SPAWN_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::LONG_JUMP_MID_JUMP.id(), MemoryStatus::ValueAbsent),
+    (types::IS_PREGNANT.id(), MemoryStatus::ValuePresent),
+];
+const FROG_LONG_JUMP_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::TEMPTING_PLAYER.id(), MemoryStatus::ValueAbsent),
+    (types::BREED_TARGET.id(), MemoryStatus::ValueAbsent),
+    (
+        types::LONG_JUMP_COOLDOWN_TICKS.id(),
+        MemoryStatus::ValueAbsent,
+    ),
+    (types::IS_IN_WATER.id(), MemoryStatus::ValueAbsent),
+];
+const FROG_TONGUE_COND: &[(MemoryModuleId, MemoryStatus)] =
+    &[(types::ATTACK_TARGET.id(), MemoryStatus::ValuePresent)];
+const FROG_TONGUE_ERASE: &[MemoryModuleId] = &[types::ATTACK_TARGET.id()];
+
+const FROG_META: &[LazyActivityMeta<'static>] = &[
+    LazyActivityMeta::new(Activity::Core, &[], &[]),
+    LazyActivityMeta::new(Activity::Idle, FROG_IDLE_COND, &[]),
+    LazyActivityMeta::new(Activity::Swim, FROG_SWIM_COND, &[]),
+    LazyActivityMeta::new(Activity::LaySpawn, FROG_LAY_SPAWN_COND, &[]),
+    LazyActivityMeta::new(Activity::Tongue, FROG_TONGUE_COND, FROG_TONGUE_ERASE),
+    LazyActivityMeta::new(Activity::LongJump, FROG_LONG_JUMP_COND, &[]),
+];
+
+fn build_frog_activity(activity: Activity) -> Option<ActivityData> {
+    match activity {
+        Activity::Core => Some(core_activity()),
+        Activity::Idle => Some(idle_activity()),
+        Activity::Swim => Some(swim_activity()),
+        Activity::LaySpawn => Some(lay_spawn_activity()),
+        Activity::Tongue => Some(tongue_activity()),
+        Activity::LongJump => Some(jump_activity()),
+        _ => None,
+    }
+}
+
+fn build_lazy_activity(_mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    build_frog_activity(activity)
+}
+
+fn frog_memory_mask() -> u128 {
+    static MASK: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| activity_memory_mask(FROG_META, build_frog_activity))
+}
+
 pub(super) fn make_brain(frog: &FrogEntity, packed: &PackedMemories) -> Brain {
     BrainProvider {
         memory_types: &[],
@@ -47,9 +103,15 @@ pub(super) fn make_brain(frog: &FrogEntity, packed: &PackedMemories) -> Brain {
             SensorType::FrogTemptations,
             SensorType::IsInWater,
         ],
-        activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(frog, packed)
+    .make_lazy_brain(
+        frog,
+        packed,
+        frog_memory_mask(),
+        FROG_META,
+        build_lazy_activity,
+    )
 }
 
 pub(super) fn init_memories(brain: &mut BrainState, frog: &FrogEntity) {
@@ -67,17 +129,6 @@ pub(super) fn update_activity(brain: &mut BrainState) {
         Activity::Swim,
         Activity::Idle,
     ]);
-}
-
-fn activities(_mob: &dyn Mob) -> Vec<ActivityData> {
-    vec![
-        core_activity(),
-        idle_activity(),
-        swim_activity(),
-        lay_spawn_activity(),
-        tongue_activity(),
-        jump_activity(),
-    ]
 }
 
 fn look_at_player() -> Box<dyn BehaviorControl> {
@@ -342,4 +393,15 @@ fn is_acceptable_landing_spot(mob: &dyn Mob, target_pos: BlockPos) -> bool {
     }
     long_jump::lands_on_trapdoor(mob, target_pos)
         || long_jump::default_acceptable_landing_spot(mob, target_pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn frog_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(FROG_META, build_frog_activity);
+    }
 }

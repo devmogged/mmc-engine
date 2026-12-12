@@ -109,28 +109,29 @@ impl SensorType {
         }
     }
 
-    fn create_sensor(self) -> Box<dyn Sensor> {
+    #[must_use]
+    pub fn requires(self) -> &'static [MemoryModuleId] {
         match self {
-            Self::Dummy => Box::new(DummySensor),
-            Self::NearestLivingEntities => Box::new(NearestLivingEntitySensor),
-            Self::NearestPlayers => Box::new(PlayerSensor),
-            Self::HurtBy => Box::new(HurtBySensor),
-            Self::NearestItems => Box::new(nearest_items::NearestItemSensor),
-            Self::FoodTemptations => Box::new(tempting::TemptingSensor::for_animal()),
-            Self::FrogTemptations => Box::new(tempting::TemptingSensor::for_frog()),
-            Self::NautilusTemptations => Box::new(tempting::TemptingSensor::for_nautilus()),
-            Self::FrogAttackables => Box::new(frog_attackables::FrogAttackablesSensor),
-            Self::IsInWater => Box::new(is_in_water::IsInWaterSensor),
-            Self::NearestAdult => Box::new(adult::AdultSensor),
-            Self::NearestAdultAnyType => Box::new(adult::AdultSensorAnyType),
-            Self::NearestBed => Box::<nearest_bed::NearestBedSensor>::default(),
-            Self::VillagerBabies => Box::new(villager_babies::VillagerBabiesSensor),
-            Self::VillagerHostiles => Box::new(villager_hostiles::VillagerHostilesSensor),
-            Self::SecondaryPois => Box::new(secondary_pois::SecondaryPoiSensor),
-            Self::GolemDetected => Box::new(golem::GolemSensor),
-            Self::AxolotlAttackables => Box::new(axolotl_attackables::AxolotlAttackablesSensor),
+            Self::Dummy => DummySensor.requires(),
+            Self::NearestLivingEntities => NearestLivingEntitySensor.requires(),
+            Self::NearestPlayers => PlayerSensor.requires(),
+            Self::HurtBy => HurtBySensor.requires(),
+            Self::NearestItems => nearest_items::NearestItemSensor.requires(),
+            Self::FoodTemptations => tempting::TemptingSensor::for_animal().requires(),
+            Self::FrogTemptations => tempting::TemptingSensor::for_frog().requires(),
+            Self::NautilusTemptations => tempting::TemptingSensor::for_nautilus().requires(),
+            Self::FrogAttackables => frog_attackables::FrogAttackablesSensor.requires(),
+            Self::IsInWater => is_in_water::IsInWaterSensor.requires(),
+            Self::NearestAdult => adult::AdultSensor.requires(),
+            Self::NearestAdultAnyType => adult::AdultSensorAnyType.requires(),
+            Self::NearestBed => nearest_bed::NearestBedSensor::default().requires(),
+            Self::VillagerBabies => villager_babies::VillagerBabiesSensor.requires(),
+            Self::VillagerHostiles => villager_hostiles::VillagerHostilesSensor.requires(),
+            Self::SecondaryPois => secondary_pois::SecondaryPoiSensor.requires(),
+            Self::GolemDetected => golem::GolemSensor.requires(),
+            Self::AxolotlAttackables => axolotl_attackables::AxolotlAttackablesSensor.requires(),
             Self::ArmadilloScareDetected => {
-                Box::new(armadillo_scare_detected::ArmadilloScareDetectedSensor)
+                armadillo_scare_detected::ArmadilloScareDetectedSensor.requires()
             }
         }
     }
@@ -142,19 +143,18 @@ impl SensorType {
 
 pub struct SensorEntry {
     ty: SensorType,
-    sensor: Box<dyn Sensor>,
-    scan_rate: i32,
-    time_to_tick: i64,
+    time_to_tick: i16,
+    nearest_bed: Option<Box<nearest_bed::NearestBedSensor>>,
 }
 
 impl SensorEntry {
     pub fn new<R: Rng>(ty: SensorType, rng: &mut R) -> Self {
         let scan_rate = ty.scan_rate();
+        let initial = i16::try_from(rng.random_range(0..scan_rate)).unwrap_or(0);
         Self {
             ty,
-            sensor: ty.create_sensor(),
-            scan_rate,
-            time_to_tick: i64::from(rng.random_range(0..scan_rate)),
+            time_to_tick: initial,
+            nearest_bed: None,
         }
     }
 
@@ -165,14 +165,47 @@ impl SensorEntry {
 
     #[must_use]
     pub fn requires(&self) -> &'static [MemoryModuleId] {
-        self.sensor.requires()
+        self.ty.requires()
     }
 
     pub fn tick(&mut self, tick: &mut BrainTick<'_>) {
         self.time_to_tick -= 1;
         if self.time_to_tick <= 0 {
-            self.time_to_tick = i64::from(self.scan_rate);
-            self.sensor.do_tick(tick);
+            self.time_to_tick = i16::try_from(self.ty.scan_rate()).unwrap_or(i16::MAX);
+            match self.ty {
+                SensorType::Dummy => DummySensor.do_tick(tick),
+                SensorType::NearestLivingEntities => NearestLivingEntitySensor.do_tick(tick),
+                SensorType::NearestPlayers => PlayerSensor.do_tick(tick),
+                SensorType::HurtBy => HurtBySensor.do_tick(tick),
+                SensorType::NearestItems => nearest_items::NearestItemSensor.do_tick(tick),
+                SensorType::FoodTemptations => tempting::TemptingSensor::for_animal().do_tick(tick),
+                SensorType::FrogTemptations => tempting::TemptingSensor::for_frog().do_tick(tick),
+                SensorType::NautilusTemptations => {
+                    tempting::TemptingSensor::for_nautilus().do_tick(tick);
+                }
+                SensorType::FrogAttackables => {
+                    frog_attackables::FrogAttackablesSensor.do_tick(tick);
+                }
+                SensorType::IsInWater => is_in_water::IsInWaterSensor.do_tick(tick),
+                SensorType::NearestAdult => adult::AdultSensor.do_tick(tick),
+                SensorType::NearestAdultAnyType => adult::AdultSensorAnyType.do_tick(tick),
+                SensorType::NearestBed => self
+                    .nearest_bed
+                    .get_or_insert_with(Box::default)
+                    .do_tick(tick),
+                SensorType::VillagerBabies => villager_babies::VillagerBabiesSensor.do_tick(tick),
+                SensorType::VillagerHostiles => {
+                    villager_hostiles::VillagerHostilesSensor.do_tick(tick);
+                }
+                SensorType::SecondaryPois => secondary_pois::SecondaryPoiSensor.do_tick(tick),
+                SensorType::GolemDetected => golem::GolemSensor.do_tick(tick),
+                SensorType::AxolotlAttackables => {
+                    axolotl_attackables::AxolotlAttackablesSensor.do_tick(tick);
+                }
+                SensorType::ArmadilloScareDetected => {
+                    armadillo_scare_detected::ArmadilloScareDetectedSensor.do_tick(tick);
+                }
+            }
         }
     }
 }

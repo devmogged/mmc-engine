@@ -99,8 +99,19 @@ pub struct LootStewEffect {
     pub duration: LootNumberProvider,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LootEnchantments {
+    All,
+    Tag(Cow<'static, str>),
+    Direct(Cow<'static, [Cow<'static, str>]>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LootFunctionKind {
+    EnchantWithLevels {
+        levels: LootNumberProvider,
+        options: LootEnchantments,
+    },
     SetCount {
         count: LootNumberProvider,
         add: bool,

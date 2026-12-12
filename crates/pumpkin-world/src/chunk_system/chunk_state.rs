@@ -374,10 +374,10 @@ impl Chunk {
                             .map(|(k, col)| (*k, col.as_ref())),
                     )
             };
-            preserved_tags.put_list(
-                crate::chunk::STRUCTURE_BOUNDS_TAG,
-                crate::chunk::encode_structure_bounds(collectors()),
-            );
+            let encoded_bounds = crate::chunk::encode_structure_bounds(collectors());
+            if !encoded_bounds.is_empty() {
+                preserved_tags.put_list(crate::chunk::STRUCTURE_BOUNDS_TAG, encoded_bounds);
+            }
             let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
                 proto_chunk.x,
                 proto_chunk.z,

@@ -6,8 +6,9 @@ use pumpkin_util::math::position::BlockPos;
 use super::{SnifferEntity, SnifferState};
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::{
-    Brain, BrainProvider, BrainState, BrainTick,
+    Brain, BrainProvider, BrainState, BrainTick, LazyActivityMeta,
     activity::ActivityData,
+    activity_memory_mask,
     behavior::{
         AnimalMakeLove, AnimalPanic, Behavior, CountDownCooldownTicks, DoNothing, FollowTemptation,
         LookAtTargetSink, MoveToTargetSink, Swim, Timed, interact::set_entity_look_target,
@@ -29,6 +30,48 @@ pub const SPEED_MULTIPLIER_WHEN_TEMPTED: f32 = 1.25;
 
 const MEMORIES: [MemoryModuleId; 1] = [types::SNIFFER_EXPLORED_POSITIONS.id()];
 
+const SNIFFER_IDLE_COND: &[(MemoryModuleId, MemoryStatus)] =
+    &[(types::SNIFFER_DIGGING.id(), MemoryStatus::ValueAbsent)];
+const SNIFFER_SNIFF_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::IS_PANICKING.id(), MemoryStatus::ValueAbsent),
+    (
+        types::SNIFFER_SNIFFING_TARGET.id(),
+        MemoryStatus::ValuePresent,
+    ),
+    (types::WALK_TARGET.id(), MemoryStatus::ValuePresent),
+];
+const SNIFFER_DIG_COND: &[(MemoryModuleId, MemoryStatus)] = &[
+    (types::IS_PANICKING.id(), MemoryStatus::ValueAbsent),
+    (types::WALK_TARGET.id(), MemoryStatus::ValueAbsent),
+    (types::SNIFFER_DIGGING.id(), MemoryStatus::ValuePresent),
+];
+
+const SNIFFER_META: &[LazyActivityMeta<'static>] = &[
+    LazyActivityMeta::new(Activity::Core, &[], &[]),
+    LazyActivityMeta::new(Activity::Idle, SNIFFER_IDLE_COND, &[]),
+    LazyActivityMeta::new(Activity::Sniff, SNIFFER_SNIFF_COND, &[]),
+    LazyActivityMeta::new(Activity::Dig, SNIFFER_DIG_COND, &[]),
+];
+
+fn build_sniffer_activity(activity: Activity) -> Option<ActivityData> {
+    match activity {
+        Activity::Core => Some(core_activity()),
+        Activity::Idle => Some(idle_activity()),
+        Activity::Sniff => Some(sniff_activity()),
+        Activity::Dig => Some(dig_activity()),
+        _ => None,
+    }
+}
+
+fn build_lazy_activity(_mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    build_sniffer_activity(activity)
+}
+
+fn sniffer_memory_mask() -> u128 {
+    static MASK: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| activity_memory_mask(SNIFFER_META, build_sniffer_activity))
+}
+
 pub(super) fn make_brain(sniffer: &SnifferEntity, packed: &PackedMemories) -> Brain {
     BrainProvider {
         memory_types: &MEMORIES,
@@ -38,9 +81,15 @@ pub(super) fn make_brain(sniffer: &SnifferEntity, packed: &PackedMemories) -> Br
             SensorType::NearestPlayers,
             SensorType::FoodTemptations,
         ],
-        activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(sniffer, packed)
+    .make_lazy_brain(
+        sniffer,
+        packed,
+        sniffer_memory_mask(),
+        SNIFFER_META,
+        build_lazy_activity,
+    )
 }
 
 pub(super) fn update_activity(brain: &mut BrainState) {
@@ -73,15 +122,6 @@ pub(super) fn store_explored_position(
 
 fn sniffer<'a>(tick: &BrainTick<'a>) -> Option<&'a SnifferEntity> {
     tick.mob.cast_any().downcast_ref::<SnifferEntity>()
-}
-
-fn activities(_mob: &dyn Mob) -> Vec<ActivityData> {
-    vec![
-        core_activity(),
-        idle_activity(),
-        sniff_activity(),
-        dig_activity(),
-    ]
 }
 
 fn core_activity() -> ActivityData {
@@ -619,5 +659,16 @@ impl Behavior for Scenting {
 
     fn debug_name(&self) -> &'static str {
         "Scenting"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn sniffer_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(SNIFFER_META, build_sniffer_activity);
     }
 }

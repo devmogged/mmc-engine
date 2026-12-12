@@ -4,8 +4,8 @@ use heck::ToShoutySnakeCase;
 use proc_macro2::TokenStream;
 use pumpkin_util::loot_table::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
-    DynamicLootPool, DynamicLootTable, LootBonusFormula, LootEntityTarget, LootFunctionKind,
-    LootNumberProvider, parser::parse_loot_table_with_predicates,
+    DynamicLootPool, DynamicLootTable, LootBonusFormula, LootEnchantments, LootEntityTarget,
+    LootFunctionKind, LootNumberProvider, parser::parse_loot_table_with_predicates,
 };
 use quote::{format_ident, quote};
 use serde::Deserialize;
@@ -248,6 +248,21 @@ impl Generator {
                         quote! { LootFunctionKind::ApplyBonus(#formula) }
                     }
                     LootFunctionKind::FurnaceSmelt => quote! { LootFunctionKind::FurnaceSmelt },
+                    LootFunctionKind::EnchantWithLevels { levels, ref options } => {
+                        let levels = number_tokens(levels);
+                        let options = match options {
+                            LootEnchantments::All => quote! { LootEnchantments::All },
+                            LootEnchantments::Tag(tag) => {
+                                let tag = tag.as_ref();
+                                quote! { LootEnchantments::Tag(std::borrow::Cow::Borrowed(#tag)) }
+                            }
+                            LootEnchantments::Direct(ids) => {
+                                let ids = ids.iter().map(|id| id.as_ref());
+                                quote! { LootEnchantments::Direct(std::borrow::Cow::Borrowed(&[#(std::borrow::Cow::Borrowed(#ids)),*])) }
+                            }
+                        };
+                        quote! { LootFunctionKind::EnchantWithLevels { levels: #levels, options: #options } }
+                    }
                     LootFunctionKind::SetStewEffect(ref effects) => {
                         let effects = effects.iter().map(|effect| {
                             let name = effect.effect.as_ref();

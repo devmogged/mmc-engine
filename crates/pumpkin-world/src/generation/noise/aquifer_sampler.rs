@@ -241,6 +241,28 @@ impl AquiferCellCache {
     }
 }
 
+struct AquiferScratch {
+    levels: Vec<Option<FluidLevel>>,
+    pos_x: Vec<i32>,
+    pos_y: Vec<i32>,
+    pos_z: Vec<i32>,
+    cell_cache: Box<AquiferCellCache>,
+}
+
+thread_local! {
+    static AQUIFER_SCRATCH: std::cell::RefCell<Option<AquiferScratch>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Releases the pooled aquifer scratch buffers cached on the calling thread.
+pub(crate) fn clear_thread_local_aquifer_scratch() {
+    let _ = AQUIFER_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+}
+
 pub struct WorldAquiferSampler {
     fluid_level_sampler: StandardChunkFluidLevelSampler,
     start_x: i32,
@@ -248,10 +270,10 @@ pub struct WorldAquiferSampler {
     start_z: i32,
     size_y: usize,
     size_z: usize,
-    levels: Box<[Option<FluidLevel>]>,
-    pos_x: Box<[i32]>,
-    pos_y: Box<[i32]>,
-    pos_z: Box<[i32]>,
+    levels: Vec<Option<FluidLevel>>,
+    pos_x: Vec<i32>,
+    pos_y: Vec<i32>,
+    pos_z: Vec<i32>,
     surface_level_sample_min_x: i32,
     surface_level_sample_min_z: i32,
     surface_level_sample_max_x: i32,
@@ -260,6 +282,32 @@ pub struct WorldAquiferSampler {
     cell_cache: Box<AquiferCellCache>,
     #[cfg(target_arch = "x86_64")]
     has_avx2: bool,
+}
+
+impl Drop for WorldAquiferSampler {
+    fn drop(&mut self) {
+        let levels = std::mem::take(&mut self.levels);
+        let pos_x = std::mem::take(&mut self.pos_x);
+        let pos_y = std::mem::take(&mut self.pos_y);
+        let pos_z = std::mem::take(&mut self.pos_z);
+        if levels.capacity() == 0 {
+            return;
+        }
+        let mut cell_cache =
+            std::mem::replace(&mut self.cell_cache, Box::new(AquiferCellCache::new()));
+        cell_cache.valid = false;
+        let _ = AQUIFER_SCRATCH.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = Some(AquiferScratch {
+                    levels,
+                    pos_x,
+                    pos_y,
+                    pos_z,
+                    cell_cache,
+                });
+            }
+        });
+    }
 }
 
 impl WorldAquiferSampler {
@@ -307,9 +355,27 @@ impl WorldAquiferSampler {
 
         let cache_size = size_x * size_y * size_z;
 
-        let mut pos_x = vec![0i32; cache_size];
-        let mut pos_y = vec![0i32; cache_size];
-        let mut pos_z = vec![0i32; cache_size];
+        let mut scratch = AQUIFER_SCRATCH
+            .with(|cell| cell.borrow_mut().take())
+            .unwrap_or_else(|| AquiferScratch {
+                levels: Vec::with_capacity(cache_size),
+                pos_x: Vec::with_capacity(cache_size),
+                pos_y: Vec::with_capacity(cache_size),
+                pos_z: Vec::with_capacity(cache_size),
+                cell_cache: Box::new(AquiferCellCache::new()),
+            });
+        scratch.levels.clear();
+        scratch.levels.resize(cache_size, None);
+        scratch.pos_x.clear();
+        scratch.pos_x.resize(cache_size, 0);
+        scratch.pos_y.clear();
+        scratch.pos_y.resize(cache_size, 0);
+        scratch.pos_z.clear();
+        scratch.pos_z.resize(cache_size, 0);
+        scratch.cell_cache.valid = false;
+        let mut pos_x = scratch.pos_x;
+        let mut pos_y = scratch.pos_y;
+        let mut pos_z = scratch.pos_z;
 
         for offset_x in 0..size_x {
             for offset_y in 0..size_y {
@@ -339,16 +405,16 @@ impl WorldAquiferSampler {
             start_z,
             size_y,
             size_z,
-            levels: vec![None; cache_size].into(),
-            pos_x: pos_x.into(),
-            pos_y: pos_y.into(),
-            pos_z: pos_z.into(),
+            levels: scratch.levels,
+            pos_x,
+            pos_y,
+            pos_z,
             surface_level_sample_min_x,
             surface_level_sample_min_z,
             surface_level_sample_max_x,
             surface_level_sample_max_z,
             skip_sampling_above_y: None,
-            cell_cache: Box::new(AquiferCellCache::new()),
+            cell_cache: scratch.cell_cache,
             #[cfg(target_arch = "x86_64")]
             has_avx2: std::arch::is_x86_feature_detected!("avx2"),
         }
@@ -366,19 +432,12 @@ impl WorldAquiferSampler {
             return y;
         }
 
-        let mut max_surface_level = i32::MIN;
-        let mut z = surface_level_sample_min_z;
-        while z <= surface_level_sample_max_z {
-            let mut x = surface_level_sample_min_x;
-            while x <= surface_level_sample_max_x {
-                let level = height_estimator.estimate_height(x, z);
-                if level > max_surface_level {
-                    max_surface_level = level;
-                }
-                x += 4;
-            }
-            z += 4;
-        }
+        let max_surface_level = height_estimator.estimate_max_height_in_grid(
+            surface_level_sample_min_x,
+            surface_level_sample_min_z,
+            surface_level_sample_max_x,
+            surface_level_sample_max_z,
+        );
 
         let adjusted_surface_level = max_surface_level + 8;
         let skip_sampling_above_grid_y = local_y!(adjusted_surface_level + 12) + 1;

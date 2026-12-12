@@ -39,6 +39,7 @@ use crate::{
 pub(crate) mod height_sampler;
 pub mod native;
 pub mod piece;
+pub mod piece_chests;
 pub mod placement;
 pub mod replacement;
 pub mod shiftable_piece;

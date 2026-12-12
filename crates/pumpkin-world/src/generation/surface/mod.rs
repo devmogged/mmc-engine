@@ -37,7 +37,7 @@ pub struct MaterialRuleContext<'a> {
     pub random_deriver: &'a XoroshiroSplitter,
     pub legacy_random_source: bool,
     pub world_seed: u64,
-    fluid_height: i32,
+    pub(super) fluid_height: i32,
     pub block_pos_x: i32,
     pub block_pos_y: i32,
     pub block_pos_z: i32,
@@ -58,8 +58,8 @@ pub struct MaterialRuleContext<'a> {
     pub stone_depth_above: i32,
     pub terrain_builder: &'a SurfaceTerrainBuilder,
     pub sea_level: i32,
-    steep_material_condition: Option<bool>,
-    computed_steep_condition: Option<bool>,
+    pub(super) steep_material_condition: Option<bool>,
+    pub(super) computed_steep_condition: Option<bool>,
     /// Noise samplers built by [`test_noise_threshold`], keyed by noise parameter id.
     ///
     /// Building one is expensive and only depends on `random_deriver`, so they are
@@ -447,22 +447,11 @@ pub fn estimate_surface_height(
         let packed = chunk_pos::packed(x as u64, z as u64) as i64;
         if context.packed_chunk_pos != packed {
             context.packed_chunk_pos = packed;
-            context.estimated_surface_heights[0] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x),
-                section_coords::section_to_block(z),
-            );
-            context.estimated_surface_heights[1] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x + 1),
-                section_coords::section_to_block(z),
-            );
-            context.estimated_surface_heights[2] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x),
-                section_coords::section_to_block(z + 1),
-            );
-            context.estimated_surface_heights[3] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x + 1),
-                section_coords::section_to_block(z + 1),
-            );
+            context.estimated_surface_heights = surface_height_estimate_sampler
+                .estimate_chunk_corners(
+                    section_coords::section_to_block(x),
+                    section_coords::section_to_block(z),
+                );
         }
         let surface = lerp2(
             ((context.block_pos_x & 15) as f32 / 16.0) as f64,
@@ -503,7 +492,7 @@ impl BiomeMaterialCondition {
     }
 }
 
-fn test_noise_threshold(
+pub(super) fn test_noise_threshold(
     condition: &NoiseThresholdMaterialCondition,
     y: i32,
     context: &mut MaterialRuleContext,

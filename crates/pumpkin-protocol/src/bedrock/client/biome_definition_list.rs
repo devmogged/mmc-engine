@@ -1,6 +1,5 @@
 use std::io::{Error, Write};
 
-use pumpkin_data::bedrock_biome::BIOME_DEFINITIONS;
 use pumpkin_macros::packet;
 
 use crate::serial::PacketWrite;
@@ -11,6 +10,14 @@ pub struct CBiomeDefinitionList;
 
 impl PacketWrite for CBiomeDefinitionList {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(BIOME_DEFINITIONS)
+        #[cfg(feature = "bedrock")]
+        {
+            writer.write_all(pumpkin_data::bedrock_biome::BIOME_DEFINITIONS)
+        }
+        #[cfg(not(feature = "bedrock"))]
+        {
+            let _ = writer;
+            Ok(())
+        }
     }
 }
