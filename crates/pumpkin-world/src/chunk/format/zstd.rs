@@ -8,7 +8,7 @@ const LEVEL: i32 = 1;
 
 /// Cap pooled zstd contexts so global Rayon workers don't pin dozens of multi-megabyte
 /// hash tables indefinitely after a save burst.
-const MAX_POOLED_COMPRESSORS: usize = 2;
+const MAX_POOLED_COMPRESSORS: usize = 8;
 
 static COMPRESSOR_POOL: Mutex<Vec<CompressContext>> = Mutex::new(Vec::new());
 

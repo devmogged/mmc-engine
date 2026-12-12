@@ -163,6 +163,14 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 
     fn encode_chunk(nbt: Bytes, config: &Self::Config) -> Result<Self::Encoded, ChunkWritingError>;
 
+    fn encode_chunk_with_hash(
+        nbt: Bytes,
+        _hash: u64,
+        config: &Self::Config,
+    ) -> Result<Self::Encoded, ChunkWritingError> {
+        Self::encode_chunk(nbt, config)
+    }
+
     /// Replaces the chunk at `index`. It is readable right away and reaches the disk on the
     /// next `flush`.
     fn stage_chunk(&mut self, index: usize, chunk: Self::Encoded);

@@ -255,34 +255,37 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         let retry = chunks.clone();
         let entry = self.clone();
         let result = run_blocking(move || {
-            let encoded: Vec<_> = chunks
-                .into_par_iter()
-                .map(|(index, chunk)| {
-                    // A mutation during serialization must mark the chunk dirty again.
-                    chunk.mark_dirty(false);
-                    let (nbt, identities) = if let Some(encode) = encode_entities {
-                        let (nbt, ids) = encode(&chunk);
-                        let (x, z) = chunk.position();
-                        let pos = Vector2::new(x, z);
-                        if region_of(pos) != entry.region || region_chunk_index(pos) != index {
-                            return Err(ChunkWritingError::IoError(std::io::Error::other(
-                                "saved entity chunk position does not match its region slot",
-                            )));
-                        }
-                        (nbt, Some((pos, ids)))
-                    } else {
-                        let nbt = R::serialize_chunk(&*chunk).map_err(|err| {
-                            ChunkWritingError::ChunkSerializingError(err.to_string())
-                        })?;
-                        (nbt, None)
-                    };
-                    let hash = xxh64(&nbt, 0);
-                    if entry.hashes[index].load(Ordering::Relaxed) == hash {
-                        return Ok(None);
+            let chunks_vec: Vec<_> = chunks.into_iter().collect();
+            let batch_size = chunks_vec.len().div_ceil(8).max(1);
+            let encode_one = |(index, chunk): (usize, Arc<D>)| {
+                // A mutation during serialization must mark the chunk dirty again.
+                chunk.mark_dirty(false);
+                let (nbt, identities) = if let Some(encode) = encode_entities {
+                    let (nbt, ids) = encode(&chunk);
+                    let (x, z) = chunk.position();
+                    let pos = Vector2::new(x, z);
+                    if region_of(pos) != entry.region || region_chunk_index(pos) != index {
+                        return Err(ChunkWritingError::IoError(std::io::Error::other(
+                            "saved entity chunk position does not match its region slot",
+                        )));
                     }
-                    R::encode_chunk(nbt, &config)
-                        .map(|chunk| Some((index, hash, chunk, identities)))
-                })
+                    (nbt, Some((pos, ids)))
+                } else {
+                    let nbt = R::serialize_chunk(&*chunk)
+                        .map_err(|err| ChunkWritingError::ChunkSerializingError(err.to_string()))?;
+                    (nbt, None)
+                };
+                let hash = xxh64(&nbt, 0);
+                if entry.hashes[index].load(Ordering::Relaxed) == hash {
+                    return Ok(None);
+                }
+                R::encode_chunk_with_hash(nbt, hash, &config)
+                    .map(|chunk| Some((index, hash, chunk, identities)))
+            };
+            let encoded: Vec<_> = chunks_vec
+                .into_par_iter()
+                .with_min_len(batch_size)
+                .map(encode_one)
                 .collect();
             let Some(state) = entry.state() else {
                 return Ok(());

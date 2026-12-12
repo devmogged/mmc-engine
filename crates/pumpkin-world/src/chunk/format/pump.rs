@@ -610,14 +610,22 @@ impl RegionFile for PumpFile {
         Ok(decompressed.into())
     }
 
-    fn encode_chunk(nbt: Bytes, _config: &()) -> Result<Bytes, ChunkWritingError> {
+    fn encode_chunk(nbt: Bytes, config: &()) -> Result<Bytes, ChunkWritingError> {
+        let checksum = xxh64(&nbt, 0);
+        Self::encode_chunk_with_hash(nbt, checksum, config)
+    }
+
+    fn encode_chunk_with_hash(
+        nbt: Bytes,
+        checksum: u64,
+        _config: &(),
+    ) -> Result<Bytes, ChunkWritingError> {
         let uncompressed_len = u32::try_from(nbt.len()).map_err(|_| {
             ChunkWritingError::IoError(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "chunk payload too large",
             ))
         })?;
-        let checksum = xxh64(&nbt, 0);
         let mut out = Vec::with_capacity(CHUNK_FRAME_HEADER_BYTES);
         out.put_u32(uncompressed_len);
         out.put_u64(checksum);
