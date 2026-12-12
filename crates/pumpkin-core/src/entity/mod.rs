@@ -2040,6 +2040,8 @@ pub struct Entity {
     pub(crate) sleep_wake_tick: std::sync::atomic::AtomicU64,
     /// Whether this sleeping entity also requires player proximity checks (XP orbs).
     pub(crate) sleep_has_proximity: AtomicBool,
+    /// Index in `World`'s current `entities` snapshot while sleeping, or `u32::MAX`.
+    pub(crate) sleep_idx: std::sync::atomic::AtomicU32,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2428,6 +2430,7 @@ impl Entity {
             sleep_start_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_wake_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_has_proximity: AtomicBool::new(false),
+            sleep_idx: std::sync::atomic::AtomicU32::new(u32::MAX),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
             invisible: AtomicBool::new(false),
@@ -2526,8 +2529,16 @@ impl Entity {
     pub fn wake_from_sleep(&self) {
         if self.sleeping.load(Ordering::Acquire) && self.sleeping.swap(false, Ordering::AcqRel) {
             let world = self.world.load();
+            let idx = self.sleep_idx.swap(u32::MAX, Ordering::Relaxed);
+            if idx != u32::MAX {
+                world
+                    .woken_sleep_indices
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(idx);
+            }
             world.entity_wake_gen.fetch_add(1, Ordering::Release);
-            world.entity_tracker.mark_active_dirty();
+            world.entity_tracker.wake_entity(self.entity_id);
         }
     }
 

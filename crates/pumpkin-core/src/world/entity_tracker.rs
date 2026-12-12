@@ -1,5 +1,5 @@
 use std::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64,
+    AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -233,6 +233,8 @@ pub struct TrackedEntity {
     pos_has_delta_drift: AtomicBool,
     /// True once this sleeping entity has flushed all pending position/rotation/metadata updates.
     tracker_sleeping: AtomicBool,
+    /// Slot index in `EntityTracker::active_list`, or `usize::MAX` when not in `active_list`.
+    active_slot: AtomicUsize,
     bedrock_pos: AtomicCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw (`[u8; 3]` in low 24 bits).
     bedrock_rot: AtomicU32,
@@ -314,6 +316,7 @@ impl TrackedEntity {
             predicted_pos_ticks: AtomicU8::new(0),
             pos_has_delta_drift: AtomicBool::new(false),
             tracker_sleeping: AtomicBool::new(false),
+            active_slot: AtomicUsize::new(usize::MAX),
             bedrock_pos: AtomicCell::new(bedrock_pos),
             bedrock_rot: AtomicU32::new(pack_bedrock_rot(rot)),
         }
@@ -453,11 +456,11 @@ impl TrackedEntity {
 
         if entity.is_sleeping() && self.can_enter_tracker_sleep(entity) {
             if !self.tracker_sleeping.swap(true, Ordering::AcqRel) {
-                world.entity_tracker.mark_active_dirty();
+                world.entity_tracker.remove_active_if_sleeping(self);
             }
         } else if self.tracker_sleeping.load(Ordering::Acquire) {
             self.tracker_sleeping.store(false, Ordering::Release);
-            world.entity_tracker.mark_active_dirty();
+            world.entity_tracker.wake_entity(self.entity_id);
         }
     }
 
@@ -1795,9 +1798,10 @@ pub struct EntityTracker {
     entities_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
     snapshot_dirty: AtomicBool,
     snapshot_rebuild_lock: Mutex<()>,
-    active_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
-    active_dirty: AtomicBool,
-    active_rebuild_lock: Mutex<()>,
+    /// Incrementally maintained list of non-tracker-sleeping entities (O(1) insert and `swap_remove`).
+    active_list: Mutex<Vec<Arc<TrackedEntity>>>,
+    /// Reusable scratch buffer for `update_all` when no player moved.
+    active_scratch: Mutex<Vec<Arc<TrackedEntity>>>,
 }
 
 impl Default for EntityTracker {
@@ -1814,15 +1818,65 @@ impl EntityTracker {
             entities_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
             snapshot_dirty: AtomicBool::new(false),
             snapshot_rebuild_lock: Mutex::new(()),
-            active_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
-            active_dirty: AtomicBool::new(false),
-            active_rebuild_lock: Mutex::new(()),
+            active_list: Mutex::new(Vec::new()),
+            active_scratch: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn add_active(&self, tracked: &Arc<TrackedEntity>) {
+        let mut list = self
+            .active_list
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if tracked.active_slot.load(Relaxed) == usize::MAX
+            && !tracked.tracker_sleeping.load(Ordering::Acquire)
+            && self.entity_map.contains_key(&tracked.entity_id)
+        {
+            let slot = list.len();
+            tracked.active_slot.store(slot, Relaxed);
+            list.push(tracked.clone());
+        }
+    }
+
+    fn remove_active(&self, tracked: &TrackedEntity) {
+        let mut list = self
+            .active_list
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let slot = tracked.active_slot.swap(usize::MAX, Relaxed);
+        if slot != usize::MAX && slot < list.len() && list[slot].entity_id == tracked.entity_id {
+            list.swap_remove(slot);
+            if slot < list.len() {
+                list[slot].active_slot.store(slot, Relaxed);
+            }
+        }
+    }
+
+    fn remove_active_if_sleeping(&self, tracked: &TrackedEntity) {
+        let mut list = self
+            .active_list
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !tracked.tracker_sleeping.load(Ordering::Acquire)
+            || !tracked.entity.get_entity().is_sleeping()
+        {
+            return;
+        }
+        let slot = tracked.active_slot.swap(usize::MAX, Relaxed);
+        if slot != usize::MAX && slot < list.len() && list[slot].entity_id == tracked.entity_id {
+            list.swap_remove(slot);
+            if slot < list.len() {
+                list[slot].active_slot.store(slot, Relaxed);
+            }
         }
     }
 
     #[inline]
-    pub fn mark_active_dirty(&self) {
-        self.active_dirty.store(true, Ordering::Release);
+    pub fn wake_entity(&self, entity_id: i32) {
+        if let Some(tracked) = self.entity_map.get(&entity_id) {
+            tracked.tracker_sleeping.store(false, Ordering::Release);
+            self.add_active(tracked.value());
+        }
     }
 
     fn snapshot(&self) -> arc_swap::Guard<Arc<Box<[Arc<TrackedEntity>]>>> {
@@ -1838,30 +1892,9 @@ impl EntityTracker {
                     .map(|entry| entry.value().clone())
                     .collect();
                 self.entities_snapshot.store(Arc::new(list));
-                self.active_dirty.store(true, Ordering::Release);
             }
         }
         self.entities_snapshot.load()
-    }
-
-    fn active_snapshot(&self) -> arc_swap::Guard<Arc<Box<[Arc<TrackedEntity>]>>> {
-        if self.snapshot_dirty.load(Ordering::Acquire) || self.active_dirty.load(Ordering::Acquire)
-        {
-            let all = self.snapshot();
-            let _guard = self
-                .active_rebuild_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if self.active_dirty.swap(false, Ordering::AcqRel) {
-                let list: Box<[Arc<TrackedEntity>]> = all
-                    .iter()
-                    .filter(|tracked| !tracked.is_tracker_sleeping())
-                    .cloned()
-                    .collect();
-                self.active_snapshot.store(Arc::new(list));
-            }
-        }
-        self.active_snapshot.load()
     }
 
     #[must_use]
@@ -1910,6 +1943,7 @@ impl EntityTracker {
             track_deltas,
         ));
         self.entity_map.insert(entity_id, tracked.clone());
+        self.add_active(&tracked);
         self.snapshot_dirty.store(true, Ordering::Release);
 
         let players = world.players.load();
@@ -1929,6 +1963,7 @@ impl EntityTracker {
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
         if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
+            self.remove_active(&tracked);
             self.snapshot_dirty.store(true, Ordering::Release);
             tracked.broadcast_removed(world);
         }
@@ -1976,6 +2011,7 @@ impl EntityTracker {
         }
 
         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+            self.remove_active(&tracked);
             self.snapshot_dirty.store(true, Ordering::Release);
             tracked.broadcast_removed(world);
         }
@@ -1991,7 +2027,7 @@ impl EntityTracker {
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
             tracked.tracker_sleeping.store(false, Ordering::Release);
-            self.mark_active_dirty();
+            self.add_active(tracked.value());
             let new_pos = entity.get_entity().packed_section_pos.load(Relaxed);
             tracked.last_section_pos.store(new_pos, Relaxed);
             let players = world.players.load();
@@ -1999,9 +2035,9 @@ impl EntityTracker {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn update_all(&self, world: &World) {
-        let tracked_entities = self.snapshot();
-        if tracked_entities.is_empty() {
+        if self.entity_map.is_empty() {
             return;
         }
         let players = world.players.load();
@@ -2081,23 +2117,40 @@ impl EntityTracker {
             }
         };
         if moved_snapshots.is_empty() {
-            let active = self.active_snapshot();
-            if active.len() < 512 {
-                for tracked in active.iter() {
+            let mut scratch = self
+                .active_scratch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            scratch.clear();
+            let list = self
+                .active_list
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            scratch.extend(list.iter().cloned());
+            drop(list);
+            if scratch.len() < 512 {
+                for tracked in scratch.iter() {
                     update_tracked(tracked);
                 }
             } else {
-                active.par_iter().with_min_len(256).for_each(update_tracked);
+                scratch
+                    .par_iter()
+                    .with_min_len(256)
+                    .for_each(update_tracked);
             }
-        } else if tracked_entities.len() < 512 {
-            for tracked in tracked_entities.iter() {
-                update_tracked(tracked);
-            }
+            scratch.clear();
         } else {
-            tracked_entities
-                .par_iter()
-                .with_min_len(256)
-                .for_each(update_tracked);
+            let tracked_entities = self.snapshot();
+            if tracked_entities.len() < 512 {
+                for tracked in tracked_entities.iter() {
+                    update_tracked(tracked);
+                }
+            } else {
+                tracked_entities
+                    .par_iter()
+                    .with_min_len(256)
+                    .for_each(update_tracked);
+            }
         }
     }
 }
