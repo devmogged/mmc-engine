@@ -424,40 +424,42 @@ fn shared_prefix_len(a: &str, b: &str) -> usize {
 fn write_id_map_compact(w: &mut impl Write, ids: &IdMap) -> io::Result<()> {
     w.write_all(&REGISTRY_COMPACT_MAGIC)?;
     let mut enc = flate2::write::ZlibEncoder::new(w, flate2::Compression::default());
-    let write_u16_map =
-        |w: &mut flate2::write::ZlibEncoder<&mut _>, map: &HashMap<String, u16>| -> io::Result<()> {
-            let mut entries: Vec<(&str, u16)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-            entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-            w.write_all(&(entries.len() as u32).to_le_bytes())?;
-            let mut prev = "";
-            for (k, v) in entries {
-                let prefix = shared_prefix_len(prev, k);
-                let tail = &k.as_bytes()[prefix..];
-                w.write_all(&(prefix as u16).to_le_bytes())?;
-                w.write_all(&(tail.len() as u16).to_le_bytes())?;
-                w.write_all(tail)?;
-                w.write_all(&v.to_le_bytes())?;
-                prev = k;
-            }
-            Ok(())
-        };
-    let write_u32_map =
-        |w: &mut flate2::write::ZlibEncoder<&mut _>, map: &HashMap<String, u32>| -> io::Result<()> {
-            let mut entries: Vec<(&str, u32)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-            entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-            w.write_all(&(entries.len() as u32).to_le_bytes())?;
-            let mut prev = "";
-            for (k, v) in entries {
-                let prefix = shared_prefix_len(prev, k);
-                let tail = &k.as_bytes()[prefix..];
-                w.write_all(&(prefix as u16).to_le_bytes())?;
-                w.write_all(&(tail.len() as u16).to_le_bytes())?;
-                w.write_all(tail)?;
-                w.write_all(&v.to_le_bytes())?;
-                prev = k;
-            }
-            Ok(())
-        };
+    let write_u16_map = |w: &mut flate2::write::ZlibEncoder<&mut _>,
+                         map: &HashMap<String, u16>|
+     -> io::Result<()> {
+        let mut entries: Vec<(&str, u16)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+        entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        w.write_all(&(entries.len() as u32).to_le_bytes())?;
+        let mut prev = "";
+        for (k, v) in entries {
+            let prefix = shared_prefix_len(prev, k);
+            let tail = &k.as_bytes()[prefix..];
+            w.write_all(&(prefix as u16).to_le_bytes())?;
+            w.write_all(&(tail.len() as u16).to_le_bytes())?;
+            w.write_all(tail)?;
+            w.write_all(&v.to_le_bytes())?;
+            prev = k;
+        }
+        Ok(())
+    };
+    let write_u32_map = |w: &mut flate2::write::ZlibEncoder<&mut _>,
+                         map: &HashMap<String, u32>|
+     -> io::Result<()> {
+        let mut entries: Vec<(&str, u32)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+        entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        w.write_all(&(entries.len() as u32).to_le_bytes())?;
+        let mut prev = "";
+        for (k, v) in entries {
+            let prefix = shared_prefix_len(prev, k);
+            let tail = &k.as_bytes()[prefix..];
+            w.write_all(&(prefix as u16).to_le_bytes())?;
+            w.write_all(&(tail.len() as u16).to_le_bytes())?;
+            w.write_all(tail)?;
+            w.write_all(&v.to_le_bytes())?;
+            prev = k;
+        }
+        Ok(())
+    };
     write_u16_map(&mut enc, &ids.blocks)?;
     write_u32_map(&mut enc, &ids.states)?;
     write_u16_map(&mut enc, &ids.items)?;
