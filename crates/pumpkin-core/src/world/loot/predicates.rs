@@ -637,12 +637,7 @@ fn get_item_data_component(
             return component.as_deref();
         }
     }
-    for (id, component) in item.item.components {
-        if *id == to_get_id {
-            return Some(*component);
-        }
-    }
-    None
+    item.item.get_component(to_get_id)
 }
 
 fn match_enchantments(tool: &ItemStack, requirements: &Value, stored: bool) -> bool {

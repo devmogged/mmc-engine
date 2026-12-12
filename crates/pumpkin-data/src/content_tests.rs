@@ -885,12 +885,7 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
     assert_eq!(item.id, id);
     let entry = second.items.get(&id).ok_or("missing entry")?;
     assert!(entry.block.is_none());
-    let ids = |item: &Item| {
-        item.components
-            .iter()
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>()
-    };
+    let ids = |item: &Item| item.iter_components().map(|(id, _)| id).collect::<Vec<_>>();
     assert_eq!(ids(item), ids(&Item::IRON_INGOT));
 
     let clash = ItemDefinition {

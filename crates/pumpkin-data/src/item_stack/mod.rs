@@ -309,10 +309,7 @@ impl ItemStack {
                 return component.as_deref();
             }
         }
-        self.item
-            .components
-            .iter()
-            .find_map(|(id, component)| (*id == to_get_id).then_some(*component))
+        self.item.get_component(to_get_id)
     }
 
     /// Vanilla `ItemStack.transmuteCopy(ItemLike, count)`: creates a new stack of `target_item`
@@ -398,9 +395,8 @@ impl ItemStack {
         let to_set_id = T::get_enum();
         if self
             .item
-            .components
-            .iter()
-            .any(|(id, default_val)| *id == to_set_id && component.equal(*default_val))
+            .get_component(to_set_id)
+            .is_some_and(|default_val| component.equal(default_val))
         {
             self.patch.retain(|(id, _)| *id != to_set_id);
             return;
