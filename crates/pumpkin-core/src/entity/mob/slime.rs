@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use pumpkin_data::attributes::Attributes;
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
@@ -22,6 +23,7 @@ use crate::entity::{
             CubeMob, CubeMobData, CubeMobFloatGoal, CubeMobKeepOnJumpingGoal, CubeMobMoveControl,
             CubeMobRandomDirectionGoal,
         },
+        magma_cube::MagmaCubeEntity,
         spawn::EntitySpawnReason,
     },
 };
@@ -37,10 +39,18 @@ const SLIME_HUNTS: &[Hunt] = &[
     Hunt::new(3, TargetMatch::Type(&EntityType::IRON_GOLEM), true),
 ];
 
+type MagmaSplitHook = fn(&Entity, DamageType) -> bool;
+static MAGMA_SPLIT_HOOK: std::sync::OnceLock<MagmaSplitHook> = std::sync::OnceLock::new();
+
+/// Choose magma cube offspring at the time of a slime's lethal hit.
+pub fn install_magma_split_hook(hook: MagmaSplitHook) -> bool {
+    MAGMA_SPLIT_HOOK.set(hook).is_ok()
+}
+
 pub struct SlimeEntity {
     entity: Arc<MobEntity>,
     cube: CubeMobData,
-    has_split: AtomicBool,
+    split_as_magma: AtomicBool,
 }
 
 impl SlimeEntity {
@@ -49,7 +59,7 @@ impl SlimeEntity {
         let slime = Self {
             entity: Arc::new(mob_entity),
             cube: CubeMobData::default(),
-            has_split: AtomicBool::new(false),
+            split_as_magma: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(slime);
         let weak = {
@@ -112,8 +122,19 @@ impl SlimeEntity {
                 speed.dirty.store(true, Ordering::Relaxed);
             }
             if let Some(damage) = attributes.get_mut(&Attributes::ATTACK_DAMAGE.id) {
-                damage.base_value = actual_size as f64;
+                // Cube contact uses the attack attribute directly in this engine.
+                damage.base_value = f64::from(if entity.entity_type == &EntityType::MAGMA_CUBE {
+                    actual_size + 2
+                } else {
+                    actual_size
+                });
                 damage.dirty.store(true, Ordering::Relaxed);
+            }
+            if entity.entity_type == &EntityType::MAGMA_CUBE
+                && let Some(armor) = attributes.get_mut(&Attributes::ARMOR.id)
+            {
+                armor.base_value = f64::from(actual_size * 3);
+                armor.dirty.store(true, Ordering::Relaxed);
             }
         }
 
@@ -236,7 +257,9 @@ impl CubeMob for SlimeEntity {
     }
 
     fn get_jump_sound(&self) -> Sound {
-        if self.is_tiny() {
+        if self.get_entity().entity_type == &EntityType::MAGMA_CUBE {
+            Sound::EntityMagmaCubeJump
+        } else if self.is_tiny() {
             Sound::EntitySlimeJumpSmall
         } else {
             Sound::EntitySlimeJump
@@ -244,10 +267,14 @@ impl CubeMob for SlimeEntity {
     }
 
     fn get_squish_sound(&self) -> Sound {
-        if self.is_tiny() {
-            Sound::EntitySlimeSquishSmall
-        } else {
-            Sound::EntitySlimeSquish
+        match (
+            self.get_entity().entity_type == &EntityType::MAGMA_CUBE,
+            self.is_tiny(),
+        ) {
+            (true, true) => Sound::EntityMagmaCubeSquishSmall,
+            (true, false) => Sound::EntityMagmaCubeSquish,
+            (false, true) => Sound::EntitySlimeSquishSmall,
+            (false, false) => Sound::EntitySlimeSquish,
         }
     }
 }
@@ -281,6 +308,9 @@ impl Mob for SlimeEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
+        if self.split_as_magma.load(Ordering::Relaxed) {
+            nbt.put_bool("PumpkinSplitAsMagma", true);
+        }
         nbt.put_int("Size", self.get_size() - 1);
         nbt.put_bool(
             "wasOnGround",
@@ -295,6 +325,10 @@ impl Mob for SlimeEntity {
         {
             return;
         }
+        self.split_as_magma.store(
+            nbt.get_bool("PumpkinSplitAsMagma").unwrap_or(false),
+            Ordering::Relaxed,
+        );
         self.set_size(nbt.get_int("Size").unwrap_or(0) + 1, false);
         self.cube.was_on_ground.store(
             nbt.get_bool("wasOnGround").unwrap_or(false),
@@ -344,14 +378,26 @@ impl Mob for SlimeEntity {
         }
     }
 
-    fn post_tick(&self) {
-        if self.entity.living_entity.dead.load(Ordering::Relaxed)
-            && self.get_size() > 1
-            && self
-                .has_split
-                .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
+    fn on_die(&self, _source: Option<&dyn EntityBase>) {
+        let living = &self.entity.living_entity;
+        if self.get_size() > 1
+            && let Some(hook) = MAGMA_SPLIT_HOOK.get()
+            && let Some(damage) = living.get_last_damage_type()
         {
+            self.split_as_magma
+                .store(hook(&living.entity, damage), Ordering::Relaxed);
+        }
+    }
+
+    fn post_tick(&self) {
+        // AbstractCubeMob.remove splits at the end of the death animation.
+        let living = &self.entity.living_entity;
+        if living.entity.is_removed() && living.is_dead_or_dying() && self.get_size() > 1 {
+            let child_type = if self.split_as_magma.load(Ordering::Relaxed) {
+                &EntityType::MAGMA_CUBE
+            } else {
+                living.entity.entity_type
+            };
             let size = self.get_size();
             let world = self.entity.living_entity.entity.world.load();
             let pos = self.entity.living_entity.entity.pos.load();
@@ -365,7 +411,7 @@ impl Mob for SlimeEntity {
                 .entity_dimension
                 .load()
                 .width;
-            let xz_offset = width / 4.0;
+            let xz_offset = width / 2.0;
 
             for i in 0..count {
                 let xd = ((i % 2) as f32 - 0.5) * xz_offset;
@@ -376,20 +422,18 @@ impl Mob for SlimeEntity {
                     pos.y + 0.5,
                     pos.z + zd as f64,
                 );
-                let new_entity = Entity::new(
-                    world.clone(),
-                    new_pos,
-                    self.entity.living_entity.entity.entity_type,
-                );
-                let slime_like = Self::new(new_entity);
-                slime_like.set_size(half_size, true);
-                slime_like
-                    .entity
-                    .living_entity
-                    .entity
-                    .yaw
-                    .store(rand::random_range(0.0..360.0));
-                world.spawn_entity_non_save(slime_like as Arc<dyn EntityBase>);
+                let child = Entity::new(world.clone(), new_pos, child_type);
+                child.yaw.store(rand::random_range(0.0..360.0));
+                let cube: Arc<dyn EntityBase> = if child_type == &EntityType::MAGMA_CUBE {
+                    let magma = MagmaCubeEntity::new(child);
+                    magma.slime.set_size(half_size, true);
+                    magma
+                } else {
+                    let slime = Self::new(child);
+                    slime.set_size(half_size, true);
+                    slime
+                };
+                let _ = world.spawn_entity(cube);
             }
         }
     }
