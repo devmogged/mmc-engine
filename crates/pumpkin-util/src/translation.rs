@@ -2,7 +2,10 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     str::FromStr,
-    sync::{LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// TODO List
@@ -75,10 +78,66 @@ impl SubstitutionRange {
 /// * `key`: The translation key without namespace.
 /// * `translation`: The localized translation string.
 /// * `locale`: The locale the translation belongs to.
+static LOADED_LOCALES: [AtomicBool; Locale::COUNT] =
+    [const { AtomicBool::new(false) }; Locale::COUNT];
+
+const fn pumpkin_locale_json(locale: Locale) -> Option<&'static str> {
+    match locale {
+        Locale::Brb => Some(PUMPKIN_BRB_JSON),
+        Locale::DeDe => Some(PUMPKIN_DE_DE_JSON),
+        Locale::EsEs => Some(PUMPKIN_ES_ES_JSON),
+        Locale::FrFr => Some(PUMPKIN_FR_FR_JSON),
+        Locale::HrHr => Some(PUMPKIN_HR_HR_JSON),
+        Locale::ItIt => Some(PUMPKING_IT_IT_JSON),
+        Locale::JaJp => Some(PUMPKIN_JA_JP_JSON),
+        Locale::KaGe => Some(PUMPKIN_KA_GE_JSON),
+        Locale::KoKr => Some(PUMPKIN_KO_KR_JSON),
+        Locale::NdsDe => Some(PUMPKIN_NDS_DE_JSON),
+        Locale::NlBe => Some(PUMPKIN_NL_BE_JSON),
+        Locale::NlNl => Some(PUMPKIN_NL_NL_JSON),
+        Locale::RoRo => Some(PUMPKIN_RO_RO_JSON),
+        Locale::RuRu => Some(PUMPKIN_RU_RU_JSON),
+        Locale::SqAl => Some(PUMPKIN_SQ_AL_JSON),
+        Locale::ZhCn => Some(PUMPKIN_ZH_CN_JSON),
+        Locale::ZhHk => Some(PUMPKIN_ZH_HK_JSON),
+        Locale::ZhTw => Some(PUMPKIN_ZH_TW_JSON),
+        Locale::Lzh => Some(PUMPKIN_LZH_JSON),
+        Locale::TrTr => Some(PUMPKIN_TR_TR_JSON),
+        Locale::UkUa => Some(PUMPKIN_UK_UA_JSON),
+        Locale::ViVn => Some(PUMPKIN_VI_VN_JSON),
+        Locale::PtBr => Some(PUMPKIN_PT_BR_JSON),
+        Locale::PlPl => Some(PUMPKIN_PL_PL_JSON),
+        _ => None,
+    }
+}
+
+fn ensure_locale_loaded(
+    translations: &mut [HashMap<String, String>; Locale::COUNT],
+    locale: Locale,
+) {
+    let idx = locale as usize;
+    if locale == Locale::EnUs || LOADED_LOCALES[idx].load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(json) = pumpkin_locale_json(locale) {
+        let parsed: HashMap<String, String> = serde_json::from_str(json).unwrap_or_default();
+        if !parsed.is_empty() {
+            let target = &mut translations[idx];
+            target.reserve(parsed.len());
+            for (key, value) in parsed {
+                target.entry(format!("pumpkin:{key}")).or_insert(value);
+            }
+            target.shrink_to_fit();
+        }
+    }
+    LOADED_LOCALES[idx].store(true, Ordering::Release);
+}
+
 pub fn add_translation<P: Into<String>>(namespace: P, key: P, translation: P, locale: Locale) {
     let mut translations = TRANSLATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure_locale_loaded(&mut translations, locale);
     let namespaced_key = format!("{}:{}", namespace.into(), key.into()).to_lowercase();
     translations[locale as usize].insert(namespaced_key, translation.into());
 }
@@ -100,6 +159,7 @@ pub fn add_translation_file<P: Into<String>>(namespace: P, file_path: P, locale:
     let mut translations = TRANSLATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure_locale_loaded(&mut translations, locale);
     let namespace = namespace.into();
     for (key, translation) in translations_map {
         let namespaced_key = format!("{namespace}:{key}").to_lowercase();
@@ -133,9 +193,10 @@ static BEDROCK_TRANSLATIONS: LazyLock<HashMap<String, &'static str>> = LazyLock:
 pub fn get_translation(key: &str, locale: Locale) -> String {
     let key = key.to_lowercase();
     {
-        let translations = TRANSLATIONS
+        let mut translations = TRANSLATIONS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ensure_locale_loaded(&mut translations, locale);
         if let Some(found) = translations[locale as usize]
             .get(&key)
             .or_else(|| translations[Locale::EnUs as usize].get(&key))
@@ -343,120 +404,33 @@ pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]
     LazyLock::new(|| {
         let mut array: [HashMap<String, String>; Locale::COUNT] =
             std::array::from_fn(|_| HashMap::new());
-        let parse_json = |json: &str| -> HashMap<String, String> {
-            serde_json::from_str(json).unwrap_or_default()
-        };
-        let vanilla_en_us = parse_json(VANILLA_EN_US_JSON);
-        let pumpkin_en_us = parse_json(PUMPKIN_EN_US_JSON);
-        let pumpkin_brb = parse_json(PUMPKIN_BRB_JSON);
-        let pumpkin_de_de = parse_json(PUMPKIN_DE_DE_JSON);
-        let pumpkin_es_es = parse_json(PUMPKIN_ES_ES_JSON);
-        let pumpkin_fr_fr = parse_json(PUMPKIN_FR_FR_JSON);
-        let pumpkin_hr_hr = parse_json(PUMPKIN_HR_HR_JSON);
-        let pumpkin_it_it = parse_json(PUMPKING_IT_IT_JSON);
-        let pumpkin_ja_jp = parse_json(PUMPKIN_JA_JP_JSON);
-        let pumpkin_ka_ge = parse_json(PUMPKIN_KA_GE_JSON);
-        let pumpkin_ko_kr = parse_json(PUMPKIN_KO_KR_JSON);
-        let pumpkin_nds_de = parse_json(PUMPKIN_NDS_DE_JSON);
-        let pumpkin_nl_be = parse_json(PUMPKIN_NL_BE_JSON);
-        let pumpkin_nl_nl = parse_json(PUMPKIN_NL_NL_JSON);
-        let pumpkin_ro_ro = parse_json(PUMPKIN_RO_RO_JSON);
-        let pumpkin_ru_ru = parse_json(PUMPKIN_RU_RU_JSON);
-        let pumpkin_sq_al = parse_json(PUMPKIN_SQ_AL_JSON);
-        let pumpkin_zh_cn = parse_json(PUMPKIN_ZH_CN_JSON);
-        let pumpkin_zh_hk = parse_json(PUMPKIN_ZH_HK_JSON);
-        let pumpkin_zh_tw = parse_json(PUMPKIN_ZH_TW_JSON);
-        let pumpkin_lzh = parse_json(PUMPKIN_LZH_JSON);
-        let pumpkin_tr_tr = parse_json(PUMPKIN_TR_TR_JSON);
-        let pumpkin_uk_ua = parse_json(PUMPKIN_UK_UA_JSON);
-        let pumpkin_vi_vn = parse_json(PUMPKIN_VI_VN_JSON);
-        let pumpkin_pt_br = parse_json(PUMPKIN_PT_BR_JSON);
-        let pumpkin_pl_pl = parse_json(PUMPKIN_PL_PL_JSON);
+        let vanilla_en_us: HashMap<String, String> =
+            serde_json::from_str(VANILLA_EN_US_JSON).unwrap_or_default();
+        let pumpkin_en_us: HashMap<String, String> =
+            serde_json::from_str(PUMPKIN_EN_US_JSON).unwrap_or_default();
 
+        let en_us = &mut array[Locale::EnUs as usize];
+        en_us.reserve(vanilla_en_us.len() + pumpkin_en_us.len());
         for (key, value) in vanilla_en_us {
-            array[Locale::EnUs as usize].insert(format!("minecraft:{key}").to_lowercase(), value);
+            let mut full = String::with_capacity(10 + key.len());
+            full.push_str("minecraft:");
+            if key.is_ascii() {
+                full.push_str(&key);
+                full[10..].make_ascii_lowercase();
+            } else {
+                for ch in key.chars() {
+                    full.extend(ch.to_lowercase());
+                }
+            }
+            en_us.insert(full, value);
         }
         for (key, value) in pumpkin_en_us {
-            array[Locale::EnUs as usize].insert(format!("pumpkin:{key}"), value);
+            let mut full = String::with_capacity(8 + key.len());
+            full.push_str("pumpkin:");
+            full.push_str(&key);
+            en_us.insert(full, value);
         }
-        for (key, value) in pumpkin_brb {
-            array[Locale::Brb as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_de_de {
-            array[Locale::DeDe as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_es_es {
-            array[Locale::EsEs as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_fr_fr {
-            array[Locale::FrFr as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_hr_hr {
-            array[Locale::HrHr as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_it_it {
-            array[Locale::ItIt as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_ja_jp {
-            array[Locale::JaJp as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_ka_ge {
-            array[Locale::KaGe as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_ko_kr {
-            array[Locale::KoKr as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_nds_de {
-            array[Locale::NdsDe as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_nl_be {
-            array[Locale::NlBe as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_nl_nl {
-            array[Locale::NlNl as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_ro_ro {
-            array[Locale::RoRo as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_ru_ru {
-            array[Locale::RuRu as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_sq_al {
-            array[Locale::SqAl as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_zh_cn {
-            array[Locale::ZhCn as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_zh_hk {
-            array[Locale::ZhHk as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_zh_tw {
-            array[Locale::ZhTw as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_lzh {
-            array[Locale::Lzh as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_tr_tr {
-            array[Locale::TrTr as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_uk_ua {
-            array[Locale::UkUa as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_vi_vn {
-            array[Locale::ViVn as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_pt_br {
-            array[Locale::PtBr as usize].insert(format!("pumpkin:{key}"), value);
-        }
-        for (key, value) in pumpkin_pl_pl {
-            array[Locale::PlPl as usize].insert(format!("pumpkin:{key}"), value);
-        }
-
-        for map in &mut array {
-            if !map.is_empty() {
-                map.shrink_to_fit();
-            }
-        }
+        en_us.shrink_to_fit();
 
         Mutex::new(array)
     });
