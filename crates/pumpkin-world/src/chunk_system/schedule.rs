@@ -1476,12 +1476,17 @@ impl GenerationSchedule {
                         crate::generation::structure::structures::jigsaw::clear_template_pool_cache(
                         );
                         crate::generation::structure::template::processor::clear_processor_list_cache();
+                        let clear_gen_tls = || {
+                            crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
+                            crate::generation::noise::aquifer_sampler::clear_thread_local_aquifer_scratch();
+                            crate::generation::carver::clear_thread_local_carving_mask();
+                            crate::generation::feature::features::ore::clear_thread_local_ore_scratch();
+                            crate::biome::clear_thread_local_biome_cache();
+                        };
                         if let Some(pool) = SHARED_GENERATION_POOL.get() {
-                            pool.broadcast(|_| {
-                                crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
-                            });
+                            pool.broadcast(|_| clear_gen_tls());
                         }
-                        crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
+                        clear_gen_tls();
                         super::generation_cache::clear_light_engine_pool();
                         crate::chunk::format::zstd::clear_compressor_pool();
                     }

@@ -256,6 +256,15 @@ thread_local! {
         const { std::cell::RefCell::new(mask::CarvingMask::empty()) };
 }
 
+/// Releases the pooled carving mask buffer cached on the calling thread.
+pub(crate) fn clear_thread_local_carving_mask() {
+    let _ = CARVING_MASK_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = mask::CarvingMask::empty();
+        }
+    });
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
     let existing_height_cache = std::mem::take(&mut chunk.surface_height_cache);
