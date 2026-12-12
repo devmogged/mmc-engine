@@ -405,7 +405,7 @@ impl Placer {
                     }
 
                     for target_jigsaw in &target_jigsaws {
-                        if can_attach(&source_jigsaw, &target_jigsaw) {
+                        if can_attach(&source_jigsaw, target_jigsaw) {
                             let target_jigsaw_local_pos = target_jigsaw.pos;
                             let raw_target_box_pos = BlockPos::new(
                                 target_jigsaw_pos.0.x - target_jigsaw_local_pos.0.x,
