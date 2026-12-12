@@ -1,4 +1,6 @@
-use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME_SOURCE};
+use pumpkin_data::chunk::{
+    Biome, NETHER_FLAT_BIOME_TREE, OVERWORLD_FLAT_BIOME_TREE, StaticFlatBiomeTree,
+};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
@@ -141,22 +143,17 @@ pub fn possible_biomes(dimension: &Dimension) -> FxHashSet<u8> {
             out.insert(biome.id);
         }
     } else if *dimension == Dimension::THE_NETHER {
-        collect_tree_biomes(&NETHER_BIOME_SOURCE, &mut out);
+        collect_tree_biomes(&NETHER_FLAT_BIOME_TREE, &mut out);
     } else {
-        collect_tree_biomes(&OVERWORLD_BIOME_SOURCE, &mut out);
+        collect_tree_biomes(&OVERWORLD_FLAT_BIOME_TREE, &mut out);
     }
     out
 }
 
-fn collect_tree_biomes(tree: &'static BiomeTree, out: &mut FxHashSet<u8>) {
-    match tree {
-        BiomeTree::Leaf { biome, .. } => {
-            out.insert(biome.id);
-        }
-        BiomeTree::Branch { nodes, .. } => {
-            for node in *nodes {
-                collect_tree_biomes(node, out);
-            }
+fn collect_tree_biomes(tree: &StaticFlatBiomeTree, out: &mut FxHashSet<u8>) {
+    for node in tree.nodes {
+        if node.child_or_leaf < 0 {
+            out.insert((!node.child_or_leaf) as u8);
         }
     }
 }
