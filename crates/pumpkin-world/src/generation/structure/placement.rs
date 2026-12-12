@@ -16,11 +16,13 @@ use std::f64::consts::PI;
 use std::sync::{Arc, Once, OnceLock, RwLock};
 
 use crate::biome::{ActiveBiomeSupplier, BiomeSupplier, MultiNoiseBiomeSupplier};
+use crate::generation::biome_coords;
 use crate::generation::noise::router::{
     multi_noise_sampler::MultiNoiseSampler, proto_noise_router::ProtoMultiNoiseRouter,
 };
 use dashmap::DashMap;
 use pumpkin_data::structures::StructureKeys;
+use pumpkin_util::noise::volume::DensityVolume;
 
 use super::structures::StructurePosition;
 
@@ -88,7 +90,7 @@ pub struct GlobalStructureCache {
     stronghold_bounds: OnceLock<StrongholdRingBounds>,
     /// Other concentric placements must not reuse the default stronghold layout.
     ring_source: Option<(Arc<ProtoMultiNoiseRouter>, ActiveBiomeSupplier)>,
-    ring_variants: DashMap<(i64, RingKey), Arc<Self>>,
+    ring_variants: OnceLock<DashMap<(i64, RingKey), Arc<Self>>>,
     /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z).
     ///
     /// A jigsaw structure's placement is fully determined by its start chunk and the
@@ -140,11 +142,54 @@ impl RingKey {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PreferredBiomeMask {
+    low: u128,
+    high: &'static [u16],
+    has_high: bool,
+}
+
+impl PreferredBiomeMask {
+    const fn from_slice(biomes: &'static [u16]) -> Self {
+        let mut low = 0u128;
+        let mut has_high = false;
+        let mut idx = 0;
+        while idx < biomes.len() {
+            let id = biomes[idx];
+            if id < 128 {
+                low |= 1u128 << id;
+            } else {
+                has_high = true;
+            }
+            idx += 1;
+        }
+        Self {
+            low,
+            high: biomes,
+            has_high,
+        }
+    }
+
+    #[inline]
+    fn contains(self, id: u16) -> bool {
+        if id < 128 {
+            (self.low & (1u128 << id)) != 0
+        } else {
+            self.has_high && self.high.contains(&id)
+        }
+    }
+
+    #[inline]
+    const fn is_empty(self) -> bool {
+        self.low == 0 && !self.has_high
+    }
+}
+
 struct StrongholdRingBounds {
     min_radius_sq: i64,
     max_radius_sq: i64,
     tasks: Box<[RingTask]>,
-    preferred_biomes: &'static [u16],
+    preferred_biomes: PreferredBiomeMask,
     resolved: Box<[OnceLock<(i32, i32)>]>,
     fallback_router: OnceLock<Arc<ProtoMultiNoiseRouter>>,
 }
@@ -179,7 +224,7 @@ impl GlobalStructureCache {
             stronghold_job_started: Once::new(),
             stronghold_bounds: OnceLock::new(),
             ring_source: None,
-            ring_variants: DashMap::new(),
+            ring_variants: OnceLock::new(),
             structure_starts: OnceLock::new(),
         }
     }
@@ -236,6 +281,7 @@ impl GlobalStructureCache {
         }
         Some(
             self.ring_variants
+                .get_or_init(DashMap::new)
                 .entry((seed, key))
                 .or_insert_with(|| {
                     Arc::new(Self {
@@ -289,7 +335,10 @@ impl GlobalStructureCache {
                     // Global Rayon workers may block on this result, so the search must never
                     // run on that pool: use a private pool, or this thread alone if none can be built.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let threads =
+                            std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
                         rayon::ThreadPoolBuilder::new()
+                            .num_threads(threads)
                             .thread_name(|i| format!("Stronghold-Rings-{i}"))
                             .build()
                             .map_or_else(
@@ -417,10 +466,14 @@ impl GlobalStructureCache {
         supplier: ActiveBiomeSupplier,
     ) -> Vec<(i32, i32)> {
         let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
+        let preferred_mask = PreferredBiomeMask::from_slice(preferred_biomes);
         tasks
             .into_par_iter()
             .panic_fuse()
-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes, supplier))
+            .map_init(
+                || MultiNoiseSampler::generate(multi_noise),
+                |sampler, task| Self::search_ring(task, sampler, preferred_mask, supplier),
+            )
             .collect()
     }
 
@@ -432,9 +485,11 @@ impl GlobalStructureCache {
         supplier: ActiveBiomeSupplier,
     ) -> Vec<(i32, i32)> {
         let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
+        let preferred_mask = PreferredBiomeMask::from_slice(preferred_biomes);
+        let mut sampler = MultiNoiseSampler::generate(multi_noise);
         tasks
             .into_iter()
-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes, supplier))
+            .map(|task| Self::search_ring(task, &mut sampler, preferred_mask, supplier))
             .collect()
     }
 
@@ -492,17 +547,31 @@ impl GlobalStructureCache {
 
     fn search_ring(
         task: RingTask,
-        multi_noise: &ProtoMultiNoiseRouter,
-        preferred_biomes: &[u16],
+        sampler: &mut MultiNoiseSampler<'_>,
+        preferred_biomes: PreferredBiomeMask,
         supplier: ActiveBiomeSupplier,
     ) -> (i32, i32) {
         if preferred_biomes.is_empty() {
             return (task.initial_x, task.initial_z);
         }
         let mut search_rng = LegacyRand::from_seed(task.fork_seed);
-        let mut sampler = MultiNoiseSampler::generate(multi_noise);
         let noise_center_x = (task.initial_x << 2) + 2;
         let noise_center_z = (task.initial_z << 2) + 2;
+
+        if matches!(supplier, ActiveBiomeSupplier::MultiNoise(_)) {
+            let biome_step = biome_coords::to_block(1);
+            sampler.fill_volume(DensityVolume::new(
+                57,
+                1,
+                57,
+                biome_coords::to_block(noise_center_x - 28),
+                0,
+                biome_coords::to_block(noise_center_z - 28),
+                biome_step,
+                biome_step,
+                biome_step,
+            ));
+        }
 
         let mut result = None;
         let mut found = 0;
@@ -511,8 +580,8 @@ impl GlobalStructureCache {
             for x in -28..=28 {
                 let noise_x = noise_center_x + x;
                 let noise_z = noise_center_z + z;
-                let biome = supplier.biome(noise_x, 0, noise_z, &mut sampler);
-                if preferred_biomes.contains(&(biome.id as u16)) {
+                let biome = supplier.biome(noise_x, 0, noise_z, sampler);
+                if preferred_biomes.contains(u16::from(biome.id)) {
                     if result.is_none() || search_rng.next_bounded_i32(found + 1) == 0 {
                         result = Some((noise_x >> 2, noise_z >> 2));
                     }
@@ -554,7 +623,7 @@ impl GlobalStructureCache {
                 min_radius_sq,
                 max_radius_sq,
                 tasks: tasks.into_boxed_slice(),
-                preferred_biomes,
+                preferred_biomes: PreferredBiomeMask::from_slice(preferred_biomes),
                 resolved,
                 fallback_router: OnceLock::new(),
             }
@@ -588,7 +657,8 @@ impl GlobalStructureCache {
                 ActiveBiomeSupplier::MultiNoise(MultiNoiseBiomeSupplier::OVERWORLD),
                 |job| job.biome_supplier,
             );
-            Self::search_ring(bounds.tasks[index], multi_noise, bounds.preferred_biomes, supplier)
+            let mut sampler = MultiNoiseSampler::generate(multi_noise);
+            Self::search_ring(bounds.tasks[index], &mut sampler, bounds.preferred_biomes, supplier)
         })
     }
 
