@@ -1274,9 +1274,11 @@ impl Level {
 
         match rx.recv().await {
             Some(LoadedData::Loaded(chunk)) => Ok((chunk, false)),
-            Some(LoadedData::Missing(_) | LoadedData::CleanGenerated(_, _)) => {
-                Err(ChunkReadingError::ChunkNotExist)
-            }
+            Some(
+                LoadedData::Missing(_)
+                | LoadedData::CleanGenerated(_, _)
+                | LoadedData::DeltaGenerated(_, _),
+            ) => Err(ChunkReadingError::ChunkNotExist),
             Some(LoadedData::Error((_, err))) => {
                 self.failed_entity_reads.insert(pos);
                 Err(err)
@@ -1342,6 +1344,7 @@ impl Level {
                             }
                             LoadedData::Missing(pos)
                             | LoadedData::CleanGenerated(pos, _)
+                            | LoadedData::DeltaGenerated(pos, _)
                             | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
                                 match level.pending_entity_generations.entry(pos) {
@@ -1521,7 +1524,11 @@ impl Level {
             .await;
         match rx.recv().await {
             Some(LoadedData::Loaded(chunk)) => Ok(Some(chunk)),
-            Some(LoadedData::Missing(_) | LoadedData::CleanGenerated(_, _)) => Ok(None),
+            Some(
+                LoadedData::Missing(_)
+                | LoadedData::CleanGenerated(_, _)
+                | LoadedData::DeltaGenerated(_, _),
+            ) => Ok(None),
             Some(LoadedData::Error((_, err))) => Err(err),
             None => Err(ChunkReadingError::IoError(std::io::Error::other(
                 "chunk read ended without a result",
@@ -1580,7 +1587,11 @@ impl Level {
                 .await;
             let saved = match rx.recv().await {
                 Some(LoadedData::Loaded(chunk)) => Ok(Some(chunk)),
-                Some(LoadedData::Missing(_) | LoadedData::CleanGenerated(_, _)) => Ok(None),
+                Some(
+                    LoadedData::Missing(_)
+                    | LoadedData::CleanGenerated(_, _)
+                    | LoadedData::DeltaGenerated(_, _),
+                ) => Ok(None),
                 Some(LoadedData::Error((_, err))) => Err(err),
                 None => Err(ChunkReadingError::IoError(std::io::Error::other(
                     "chunk read ended without a result",

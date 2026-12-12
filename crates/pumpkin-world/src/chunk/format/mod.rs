@@ -35,6 +35,7 @@ use super::{
 pub mod anvil;
 pub mod linear;
 pub mod pump;
+pub mod pump_delta;
 pub mod pump_v2;
 pub(crate) mod zstd;
 
@@ -748,6 +749,8 @@ impl ChunkData {
             z: position.y,
             dirty: AtomicBool::new(removed),
             virgin: AtomicBool::new(false),
+            has_worldgen_delta: AtomicBool::new(false),
+            worldgen_delta: std::sync::Mutex::new(None),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             post_processing: std::sync::Mutex::new(post_processing),
@@ -973,6 +976,9 @@ impl ChunkData {
 
     #[allow(clippy::too_many_lines)]
     pub fn internal_to_pump_bytes(&self) -> Bytes {
+        if let Some(delta_bytes) = pump_delta::try_encode_delta(self) {
+            return delta_bytes;
+        }
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         // Match the NBT snapshot to the state snapshot in the native format too.
         let entities_guard = self
@@ -1520,6 +1526,8 @@ impl ChunkData {
             z: position.y,
             dirty: AtomicBool::new(removed),
             virgin: AtomicBool::new(false),
+            has_worldgen_delta: AtomicBool::new(false),
+            worldgen_delta: std::sync::Mutex::new(None),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             post_processing: std::sync::Mutex::new(post_processing),

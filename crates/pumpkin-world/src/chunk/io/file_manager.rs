@@ -688,9 +688,14 @@ where
                                                 Ordering::Relaxed,
                                                 Ordering::Relaxed,
                                             );
-                                        match decode(&nbt, pos) {
-                                            Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
-                                            Err(err) => LoadedData::Error((pos, err)),
+                                        if crate::chunk::format::pump_delta::is_delta_payload(&nbt)
+                                        {
+                                            LoadedData::DeltaGenerated(pos, nbt)
+                                        } else {
+                                            match decode(&nbt, pos) {
+                                                Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
+                                                Err(err) => LoadedData::Error((pos, err)),
+                                            }
                                         }
                                     }
                                 },

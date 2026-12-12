@@ -318,6 +318,8 @@ impl Chunk {
                 blending_data: None,
                 dirty: AtomicBool::new(false),
                 virgin: AtomicBool::new(false),
+                has_worldgen_delta: AtomicBool::new(false),
+                worldgen_delta: Mutex::new(None),
                 inhabited_time: AtomicU64::new(0),
                 custom_data: Mutex::new(NbtCompound::new()),
                 preserved_tags: Mutex::new(NbtCompound::new()),
@@ -390,19 +392,25 @@ impl Chunk {
             std::sync::OnceLock::new()
         };
 
-        let is_virgin = !proto_chunk.loaded_from_disk
+        let pending_delta = proto_chunk.pending_delta;
+        let can_delta = !proto_chunk.loaded_from_disk
             && proto_chunk.stage >= StagedChunkEnum::Spawn
             && *lighting_config == LightingEngineConfig::Default
-            && pending_block_entities.is_empty();
-        let chunk = ChunkData {
+            && sections.count <= 64;
+        let is_virgin = can_delta && pending_delta.is_none() && pending_block_entities.is_empty();
+        let mut chunk = ChunkData {
             light_engine: Mutex::new(light_data),
             light_populated: AtomicBool::new(is_lit),
             section: sections,
             heightmap: Mutex::new(heightmaps),
             x: proto_chunk.x,
             z: proto_chunk.z,
-            dirty: AtomicBool::new(!is_virgin),
+            dirty: AtomicBool::new(!is_virgin && pending_delta.is_none()),
             virgin: AtomicBool::new(is_virgin),
+            has_worldgen_delta: AtomicBool::new(can_delta),
+            worldgen_delta: Mutex::new(
+                can_delta.then(|| Box::new(crate::chunk::WorldgenDelta::default())),
+            ),
             block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
             post_processing: Mutex::new(proto_chunk.post_processing),
@@ -414,6 +422,16 @@ impl Chunk {
             preserved_tags: Mutex::new(preserved_tags),
             structure_spawn_bounds,
         };
+        if let Some(delta_bytes) = pending_delta
+            && let Err(err) =
+                crate::chunk::format::pump_delta::apply_delta(&mut chunk, &delta_bytes)
+        {
+            tracing::error!(
+                "Failed to apply PDLT delta for chunk ({}, {}): {err}",
+                chunk.x,
+                chunk.z
+            );
+        }
 
         *self = Self::Level(Arc::new(chunk));
     }

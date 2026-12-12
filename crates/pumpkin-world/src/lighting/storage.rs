@@ -86,6 +86,7 @@ pub fn set_block_light(cache: &mut Cache, pos: BlockPos, level: u8) {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if section_y < light_engine.block_light.len() {
                     light_engine.block_light[section_y].set(x, y, z, level);
+                    light_engine.pending_updates.record_dirty(section_y, false);
                     true
                 } else {
                     false
@@ -166,6 +167,7 @@ pub fn set_sky_light(cache: &mut Cache, pos: BlockPos, level: u8) {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if section_y < light_engine.sky_light.len() {
                     light_engine.sky_light[section_y].set(x, y, z, level);
+                    light_engine.pending_updates.record_dirty(section_y, true);
                     true
                 } else {
                     false

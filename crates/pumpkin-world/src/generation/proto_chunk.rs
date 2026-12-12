@@ -812,6 +812,7 @@ pub struct ProtoChunk {
     pub stage: StagedChunkEnum,
     pub skip_spawn_mobs: bool,
     pub initial_inhabited_time: u64,
+    pub pending_delta: Option<bytes::Bytes>,
     pub loaded_from_disk: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
@@ -951,6 +952,7 @@ impl ProtoChunk {
             stage: StagedChunkEnum::Empty,
             skip_spawn_mobs: false,
             initial_inhabited_time: 0,
+            pending_delta: None,
             loaded_from_disk: false,
             light: ChunkLight {
                 sky_light: (0..section_count)

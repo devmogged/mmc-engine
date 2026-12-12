@@ -220,6 +220,8 @@ pub struct ChunkData {
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub dirty: AtomicBool,
     pub virgin: AtomicBool,
+    pub has_worldgen_delta: AtomicBool,
+    pub worldgen_delta: std::sync::Mutex<Option<Box<WorldgenDelta>>>,
     pub inhabited_time: AtomicU64,
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Root tags this server does not model, kept verbatim so a save does not
@@ -329,10 +331,19 @@ impl ChunkLight {
     }
 }
 
-#[derive(Default, Clone)]
+pub const MAX_WORLDGEN_DELTA_BLOCKS: usize = 2048;
+
+#[derive(Debug, Default)]
+pub struct WorldgenDelta {
+    pub blocks: FxHashMap<u32, BlockStateId>,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct LightUpdateSections {
     pub sky: Vec<u64>,
     pub block: Vec<u64>,
+    pub dirty_sky_mask: u64,
+    pub dirty_block_mask: u64,
 }
 
 impl LightUpdateSections {
@@ -341,8 +352,19 @@ impl LightUpdateSections {
         self.sky.is_empty() && self.block.is_empty()
     }
 
+    pub(crate) const fn record_dirty(&mut self, section: usize, sky: bool) {
+        if section < 64 {
+            if sky {
+                self.dirty_sky_mask |= 1u64 << section;
+            } else {
+                self.dirty_block_mask |= 1u64 << section;
+            }
+        }
+    }
+
     /// Returns true when the chunk must be added to the publication queue.
     pub(crate) fn record(&mut self, section: usize, sky: bool) -> bool {
+        self.record_dirty(section, sky);
         let first = self.is_empty();
         let mask = if sky { &mut self.sky } else { &mut self.block };
         let word = section / 64;
@@ -967,6 +989,8 @@ impl ChunkData {
             blending_data: None,
             dirty: std::sync::atomic::AtomicBool::new(false),
             virgin: std::sync::atomic::AtomicBool::new(false),
+            has_worldgen_delta: std::sync::atomic::AtomicBool::new(false),
+            worldgen_delta: std::sync::Mutex::new(None),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
@@ -1018,6 +1042,7 @@ impl ChunkData {
         if old != block_state_id {
             let state = BlockState::from_id(block_state_id);
             self.update_heightmap(relative_x, relative_y, relative_z, state);
+            self.record_worldgen_delta_block(relative_x, relative_y, relative_z, block_state_id);
         }
         Some(old)
     }
@@ -1047,6 +1072,10 @@ impl ChunkData {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let mut changed_columns = FxHashSet::default();
+        let track_delta = self
+            .has_worldgen_delta
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut delta_entries: Vec<(u32, BlockStateId)> = Vec::new();
         let mut modified = false;
 
         for (rel_x, y, rel_z, new_state_id) in updates {
@@ -1063,6 +1092,10 @@ impl ChunkData {
                 if replaced_id != new_state_id {
                     modified = true;
                     changed_columns.insert((rel_x, rel_z));
+                    if track_delta {
+                        let packed = ((rel_y as u32) << 8) | ((rel_z as u32) << 4) | (rel_x as u32);
+                        delta_entries.push((packed, new_state_id));
+                    }
                     if (has_random_ticks(new_state_id) || has_random_ticking_fluid(new_state_id))
                         && random_tick_sections_guard.is_none()
                     {
@@ -1113,6 +1146,10 @@ impl ChunkData {
         drop(sections);
         drop(random_tick_sections_guard);
 
+        if !delta_entries.is_empty() {
+            self.record_worldgen_delta_batch(&delta_entries);
+        }
+
         if !changed_columns.is_empty() {
             let mut heightmap = self
                 .heightmap
@@ -1125,6 +1162,59 @@ impl ChunkData {
         }
 
         results
+    }
+
+    #[inline]
+    fn record_worldgen_delta_block(
+        &self,
+        rel_x: usize,
+        rel_y: usize,
+        rel_z: usize,
+        state_id: BlockStateId,
+    ) {
+        if !self
+            .has_worldgen_delta
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        let packed = ((rel_y as u32) << 8) | ((rel_z as u32) << 4) | (rel_x as u32);
+        let mut guard = self
+            .worldgen_delta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(delta) = guard.as_mut() {
+            delta.blocks.insert(packed, state_id);
+            if delta.blocks.len() > MAX_WORLDGEN_DELTA_BLOCKS {
+                *guard = None;
+                self.has_worldgen_delta
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
+
+    fn record_worldgen_delta_batch(&self, entries: &[(u32, BlockStateId)]) {
+        if !self
+            .has_worldgen_delta
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        let mut guard = self
+            .worldgen_delta
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(delta) = guard.as_mut() {
+            for &(packed, state_id) in entries {
+                delta.blocks.insert(packed, state_id);
+                if delta.blocks.len() > MAX_WORLDGEN_DELTA_BLOCKS {
+                    *guard = None;
+                    self.has_worldgen_delta
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    return;
+                }
+            }
+        }
     }
 
     fn update_heightmap(

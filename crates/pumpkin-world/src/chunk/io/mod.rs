@@ -28,6 +28,7 @@ pub enum LoadedData<D: Send, Err: error::Error> {
     /// The chunk data was not found
     Missing(Vector2<i32>),
     CleanGenerated(Vector2<i32>, u64),
+    DeltaGenerated(Vector2<i32>, bytes::Bytes),
 
     /// An error occurred while loading the chunk data
     Error((Vector2<i32>, Err)),
@@ -39,6 +40,7 @@ impl<D: Send, E: error::Error> LoadedData<D, E> {
             Self::Loaded(data) => LoadedData::Loaded(map(data)),
             Self::Missing(pos) => LoadedData::Missing(pos),
             Self::CleanGenerated(pos, inh) => LoadedData::CleanGenerated(pos, inh),
+            Self::DeltaGenerated(pos, data) => LoadedData::DeltaGenerated(pos, data),
             Self::Error(err) => LoadedData::Error(err),
         }
     }
