@@ -471,26 +471,29 @@ pub(crate) fn build() -> TokenStream {
                         .get(&key)
                         .into_iter()
                         .flatten()
-                        .map(|(name, values)| quote! { #name => &[#(#values),*] });
+                        .map(|(name, values)| quote! { (#name, &[#(#values),*]) });
                     latest_tag_modules.push(quote! {
-                        static #definitions: phf::Map<&'static str, &'static [&'static str]> = phf::phf_map! {
+                        static #definitions: &[(&str, &[&str])] = &[
                             #(#direct_entries),*
-                        };
+                        ];
                     });
                 }
-                let refs_name =
-                    format_ident!("{}_TAG_REFERENCES", key.to_pascal_case().to_uppercase());
-                let ref_entries = references
+                let ref_entries: Vec<_> = references
                     .get(&key)
                     .into_iter()
                     .flatten()
-                    .map(|(tag_name, refs)| quote! { #tag_name => &[#(#refs),*] });
-                latest_tag_modules.push(quote! {
-                    static #refs_name: phf::Map<&'static str, &'static [&'static str]> = phf::phf_map! {
-                        #(#ref_entries),*
-                    };
-                });
-                reference_match_arms.push(quote! { RegistryKey::#key_pascal => &#refs_name });
+                    .map(|(tag_name, refs)| quote! { (#tag_name, &[#(#refs),*]) })
+                    .collect();
+                if !ref_entries.is_empty() {
+                    let refs_name =
+                        format_ident!("{}_TAG_REFERENCES", key.to_pascal_case().to_uppercase());
+                    latest_tag_modules.push(quote! {
+                        static #refs_name: &[(&str, &[&str])] = &[
+                            #(#ref_entries),*
+                        ];
+                    });
+                    reference_match_arms.push(quote! { RegistryKey::#key_pascal => #refs_name });
+                }
                 latest_tag_modules.push(quote! {
                     #[allow(non_snake_case)]
                     pub mod #key_pascal {
@@ -575,26 +578,36 @@ pub(crate) fn build() -> TokenStream {
             get_latest_map(tag_category).get(tag).map(|t| t.1)
         }
 
+        fn lookup_str_slice(
+            table: &'static [(&'static str, &'static [&'static str])],
+            key: &str,
+        ) -> &'static [&'static str] {
+            table
+                .binary_search_by_key(&key, |&(k, _)| k)
+                .map_or(&[], |i| table[i].1)
+        }
+
         /// Direct vanilla item tag entries, including unexpanded nested references.
         #[must_use]
         pub fn get_item_tag_definition(tag: &str) -> &'static [&'static str] {
-            ITEM_TAG_DEFINITIONS.get(tag).copied().unwrap_or_default()
+            lookup_str_slice(ITEM_TAG_DEFINITIONS, tag)
         }
 
         /// Direct vanilla block tag entries, including unexpanded nested references.
         #[must_use]
         pub fn get_block_tag_definition(tag: &str) -> &'static [&'static str] {
-            BLOCK_TAG_DEFINITIONS.get(tag).copied().unwrap_or_default()
+            lookup_str_slice(BLOCK_TAG_DEFINITIONS, tag)
         }
 
         /// The tags a generated tag names directly with `#`. Its members already include theirs;
         /// this lets datapacks that extend a nested tag reach the tags around it.
         #[must_use]
         pub fn get_tag_references(tag_category: RegistryKey, tag: &str) -> &'static [&'static str] {
-            let references: &'static phf::Map<&'static str, &'static [&'static str]> = match tag_category {
+            let references: &'static [(&'static str, &'static [&'static str])] = match tag_category {
                 #(#reference_match_arms,)*
+                _ => return &[],
             };
-            references.get(tag).copied().unwrap_or_default()
+            lookup_str_slice(references, tag)
         }
 
         #[must_use]
