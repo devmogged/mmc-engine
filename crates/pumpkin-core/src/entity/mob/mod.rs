@@ -131,6 +131,18 @@ static EMBEDDED_MOB_PROFILE: std::sync::OnceLock<EmbeddedMobProfileLookup> =
 static EMBEDDED_MOB_TRAVEL_OVERRIDE: std::sync::OnceLock<EmbeddedMobTravelOverride> =
     std::sync::OnceLock::new();
 
+static RIDDEN_EQUINE_LIFT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
+/// Move occupied horses upward in deep water, using normal collision resolution.
+pub fn install_ridden_equine_lift(distance: f64) -> bool {
+    RIDDEN_EQUINE_LIFT.set(distance).is_ok()
+}
+
+#[must_use]
+pub fn has_ridden_equine_lift() -> bool {
+    RIDDEN_EQUINE_LIFT.get().is_some()
+}
+
 pub fn install_embedded_mob_travel_override(callback: EmbeddedMobTravelOverride) -> bool {
     EMBEDDED_MOB_TRAVEL_OVERRIDE.set(callback).is_ok()
 }
@@ -3958,6 +3970,20 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             && !neutral.updates_anger_in_ai_step()
         {
             neutral.update_persistent_anger();
+        }
+
+        let entity = &mob_entity.living_entity.entity;
+        if entity.has_passengers()
+            && let Some(&distance) = RIDDEN_EQUINE_LIFT.get()
+            && self.as_abstract_horse().is_some()
+            && entity.is_in_water()
+            && entity
+                .world
+                .load()
+                .get_fluid(&entity.block_pos.load().down())
+                .has_tag(&tag::Fluid::MINECRAFT_WATER)
+        {
+            entity.move_entity(caller, Vector3::new(0.0, distance, 0.0));
         }
 
         self.mob_tick(caller);
