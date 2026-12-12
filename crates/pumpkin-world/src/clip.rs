@@ -352,6 +352,21 @@ pub fn clip(accessor: &(impl BlockAccessor + ?Sized), context: &ClipContext) -> 
     })
 }
 
+/// Tests collision shapes only, ignoring fluids. An entry face at the endpoint
+/// does not obstruct the segment (for example, the floor under a mob's feet).
+#[must_use]
+pub fn is_unobstructed(
+    accessor: &(impl BlockAccessor + ?Sized),
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+) -> bool {
+    traverse_blocks(from, to, |pos| {
+        let state = accessor.get_block_state(pos);
+        clip_selection(state.get_block_collision_shapes_at(pos), pos, from, to)
+    })
+    .is_none()
+}
+
 /// Vanilla VoxelShape.clip: probe slightly into the ray for an inside hit,
 /// otherwise intersect only entry faces strictly before the endpoint.
 fn clip_selection(
