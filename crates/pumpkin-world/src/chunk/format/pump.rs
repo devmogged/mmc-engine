@@ -395,8 +395,8 @@ impl RegionFile for PumpFile {
     type Encoded = Bytes;
     type Raw = Bytes;
 
-    // Writes only touch the changed chunks, so there is nothing to gain from waiting.
-    const FLUSH_DELAY: Duration = Duration::ZERO;
+    // Batch solid v2 region rewrites so adjacent chunk saves share one columnar encode.
+    const FLUSH_DELAY: Duration = Duration::from_secs(30);
     const CACHE_CAPACITY: usize = 64;
 
     fn file_name(region: Vector2<i32>) -> String {
@@ -415,7 +415,7 @@ impl RegionFile for PumpFile {
             staged: FxHashMap::default(),
             inexact_header: false,
             unsynced: false,
-            v2_solid: false,
+            v2_solid: true,
             v2_chunks: OnceLock::new(),
             v2_deleted: FxHashSet::default(),
         };
@@ -458,6 +458,7 @@ impl RegionFile for PumpFile {
         if header[..SIGNATURE.len()] != SIGNATURE {
             return Err(ChunkReadingError::InvalidHeader);
         }
+        this.v2_solid = false;
 
         let mut table = &header[SECTOR_BYTES..];
         for index in 0..CHUNK_COUNT {
