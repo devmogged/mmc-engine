@@ -44,9 +44,9 @@ pub fn evaluate_visibility_with_rules(
     let mut is_self_or_descendant_done = is_self_done;
     ascendants.push(descendant_visibility);
 
-    for child in &node.children {
+    for &child in node.children.as_ref() {
         is_self_or_descendant_done |= evaluate_visibility_with_rules(
-            &tree[*child],
+            &tree[usize::from(child)],
             player_advancement,
             ascendants,
             is_done_test,

@@ -1,7 +1,8 @@
 use crate::entity::player::advancement::predicate::CriterionConditions;
 use pumpkin_data::Advancement;
 use pumpkin_data::advancement_data::{
-    AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementReward, FrameType,
+    AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementReward,
+    AdvancementRewardFull, FrameType,
 };
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -235,14 +236,16 @@ fn build(
 ) -> &'static Advancement {
     let mut names: Vec<&String> = definition.criteria.keys().collect();
     names.sort();
-    let criteria = leak_list(names.iter().map(|name| leak(name)));
     let criteria_definitions: &'static [AdvancementCriterion] = Box::leak(
-        criteria
+        names
             .iter()
-            .map(|&name| AdvancementCriterion {
-                name,
-                trigger: leak(&definition.criteria[name].0),
-                conditions: AdvancementCondition::Empty,
+            .map(|name| {
+                let leaked_name = leak(name);
+                AdvancementCriterion {
+                    name: leaked_name,
+                    trigger: leak(&definition.criteria[leaked_name].0),
+                    conditions: AdvancementCondition::Empty,
+                }
             })
             .collect::<Vec<_>>()
             .into_boxed_slice(),
@@ -254,9 +257,9 @@ fn build(
             .filter_map(Value::as_array)
             .map(|group| leak_list(group.iter().filter_map(Value::as_str).map(leak)))
             .collect(),
-        _ => criteria
+        _ => criteria_definitions
             .iter()
-            .map(|&name| leak_list(std::iter::once(name)))
+            .map(|crit| leak_list(std::iter::once(crit.name)))
             .collect(),
     };
     let experience = json
@@ -289,13 +292,20 @@ fn build(
         display: json
             .get("display")
             .map(|display| build_display(display, position)),
-        reward: Box::leak(Box::new(AdvancementReward {
-            experience,
-            recipes,
-            loot,
-        })),
+        reward: if experience == 0 && recipes.is_empty() && loot.is_empty() {
+            AdvancementReward::None
+        } else if recipes.is_empty() && loot.is_empty() {
+            AdvancementReward::Experience(experience)
+        } else if experience == 0 && recipes.len() == 1 && loot.is_empty() {
+            AdvancementReward::Recipe(recipes[0])
+        } else {
+            AdvancementReward::Full(Box::leak(Box::new(AdvancementRewardFull {
+                experience,
+                recipes,
+                loot,
+            })))
+        },
         requirements: Box::leak(requirements.into_boxed_slice()),
-        criteria,
         criteria_definitions,
     }))
 }

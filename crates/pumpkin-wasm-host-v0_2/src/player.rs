@@ -2740,9 +2740,9 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
                 done: false,
                 awarded_criteria: Vec::new(),
                 remaining_criteria: advancement
-                    .criteria
+                    .criteria_definitions
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|c| c.name.to_string())
                     .collect(),
             },
             |progress| pumpkin::plugin::advancement::AdvancementProgress {

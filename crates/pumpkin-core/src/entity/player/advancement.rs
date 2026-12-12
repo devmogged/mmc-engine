@@ -507,37 +507,59 @@ impl PlayerAdvancement {
     }
 
     /// Grants the rewards (like experience) associated with completing an advancement.
-    pub fn grant_reward(player: &Arc<Player>, reward: &'static AdvancementReward) {
-        player.add_experience_points(reward.experience);
-        let world = player.world();
-        for key in reward.loot {
-            let Some(table) = world.get_loot_table(key) else {
-                warn!("Missing advancement loot reward table: {key}");
-                continue;
-            };
-            let params = crate::world::loot::LootContextParameters {
-                world: Some(&world),
-                position: Some(player.position()),
-                this_entity: Some(player.as_ref()),
-                ..Default::default()
-            };
-            for mut stack in
-                crate::world::loot::generate_loot_from_handle(&table, rand::random(), &params)
-            {
-                player.inventory().insert_stack_anywhere(&mut stack);
-                if !stack.is_empty() {
-                    player.drop_item(stack);
+    pub fn grant_reward(player: &Arc<Player>, reward: AdvancementReward) {
+        let (experience, recipes, loot): (i32, &[&str], &[&str]) = match reward {
+            AdvancementReward::None => return,
+            AdvancementReward::Experience(xp) => (xp, &[], &[]),
+            AdvancementReward::Recipe(recipe) => {
+                let single = [recipe];
+                if let Some(server) = player.world().server.upgrade() {
+                    let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
+                    let blocked = server.recipe_manager.blocked_vanilla_recipes();
+                    player.try_send_client_packet(&CRecipeBookUnlock {
+                        dynamic_recipes: &dynamic_recipes,
+                        recipe_ids: &single,
+                        blocked_vanilla: blocked.as_deref(),
+                    });
+                }
+                return;
+            }
+            AdvancementReward::Full(full) => (full.experience, full.recipes, full.loot),
+        };
+        if experience != 0 {
+            player.add_experience_points(experience);
+        }
+        if !loot.is_empty() {
+            let world = player.world();
+            for key in loot {
+                let Some(table) = world.get_loot_table(key) else {
+                    warn!("Missing advancement loot reward table: {key}");
+                    continue;
+                };
+                let params = crate::world::loot::LootContextParameters {
+                    world: Some(&world),
+                    position: Some(player.position()),
+                    this_entity: Some(player.as_ref()),
+                    ..Default::default()
+                };
+                for mut stack in
+                    crate::world::loot::generate_loot_from_handle(&table, rand::random(), &params)
+                {
+                    player.inventory().insert_stack_anywhere(&mut stack);
+                    if !stack.is_empty() {
+                        player.drop_item(stack);
+                    }
                 }
             }
         }
-        if !reward.recipes.is_empty()
+        if !recipes.is_empty()
             && let Some(server) = player.world().server.upgrade()
         {
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
             let blocked = server.recipe_manager.blocked_vanilla_recipes();
             player.try_send_client_packet(&CRecipeBookUnlock {
                 dynamic_recipes: &dynamic_recipes,
-                recipe_ids: reward.recipes,
+                recipe_ids: recipes,
                 blocked_vanilla: blocked.as_deref(),
             });
         }

@@ -138,7 +138,7 @@ impl ToTokens for AdvancementRewards {
         let recipes = &self.recipes;
         let loot = &self.loot;
         tokens.extend(quote! {
-            AdvancementReward {
+            AdvancementRewardFull {
                 experience: #experience,
                 recipes: &[#(#recipes),*],
                 loot: &[#(#loot),*],
@@ -1334,6 +1334,45 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             quote! { AdvancementCondition::RecipeCrafted(#r) }
         }
         "minecraft:inventory_changed" => {
+            if let Some(arr) = val.get("items").and_then(|i| i.as_array())
+                && arr.len() == 1
+                && arr[0].get("count").is_none()
+            {
+                let mut items: Vec<&str> = Vec::new();
+                let mut tag: Option<&str> = None;
+                if let Some(items_val) = arr[0].get("items") {
+                    match items_val {
+                        serde_json::Value::String(s) => {
+                            if let Some(t) = s.strip_prefix('#') {
+                                tag = Some(t);
+                            } else {
+                                items.push(s.as_str());
+                            }
+                        }
+                        serde_json::Value::Array(item_arr) => {
+                            for item in item_arr {
+                                if let Some(s) = item.as_str() {
+                                    if let Some(t) = s.strip_prefix('#') {
+                                        tag = Some(t);
+                                    } else {
+                                        items.push(s);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if tag.is_none() && items.len() == 1 {
+                    let item = items[0];
+                    return quote! { AdvancementCondition::InventoryChangedItem(#item) };
+                }
+                if items.is_empty()
+                    && let Some(t) = tag
+                {
+                    return quote! { AdvancementCondition::InventoryChangedTag(#t) };
+                }
+            }
             let items_toks: Vec<_> = val
                 .get("items")
                 .and_then(|i| i.as_array())
@@ -1919,15 +1958,23 @@ pub(crate) fn build() -> TokenStream {
             && advancement.rewards.recipes.is_empty()
             && advancement.rewards.loot.is_empty()
         {
-            quote! { &EMPTY_REWARD }
+            quote! { AdvancementReward::None }
+        } else if advancement.rewards.recipes.is_empty() && advancement.rewards.loot.is_empty() {
+            let xp = advancement.rewards.experience;
+            quote! { AdvancementReward::Experience(#xp) }
+        } else if advancement.rewards.experience == 0
+            && advancement.rewards.recipes.len() == 1
+            && advancement.rewards.loot.is_empty()
+        {
+            let recipe = &advancement.rewards.recipes[0];
+            quote! { AdvancementReward::Recipe(#recipe) }
         } else {
             let r = advancement.rewards;
-            quote! { &#r }
+            quote! { AdvancementReward::Full(&#r) }
         };
         let requirements = advancement.requirements.iter().map(|inner_req| {
             quote! { &[#(#inner_req),*] }
         });
-        let criteria_names: Vec<&String> = advancement.criteria.keys().collect();
         let criteria_defs = advancement.criteria.iter().map(|(name, crit)| {
             let trigger = &crit.trigger;
             let condition_tokens = generate_condition_tokens(trigger, &crit.conditions);
@@ -1947,7 +1994,6 @@ pub(crate) fn build() -> TokenStream {
                 display: #display,
                 reward: #reward,
                 requirements: &[#(#requirements),*],
-                criteria: &[#(#criteria_names),*],
                 criteria_definitions: &[#(#criteria_defs),*],
             },
         });
@@ -1960,6 +2006,7 @@ pub(crate) fn build() -> TokenStream {
         use pumpkin_util::identifier::Identifier;
         use pumpkin_util::text::TextComponent;
         use pumpkin_util::text::{color::Color, hover::HoverEvent, style::Style};
+        use std::borrow::Cow;
         use std::collections::BTreeMap;
         use std::fmt::Display;
         use std::hash::{Hash, Hasher};
@@ -1970,9 +2017,8 @@ pub(crate) fn build() -> TokenStream {
             pub parent: Option<Identifier>,
             pub send_telemetry: bool,
             pub display: Option<&'static AdvancementDisplay>,
-            pub reward: &'static AdvancementReward,
+            pub reward: AdvancementReward,
             pub requirements: &'static [&'static [&'static str]],
-            pub criteria: &'static [&'static str],
             pub criteria_definitions: &'static [AdvancementCriterion],
         }
 
@@ -1995,12 +2041,6 @@ pub(crate) fn build() -> TokenStream {
         }
 
         impl Eq for Advancement {}
-
-        static EMPTY_REWARD: AdvancementReward = AdvancementReward {
-            experience: 0,
-            recipes: &[],
-            loot: &[],
-        };
 
         static ADVANCEMENTS: [Advancement; #capacity] = [
             #advancement_entries
@@ -2086,10 +2126,9 @@ pub(crate) fn build() -> TokenStream {
                     Some(usize::from(raw_parent))
                 };
                 let (start, len) = TREE_CHILDREN_RANGES[i];
-                let children = TREE_CHILDREN_FLAT[usize::from(start)..(usize::from(start) + usize::from(len))]
-                    .iter()
-                    .map(|&c| usize::from(c))
-                    .collect();
+                let children = Cow::Borrowed(
+                    &TREE_CHILDREN_FLAT[usize::from(start)..(usize::from(start) + usize::from(len))],
+                );
                 nodes_vector.push(AdvancementNode {
                     parent,
                     children,

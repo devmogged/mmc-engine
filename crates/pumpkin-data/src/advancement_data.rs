@@ -7,6 +7,7 @@ use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::hash::{Hash, Hasher};
@@ -98,21 +99,30 @@ impl FrameType {
 }
 
 #[derive(Clone)]
-pub struct AdvancementReward {
+pub struct AdvancementRewardFull {
     pub experience: i32,
     pub recipes: &'static [&'static str],
     pub loot: &'static [&'static str],
 }
 
+#[derive(Clone, Copy)]
+pub enum AdvancementReward {
+    None,
+    Experience(i32),
+    Recipe(&'static str),
+    Full(&'static AdvancementRewardFull),
+}
+
 pub struct AdvancementNode {
-    pub children: Vec<usize>,
+    pub children: Cow<'static, [u16]>,
     pub parent: Option<usize>,
     pub value: &'static Advancement,
 }
 
 impl AdvancementNode {
     pub fn add_child(&mut self, child: usize) {
-        self.children.push(child);
+        let child = u16::try_from(child).expect("advancement count exceeds u16::MAX");
+        self.children.to_mut().push(child);
     }
 
     #[must_use]
@@ -120,7 +130,7 @@ impl AdvancementNode {
         Self {
             value,
             parent,
-            children: Vec::new(),
+            children: Cow::Borrowed(&[]),
         }
     }
 
@@ -272,6 +282,8 @@ pub enum AdvancementCondition {
     #[default]
     Empty,
     InventoryChanged(&'static InventoryChangedCondition),
+    InventoryChangedItem(&'static str),
+    InventoryChangedTag(&'static str),
     RecipeUnlocked(&'static str),
     RecipeCrafted(&'static str),
     PlayerGeneratesContainerLoot(&'static str),
