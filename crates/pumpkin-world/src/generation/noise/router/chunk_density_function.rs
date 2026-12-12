@@ -96,20 +96,47 @@ impl MutableChunkNoiseFunctionComponentImpl for Cache {
         buffer: &mut [f32],
         volume: &DensityVolume,
     ) {
-        if self.volume.as_ref() != Some(volume) || self.buffer.is_none() {
-            self.buffer = None;
-            let mut cached = DensityBuffer::acquire(volume);
-            ChunkNoiseFunctionComponent::sample_volume_from_stack(
-                &mut component_stack[..=self.input_index],
-                &mut cached,
-                volume,
-            );
-            self.volume = Some(*volume);
-            self.buffer = Some(cached);
+        if let (Some(cached_vol), Some(cached)) = (&self.volume, &self.buffer) {
+            if cached_vol == volume {
+                buffer.copy_from_slice(cached);
+                return;
+            }
+            if cached_vol.size_x == volume.size_x
+                && cached_vol.size_z == volume.size_z
+                && cached_vol.min_block_x == volume.min_block_x
+                && cached_vol.min_block_z == volume.min_block_z
+                && cached_vol.step_block_x == volume.step_block_x
+                && cached_vol.step_block_y == volume.step_block_y
+                && cached_vol.step_block_z == volume.step_block_z
+                && volume.min_block_y >= cached_vol.min_block_y
+                && (volume.min_block_y - cached_vol.min_block_y) % cached_vol.step_block_y == 0
+            {
+                let y_offset = ((volume.min_block_y - cached_vol.min_block_y)
+                    / cached_vol.step_block_y) as usize;
+                if y_offset + volume.size_y <= cached_vol.size_y {
+                    let columns = volume.size_x * volume.size_z;
+                    let src_stride = cached_vol.size_y;
+                    let dst_stride = volume.size_y;
+                    for col in 0..columns {
+                        let src_start = col * src_stride + y_offset;
+                        let dst_start = col * dst_stride;
+                        buffer[dst_start..dst_start + dst_stride]
+                            .copy_from_slice(&cached[src_start..src_start + dst_stride]);
+                    }
+                    return;
+                }
+            }
         }
-        if let Some(cached) = &self.buffer {
-            buffer.copy_from_slice(cached);
-        }
+        self.buffer = None;
+        let mut cached = DensityBuffer::acquire(volume);
+        ChunkNoiseFunctionComponent::sample_volume_from_stack(
+            &mut component_stack[..=self.input_index],
+            &mut cached,
+            volume,
+        );
+        buffer.copy_from_slice(&cached);
+        self.volume = Some(*volume);
+        self.buffer = Some(cached);
     }
 }
 
