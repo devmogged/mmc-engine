@@ -681,7 +681,9 @@ impl StructureTemplate {
                     && let Some(meta) =
                         pumpkin_data::structure_metadata::StaticStructureMetadataList::get(name)
                 {
-                    return JigsawBlockCache(meta.jigsaws.iter().map(JigsawBlock::from).collect());
+                    return JigsawBlockCache(
+                        meta.jigsaws().iter().map(JigsawBlock::from).collect(),
+                    );
                 }
 
                 JigsawBlockCache(
