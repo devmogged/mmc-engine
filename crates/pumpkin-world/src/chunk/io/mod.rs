@@ -91,6 +91,9 @@ where
     /// Writes every staged chunk and syncs the region files.
     fn flush_all(&self) -> impl Future<Output = Result<(), String>> + Send + '_;
 
+    /// Drops clean, unreferenced cached region files to reclaim memory when idle.
+    fn evict_idle(&self) {}
+
     /// Checks whether a chunk exists on disk or in pending saves without loading or decoding it.
     fn is_chunk_generated<'a>(
         &'a self,

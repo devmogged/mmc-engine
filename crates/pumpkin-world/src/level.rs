@@ -546,6 +546,11 @@ impl Level {
         self.world_gen.load_full()
     }
 
+    pub(crate) fn evict_idle_io_caches(&self) {
+        self.chunk_saver.evict_idle();
+        self.entity_saver.evict_idle();
+    }
+
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
         if let Some(generator) = self.world_gen.load_full() {
             return generator;
