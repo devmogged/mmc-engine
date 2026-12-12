@@ -707,19 +707,34 @@ impl StaticChunkNoiseFunctionComponentImpl for RangeChoice {
         );
         let min_inc = self.data.min_inclusive;
         let max_exc = self.data.max_exclusive;
-        let mut any_in = false;
-        let mut any_out = false;
-        for &v in buffer.iter() {
-            if min_inc <= v && v < max_exc {
-                any_in = true;
-            } else {
-                any_out = true;
-            }
-            if any_in && any_out {
-                break;
+        let size_y = volume.size_y;
+        let columns = volume.size_x * volume.size_z;
+        let mut min_in_y = usize::MAX;
+        let mut max_in_y = 0usize;
+        let mut min_out_y = usize::MAX;
+        let mut max_out_y = 0usize;
+        for col in 0..columns {
+            let base = col * size_y;
+            for y in 0..size_y {
+                let v = buffer[base + y];
+                if min_inc <= v && v < max_exc {
+                    if y < min_in_y {
+                        min_in_y = y;
+                    }
+                    if y > max_in_y {
+                        max_in_y = y;
+                    }
+                } else {
+                    if y < min_out_y {
+                        min_out_y = y;
+                    }
+                    if y > max_out_y {
+                        max_out_y = y;
+                    }
+                }
             }
         }
-        if !any_out {
+        if min_out_y == usize::MAX {
             ChunkNoiseFunctionComponent::sample_volume_from_stack(
                 &mut component_stack[..=self.when_in_index],
                 buffer,
@@ -727,7 +742,7 @@ impl StaticChunkNoiseFunctionComponentImpl for RangeChoice {
             );
             return;
         }
-        if !any_in {
+        if min_in_y == usize::MAX {
             ChunkNoiseFunctionComponent::sample_volume_from_stack(
                 &mut component_stack[..=self.when_out_index],
                 buffer,
@@ -735,27 +750,86 @@ impl StaticChunkNoiseFunctionComponentImpl for RangeChoice {
             );
             return;
         }
-        let mut when_in = DensityBuffer::acquire(volume);
-        ChunkNoiseFunctionComponent::sample_volume_from_stack(
-            &mut component_stack[..=self.when_in_index],
-            &mut when_in,
-            volume,
-        );
-        let mut when_out = DensityBuffer::acquire(volume);
-        ChunkNoiseFunctionComponent::sample_volume_from_stack(
-            &mut component_stack[..=self.when_out_index],
-            &mut when_out,
-            volume,
-        );
-        for ((value, &when_in), &when_out) in
-            buffer.iter_mut().zip(when_in.iter()).zip(when_out.iter())
-        {
-            let input = *value;
-            *value = if min_inc <= input && input < max_exc {
-                when_in
-            } else {
-                when_out
-            };
+
+        let in_const = constant_branch_value(component_stack, self.when_in_index);
+        let out_const = constant_branch_value(component_stack, self.when_out_index);
+
+        let in_y_len = max_in_y - min_in_y + 1;
+        let out_y_len = max_out_y - min_out_y + 1;
+
+        let when_in = in_const.is_none().then(|| {
+            let sub_vol = DensityVolume::new(
+                volume.size_x,
+                in_y_len,
+                volume.size_z,
+                volume.min_block_x,
+                volume.block_y(min_in_y),
+                volume.min_block_z,
+                volume.step_block_x,
+                volume.step_block_y,
+                volume.step_block_z,
+            );
+            let mut buf = DensityBuffer::acquire(&sub_vol);
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                &mut component_stack[..=self.when_in_index],
+                &mut buf,
+                &sub_vol,
+            );
+            buf
+        });
+
+        let when_out = out_const.is_none().then(|| {
+            let sub_vol = DensityVolume::new(
+                volume.size_x,
+                out_y_len,
+                volume.size_z,
+                volume.min_block_x,
+                volume.block_y(min_out_y),
+                volume.min_block_z,
+                volume.step_block_x,
+                volume.step_block_y,
+                volume.step_block_z,
+            );
+            let mut buf = DensityBuffer::acquire(&sub_vol);
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                &mut component_stack[..=self.when_out_index],
+                &mut buf,
+                &sub_vol,
+            );
+            buf
+        });
+
+        for col in 0..columns {
+            let base = col * size_y;
+            let in_base = col * in_y_len;
+            let out_base = col * out_y_len;
+            for y in 0..size_y {
+                let input = buffer[base + y];
+                buffer[base + y] = if min_inc <= input && input < max_exc {
+                    match in_const {
+                        Some(c) => c,
+                        None => when_in.as_ref().unwrap()[in_base + (y - min_in_y)],
+                    }
+                } else {
+                    match out_const {
+                        Some(c) => c,
+                        None => when_out.as_ref().unwrap()[out_base + (y - min_out_y)],
+                    }
+                };
+            }
+        }
+    }
+}
+
+#[inline]
+fn constant_branch_value(stack: &[ChunkNoiseFunctionComponent], mut idx: usize) -> Option<f32> {
+    loop {
+        match &stack[idx] {
+            ChunkNoiseFunctionComponent::Independent(
+                crate::generation::noise::router::proto_noise_router::IndependentProtoNoiseFunctionComponent::Constant(c),
+            ) => return Some(c.min()),
+            ChunkNoiseFunctionComponent::PassThrough(pt) => idx = pt.input_index(),
+            _ => return None,
         }
     }
 }
