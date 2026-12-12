@@ -33,17 +33,17 @@ impl FreezeTopLayerFeature {
 
                 let can_freeze = biome.weather.base_temperature() <= 0.15;
                 let below_vec = BlockPos::new(x, y - 1, z).0;
-                let mut cached_below = None;
-
                 // Freeze check
-                if can_freeze {
+                let cached_below = if can_freeze {
                     let below = GenerationCache::get_block_state(chunk, &below_vec);
                     if below.to_block_id() == BlockId::WATER {
                         chunk.set_block_state(&below_vec, Block::ICE.default_state);
                         continue;
                     }
-                    cached_below = Some(below);
-                }
+                    Some(below)
+                } else {
+                    None
+                };
 
                 // Snow check: skip compute_temperature and block lookups when precipitation is disabled
                 if !biome.weather.has_precipitation() {
