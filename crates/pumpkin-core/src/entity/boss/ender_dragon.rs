@@ -12,7 +12,7 @@ use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::entity::{
@@ -230,6 +230,7 @@ pub struct EnderDragonEntity {
 
     pub in_wall: Mutex<bool>,
     pub dragon_death_time: Mutex<i32>,
+    pub(crate) rematch: AtomicBool,
     pub sitting_damage_received: Mutex<f32>,
 
     pub nodes_initialized: Mutex<bool>,
@@ -296,6 +297,7 @@ impl EnderDragonEntity {
             o_flap_time: Mutex::new(0.0),
             in_wall: Mutex::new(false),
             dragon_death_time: Mutex::new(0),
+            rematch: AtomicBool::new(false),
             sitting_damage_received: Mutex::new(0.0),
             nodes_initialized: Mutex::new(false),
             fight_origin: Mutex::new(BlockPos::new(0, 128, 0)),
@@ -1103,6 +1105,9 @@ impl Mob for EnderDragonEntity {
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_int("DragonPhase", self.current_phase().network_id());
+        if self.rematch.load(Ordering::Relaxed) {
+            nbt.put_bool("PumpkinDragonRematch", true);
+        }
         nbt.put_int(
             "DragonDeathTime",
             *self
@@ -1120,6 +1125,10 @@ impl Mob for EnderDragonEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        self.rematch.store(
+            nbt.get_bool("PumpkinDragonRematch").unwrap_or(false),
+            Ordering::Relaxed,
+        );
         if let Some(phase) = nbt
             .get_int("DragonPhase")
             .and_then(EnderDragonPhase::by_network_id)

@@ -5820,7 +5820,10 @@ impl EntityBase for LivingEntity {
                 // respawn. Removing one here breaks reconnecting while dead.
                 return;
             }
-            notify_death_tick(caller, time);
+            // The dragon reports its own saved DragonDeathTime from tick_death.
+            if self.entity.entity_type != &EntityType::ENDER_DRAGON {
+                notify_death_tick(caller, time);
+            }
             // Vanilla `LivingEntity.tickDeath` sends the POOF (60) particle event
             // once the death animation finished; the death event (3) was already
             // broadcast in `on_death`. Sending it again here would restart the

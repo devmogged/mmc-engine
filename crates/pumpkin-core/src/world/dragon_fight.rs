@@ -19,7 +19,10 @@ use super::{
     World,
     bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags},
 };
-use crate::entity::{Entity, EntityBase, decoration::end_crystal::EndCrystalEntity};
+use crate::entity::{
+    Entity, EntityBase, boss::ender_dragon::EnderDragonEntity,
+    decoration::end_crystal::EndCrystalEntity,
+};
 
 // ── Constants (match vanilla exactly) ────────────────────────────────────────
 
@@ -186,8 +189,20 @@ impl DragonFight {
 
         // 3. Respawn sequence
         if let Some(stage) = fight.respawn_stage {
-            fight.tick_respawn_stage(world, stage);
+            let detonations = fight.tick_respawn_stage(world, stage);
             fight.respawn_time += 1;
+            // Damage to a neighboring crystal re-enters on_crystal_destroyed.
+            drop(fight);
+            for crystal in detonations {
+                let entity = crystal.get_entity();
+                world.explode_from(
+                    crystal.as_ref(),
+                    entity.pos.load(),
+                    6.0,
+                    crate::world::ExplosionInteraction::None,
+                );
+                entity.remove();
+            }
             return;
         }
 
@@ -238,7 +253,12 @@ impl DragonFight {
         };
 
         match existing {
-            Some((uuid, _entity)) if !active_portal_exists => {
+            Some((uuid, entity)) if !active_portal_exists => {
+                // The rematch closes the portal, so the legacy portal scan alone
+                // cannot distinguish a reloaded rematch from a first fight.
+                if let Some(dragon) = entity.cast_any().downcast_ref::<EnderDragonEntity>() {
+                    self.previously_killed = dragon.rematch.load(Ordering::Relaxed);
+                }
                 info!("Found that there's a dragon still alive ({:?})", uuid);
                 self.dragon_uuid = Some(uuid);
                 self.dragon_killed = false;
@@ -488,10 +508,10 @@ impl DragonFight {
         let dragon =
             crate::entity::r#type::from_type(&EntityType::ENDER_DRAGON, position, world, uuid);
 
-        if let Some(dragon_entity) = dragon
-            .cast_any()
-            .downcast_ref::<crate::entity::boss::ender_dragon::EnderDragonEntity>(
-        ) {
+        if let Some(dragon_entity) = dragon.cast_any().downcast_ref::<EnderDragonEntity>() {
+            dragon_entity
+                .rematch
+                .store(self.previously_killed, Ordering::Relaxed);
             dragon_entity.set_fight_origin(self.exit_portal_location.unwrap_or(self.origin));
         }
 
@@ -533,9 +553,7 @@ impl DragonFight {
                 .load()
                 .iter()
                 .find(|e| e.get_entity().entity_uuid == dragon_uuid)
-            && let Some(dragon) = e
-                .cast_any()
-                .downcast_ref::<crate::entity::boss::ender_dragon::EnderDragonEntity>()
+            && let Some(dragon) = e.cast_any().downcast_ref::<EnderDragonEntity>()
         {
             dragon.set_fight_origin(loc);
         }
@@ -721,7 +739,11 @@ impl DragonFight {
     }
 
     #[expect(clippy::too_many_lines)]
-    fn tick_respawn_stage(&mut self, world: &Arc<World>, stage: DragonRespawnStage) {
+    fn tick_respawn_stage(
+        &mut self,
+        world: &Arc<World>,
+        stage: DragonRespawnStage,
+    ) -> Vec<Arc<dyn EntityBase>> {
         let time = self.respawn_time;
         let origin_y = self.origin.0.y + DRAGON_SPAWN_Y;
         let origin_target = BlockPos::new(self.origin.0.x, origin_y, self.origin.0.z);
@@ -734,18 +756,18 @@ impl DragonFight {
                 .find(|e| e.get_entity().entity_uuid == *uuid)
                 && let Some(crystal) = e.cast_any().downcast_ref::<EndCrystalEntity>()
             {
-                live_crystals.push(crystal);
+                live_crystals.push((e, crystal));
             }
         }
 
         if live_crystals.is_empty() {
             self.abort_respawn_sequence(world);
-            return;
+            return Vec::new();
         }
 
         match stage {
             DragonRespawnStage::Start => {
-                for crystal in &live_crystals {
+                for (_, crystal) in &live_crystals {
                     crystal.set_beam_target(Some(origin_target));
                 }
                 self.set_respawn_stage(world, DragonRespawnStage::PreparingToSummonPillars);
@@ -774,7 +796,7 @@ impl DragonFight {
                         if flag {
                             let spike_target =
                                 BlockPos::new(spike.center_x, spike.height + 1, spike.center_z);
-                            for crystal in &live_crystals {
+                            for (_, crystal) in &live_crystals {
                                 crystal.set_beam_target(Some(spike_target));
                             }
                         } else {
@@ -821,17 +843,14 @@ impl DragonFight {
                 if time >= 100 {
                     self.set_respawn_stage(world, DragonRespawnStage::End);
                     self.reset_spike_crystals(world);
-                    for crystal in &live_crystals {
+                    for (_, crystal) in &live_crystals {
                         crystal.set_beam_target(None);
-                        let pos = crystal.get_entity().pos.load();
-                        world.explode_from(
-                            *crystal,
-                            pos,
-                            6.0,
-                            crate::world::ExplosionInteraction::None,
-                        );
-                        crystal.get_entity().remove();
                     }
+                    self.respawn_crystals.clear();
+                    return live_crystals
+                        .into_iter()
+                        .map(|(entity, _)| Arc::clone(entity))
+                        .collect();
                 } else if time >= 80 {
                     world.sync_world_event(WorldEvent::AnimationDragonSummonRoar, origin_target, 0);
                 } else if time == 0 {
@@ -861,6 +880,7 @@ impl DragonFight {
             }
             DragonRespawnStage::End => {}
         }
+        Vec::new()
     }
 
     fn regenerate_spike(world: &Arc<World>, spike: &EndSpike) {
