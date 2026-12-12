@@ -110,15 +110,15 @@ impl CaveCarver {
         let horizontal_radius =
             1.5 + f64::from(pumpkin_util::math::sin(std::f32::consts::FRAC_PI_2) * thickness);
         let vertical_radius = horizontal_radius * y_scale;
-        super::carve_ellipsoid(
+        super::carve_cave_ellipsoid(
             &chunk_pos,
             x + 1.0,
             y,
             z,
             horizontal_radius,
             vertical_radius,
+            floor_level,
             output,
-            |xd, yd, zd, _world_y| Self::should_skip(xd, yd, zd, floor_level),
         );
     }
 
@@ -210,22 +210,18 @@ impl CaveCarver {
                     return;
                 }
 
-                super::carve_ellipsoid(
+                super::carve_cave_ellipsoid(
                     &chunk_pos,
                     x,
                     y,
                     z,
                     horizontal_radius * horizontal_radius_multiplier,
                     vertical_radius * vertical_radius_multiplier,
+                    floor_level,
                     output,
-                    |xd, yd, zd, _world_y| Self::should_skip(xd, yd, zd, floor_level),
                 );
             }
         }
-    }
-
-    fn should_skip(xd: f64, yd: f64, zd: f64, floor_level: f64) -> bool {
-        yd <= floor_level || xd * xd + yd * yd + zd * zd >= 1.0
     }
 
     pub fn carve_block(
