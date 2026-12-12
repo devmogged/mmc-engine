@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
+
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Literal, TokenStream};
@@ -118,7 +121,7 @@ struct ParsedPaletteEntry {
 }
 
 struct ParsedBlockEntity {
-    pos: [i32; 3],
+    pos: [u8; 3],
     nbt: Vec<u8>,
 }
 
@@ -135,7 +138,8 @@ struct ParsedStructureTemplate {
     size: [i32; 3],
     author: String,
     palettes: Vec<Vec<ParsedPaletteEntry>>,
-    packed_blocks: Vec<u8>,
+    block_count: u32,
+    packed_blocks_deflated: Vec<u8>,
     block_entities: Vec<ParsedBlockEntity>,
     entities: Vec<ParsedEntity>,
 }
@@ -209,10 +213,17 @@ fn parse_template_nbt(
         palettes.push(pal);
     }
 
-    // 4. blocks
-    let mut packed_blocks = Vec::new();
+    // 4. blocks (Structure-of-Arrays + raw deflate for ~92% .rodata reduction)
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    let mut zs = Vec::new();
+    let mut states = Vec::new();
     let mut block_entities = Vec::new();
     if let Some(blocks_list) = compound.get_list("blocks") {
+        xs.reserve(blocks_list.len());
+        ys.reserve(blocks_list.len());
+        zs.reserve(blocks_list.len());
+        states.reserve(blocks_list.len());
         for tag in blocks_list {
             let pumpkin_nbt::tag::NbtTag::Compound(b) = tag else {
                 continue;
@@ -233,36 +244,43 @@ fn parse_template_nbt(
                 .unwrap_or(0);
 
             assert!(
-                px >= 0 && px < 256,
+                (0..256).contains(&px),
                 "Block coordinate x out of u8 range: {px}"
             );
             assert!(
-                py >= 0 && py < 256,
+                (0..256).contains(&py),
                 "Block coordinate y out of u8 range: {py}"
             );
             assert!(
-                pz >= 0 && pz < 256,
+                (0..256).contains(&pz),
                 "Block coordinate z out of u8 range: {pz}"
             );
             assert!(
-                state >= 0 && state < 256,
+                (0..256).contains(&state),
                 "Palette index out of u8 range: {state}"
             );
 
-            packed_blocks.push(px as u8);
-            packed_blocks.push(py as u8);
-            packed_blocks.push(pz as u8);
-            packed_blocks.push(state as u8);
+            xs.push(px as u8);
+            ys.push(py as u8);
+            zs.push(pz as u8);
+            states.push(state as u8);
 
             if let Some(nbt) = b.get_compound("nbt") {
-                let nbt_bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
+                let nbt_bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed_canonical();
                 block_entities.push(ParsedBlockEntity {
-                    pos: [px, py, pz],
+                    pos: [px as u8, py as u8, pz as u8],
                     nbt: nbt_bytes.to_vec(),
                 });
             }
         }
     }
+    let block_count = xs.len() as u32;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&xs).expect("deflate xs");
+    encoder.write_all(&ys).expect("deflate ys");
+    encoder.write_all(&zs).expect("deflate zs");
+    encoder.write_all(&states).expect("deflate states");
+    let packed_blocks_deflated = encoder.finish().expect("finish deflate");
 
     // 5. entities
     let mut entities = Vec::new();
@@ -292,7 +310,7 @@ fn parse_template_nbt(
             let bz = block_pos_list[2].extract_int().unwrap_or(0);
 
             let nbt = e.get_compound("nbt").cloned().unwrap_or_default();
-            let nbt_bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+            let nbt_bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed_canonical();
 
             entities.push(ParsedEntity {
                 pos: [px, py, pz],
@@ -309,7 +327,8 @@ fn parse_template_nbt(
         size,
         author,
         palettes,
-        packed_blocks,
+        block_count,
+        packed_blocks_deflated,
         block_entities,
         entities,
     })
@@ -452,6 +471,11 @@ pub fn build() -> TokenStream {
         .map(|p| (p.hash_key, p))
         .collect();
 
+    let mut palette_interner: BTreeMap<(String, Vec<(String, String)>), u16> = BTreeMap::new();
+    let mut palette_pool: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut nbt_interner: BTreeMap<Vec<u8>, u16> = BTreeMap::new();
+    let mut nbt_pool: Vec<Vec<u8>> = Vec::new();
+
     let mut definitions = Vec::with_capacity(parsed_templates.len());
     let mut const_refs = Vec::with_capacity(parsed_templates.len());
     let mut index: Vec<(&str, usize)> = Vec::with_capacity(parsed_templates.len() * 2);
@@ -460,34 +484,30 @@ pub fn build() -> TokenStream {
         let tmpl_ident = format_ident!("TEMPLATE_{}", i);
         let [sx, sy, sz] = tmpl.size;
         let author = &tmpl.author;
-        let packed_blocks_lit = Literal::byte_string(&tmpl.packed_blocks);
+        let block_count = tmpl.block_count;
+        let packed_blocks_lit = Literal::byte_string(&tmpl.packed_blocks_deflated);
 
         let palette_tokens: Vec<TokenStream> = tmpl
             .palettes
             .iter()
             .map(|pal| {
-                let entries: Vec<TokenStream> = pal
+                let indices: Vec<u16> = pal
                     .iter()
                     .map(|entry| {
-                        let name = &entry.name;
-                        let state_id =
-                            resolve_state_id(&block_map, &prop_map, name, &entry.properties);
-                        let props: Vec<TokenStream> = entry
-                            .properties
-                            .iter()
-                            .map(|(k, v)| crate::processor_list::prop_tokens(k, v))
-                            .collect();
-                        quote! {
-                            StaticPaletteEntry {
-                                name: #name,
-                                properties: &[#(#props),*],
-                                state_id: crate::BlockStateId::new_or_air(#state_id),
-                            }
+                        let key = (entry.name.clone(), entry.properties.clone());
+                        if let Some(&idx) = palette_interner.get(&key) {
+                            idx
+                        } else {
+                            let idx = u16::try_from(palette_pool.len())
+                                .expect("STATIC_PALETTE_ENTRIES exceeded u16::MAX");
+                            palette_pool.push(key.clone());
+                            palette_interner.insert(key, idx);
+                            idx
                         }
                     })
                     .collect();
                 quote! {
-                    &[#(#entries),*]
+                    &[#(#indices),*]
                 }
             })
             .collect();
@@ -497,11 +517,19 @@ pub fn build() -> TokenStream {
             .iter()
             .map(|be| {
                 let [x, y, z] = be.pos;
-                let nbt_lit = Literal::byte_string(&be.nbt);
+                let nbt_idx = if let Some(&idx) = nbt_interner.get(&be.nbt) {
+                    idx
+                } else {
+                    let idx =
+                        u16::try_from(nbt_pool.len()).expect("STATIC_NBT_BLOBS exceeded u16::MAX");
+                    nbt_pool.push(be.nbt.clone());
+                    nbt_interner.insert(be.nbt.clone(), idx);
+                    idx
+                };
                 quote! {
                     StaticBlockEntity {
                         pos: [#x, #y, #z],
-                        nbt: #nbt_lit,
+                        nbt_idx: #nbt_idx,
                     }
                 }
             })
@@ -513,12 +541,20 @@ pub fn build() -> TokenStream {
             .map(|e| {
                 let [x, y, z] = e.pos;
                 let [bx, by, bz] = e.block_pos;
-                let nbt_lit = Literal::byte_string(&e.nbt);
+                let nbt_idx = if let Some(&idx) = nbt_interner.get(&e.nbt) {
+                    idx
+                } else {
+                    let idx =
+                        u16::try_from(nbt_pool.len()).expect("STATIC_NBT_BLOBS exceeded u16::MAX");
+                    nbt_pool.push(e.nbt.clone());
+                    nbt_interner.insert(e.nbt.clone(), idx);
+                    idx
+                };
                 quote! {
                     StaticEntity {
                         pos: [#x, #y, #z],
                         block_pos: [#bx, #by, #bz],
-                        nbt: #nbt_lit,
+                        nbt_idx: #nbt_idx,
                     }
                 }
             })
@@ -529,7 +565,8 @@ pub fn build() -> TokenStream {
                 size: [#sx, #sy, #sz],
                 author: #author,
                 palettes: &[#(#palette_tokens),*],
-                packed_blocks: #packed_blocks_lit,
+                block_count: #block_count,
+                packed_blocks_deflated: #packed_blocks_lit,
                 block_entities: &[#(#block_entities_tokens),*],
                 entities: &[#(#entities_tokens),*],
             };
@@ -542,6 +579,31 @@ pub fn build() -> TokenStream {
             index.push((&tmpl.bare_id, i));
         }
     }
+
+    let palette_pool_tokens: Vec<TokenStream> = palette_pool
+        .iter()
+        .map(|(name, properties)| {
+            let state_id = resolve_state_id(&block_map, &prop_map, name, properties);
+            let props: Vec<TokenStream> = properties
+                .iter()
+                .map(|(k, v)| crate::processor_list::prop_tokens(k, v))
+                .collect();
+            quote! {
+                StaticPaletteEntry {
+                    name: #name,
+                    properties: &[#(#props),*],
+                    state_id: crate::BlockStateId::new_or_air(#state_id),
+                }
+            }
+        })
+        .collect();
+    let palette_pool_len = palette_pool_tokens.len();
+
+    let nbt_pool_tokens: Vec<Literal> = nbt_pool
+        .iter()
+        .map(|bytes| Literal::byte_string(bytes))
+        .collect();
+    let nbt_pool_len = nbt_pool_tokens.len();
 
     index.sort_by_key(|&(key, _)| key);
     let index_len = index.len();
@@ -564,25 +626,46 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct StaticBlockEntity {
-            pub pos: [i32; 3],
-            pub nbt: &'static [u8],
+            pub pos: [u8; 3],
+            pub nbt_idx: u16,
         }
 
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct StaticEntity {
             pub pos: [f64; 3],
             pub block_pos: [i32; 3],
-            pub nbt: &'static [u8],
+            pub nbt_idx: u16,
         }
 
         #[derive(Clone, Copy, Debug)]
         pub struct StaticStructureTemplate {
             pub size: [i32; 3],
             pub author: &'static str,
-            pub palettes: &'static [&'static [StaticPaletteEntry]],
-            pub packed_blocks: &'static [u8],
+            pub palettes: &'static [&'static [u16]],
+            pub block_count: u32,
+            pub packed_blocks_deflated: &'static [u8],
             pub block_entities: &'static [StaticBlockEntity],
             pub entities: &'static [StaticEntity],
+        }
+
+        static STATIC_PALETTE_ENTRIES: [StaticPaletteEntry; #palette_pool_len] = [
+            #(#palette_pool_tokens),*
+        ];
+
+        static STATIC_NBT_BLOBS: [&[u8]; #nbt_pool_len] = [
+            #(#nbt_pool_tokens),*
+        ];
+
+        #[must_use]
+        #[inline]
+        pub fn palette_entry(idx: u16) -> &'static StaticPaletteEntry {
+            &STATIC_PALETTE_ENTRIES[idx as usize]
+        }
+
+        #[must_use]
+        #[inline]
+        pub fn nbt_blob(idx: u16) -> &'static [u8] {
+            STATIC_NBT_BLOBS[idx as usize]
         }
 
         #(#definitions)*

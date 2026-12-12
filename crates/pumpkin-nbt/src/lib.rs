@@ -232,6 +232,20 @@ impl Nbt {
         bytes.into()
     }
 
+    /// Serializes this document without the root compound's name, sorting compound keys
+    /// deterministically at every depth.
+    #[must_use]
+    pub fn write_unnamed_canonical(self) -> Bytes {
+        let mut bytes = Vec::new();
+        let mut writer = NbtWriteHelperJava::new(&mut bytes);
+
+        if writer.write_u8(COMPOUND_ID).is_ok() {
+            let _ = self.root_tag.serialize_content_with(&mut writer, true);
+        }
+
+        bytes.into()
+    }
+
     /// Writes this document without the root compound's name.
     pub fn write_unnamed_to_writer<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
         writer.write_all(&self.write_unnamed())?;
