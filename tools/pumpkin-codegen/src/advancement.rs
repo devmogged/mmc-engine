@@ -2035,7 +2035,7 @@ pub(crate) fn build() -> TokenStream {
 
             pub fn from_name(name: &str) -> Option<&'static Self> {
                 if let Ok(pos) = BY_NAME
-                    .binary_search_by_key(&name, |&idx| ADVANCEMENTS[usize::from(idx)].id.path.as_ref())
+                    .binary_search_by_key(&name, |&idx| ADVANCEMENTS[usize::from(idx)].id.path())
                 {
                     return Some(&ADVANCEMENTS[usize::from(BY_NAME[pos])]);
                 }
@@ -2045,7 +2045,7 @@ pub(crate) fn build() -> TokenStream {
             pub fn from_minecraft_name(name: &str) -> Option<&'static Self> {
                 if let Some(path) = name.strip_prefix("minecraft:")
                     && let Ok(pos) = BY_NAME.binary_search_by_key(&path, |&idx| {
-                        ADVANCEMENTS[usize::from(idx)].id.path.as_ref()
+                        ADVANCEMENTS[usize::from(idx)].id.path()
                     })
                 {
                     return Some(&ADVANCEMENTS[usize::from(BY_NAME[pos])]);
