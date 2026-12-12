@@ -116,6 +116,84 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
         ]
     }
 
+    /// Estimates and caches all biome-aligned columns in `[min_x..=max_x] x [min_z..=max_z]`
+    /// (stepping by 4 blocks) in one vectorized `sample_volume_from_stack` pass, returning
+    /// the maximum surface height across the grid.
+    pub fn estimate_max_height_in_grid(
+        &mut self,
+        min_x: i32,
+        min_z: i32,
+        max_x: i32,
+        max_z: i32,
+    ) -> i32 {
+        if min_x > max_x || min_z > max_z {
+            return i32::MIN;
+        }
+        let min_bx = biome_coords::to_block(biome_coords::from_block(min_x));
+        let min_bz = biome_coords::to_block(biome_coords::from_block(min_z));
+        let size_x = ((max_x - min_x) / 4 + 1) as usize;
+        let size_z = ((max_z - min_z) / 4 + 1) as usize;
+        let cols = size_x * size_z;
+
+        let base = self.base;
+        let minimum_y = self.minimum_y;
+        let component_stack = self
+            .component_stack
+            .get_or_insert_with(|| Self::build_component_stack(base));
+        let can_batch = match component_stack.last() {
+            Some(ChunkNoiseFunctionComponent::Dependent(
+                DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
+            )) => fts.lower_bound() == minimum_y && fts.cell_height() > 0,
+            Some(_) => true,
+            None => false,
+        };
+        if can_batch && cols > 1 {
+            let volume = DensityVolume::new(size_x, 1, size_z, min_bx, 0, min_bz, 4, 1, 4);
+            let mut stack_buf = [0.0f32; 256];
+            let mut heap_buf = Vec::new();
+            let out: &mut [f32] = if cols <= stack_buf.len() {
+                &mut stack_buf[..cols]
+            } else {
+                heap_buf.resize(cols, 0.0);
+                &mut heap_buf
+            };
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(component_stack, out, &volume);
+
+            self.cache.reserve(cols);
+            let mut max_surface_level = i32::MIN;
+            let mut idx = 0;
+            for iz in 0..size_z {
+                let bz = min_bz + (iz as i32) * 4;
+                for ix in 0..size_x {
+                    let bx = min_bx + (ix as i32) * 4;
+                    let level = out[idx].floor() as i32;
+                    idx += 1;
+                    self.cache
+                        .insert(chunk_pos::packed(bx as u64, bz as u64), level);
+                    if level > max_surface_level {
+                        max_surface_level = level;
+                    }
+                }
+            }
+            return max_surface_level;
+        }
+
+        let mut max_surface_level = i32::MIN;
+        let mut z = min_z;
+        while z <= max_z {
+            let mut x = min_x;
+            while x <= max_x {
+                let level = self.estimate_height(x, z);
+                if level > max_surface_level {
+                    max_surface_level = level;
+                }
+                x += 4;
+            }
+            z += 4;
+        }
+        max_surface_level
+    }
+
     fn calculate_height_estimate(&mut self, aligned_x: i32, aligned_z: i32) -> i32 {
         const BAND_STEPS: i32 = 8;
 
