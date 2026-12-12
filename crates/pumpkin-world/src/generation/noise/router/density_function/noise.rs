@@ -623,36 +623,206 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for InterpolatedNoiseSampl
             self.main_y_multiplier,
             1.0,
         );
-        for value in buffer.iter_mut() {
-            *value = Self::choice(*value);
+        let size_y = volume.size_y;
+        let columns = volume.size_x * volume.size_z;
+        let mut need_first = 0usize;
+        let mut min_first_y = usize::MAX;
+        let mut max_first_y = 0usize;
+        let mut need_second = 0usize;
+        let mut min_second_y = usize::MAX;
+        let mut max_second_y = 0usize;
+
+        for col in 0..columns {
+            let base = col * size_y;
+            for y in 0..size_y {
+                let alpha = Self::choice(buffer[base + y]);
+                buffer[base + y] = alpha;
+                if alpha < 1.0 {
+                    need_first += 1;
+                    min_first_y = min_first_y.min(y);
+                    max_first_y = max_first_y.max(y);
+                }
+                if alpha > 0.0 {
+                    need_second += 1;
+                    min_second_y = min_second_y.min(y);
+                    max_second_y = max_second_y.max(y);
+                }
+            }
         }
-        let mut first = DensityBuffer::acquire(volume);
-        first.fill(0.0);
-        self.min_limit_noise.add_to_volume(
-            &mut first,
+
+        if need_first == 0 {
+            buffer.fill(0.0);
+            self.max_limit_noise.add_to_volume(
+                buffer,
+                volume,
+                self.xz_multiplier,
+                self.y_multiplier,
+                1.0,
+            );
+            return;
+        }
+        if need_second == 0 {
+            buffer.fill(0.0);
+            self.min_limit_noise.add_to_volume(
+                buffer,
+                volume,
+                self.xz_multiplier,
+                self.y_multiplier,
+                1.0,
+            );
+            return;
+        }
+
+        let first = sample_limit_slab(
+            &self.min_limit_noise,
             volume,
             self.xz_multiplier,
             self.y_multiplier,
-            1.0,
+            need_first,
+            min_first_y,
+            max_first_y,
         );
-        let mut second = DensityBuffer::acquire(volume);
-        second.fill(0.0);
-        self.max_limit_noise.add_to_volume(
-            &mut second,
+        let second = sample_limit_slab(
+            &self.max_limit_noise,
             volume,
             self.xz_multiplier,
             self.y_multiplier,
-            1.0,
+            need_second,
+            min_second_y,
+            max_second_y,
         );
-        for ((value, first), second) in buffer.iter_mut().zip(first.iter()).zip(second.iter()) {
-            let alpha = *value;
-            *value = if alpha == 0.0 {
-                *first
-            } else if alpha == 1.0 {
-                *second
-            } else {
-                lerp(alpha, *first, *second)
-            };
+
+        self.blend_limit_slabs(buffer, volume, &first, &second);
+    }
+}
+
+impl InterpolatedNoiseSampler {
+    fn blend_limit_slabs(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        first: &LimitSlab,
+        second: &LimitSlab,
+    ) {
+        let size_y = volume.size_y;
+        let mut col = 0usize;
+        for z in 0..volume.size_z {
+            let bz = f64::from(volume.block_z(z)) * self.xz_multiplier;
+            for x in 0..volume.size_x {
+                let bx = f64::from(volume.block_x(x)) * self.xz_multiplier;
+                let base = col * size_y;
+                for y in 0..size_y {
+                    let alpha = buffer[base + y];
+                    buffer[base + y] = if alpha == 0.0 {
+                        first.sample(
+                            &self.min_limit_noise,
+                            col,
+                            y,
+                            bx,
+                            volume,
+                            self.y_multiplier,
+                            bz,
+                        )
+                    } else if alpha == 1.0 {
+                        second.sample(
+                            &self.max_limit_noise,
+                            col,
+                            y,
+                            bx,
+                            volume,
+                            self.y_multiplier,
+                            bz,
+                        )
+                    } else {
+                        let f = first.sample(
+                            &self.min_limit_noise,
+                            col,
+                            y,
+                            bx,
+                            volume,
+                            self.y_multiplier,
+                            bz,
+                        );
+                        let s = second.sample(
+                            &self.max_limit_noise,
+                            col,
+                            y,
+                            bx,
+                            volume,
+                            self.y_multiplier,
+                            bz,
+                        );
+                        lerp(alpha, f, s)
+                    };
+                }
+                col += 1;
+            }
         }
     }
+}
+
+enum LimitSlab {
+    Sparse,
+    Dense {
+        buf: DensityBuffer,
+        min_y: usize,
+        y_len: usize,
+    },
+}
+
+impl LimitSlab {
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn sample(
+        &self,
+        noise: &NoiseStack<SmearedPerlinNoise>,
+        col: usize,
+        y: usize,
+        bx: f64,
+        volume: &DensityVolume,
+        y_multiplier: f64,
+        bz: f64,
+    ) -> f32 {
+        match self {
+            Self::Sparse => {
+                let by = f64::from(volume.block_y(y)) * y_multiplier;
+                noise.get(bx, by, bz)
+            }
+            Self::Dense { buf, min_y, y_len } => buf[col * *y_len + (y - *min_y)],
+        }
+    }
+}
+
+fn sample_limit_slab(
+    noise: &NoiseStack<SmearedPerlinNoise>,
+    volume: &DensityVolume,
+    xz_multiplier: f64,
+    y_multiplier: f64,
+    needed: usize,
+    min_y: usize,
+    max_y: usize,
+) -> LimitSlab {
+    let y_len = max_y - min_y + 1;
+    let slab_len = volume.size_x * volume.size_z * y_len;
+    // When fewer than 1/3 of points in the active Y-slab need this 16-octave
+    // noise, evaluating point-wise skips >66% of octave work and avoids a
+    // DensityBuffer allocation.
+    if needed.saturating_mul(3) < slab_len {
+        return LimitSlab::Sparse;
+    }
+    let sub_vol = DensityVolume::new(
+        volume.size_x,
+        y_len,
+        volume.size_z,
+        volume.min_block_x,
+        volume.block_y(min_y),
+        volume.min_block_z,
+        volume.step_block_x,
+        volume.step_block_y,
+        volume.step_block_z,
+    );
+    let mut buf = DensityBuffer::acquire(&sub_vol);
+    buf.fill(0.0);
+    noise.add_to_volume(&mut buf, &sub_vol, xz_multiplier, y_multiplier, 1.0);
+    LimitSlab::Dense { buf, min_y, y_len }
 }
