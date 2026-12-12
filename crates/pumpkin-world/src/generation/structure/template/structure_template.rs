@@ -1034,7 +1034,7 @@ impl StructureTemplate {
         Ok(template)
     }
 
-    fn decode_static_nbt(idx: u32) -> NbtCompound {
+    fn decode_static_nbt(idx: u16) -> NbtCompound {
         let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(idx));
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
         pumpkin_nbt::Nbt::read_unnamed(&mut reader)
