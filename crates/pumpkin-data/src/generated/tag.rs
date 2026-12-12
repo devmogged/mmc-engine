@@ -2,6 +2,33 @@
 use pumpkin_util::version::JavaMinecraftVersion;
 #[doc = r" Member names, member ids and the tag's own name (`namespace:path`)."]
 pub type Tag = (&'static [&'static str], &'static [u16], &'static str);
+#[derive(Copy, Clone, Debug)]
+pub struct TagMap(pub &'static [(&'static str, &'static Tag)]);
+impl TagMap {
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&&'static Tag> {
+        self.0
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()
+            .map(|i| &self.0[i].1)
+    }
+    pub fn entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&'static &'static str, &'static &'static Tag)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &'static &'static str> {
+        self.0.iter().map(|(k, _)| k)
+    }
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 #[derive(Eq, PartialEq, Hash, Debug, Clone, Copy)]
 pub enum RegistryKey {
     BannerPattern,
@@ -201,7 +228,52 @@ pub mod BannerPattern {
     pub const MINECRAFT_PATTERN_ITEM_SKULL: Tag =
         (&["skull"], &[24u16], "minecraft:pattern_item/skull");
 }
-static BANNERPATTERN_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:no_item_required" => & BannerPattern :: MINECRAFT_NO_ITEM_REQUIRED , "minecraft:pattern_item/bordure_indented" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_BORDURE_INDENTED , "minecraft:pattern_item/creeper" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_CREEPER , "minecraft:pattern_item/field_masoned" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_FIELD_MASONED , "minecraft:pattern_item/flow" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_FLOW , "minecraft:pattern_item/flower" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_FLOWER , "minecraft:pattern_item/globe" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_GLOBE , "minecraft:pattern_item/guster" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_GUSTER , "minecraft:pattern_item/mojang" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_MOJANG , "minecraft:pattern_item/piglin" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_PIGLIN , "minecraft:pattern_item/skull" => & BannerPattern :: MINECRAFT_PATTERN_ITEM_SKULL };
+static BANNERPATTERN_TAGS: TagMap = TagMap(&[
+    (
+        "minecraft:no_item_required",
+        &BannerPattern::MINECRAFT_NO_ITEM_REQUIRED,
+    ),
+    (
+        "minecraft:pattern_item/bordure_indented",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_BORDURE_INDENTED,
+    ),
+    (
+        "minecraft:pattern_item/creeper",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_CREEPER,
+    ),
+    (
+        "minecraft:pattern_item/field_masoned",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_FIELD_MASONED,
+    ),
+    (
+        "minecraft:pattern_item/flow",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_FLOW,
+    ),
+    (
+        "minecraft:pattern_item/flower",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_FLOWER,
+    ),
+    (
+        "minecraft:pattern_item/globe",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_GLOBE,
+    ),
+    (
+        "minecraft:pattern_item/guster",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_GUSTER,
+    ),
+    (
+        "minecraft:pattern_item/mojang",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_MOJANG,
+    ),
+    (
+        "minecraft:pattern_item/piglin",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_PIGLIN,
+    ),
+    (
+        "minecraft:pattern_item/skull",
+        &BannerPattern::MINECRAFT_PATTERN_ITEM_SKULL,
+    ),
+]);
 static BLOCK_TAG_DEFINITIONS: &[(&str, &[&str])] = &[
     ("c:barrels", &["#c:barrels/wooden"]),
     ("c:barrels/wooden", &["minecraft:barrel"]),
@@ -25697,7 +25769,1073 @@ pub mod Block {
         "minecraft:wool_stairs",
     );
 }
-static BLOCK_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:barrels" => & Block :: C_BARRELS , "c:barrels/wooden" => & Block :: C_BARRELS_WOODEN , "c:bars" => & Block :: C_BARS , "c:bars/copper" => & Block :: C_BARS_COPPER , "c:bars/iron" => & Block :: C_BARS_IRON , "c:bookshelves" => & Block :: C_BOOKSHELVES , "c:budding_blocks" => & Block :: C_BUDDING_BLOCKS , "c:buds" => & Block :: C_BUDS , "c:chains" => & Block :: C_CHAINS , "c:chests" => & Block :: C_CHESTS , "c:chests/ender" => & Block :: C_CHESTS_ENDER , "c:chests/trapped" => & Block :: C_CHESTS_TRAPPED , "c:chests/wooden" => & Block :: C_CHESTS_WOODEN , "c:clusters" => & Block :: C_CLUSTERS , "c:cobblestones" => & Block :: C_COBBLESTONES , "c:cobblestones/deepslate" => & Block :: C_COBBLESTONES_DEEPSLATE , "c:cobblestones/infested" => & Block :: C_COBBLESTONES_INFESTED , "c:cobblestones/mossy" => & Block :: C_COBBLESTONES_MOSSY , "c:cobblestones/normal" => & Block :: C_COBBLESTONES_NORMAL , "c:concretes" => & Block :: C_CONCRETES , "c:dyeable" => & Block :: C_DYEABLE , "c:dyeable/dynamic" => & Block :: C_DYEABLE_DYNAMIC , "c:dyeable/simple" => & Block :: C_DYEABLE_SIMPLE , "c:dyeable/simple/redyeable" => & Block :: C_DYEABLE_SIMPLE_REDYEABLE , "c:dyeable/simple/undyed" => & Block :: C_DYEABLE_SIMPLE_UNDYED , "c:dyed" => & Block :: C_DYED , "c:dyed/black" => & Block :: C_DYED_BLACK , "c:dyed/blue" => & Block :: C_DYED_BLUE , "c:dyed/brown" => & Block :: C_DYED_BROWN , "c:dyed/cyan" => & Block :: C_DYED_CYAN , "c:dyed/gray" => & Block :: C_DYED_GRAY , "c:dyed/green" => & Block :: C_DYED_GREEN , "c:dyed/light_blue" => & Block :: C_DYED_LIGHT_BLUE , "c:dyed/light_gray" => & Block :: C_DYED_LIGHT_GRAY , "c:dyed/lime" => & Block :: C_DYED_LIME , "c:dyed/magenta" => & Block :: C_DYED_MAGENTA , "c:dyed/orange" => & Block :: C_DYED_ORANGE , "c:dyed/pink" => & Block :: C_DYED_PINK , "c:dyed/purple" => & Block :: C_DYED_PURPLE , "c:dyed/red" => & Block :: C_DYED_RED , "c:dyed/white" => & Block :: C_DYED_WHITE , "c:dyed/yellow" => & Block :: C_DYED_YELLOW , "c:end_stones" => & Block :: C_END_STONES , "c:fence_gates" => & Block :: C_FENCE_GATES , "c:fence_gates/wooden" => & Block :: C_FENCE_GATES_WOODEN , "c:fences" => & Block :: C_FENCES , "c:fences/nether_brick" => & Block :: C_FENCES_NETHER_BRICK , "c:fences/wooden" => & Block :: C_FENCES_WOODEN , "c:flowers" => & Block :: C_FLOWERS , "c:flowers/small" => & Block :: C_FLOWERS_SMALL , "c:flowers/tall" => & Block :: C_FLOWERS_TALL , "c:froglights" => & Block :: C_FROGLIGHTS , "c:glass_blocks" => & Block :: C_GLASS_BLOCKS , "c:glass_blocks/cheap" => & Block :: C_GLASS_BLOCKS_CHEAP , "c:glass_blocks/colorless" => & Block :: C_GLASS_BLOCKS_COLORLESS , "c:glass_blocks/tinted" => & Block :: C_GLASS_BLOCKS_TINTED , "c:glass_panes" => & Block :: C_GLASS_PANES , "c:glass_panes/colorless" => & Block :: C_GLASS_PANES_COLORLESS , "c:glazed_terracottas" => & Block :: C_GLAZED_TERRACOTTAS , "c:gravels" => & Block :: C_GRAVELS , "c:hidden_from_recipe_viewers" => & Block :: C_HIDDEN_FROM_RECIPE_VIEWERS , "c:natural_logs" => & Block :: C_NATURAL_LOGS , "c:natural_logs/nether" => & Block :: C_NATURAL_LOGS_NETHER , "c:natural_logs/overworld" => & Block :: C_NATURAL_LOGS_OVERWORLD , "c:natural_woods" => & Block :: C_NATURAL_WOODS , "c:netherracks" => & Block :: C_NETHERRACKS , "c:obsidians" => & Block :: C_OBSIDIANS , "c:obsidians/crying" => & Block :: C_OBSIDIANS_CRYING , "c:obsidians/normal" => & Block :: C_OBSIDIANS_NORMAL , "c:ore_bearing_ground/deepslate" => & Block :: C_ORE_BEARING_GROUND_DEEPSLATE , "c:ore_bearing_ground/netherrack" => & Block :: C_ORE_BEARING_GROUND_NETHERRACK , "c:ore_bearing_ground/stone" => & Block :: C_ORE_BEARING_GROUND_STONE , "c:ore_rates/dense" => & Block :: C_ORE_RATES_DENSE , "c:ore_rates/singular" => & Block :: C_ORE_RATES_SINGULAR , "c:ore_rates/sparse" => & Block :: C_ORE_RATES_SPARSE , "c:ores" => & Block :: C_ORES , "c:ores/coal" => & Block :: C_ORES_COAL , "c:ores/copper" => & Block :: C_ORES_COPPER , "c:ores/diamond" => & Block :: C_ORES_DIAMOND , "c:ores/emerald" => & Block :: C_ORES_EMERALD , "c:ores/gold" => & Block :: C_ORES_GOLD , "c:ores/iron" => & Block :: C_ORES_IRON , "c:ores/lapis" => & Block :: C_ORES_LAPIS , "c:ores/netherite_scrap" => & Block :: C_ORES_NETHERITE_SCRAP , "c:ores/quartz" => & Block :: C_ORES_QUARTZ , "c:ores/redstone" => & Block :: C_ORES_REDSTONE , "c:ores_in_ground/deepslate" => & Block :: C_ORES_IN_GROUND_DEEPSLATE , "c:ores_in_ground/netherrack" => & Block :: C_ORES_IN_GROUND_NETHERRACK , "c:ores_in_ground/stone" => & Block :: C_ORES_IN_GROUND_STONE , "c:player_workstations/crafting_tables" => & Block :: C_PLAYER_WORKSTATIONS_CRAFTING_TABLES , "c:player_workstations/furnaces" => & Block :: C_PLAYER_WORKSTATIONS_FURNACES , "c:pumpkins" => & Block :: C_PUMPKINS , "c:pumpkins/carved" => & Block :: C_PUMPKINS_CARVED , "c:pumpkins/jack_o_lanterns" => & Block :: C_PUMPKINS_JACK_O_LANTERNS , "c:pumpkins/normal" => & Block :: C_PUMPKINS_NORMAL , "c:relocation_not_supported" => & Block :: C_RELOCATION_NOT_SUPPORTED , "c:ropes" => & Block :: C_ROPES , "c:sands" => & Block :: C_SANDS , "c:sands/colorless" => & Block :: C_SANDS_COLORLESS , "c:sands/red" => & Block :: C_SANDS_RED , "c:sandstone/blocks" => & Block :: C_SANDSTONE_BLOCKS , "c:sandstone/red_blocks" => & Block :: C_SANDSTONE_RED_BLOCKS , "c:sandstone/red_slabs" => & Block :: C_SANDSTONE_RED_SLABS , "c:sandstone/red_stairs" => & Block :: C_SANDSTONE_RED_STAIRS , "c:sandstone/slabs" => & Block :: C_SANDSTONE_SLABS , "c:sandstone/stairs" => & Block :: C_SANDSTONE_STAIRS , "c:sandstone/uncolored_blocks" => & Block :: C_SANDSTONE_UNCOLORED_BLOCKS , "c:sandstone/uncolored_slabs" => & Block :: C_SANDSTONE_UNCOLORED_SLABS , "c:sandstone/uncolored_stairs" => & Block :: C_SANDSTONE_UNCOLORED_STAIRS , "c:skulls" => & Block :: C_SKULLS , "c:stones" => & Block :: C_STONES , "c:storage_blocks" => & Block :: C_STORAGE_BLOCKS , "c:storage_blocks/bone_meal" => & Block :: C_STORAGE_BLOCKS_BONE_MEAL , "c:storage_blocks/coal" => & Block :: C_STORAGE_BLOCKS_COAL , "c:storage_blocks/copper" => & Block :: C_STORAGE_BLOCKS_COPPER , "c:storage_blocks/diamond" => & Block :: C_STORAGE_BLOCKS_DIAMOND , "c:storage_blocks/dried_kelp" => & Block :: C_STORAGE_BLOCKS_DRIED_KELP , "c:storage_blocks/emerald" => & Block :: C_STORAGE_BLOCKS_EMERALD , "c:storage_blocks/gold" => & Block :: C_STORAGE_BLOCKS_GOLD , "c:storage_blocks/iron" => & Block :: C_STORAGE_BLOCKS_IRON , "c:storage_blocks/lapis" => & Block :: C_STORAGE_BLOCKS_LAPIS , "c:storage_blocks/netherite" => & Block :: C_STORAGE_BLOCKS_NETHERITE , "c:storage_blocks/raw_copper" => & Block :: C_STORAGE_BLOCKS_RAW_COPPER , "c:storage_blocks/raw_gold" => & Block :: C_STORAGE_BLOCKS_RAW_GOLD , "c:storage_blocks/raw_iron" => & Block :: C_STORAGE_BLOCKS_RAW_IRON , "c:storage_blocks/redstone" => & Block :: C_STORAGE_BLOCKS_REDSTONE , "c:storage_blocks/resin" => & Block :: C_STORAGE_BLOCKS_RESIN , "c:storage_blocks/slime" => & Block :: C_STORAGE_BLOCKS_SLIME , "c:storage_blocks/wheat" => & Block :: C_STORAGE_BLOCKS_WHEAT , "c:stripped_logs" => & Block :: C_STRIPPED_LOGS , "c:stripped_woods" => & Block :: C_STRIPPED_WOODS , "c:villager_job_sites" => & Block :: C_VILLAGER_JOB_SITES , "minecraft:acacia_logs" => & Block :: MINECRAFT_ACACIA_LOGS , "minecraft:air" => & Block :: MINECRAFT_AIR , "minecraft:all_hanging_signs" => & Block :: MINECRAFT_ALL_HANGING_SIGNS , "minecraft:all_signs" => & Block :: MINECRAFT_ALL_SIGNS , "minecraft:ancient_city_replaceable" => & Block :: MINECRAFT_ANCIENT_CITY_REPLACEABLE , "minecraft:animals_spawnable_on" => & Block :: MINECRAFT_ANIMALS_SPAWNABLE_ON , "minecraft:anvil" => & Block :: MINECRAFT_ANVIL , "minecraft:armadillo_spawnable_on" => & Block :: MINECRAFT_ARMADILLO_SPAWNABLE_ON , "minecraft:axolotls_spawnable_on" => & Block :: MINECRAFT_AXOLOTLS_SPAWNABLE_ON , "minecraft:azalea_grows_on" => & Block :: MINECRAFT_AZALEA_GROWS_ON , "minecraft:azalea_root_replaceable" => & Block :: MINECRAFT_AZALEA_ROOT_REPLACEABLE , "minecraft:badlands_terracotta" => & Block :: MINECRAFT_BADLANDS_TERRACOTTA , "minecraft:bamboo_blocks" => & Block :: MINECRAFT_BAMBOO_BLOCKS , "minecraft:banners" => & Block :: MINECRAFT_BANNERS , "minecraft:bars" => & Block :: MINECRAFT_BARS , "minecraft:base_stone_nether" => & Block :: MINECRAFT_BASE_STONE_NETHER , "minecraft:base_stone_overworld" => & Block :: MINECRAFT_BASE_STONE_OVERWORLD , "minecraft:bats_spawnable_on" => & Block :: MINECRAFT_BATS_SPAWNABLE_ON , "minecraft:beacon_base_blocks" => & Block :: MINECRAFT_BEACON_BASE_BLOCKS , "minecraft:beds" => & Block :: MINECRAFT_BEDS , "minecraft:bee_attractive" => & Block :: MINECRAFT_BEE_ATTRACTIVE , "minecraft:bee_growables" => & Block :: MINECRAFT_BEE_GROWABLES , "minecraft:beehives" => & Block :: MINECRAFT_BEEHIVES , "minecraft:beneath_bamboo_podzol_replaceable" => & Block :: MINECRAFT_BENEATH_BAMBOO_PODZOL_REPLACEABLE , "minecraft:beneath_tree_podzol_replaceable" => & Block :: MINECRAFT_BENEATH_TREE_PODZOL_REPLACEABLE , "minecraft:birch_logs" => & Block :: MINECRAFT_BIRCH_LOGS , "minecraft:blocks_dolphin_jump" => & Block :: MINECRAFT_BLOCKS_DOLPHIN_JUMP , "minecraft:blocks_fluid_flow" => & Block :: MINECRAFT_BLOCKS_FLUID_FLOW , "minecraft:blocks_lava_fire_spread" => & Block :: MINECRAFT_BLOCKS_LAVA_FIRE_SPREAD , "minecraft:blocks_motion" => & Block :: MINECRAFT_BLOCKS_MOTION , "minecraft:blocks_motion_in_heightmap" => & Block :: MINECRAFT_BLOCKS_MOTION_IN_HEIGHTMAP , "minecraft:blocks_motion_in_heightmap_no_leaves" => & Block :: MINECRAFT_BLOCKS_MOTION_IN_HEIGHTMAP_NO_LEAVES , "minecraft:blocks_motion_no_leaves" => & Block :: MINECRAFT_BLOCKS_MOTION_NO_LEAVES , "minecraft:blocks_wind_charge_explosions" => & Block :: MINECRAFT_BLOCKS_WIND_CHARGE_EXPLOSIONS , "minecraft:buttons" => & Block :: MINECRAFT_BUTTONS , "minecraft:camel_sand_step_sound_blocks" => & Block :: MINECRAFT_CAMEL_SAND_STEP_SOUND_BLOCKS , "minecraft:camels_spawnable_on" => & Block :: MINECRAFT_CAMELS_SPAWNABLE_ON , "minecraft:campfires" => & Block :: MINECRAFT_CAMPFIRES , "minecraft:can_glide_through" => & Block :: MINECRAFT_CAN_GLIDE_THROUGH , "minecraft:candle_cakes" => & Block :: MINECRAFT_CANDLE_CAKES , "minecraft:candles" => & Block :: MINECRAFT_CANDLES , "minecraft:cannot_place_basalt_pillar_on" => & Block :: MINECRAFT_CANNOT_PLACE_BASALT_PILLAR_ON , "minecraft:cannot_replace_below_tree_trunk" => & Block :: MINECRAFT_CANNOT_REPLACE_BELOW_TREE_TRUNK , "minecraft:cannot_support_kelp" => & Block :: MINECRAFT_CANNOT_SUPPORT_KELP , "minecraft:cannot_support_seagrass" => & Block :: MINECRAFT_CANNOT_SUPPORT_SEAGRASS , "minecraft:cannot_support_snow_layer" => & Block :: MINECRAFT_CANNOT_SUPPORT_SNOW_LAYER , "minecraft:cat_does_not_teleport_to" => & Block :: MINECRAFT_CAT_DOES_NOT_TELEPORT_TO , "minecraft:cats_can_lie_on" => & Block :: MINECRAFT_CATS_CAN_LIE_ON , "minecraft:cats_can_sit_on" => & Block :: MINECRAFT_CATS_CAN_SIT_ON , "minecraft:cauldrons" => & Block :: MINECRAFT_CAULDRONS , "minecraft:causes_continuous_geyser_eruptions" => & Block :: MINECRAFT_CAUSES_CONTINUOUS_GEYSER_ERUPTIONS , "minecraft:causes_periodic_geyser_eruptions" => & Block :: MINECRAFT_CAUSES_PERIODIC_GEYSER_ERUPTIONS , "minecraft:causes_suffocation" => & Block :: MINECRAFT_CAUSES_SUFFOCATION , "minecraft:cave_vines" => & Block :: MINECRAFT_CAVE_VINES , "minecraft:ceiling_hanging_signs" => & Block :: MINECRAFT_CEILING_HANGING_SIGNS , "minecraft:chains" => & Block :: MINECRAFT_CHAINS , "minecraft:cherry_logs" => & Block :: MINECRAFT_CHERRY_LOGS , "minecraft:climbable" => & Block :: MINECRAFT_CLIMBABLE , "minecraft:coal_ores" => & Block :: MINECRAFT_COAL_ORES , "minecraft:combination_step_sound_blocks" => & Block :: MINECRAFT_COMBINATION_STEP_SOUND_BLOCKS , "minecraft:completes_find_tree_tutorial" => & Block :: MINECRAFT_COMPLETES_FIND_TREE_TUTORIAL , "minecraft:concrete" => & Block :: MINECRAFT_CONCRETE , "minecraft:concrete_powders" => & Block :: MINECRAFT_CONCRETE_POWDERS , "minecraft:concrete_slabs" => & Block :: MINECRAFT_CONCRETE_SLABS , "minecraft:concrete_stairs" => & Block :: MINECRAFT_CONCRETE_STAIRS , "minecraft:conduit_effect_block" => & Block :: MINECRAFT_CONDUIT_EFFECT_BLOCK , "minecraft:convertible_to_mud" => & Block :: MINECRAFT_CONVERTIBLE_TO_MUD , "minecraft:copper" => & Block :: MINECRAFT_COPPER , "minecraft:copper_chests" => & Block :: MINECRAFT_COPPER_CHESTS , "minecraft:copper_golem_statues" => & Block :: MINECRAFT_COPPER_GOLEM_STATUES , "minecraft:copper_ores" => & Block :: MINECRAFT_COPPER_ORES , "minecraft:coral_blocks" => & Block :: MINECRAFT_CORAL_BLOCKS , "minecraft:coral_plants" => & Block :: MINECRAFT_CORAL_PLANTS , "minecraft:corals" => & Block :: MINECRAFT_CORALS , "minecraft:crimson_stems" => & Block :: MINECRAFT_CRIMSON_STEMS , "minecraft:crops" => & Block :: MINECRAFT_CROPS , "minecraft:crystal_sound_blocks" => & Block :: MINECRAFT_CRYSTAL_SOUND_BLOCKS , "minecraft:cushion_uses_collision_shape" => & Block :: MINECRAFT_CUSHION_USES_COLLISION_SHAPE , "minecraft:dampens_vibrations" => & Block :: MINECRAFT_DAMPENS_VIBRATIONS , "minecraft:dangerous_for_teleportation" => & Block :: MINECRAFT_DANGEROUS_FOR_TELEPORTATION , "minecraft:dark_oak_logs" => & Block :: MINECRAFT_DARK_OAK_LOGS , "minecraft:deepslate_ore_replaceables" => & Block :: MINECRAFT_DEEPSLATE_ORE_REPLACEABLES , "minecraft:default_immune_to" => & Block :: MINECRAFT_DEFAULT_IMMUNE_TO , "minecraft:diamond_ores" => & Block :: MINECRAFT_DIAMOND_ORES , "minecraft:dirt" => & Block :: MINECRAFT_DIRT , "minecraft:does_not_block_hoppers" => & Block :: MINECRAFT_DOES_NOT_BLOCK_HOPPERS , "minecraft:doors" => & Block :: MINECRAFT_DOORS , "minecraft:dragon_immune" => & Block :: MINECRAFT_DRAGON_IMMUNE , "minecraft:dragon_transparent" => & Block :: MINECRAFT_DRAGON_TRANSPARENT , "minecraft:dripstone_replaceable_blocks" => & Block :: MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS , "minecraft:edible_for_sheep" => & Block :: MINECRAFT_EDIBLE_FOR_SHEEP , "minecraft:emerald_ores" => & Block :: MINECRAFT_EMERALD_ORES , "minecraft:enables_bubble_column_drag_down" => & Block :: MINECRAFT_ENABLES_BUBBLE_COLUMN_DRAG_DOWN , "minecraft:enables_bubble_column_push_up" => & Block :: MINECRAFT_ENABLES_BUBBLE_COLUMN_PUSH_UP , "minecraft:enchantment_power_provider" => & Block :: MINECRAFT_ENCHANTMENT_POWER_PROVIDER , "minecraft:enchantment_power_transmitter" => & Block :: MINECRAFT_ENCHANTMENT_POWER_TRANSMITTER , "minecraft:enderman_does_not_teleport_to" => & Block :: MINECRAFT_ENDERMAN_DOES_NOT_TELEPORT_TO , "minecraft:enderman_holdable" => & Block :: MINECRAFT_ENDERMAN_HOLDABLE , "minecraft:entities_can_teleport_to" => & Block :: MINECRAFT_ENTITIES_CAN_TELEPORT_TO , "minecraft:fall_damage_resetting" => & Block :: MINECRAFT_FALL_DAMAGE_RESETTING , "minecraft:features_cannot_replace" => & Block :: MINECRAFT_FEATURES_CANNOT_REPLACE , "minecraft:fence_gates" => & Block :: MINECRAFT_FENCE_GATES , "minecraft:fences" => & Block :: MINECRAFT_FENCES , "minecraft:fire" => & Block :: MINECRAFT_FIRE , "minecraft:flower_pots" => & Block :: MINECRAFT_FLOWER_POTS , "minecraft:flowers" => & Block :: MINECRAFT_FLOWERS , "minecraft:forest_rock_can_place_on" => & Block :: MINECRAFT_FOREST_ROCK_CAN_PLACE_ON , "minecraft:fox_immune_to" => & Block :: MINECRAFT_FOX_IMMUNE_TO , "minecraft:foxes_spawnable_on" => & Block :: MINECRAFT_FOXES_SPAWNABLE_ON , "minecraft:frog_prefer_jump_to" => & Block :: MINECRAFT_FROG_PREFER_JUMP_TO , "minecraft:frogs_spawnable_on" => & Block :: MINECRAFT_FROGS_SPAWNABLE_ON , "minecraft:geode_invalid_blocks" => & Block :: MINECRAFT_GEODE_INVALID_BLOCKS , "minecraft:glazed_terracotta" => & Block :: MINECRAFT_GLAZED_TERRACOTTA , "minecraft:goats_spawnable_on" => & Block :: MINECRAFT_GOATS_SPAWNABLE_ON , "minecraft:gold_ores" => & Block :: MINECRAFT_GOLD_ORES , "minecraft:grass_blocks" => & Block :: MINECRAFT_GRASS_BLOCKS , "minecraft:grows_crops" => & Block :: MINECRAFT_GROWS_CROPS , "minecraft:guarded_by_piglins" => & Block :: MINECRAFT_GUARDED_BY_PIGLINS , "minecraft:happy_ghast_avoids" => & Block :: MINECRAFT_HAPPY_GHAST_AVOIDS , "minecraft:height_specific_ore_replaceables" => & Block :: MINECRAFT_HEIGHT_SPECIFIC_ORE_REPLACEABLES , "minecraft:hoglin_repellents" => & Block :: MINECRAFT_HOGLIN_REPELLENTS , "minecraft:huge_brown_mushroom_can_place_on" => & Block :: MINECRAFT_HUGE_BROWN_MUSHROOM_CAN_PLACE_ON , "minecraft:huge_red_mushroom_can_place_on" => & Block :: MINECRAFT_HUGE_RED_MUSHROOM_CAN_PLACE_ON , "minecraft:ice" => & Block :: MINECRAFT_ICE , "minecraft:ice_melts_when_destroyed_above" => & Block :: MINECRAFT_ICE_MELTS_WHEN_DESTROYED_ABOVE , "minecraft:ice_spike_replaceable" => & Block :: MINECRAFT_ICE_SPIKE_REPLACEABLE , "minecraft:impermeable" => & Block :: MINECRAFT_IMPERMEABLE , "minecraft:incorrect_for_copper_tool" => & Block :: MINECRAFT_INCORRECT_FOR_COPPER_TOOL , "minecraft:incorrect_for_diamond_tool" => & Block :: MINECRAFT_INCORRECT_FOR_DIAMOND_TOOL , "minecraft:incorrect_for_gold_tool" => & Block :: MINECRAFT_INCORRECT_FOR_GOLD_TOOL , "minecraft:incorrect_for_iron_tool" => & Block :: MINECRAFT_INCORRECT_FOR_IRON_TOOL , "minecraft:incorrect_for_netherite_tool" => & Block :: MINECRAFT_INCORRECT_FOR_NETHERITE_TOOL , "minecraft:incorrect_for_stone_tool" => & Block :: MINECRAFT_INCORRECT_FOR_STONE_TOOL , "minecraft:incorrect_for_wooden_tool" => & Block :: MINECRAFT_INCORRECT_FOR_WOODEN_TOOL , "minecraft:infiniburn_end" => & Block :: MINECRAFT_INFINIBURN_END , "minecraft:infiniburn_nether" => & Block :: MINECRAFT_INFINIBURN_NETHER , "minecraft:infiniburn_overworld" => & Block :: MINECRAFT_INFINIBURN_OVERWORLD , "minecraft:inside_step_sound_blocks" => & Block :: MINECRAFT_INSIDE_STEP_SOUND_BLOCKS , "minecraft:invalid_spawn_inside" => & Block :: MINECRAFT_INVALID_SPAWN_INSIDE , "minecraft:iron_ores" => & Block :: MINECRAFT_IRON_ORES , "minecraft:jungle_logs" => & Block :: MINECRAFT_JUNGLE_LOGS , "minecraft:lanterns" => & Block :: MINECRAFT_LANTERNS , "minecraft:lapis_ores" => & Block :: MINECRAFT_LAPIS_ORES , "minecraft:lava_pool_stone_cannot_replace" => & Block :: MINECRAFT_LAVA_POOL_STONE_CANNOT_REPLACE , "minecraft:leaves" => & Block :: MINECRAFT_LEAVES , "minecraft:lightning_rods" => & Block :: MINECRAFT_LIGHTNING_RODS , "minecraft:logs" => & Block :: MINECRAFT_LOGS , "minecraft:logs_that_burn" => & Block :: MINECRAFT_LOGS_THAT_BURN , "minecraft:lush_ground_replaceable" => & Block :: MINECRAFT_LUSH_GROUND_REPLACEABLE , "minecraft:maintains_farmland" => & Block :: MINECRAFT_MAINTAINS_FARMLAND , "minecraft:mangrove_logs" => & Block :: MINECRAFT_MANGROVE_LOGS , "minecraft:mangrove_logs_can_grow_through" => & Block :: MINECRAFT_MANGROVE_LOGS_CAN_GROW_THROUGH , "minecraft:mangrove_roots_can_grow_through" => & Block :: MINECRAFT_MANGROVE_ROOTS_CAN_GROW_THROUGH , "minecraft:mineable/axe" => & Block :: MINECRAFT_MINEABLE_AXE , "minecraft:mineable/hoe" => & Block :: MINECRAFT_MINEABLE_HOE , "minecraft:mineable/pickaxe" => & Block :: MINECRAFT_MINEABLE_PICKAXE , "minecraft:mineable/shovel" => & Block :: MINECRAFT_MINEABLE_SHOVEL , "minecraft:mob_interactable_doors" => & Block :: MINECRAFT_MOB_INTERACTABLE_DOORS , "minecraft:mooshrooms_spawnable_on" => & Block :: MINECRAFT_MOOSHROOMS_SPAWNABLE_ON , "minecraft:moss_blocks" => & Block :: MINECRAFT_MOSS_BLOCKS , "minecraft:moss_replaceable" => & Block :: MINECRAFT_MOSS_REPLACEABLE , "minecraft:mud" => & Block :: MINECRAFT_MUD , "minecraft:needs_diamond_tool" => & Block :: MINECRAFT_NEEDS_DIAMOND_TOOL , "minecraft:needs_iron_tool" => & Block :: MINECRAFT_NEEDS_IRON_TOOL , "minecraft:needs_stone_tool" => & Block :: MINECRAFT_NEEDS_STONE_TOOL , "minecraft:nether_portal_frame" => & Block :: MINECRAFT_NETHER_PORTAL_FRAME , "minecraft:nylium" => & Block :: MINECRAFT_NYLIUM , "minecraft:oak_logs" => & Block :: MINECRAFT_OAK_LOGS , "minecraft:occludes_vibration_signals" => & Block :: MINECRAFT_OCCLUDES_VIBRATION_SIGNALS , "minecraft:ores" => & Block :: MINECRAFT_ORES , "minecraft:overrides_mushroom_light_requirement" => & Block :: MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT , "minecraft:overworld_natural_logs" => & Block :: MINECRAFT_OVERWORLD_NATURAL_LOGS , "minecraft:pale_oak_logs" => & Block :: MINECRAFT_PALE_OAK_LOGS , "minecraft:parrots_spawnable_on" => & Block :: MINECRAFT_PARROTS_SPAWNABLE_ON , "minecraft:piglin_repellents" => & Block :: MINECRAFT_PIGLIN_REPELLENTS , "minecraft:planks" => & Block :: MINECRAFT_PLANKS , "minecraft:polar_bear_immune_to" => & Block :: MINECRAFT_POLAR_BEAR_IMMUNE_TO , "minecraft:polar_bears_spawnable_on_alternate" => & Block :: MINECRAFT_POLAR_BEARS_SPAWNABLE_ON_ALTERNATE , "minecraft:poplar_logs" => & Block :: MINECRAFT_POPLAR_LOGS , "minecraft:portals" => & Block :: MINECRAFT_PORTALS , "minecraft:pressure_plates" => & Block :: MINECRAFT_PRESSURE_PLATES , "minecraft:prevent_mob_spawning_inside" => & Block :: MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE , "minecraft:prevents_nearby_leaf_decay" => & Block :: MINECRAFT_PREVENTS_NEARBY_LEAF_DECAY , "minecraft:rabbits_spawnable_on" => & Block :: MINECRAFT_RABBITS_SPAWNABLE_ON , "minecraft:rails" => & Block :: MINECRAFT_RAILS , "minecraft:redstone_ores" => & Block :: MINECRAFT_REDSTONE_ORES , "minecraft:replaceable" => & Block :: MINECRAFT_REPLACEABLE , "minecraft:replaceable_by_mushrooms" => & Block :: MINECRAFT_REPLACEABLE_BY_MUSHROOMS , "minecraft:replaceable_by_trees" => & Block :: MINECRAFT_REPLACEABLE_BY_TREES , "minecraft:required_for_poplar_leaf_ambience" => & Block :: MINECRAFT_REQUIRED_FOR_POPLAR_LEAF_AMBIENCE , "minecraft:sand" => & Block :: MINECRAFT_SAND , "minecraft:saplings" => & Block :: MINECRAFT_SAPLINGS , "minecraft:sculk_growth_inhibitors" => & Block :: MINECRAFT_SCULK_GROWTH_INHIBITORS , "minecraft:sculk_replaceable" => & Block :: MINECRAFT_SCULK_REPLACEABLE , "minecraft:sculk_replaceable_world_gen" => & Block :: MINECRAFT_SCULK_REPLACEABLE_WORLD_GEN , "minecraft:shears_extreme_breaking_speed" => & Block :: MINECRAFT_SHEARS_EXTREME_BREAKING_SPEED , "minecraft:shears_major_breaking_speed" => & Block :: MINECRAFT_SHEARS_MAJOR_BREAKING_SPEED , "minecraft:shears_minor_breaking_speed" => & Block :: MINECRAFT_SHEARS_MINOR_BREAKING_SPEED , "minecraft:shulker_boxes" => & Block :: MINECRAFT_SHULKER_BOXES , "minecraft:shulker_does_not_teleport_to" => & Block :: MINECRAFT_SHULKER_DOES_NOT_TELEPORT_TO , "minecraft:signs" => & Block :: MINECRAFT_SIGNS , "minecraft:skulls" => & Block :: MINECRAFT_SKULLS , "minecraft:slabs" => & Block :: MINECRAFT_SLABS , "minecraft:small_flowers" => & Block :: MINECRAFT_SMALL_FLOWERS , "minecraft:smelts_to_glass" => & Block :: MINECRAFT_SMELTS_TO_GLASS , "minecraft:snaps_goat_horn" => & Block :: MINECRAFT_SNAPS_GOAT_HORN , "minecraft:sniffer_diggable_block" => & Block :: MINECRAFT_SNIFFER_DIGGABLE_BLOCK , "minecraft:sniffer_egg_hatch_boost" => & Block :: MINECRAFT_SNIFFER_EGG_HATCH_BOOST , "minecraft:snow" => & Block :: MINECRAFT_SNOW , "minecraft:snow_golem_immune_to" => & Block :: MINECRAFT_SNOW_GOLEM_IMMUNE_TO , "minecraft:soul_fire_base_blocks" => & Block :: MINECRAFT_SOUL_FIRE_BASE_BLOCKS , "minecraft:soul_speed_blocks" => & Block :: MINECRAFT_SOUL_SPEED_BLOCKS , "minecraft:speeds_up_zombie_villager_curing" => & Block :: MINECRAFT_SPEEDS_UP_ZOMBIE_VILLAGER_CURING , "minecraft:speleothems" => & Block :: MINECRAFT_SPELEOTHEMS , "minecraft:spruce_logs" => & Block :: MINECRAFT_SPRUCE_LOGS , "minecraft:stairs" => & Block :: MINECRAFT_STAIRS , "minecraft:standing_signs" => & Block :: MINECRAFT_STANDING_SIGNS , "minecraft:stone_bricks" => & Block :: MINECRAFT_STONE_BRICKS , "minecraft:stone_buttons" => & Block :: MINECRAFT_STONE_BUTTONS , "minecraft:stone_ore_replaceables" => & Block :: MINECRAFT_STONE_ORE_REPLACEABLES , "minecraft:stone_pressure_plates" => & Block :: MINECRAFT_STONE_PRESSURE_PLATES , "minecraft:stray_immune_to" => & Block :: MINECRAFT_STRAY_IMMUNE_TO , "minecraft:strider_warm_blocks" => & Block :: MINECRAFT_STRIDER_WARM_BLOCKS , "minecraft:substrate_overworld" => & Block :: MINECRAFT_SUBSTRATE_OVERWORLD , "minecraft:sulfur_spike_replaceable_blocks" => & Block :: MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS , "minecraft:support_override_cactus_flower" => & Block :: MINECRAFT_SUPPORT_OVERRIDE_CACTUS_FLOWER , "minecraft:support_override_snow_layer" => & Block :: MINECRAFT_SUPPORT_OVERRIDE_SNOW_LAYER , "minecraft:supports_azalea" => & Block :: MINECRAFT_SUPPORTS_AZALEA , "minecraft:supports_bamboo" => & Block :: MINECRAFT_SUPPORTS_BAMBOO , "minecraft:supports_big_dripleaf" => & Block :: MINECRAFT_SUPPORTS_BIG_DRIPLEAF , "minecraft:supports_cactus" => & Block :: MINECRAFT_SUPPORTS_CACTUS , "minecraft:supports_chorus_flower" => & Block :: MINECRAFT_SUPPORTS_CHORUS_FLOWER , "minecraft:supports_chorus_plant" => & Block :: MINECRAFT_SUPPORTS_CHORUS_PLANT , "minecraft:supports_cocoa" => & Block :: MINECRAFT_SUPPORTS_COCOA , "minecraft:supports_crimson_fungus" => & Block :: MINECRAFT_SUPPORTS_CRIMSON_FUNGUS , "minecraft:supports_crimson_roots" => & Block :: MINECRAFT_SUPPORTS_CRIMSON_ROOTS , "minecraft:supports_crops" => & Block :: MINECRAFT_SUPPORTS_CROPS , "minecraft:supports_dry_vegetation" => & Block :: MINECRAFT_SUPPORTS_DRY_VEGETATION , "minecraft:supports_frogspawn" => & Block :: MINECRAFT_SUPPORTS_FROGSPAWN , "minecraft:supports_hanging_mangrove_propagule" => & Block :: MINECRAFT_SUPPORTS_HANGING_MANGROVE_PROPAGULE , "minecraft:supports_lily_pad" => & Block :: MINECRAFT_SUPPORTS_LILY_PAD , "minecraft:supports_mangrove_propagule" => & Block :: MINECRAFT_SUPPORTS_MANGROVE_PROPAGULE , "minecraft:supports_melon_stem" => & Block :: MINECRAFT_SUPPORTS_MELON_STEM , "minecraft:supports_melon_stem_fruit" => & Block :: MINECRAFT_SUPPORTS_MELON_STEM_FRUIT , "minecraft:supports_nether_sprouts" => & Block :: MINECRAFT_SUPPORTS_NETHER_SPROUTS , "minecraft:supports_nether_wart" => & Block :: MINECRAFT_SUPPORTS_NETHER_WART , "minecraft:supports_pumpkin_stem" => & Block :: MINECRAFT_SUPPORTS_PUMPKIN_STEM , "minecraft:supports_pumpkin_stem_fruit" => & Block :: MINECRAFT_SUPPORTS_PUMPKIN_STEM_FRUIT , "minecraft:supports_small_dripleaf" => & Block :: MINECRAFT_SUPPORTS_SMALL_DRIPLEAF , "minecraft:supports_stem_crops" => & Block :: MINECRAFT_SUPPORTS_STEM_CROPS , "minecraft:supports_stem_fruit" => & Block :: MINECRAFT_SUPPORTS_STEM_FRUIT , "minecraft:supports_sugar_cane" => & Block :: MINECRAFT_SUPPORTS_SUGAR_CANE , "minecraft:supports_sugar_cane_adjacently" => & Block :: MINECRAFT_SUPPORTS_SUGAR_CANE_ADJACENTLY , "minecraft:supports_vegetation" => & Block :: MINECRAFT_SUPPORTS_VEGETATION , "minecraft:supports_warped_fungus" => & Block :: MINECRAFT_SUPPORTS_WARPED_FUNGUS , "minecraft:supports_warped_roots" => & Block :: MINECRAFT_SUPPORTS_WARPED_ROOTS , "minecraft:supports_wither_rose" => & Block :: MINECRAFT_SUPPORTS_WITHER_ROSE , "minecraft:suppresses_bounce" => & Block :: MINECRAFT_SUPPRESSES_BOUNCE , "minecraft:sword_efficient" => & Block :: MINECRAFT_SWORD_EFFICIENT , "minecraft:sword_instantly_mines" => & Block :: MINECRAFT_SWORD_INSTANTLY_MINES , "minecraft:terracotta" => & Block :: MINECRAFT_TERRACOTTA , "minecraft:trail_ruins_replaceable" => & Block :: MINECRAFT_TRAIL_RUINS_REPLACEABLE , "minecraft:trapdoors" => & Block :: MINECRAFT_TRAPDOORS , "minecraft:triggers_ambient_desert_dry_vegetation_block_sounds" => & Block :: MINECRAFT_TRIGGERS_AMBIENT_DESERT_DRY_VEGETATION_BLOCK_SOUNDS , "minecraft:triggers_ambient_desert_sand_block_sounds" => & Block :: MINECRAFT_TRIGGERS_AMBIENT_DESERT_SAND_BLOCK_SOUNDS , "minecraft:triggers_ambient_dried_ghast_block_sounds" => & Block :: MINECRAFT_TRIGGERS_AMBIENT_DRIED_GHAST_BLOCK_SOUNDS , "minecraft:turns_into_dirt_path" => & Block :: MINECRAFT_TURNS_INTO_DIRT_PATH , "minecraft:turns_into_farmland" => & Block :: MINECRAFT_TURNS_INTO_FARMLAND , "minecraft:uncarvable" => & Block :: MINECRAFT_UNCARVABLE , "minecraft:underwater_bonemeals" => & Block :: MINECRAFT_UNDERWATER_BONEMEALS , "minecraft:unstable_bottom_center" => & Block :: MINECRAFT_UNSTABLE_BOTTOM_CENTER , "minecraft:valid_spawn" => & Block :: MINECRAFT_VALID_SPAWN , "minecraft:vibration_resonators" => & Block :: MINECRAFT_VIBRATION_RESONATORS , "minecraft:villager_babies_can_jump_on_bed" => & Block :: MINECRAFT_VILLAGER_BABIES_CAN_JUMP_ON_BED , "minecraft:villagers_can_sleep_on_bed" => & Block :: MINECRAFT_VILLAGERS_CAN_SLEEP_ON_BED , "minecraft:wall_corals" => & Block :: MINECRAFT_WALL_CORALS , "minecraft:wall_hanging_signs" => & Block :: MINECRAFT_WALL_HANGING_SIGNS , "minecraft:wall_post_override" => & Block :: MINECRAFT_WALL_POST_OVERRIDE , "minecraft:wall_signs" => & Block :: MINECRAFT_WALL_SIGNS , "minecraft:walls" => & Block :: MINECRAFT_WALLS , "minecraft:warped_stems" => & Block :: MINECRAFT_WARPED_STEMS , "minecraft:wart_blocks" => & Block :: MINECRAFT_WART_BLOCKS , "minecraft:washed_away_by_fluids" => & Block :: MINECRAFT_WASHED_AWAY_BY_FLUIDS , "minecraft:wither_immune" => & Block :: MINECRAFT_WITHER_IMMUNE , "minecraft:wither_immune_to" => & Block :: MINECRAFT_WITHER_IMMUNE_TO , "minecraft:wither_skeleton_immune_to" => & Block :: MINECRAFT_WITHER_SKELETON_IMMUNE_TO , "minecraft:wither_summon_base_blocks" => & Block :: MINECRAFT_WITHER_SUMMON_BASE_BLOCKS , "minecraft:wolves_spawnable_on" => & Block :: MINECRAFT_WOLVES_SPAWNABLE_ON , "minecraft:wooden_buttons" => & Block :: MINECRAFT_WOODEN_BUTTONS , "minecraft:wooden_doors" => & Block :: MINECRAFT_WOODEN_DOORS , "minecraft:wooden_fences" => & Block :: MINECRAFT_WOODEN_FENCES , "minecraft:wooden_pressure_plates" => & Block :: MINECRAFT_WOODEN_PRESSURE_PLATES , "minecraft:wooden_shelves" => & Block :: MINECRAFT_WOODEN_SHELVES , "minecraft:wooden_slabs" => & Block :: MINECRAFT_WOODEN_SLABS , "minecraft:wooden_stairs" => & Block :: MINECRAFT_WOODEN_STAIRS , "minecraft:wooden_trapdoors" => & Block :: MINECRAFT_WOODEN_TRAPDOORS , "minecraft:wool" => & Block :: MINECRAFT_WOOL , "minecraft:wool_carpets" => & Block :: MINECRAFT_WOOL_CARPETS , "minecraft:wool_slabs" => & Block :: MINECRAFT_WOOL_SLABS , "minecraft:wool_stairs" => & Block :: MINECRAFT_WOOL_STAIRS };
+static BLOCK_TAGS: TagMap = TagMap(&[
+    ("c:barrels", &Block::C_BARRELS),
+    ("c:barrels/wooden", &Block::C_BARRELS_WOODEN),
+    ("c:bars", &Block::C_BARS),
+    ("c:bars/copper", &Block::C_BARS_COPPER),
+    ("c:bars/iron", &Block::C_BARS_IRON),
+    ("c:bookshelves", &Block::C_BOOKSHELVES),
+    ("c:budding_blocks", &Block::C_BUDDING_BLOCKS),
+    ("c:buds", &Block::C_BUDS),
+    ("c:chains", &Block::C_CHAINS),
+    ("c:chests", &Block::C_CHESTS),
+    ("c:chests/ender", &Block::C_CHESTS_ENDER),
+    ("c:chests/trapped", &Block::C_CHESTS_TRAPPED),
+    ("c:chests/wooden", &Block::C_CHESTS_WOODEN),
+    ("c:clusters", &Block::C_CLUSTERS),
+    ("c:cobblestones", &Block::C_COBBLESTONES),
+    ("c:cobblestones/deepslate", &Block::C_COBBLESTONES_DEEPSLATE),
+    ("c:cobblestones/infested", &Block::C_COBBLESTONES_INFESTED),
+    ("c:cobblestones/mossy", &Block::C_COBBLESTONES_MOSSY),
+    ("c:cobblestones/normal", &Block::C_COBBLESTONES_NORMAL),
+    ("c:concretes", &Block::C_CONCRETES),
+    ("c:dyeable", &Block::C_DYEABLE),
+    ("c:dyeable/dynamic", &Block::C_DYEABLE_DYNAMIC),
+    ("c:dyeable/simple", &Block::C_DYEABLE_SIMPLE),
+    (
+        "c:dyeable/simple/redyeable",
+        &Block::C_DYEABLE_SIMPLE_REDYEABLE,
+    ),
+    ("c:dyeable/simple/undyed", &Block::C_DYEABLE_SIMPLE_UNDYED),
+    ("c:dyed", &Block::C_DYED),
+    ("c:dyed/black", &Block::C_DYED_BLACK),
+    ("c:dyed/blue", &Block::C_DYED_BLUE),
+    ("c:dyed/brown", &Block::C_DYED_BROWN),
+    ("c:dyed/cyan", &Block::C_DYED_CYAN),
+    ("c:dyed/gray", &Block::C_DYED_GRAY),
+    ("c:dyed/green", &Block::C_DYED_GREEN),
+    ("c:dyed/light_blue", &Block::C_DYED_LIGHT_BLUE),
+    ("c:dyed/light_gray", &Block::C_DYED_LIGHT_GRAY),
+    ("c:dyed/lime", &Block::C_DYED_LIME),
+    ("c:dyed/magenta", &Block::C_DYED_MAGENTA),
+    ("c:dyed/orange", &Block::C_DYED_ORANGE),
+    ("c:dyed/pink", &Block::C_DYED_PINK),
+    ("c:dyed/purple", &Block::C_DYED_PURPLE),
+    ("c:dyed/red", &Block::C_DYED_RED),
+    ("c:dyed/white", &Block::C_DYED_WHITE),
+    ("c:dyed/yellow", &Block::C_DYED_YELLOW),
+    ("c:end_stones", &Block::C_END_STONES),
+    ("c:fence_gates", &Block::C_FENCE_GATES),
+    ("c:fence_gates/wooden", &Block::C_FENCE_GATES_WOODEN),
+    ("c:fences", &Block::C_FENCES),
+    ("c:fences/nether_brick", &Block::C_FENCES_NETHER_BRICK),
+    ("c:fences/wooden", &Block::C_FENCES_WOODEN),
+    ("c:flowers", &Block::C_FLOWERS),
+    ("c:flowers/small", &Block::C_FLOWERS_SMALL),
+    ("c:flowers/tall", &Block::C_FLOWERS_TALL),
+    ("c:froglights", &Block::C_FROGLIGHTS),
+    ("c:glass_blocks", &Block::C_GLASS_BLOCKS),
+    ("c:glass_blocks/cheap", &Block::C_GLASS_BLOCKS_CHEAP),
+    ("c:glass_blocks/colorless", &Block::C_GLASS_BLOCKS_COLORLESS),
+    ("c:glass_blocks/tinted", &Block::C_GLASS_BLOCKS_TINTED),
+    ("c:glass_panes", &Block::C_GLASS_PANES),
+    ("c:glass_panes/colorless", &Block::C_GLASS_PANES_COLORLESS),
+    ("c:glazed_terracottas", &Block::C_GLAZED_TERRACOTTAS),
+    ("c:gravels", &Block::C_GRAVELS),
+    (
+        "c:hidden_from_recipe_viewers",
+        &Block::C_HIDDEN_FROM_RECIPE_VIEWERS,
+    ),
+    ("c:natural_logs", &Block::C_NATURAL_LOGS),
+    ("c:natural_logs/nether", &Block::C_NATURAL_LOGS_NETHER),
+    ("c:natural_logs/overworld", &Block::C_NATURAL_LOGS_OVERWORLD),
+    ("c:natural_woods", &Block::C_NATURAL_WOODS),
+    ("c:netherracks", &Block::C_NETHERRACKS),
+    ("c:obsidians", &Block::C_OBSIDIANS),
+    ("c:obsidians/crying", &Block::C_OBSIDIANS_CRYING),
+    ("c:obsidians/normal", &Block::C_OBSIDIANS_NORMAL),
+    (
+        "c:ore_bearing_ground/deepslate",
+        &Block::C_ORE_BEARING_GROUND_DEEPSLATE,
+    ),
+    (
+        "c:ore_bearing_ground/netherrack",
+        &Block::C_ORE_BEARING_GROUND_NETHERRACK,
+    ),
+    (
+        "c:ore_bearing_ground/stone",
+        &Block::C_ORE_BEARING_GROUND_STONE,
+    ),
+    ("c:ore_rates/dense", &Block::C_ORE_RATES_DENSE),
+    ("c:ore_rates/singular", &Block::C_ORE_RATES_SINGULAR),
+    ("c:ore_rates/sparse", &Block::C_ORE_RATES_SPARSE),
+    ("c:ores", &Block::C_ORES),
+    ("c:ores/coal", &Block::C_ORES_COAL),
+    ("c:ores/copper", &Block::C_ORES_COPPER),
+    ("c:ores/diamond", &Block::C_ORES_DIAMOND),
+    ("c:ores/emerald", &Block::C_ORES_EMERALD),
+    ("c:ores/gold", &Block::C_ORES_GOLD),
+    ("c:ores/iron", &Block::C_ORES_IRON),
+    ("c:ores/lapis", &Block::C_ORES_LAPIS),
+    ("c:ores/netherite_scrap", &Block::C_ORES_NETHERITE_SCRAP),
+    ("c:ores/quartz", &Block::C_ORES_QUARTZ),
+    ("c:ores/redstone", &Block::C_ORES_REDSTONE),
+    (
+        "c:ores_in_ground/deepslate",
+        &Block::C_ORES_IN_GROUND_DEEPSLATE,
+    ),
+    (
+        "c:ores_in_ground/netherrack",
+        &Block::C_ORES_IN_GROUND_NETHERRACK,
+    ),
+    ("c:ores_in_ground/stone", &Block::C_ORES_IN_GROUND_STONE),
+    (
+        "c:player_workstations/crafting_tables",
+        &Block::C_PLAYER_WORKSTATIONS_CRAFTING_TABLES,
+    ),
+    (
+        "c:player_workstations/furnaces",
+        &Block::C_PLAYER_WORKSTATIONS_FURNACES,
+    ),
+    ("c:pumpkins", &Block::C_PUMPKINS),
+    ("c:pumpkins/carved", &Block::C_PUMPKINS_CARVED),
+    (
+        "c:pumpkins/jack_o_lanterns",
+        &Block::C_PUMPKINS_JACK_O_LANTERNS,
+    ),
+    ("c:pumpkins/normal", &Block::C_PUMPKINS_NORMAL),
+    (
+        "c:relocation_not_supported",
+        &Block::C_RELOCATION_NOT_SUPPORTED,
+    ),
+    ("c:ropes", &Block::C_ROPES),
+    ("c:sands", &Block::C_SANDS),
+    ("c:sands/colorless", &Block::C_SANDS_COLORLESS),
+    ("c:sands/red", &Block::C_SANDS_RED),
+    ("c:sandstone/blocks", &Block::C_SANDSTONE_BLOCKS),
+    ("c:sandstone/red_blocks", &Block::C_SANDSTONE_RED_BLOCKS),
+    ("c:sandstone/red_slabs", &Block::C_SANDSTONE_RED_SLABS),
+    ("c:sandstone/red_stairs", &Block::C_SANDSTONE_RED_STAIRS),
+    ("c:sandstone/slabs", &Block::C_SANDSTONE_SLABS),
+    ("c:sandstone/stairs", &Block::C_SANDSTONE_STAIRS),
+    (
+        "c:sandstone/uncolored_blocks",
+        &Block::C_SANDSTONE_UNCOLORED_BLOCKS,
+    ),
+    (
+        "c:sandstone/uncolored_slabs",
+        &Block::C_SANDSTONE_UNCOLORED_SLABS,
+    ),
+    (
+        "c:sandstone/uncolored_stairs",
+        &Block::C_SANDSTONE_UNCOLORED_STAIRS,
+    ),
+    ("c:skulls", &Block::C_SKULLS),
+    ("c:stones", &Block::C_STONES),
+    ("c:storage_blocks", &Block::C_STORAGE_BLOCKS),
+    (
+        "c:storage_blocks/bone_meal",
+        &Block::C_STORAGE_BLOCKS_BONE_MEAL,
+    ),
+    ("c:storage_blocks/coal", &Block::C_STORAGE_BLOCKS_COAL),
+    ("c:storage_blocks/copper", &Block::C_STORAGE_BLOCKS_COPPER),
+    ("c:storage_blocks/diamond", &Block::C_STORAGE_BLOCKS_DIAMOND),
+    (
+        "c:storage_blocks/dried_kelp",
+        &Block::C_STORAGE_BLOCKS_DRIED_KELP,
+    ),
+    ("c:storage_blocks/emerald", &Block::C_STORAGE_BLOCKS_EMERALD),
+    ("c:storage_blocks/gold", &Block::C_STORAGE_BLOCKS_GOLD),
+    ("c:storage_blocks/iron", &Block::C_STORAGE_BLOCKS_IRON),
+    ("c:storage_blocks/lapis", &Block::C_STORAGE_BLOCKS_LAPIS),
+    (
+        "c:storage_blocks/netherite",
+        &Block::C_STORAGE_BLOCKS_NETHERITE,
+    ),
+    (
+        "c:storage_blocks/raw_copper",
+        &Block::C_STORAGE_BLOCKS_RAW_COPPER,
+    ),
+    (
+        "c:storage_blocks/raw_gold",
+        &Block::C_STORAGE_BLOCKS_RAW_GOLD,
+    ),
+    (
+        "c:storage_blocks/raw_iron",
+        &Block::C_STORAGE_BLOCKS_RAW_IRON,
+    ),
+    (
+        "c:storage_blocks/redstone",
+        &Block::C_STORAGE_BLOCKS_REDSTONE,
+    ),
+    ("c:storage_blocks/resin", &Block::C_STORAGE_BLOCKS_RESIN),
+    ("c:storage_blocks/slime", &Block::C_STORAGE_BLOCKS_SLIME),
+    ("c:storage_blocks/wheat", &Block::C_STORAGE_BLOCKS_WHEAT),
+    ("c:stripped_logs", &Block::C_STRIPPED_LOGS),
+    ("c:stripped_woods", &Block::C_STRIPPED_WOODS),
+    ("c:villager_job_sites", &Block::C_VILLAGER_JOB_SITES),
+    ("minecraft:acacia_logs", &Block::MINECRAFT_ACACIA_LOGS),
+    ("minecraft:air", &Block::MINECRAFT_AIR),
+    (
+        "minecraft:all_hanging_signs",
+        &Block::MINECRAFT_ALL_HANGING_SIGNS,
+    ),
+    ("minecraft:all_signs", &Block::MINECRAFT_ALL_SIGNS),
+    (
+        "minecraft:ancient_city_replaceable",
+        &Block::MINECRAFT_ANCIENT_CITY_REPLACEABLE,
+    ),
+    (
+        "minecraft:animals_spawnable_on",
+        &Block::MINECRAFT_ANIMALS_SPAWNABLE_ON,
+    ),
+    ("minecraft:anvil", &Block::MINECRAFT_ANVIL),
+    (
+        "minecraft:armadillo_spawnable_on",
+        &Block::MINECRAFT_ARMADILLO_SPAWNABLE_ON,
+    ),
+    (
+        "minecraft:axolotls_spawnable_on",
+        &Block::MINECRAFT_AXOLOTLS_SPAWNABLE_ON,
+    ),
+    (
+        "minecraft:azalea_grows_on",
+        &Block::MINECRAFT_AZALEA_GROWS_ON,
+    ),
+    (
+        "minecraft:azalea_root_replaceable",
+        &Block::MINECRAFT_AZALEA_ROOT_REPLACEABLE,
+    ),
+    (
+        "minecraft:badlands_terracotta",
+        &Block::MINECRAFT_BADLANDS_TERRACOTTA,
+    ),
+    ("minecraft:bamboo_blocks", &Block::MINECRAFT_BAMBOO_BLOCKS),
+    ("minecraft:banners", &Block::MINECRAFT_BANNERS),
+    ("minecraft:bars", &Block::MINECRAFT_BARS),
+    (
+        "minecraft:base_stone_nether",
+        &Block::MINECRAFT_BASE_STONE_NETHER,
+    ),
+    (
+        "minecraft:base_stone_overworld",
+        &Block::MINECRAFT_BASE_STONE_OVERWORLD,
+    ),
+    (
+        "minecraft:bats_spawnable_on",
+        &Block::MINECRAFT_BATS_SPAWNABLE_ON,
+    ),
+    (
+        "minecraft:beacon_base_blocks",
+        &Block::MINECRAFT_BEACON_BASE_BLOCKS,
+    ),
+    ("minecraft:beds", &Block::MINECRAFT_BEDS),
+    ("minecraft:bee_attractive", &Block::MINECRAFT_BEE_ATTRACTIVE),
+    ("minecraft:bee_growables", &Block::MINECRAFT_BEE_GROWABLES),
+    ("minecraft:beehives", &Block::MINECRAFT_BEEHIVES),
+    (
+        "minecraft:beneath_bamboo_podzol_replaceable",
+        &Block::MINECRAFT_BENEATH_BAMBOO_PODZOL_REPLACEABLE,
+    ),
+    (
+        "minecraft:beneath_tree_podzol_replaceable",
+        &Block::MINECRAFT_BENEATH_TREE_PODZOL_REPLACEABLE,
+    ),
+    ("minecraft:birch_logs", &Block::MINECRAFT_BIRCH_LOGS),
+    (
+        "minecraft:blocks_dolphin_jump",
+        &Block::MINECRAFT_BLOCKS_DOLPHIN_JUMP,
+    ),
+    (
+        "minecraft:blocks_fluid_flow",
+        &Block::MINECRAFT_BLOCKS_FLUID_FLOW,
+    ),
+    (
+        "minecraft:blocks_lava_fire_spread",
+        &Block::MINECRAFT_BLOCKS_LAVA_FIRE_SPREAD,
+    ),
+    ("minecraft:blocks_motion", &Block::MINECRAFT_BLOCKS_MOTION),
+    (
+        "minecraft:blocks_motion_in_heightmap",
+        &Block::MINECRAFT_BLOCKS_MOTION_IN_HEIGHTMAP,
+    ),
+    (
+        "minecraft:blocks_motion_in_heightmap_no_leaves",
+        &Block::MINECRAFT_BLOCKS_MOTION_IN_HEIGHTMAP_NO_LEAVES,
+    ),
+    (
+        "minecraft:blocks_motion_no_leaves",
+        &Block::MINECRAFT_BLOCKS_MOTION_NO_LEAVES,
+    ),
+    (
+        "minecraft:blocks_wind_charge_explosions",
+        &Block::MINECRAFT_BLOCKS_WIND_CHARGE_EXPLOSIONS,
+    ),
+    ("minecraft:buttons", &Block::MINECRAFT_BUTTONS),
+    (
+        "minecraft:camel_sand_step_sound_blocks",
+        &Block::MINECRAFT_CAMEL_SAND_STEP_SOUND_BLOCKS,
+    ),
+    (
+        "minecraft:camels_spawnable_on",
+        &Block::MINECRAFT_CAMELS_SPAWNABLE_ON,
+    ),
+    ("minecraft:campfires", &Block::MINECRAFT_CAMPFIRES),
+    (
+        "minecraft:can_glide_through",
+        &Block::MINECRAFT_CAN_GLIDE_THROUGH,
+    ),
+    ("minecraft:candle_cakes", &Block::MINECRAFT_CANDLE_CAKES),
+    ("minecraft:candles", &Block::MINECRAFT_CANDLES),
+    (
+        "minecraft:cannot_place_basalt_pillar_on",
+        &Block::MINECRAFT_CANNOT_PLACE_BASALT_PILLAR_ON,
+    ),
+    (
+        "minecraft:cannot_replace_below_tree_trunk",
+        &Block::MINECRAFT_CANNOT_REPLACE_BELOW_TREE_TRUNK,
+    ),
+    (
+        "minecraft:cannot_support_kelp",
+        &Block::MINECRAFT_CANNOT_SUPPORT_KELP,
+    ),
+    (
+        "minecraft:cannot_support_seagrass",
+        &Block::MINECRAFT_CANNOT_SUPPORT_SEAGRASS,
+    ),
+    (
+        "minecraft:cannot_support_snow_layer",
+        &Block::MINECRAFT_CANNOT_SUPPORT_SNOW_LAYER,
+    ),
+    (
+        "minecraft:cat_does_not_teleport_to",
+        &Block::MINECRAFT_CAT_DOES_NOT_TELEPORT_TO,
+    ),
+    (
+        "minecraft:cats_can_lie_on",
+        &Block::MINECRAFT_CATS_CAN_LIE_ON,
+    ),
+    (
+        "minecraft:cats_can_sit_on",
+        &Block::MINECRAFT_CATS_CAN_SIT_ON,
+    ),
+    ("minecraft:cauldrons", &Block::MINECRAFT_CAULDRONS),
+    (
+        "minecraft:causes_continuous_geyser_eruptions",
+        &Block::MINECRAFT_CAUSES_CONTINUOUS_GEYSER_ERUPTIONS,
+    ),
+    (
+        "minecraft:causes_periodic_geyser_eruptions",
+        &Block::MINECRAFT_CAUSES_PERIODIC_GEYSER_ERUPTIONS,
+    ),
+    (
+        "minecraft:causes_suffocation",
+        &Block::MINECRAFT_CAUSES_SUFFOCATION,
+    ),
+    ("minecraft:cave_vines", &Block::MINECRAFT_CAVE_VINES),
+    (
+        "minecraft:ceiling_hanging_signs",
+        &Block::MINECRAFT_CEILING_HANGING_SIGNS,
+    ),
+    ("minecraft:chains", &Block::MINECRAFT_CHAINS),
+    ("minecraft:cherry_logs", &Block::MINECRAFT_CHERRY_LOGS),
+    ("minecraft:climbable", &Block::MINECRAFT_CLIMBABLE),
+    ("minecraft:coal_ores", &Block::MINECRAFT_COAL_ORES),
+    (
+        "minecraft:combination_step_sound_blocks",
+        &Block::MINECRAFT_COMBINATION_STEP_SOUND_BLOCKS,
+    ),
+    (
+        "minecraft:completes_find_tree_tutorial",
+        &Block::MINECRAFT_COMPLETES_FIND_TREE_TUTORIAL,
+    ),
+    ("minecraft:concrete", &Block::MINECRAFT_CONCRETE),
+    (
+        "minecraft:concrete_powders",
+        &Block::MINECRAFT_CONCRETE_POWDERS,
+    ),
+    ("minecraft:concrete_slabs", &Block::MINECRAFT_CONCRETE_SLABS),
+    (
+        "minecraft:concrete_stairs",
+        &Block::MINECRAFT_CONCRETE_STAIRS,
+    ),
+    (
+        "minecraft:conduit_effect_block",
+        &Block::MINECRAFT_CONDUIT_EFFECT_BLOCK,
+    ),
+    (
+        "minecraft:convertible_to_mud",
+        &Block::MINECRAFT_CONVERTIBLE_TO_MUD,
+    ),
+    ("minecraft:copper", &Block::MINECRAFT_COPPER),
+    ("minecraft:copper_chests", &Block::MINECRAFT_COPPER_CHESTS),
+    (
+        "minecraft:copper_golem_statues",
+        &Block::MINECRAFT_COPPER_GOLEM_STATUES,
+    ),
+    ("minecraft:copper_ores", &Block::MINECRAFT_COPPER_ORES),
+    ("minecraft:coral_blocks", &Block::MINECRAFT_CORAL_BLOCKS),
+    ("minecraft:coral_plants", &Block::MINECRAFT_CORAL_PLANTS),
+    ("minecraft:corals", &Block::MINECRAFT_CORALS),
+    ("minecraft:crimson_stems", &Block::MINECRAFT_CRIMSON_STEMS),
+    ("minecraft:crops", &Block::MINECRAFT_CROPS),
+    (
+        "minecraft:crystal_sound_blocks",
+        &Block::MINECRAFT_CRYSTAL_SOUND_BLOCKS,
+    ),
+    (
+        "minecraft:cushion_uses_collision_shape",
+        &Block::MINECRAFT_CUSHION_USES_COLLISION_SHAPE,
+    ),
+    (
+        "minecraft:dampens_vibrations",
+        &Block::MINECRAFT_DAMPENS_VIBRATIONS,
+    ),
+    (
+        "minecraft:dangerous_for_teleportation",
+        &Block::MINECRAFT_DANGEROUS_FOR_TELEPORTATION,
+    ),
+    ("minecraft:dark_oak_logs", &Block::MINECRAFT_DARK_OAK_LOGS),
+    (
+        "minecraft:deepslate_ore_replaceables",
+        &Block::MINECRAFT_DEEPSLATE_ORE_REPLACEABLES,
+    ),
+    (
+        "minecraft:default_immune_to",
+        &Block::MINECRAFT_DEFAULT_IMMUNE_TO,
+    ),
+    ("minecraft:diamond_ores", &Block::MINECRAFT_DIAMOND_ORES),
+    ("minecraft:dirt", &Block::MINECRAFT_DIRT),
+    (
+        "minecraft:does_not_block_hoppers",
+        &Block::MINECRAFT_DOES_NOT_BLOCK_HOPPERS,
+    ),
+    ("minecraft:doors", &Block::MINECRAFT_DOORS),
+    ("minecraft:dragon_immune", &Block::MINECRAFT_DRAGON_IMMUNE),
+    (
+        "minecraft:dragon_transparent",
+        &Block::MINECRAFT_DRAGON_TRANSPARENT,
+    ),
+    (
+        "minecraft:dripstone_replaceable_blocks",
+        &Block::MINECRAFT_DRIPSTONE_REPLACEABLE_BLOCKS,
+    ),
+    (
+        "minecraft:edible_for_sheep",
+        &Block::MINECRAFT_EDIBLE_FOR_SHEEP,
+    ),
+    ("minecraft:emerald_ores", &Block::MINECRAFT_EMERALD_ORES),
+    (
+        "minecraft:enables_bubble_column_drag_down",
+        &Block::MINECRAFT_ENABLES_BUBBLE_COLUMN_DRAG_DOWN,
+    ),
+    (
+        "minecraft:enables_bubble_column_push_up",
+        &Block::MINECRAFT_ENABLES_BUBBLE_COLUMN_PUSH_UP,
+    ),
+    (
+        "minecraft:enchantment_power_provider",
+        &Block::MINECRAFT_ENCHANTMENT_POWER_PROVIDER,
+    ),
+    (
+        "minecraft:enchantment_power_transmitter",
+        &Block::MINECRAFT_ENCHANTMENT_POWER_TRANSMITTER,
+    ),
+    (
+        "minecraft:enderman_does_not_teleport_to",
+        &Block::MINECRAFT_ENDERMAN_DOES_NOT_TELEPORT_TO,
+    ),
+    (
+        "minecraft:enderman_holdable",
+        &Block::MINECRAFT_ENDERMAN_HOLDABLE,
+    ),
+    (
+        "minecraft:entities_can_teleport_to",
+        &Block::MINECRAFT_ENTITIES_CAN_TELEPORT_TO,
+    ),
+    (
+        "minecraft:fall_damage_resetting",
+        &Block::MINECRAFT_FALL_DAMAGE_RESETTING,
+    ),
+    (
+        "minecraft:features_cannot_replace",
+        &Block::MINECRAFT_FEATURES_CANNOT_REPLACE,
+    ),
+    ("minecraft:fence_gates", &Block::MINECRAFT_FENCE_GATES),
+    ("minecraft:fences", &Block::MINECRAFT_FENCES),
+    ("minecraft:fire", &Block::MINECRAFT_FIRE),
+    ("minecraft:flower_pots", &Block::MINECRAFT_FLOWER_POTS),
+    ("minecraft:flowers", &Block::MINECRAFT_FLOWERS),
+    (
+        "minecraft:forest_rock_can_place_on",
+        &Block::MINECRAFT_FOREST_ROCK_CAN_PLACE_ON,
+    ),
+    ("minecraft:fox_immune_to", &Block::MINECRAFT_FOX_IMMUNE_TO),
+    (
+        "minecraft:foxes_spawnable_on",
+        &Block::MINECRAFT_FOXES_SPAWNABLE_ON,
+    ),
+    (
+        "minecraft:frog_prefer_jump_to",
+        &Block::MINECRAFT_FROG_PREFER_JUMP_TO,
+    ),
+    (
+        "minecraft:frogs_spawnable_on",
+        &Block::MINECRAFT_FROGS_SPAWNABLE_ON,
+    ),
+    (
+        "minecraft:geode_invalid_blocks",
+        &Block::MINECRAFT_GEODE_INVALID_BLOCKS,
+    ),
+    (
+        "minecraft:glazed_terracotta",
+        &Block::MINECRAFT_GLAZED_TERRACOTTA,
+    ),
+    (
+        "minecraft:goats_spawnable_on",
+        &Block::MINECRAFT_GOATS_SPAWNABLE_ON,
+    ),
+    ("minecraft:gold_ores", &Block::MINECRAFT_GOLD_ORES),
+    ("minecraft:grass_blocks", &Block::MINECRAFT_GRASS_BLOCKS),
+    ("minecraft:grows_crops", &Block::MINECRAFT_GROWS_CROPS),
+    (
+        "minecraft:guarded_by_piglins",
+        &Block::MINECRAFT_GUARDED_BY_PIGLINS,
+    ),
+    (
+        "minecraft:happy_ghast_avoids",
+        &Block::MINECRAFT_HAPPY_GHAST_AVOIDS,
+    ),
+    (
+        "minecraft:height_specific_ore_replaceables",
+        &Block::MINECRAFT_HEIGHT_SPECIFIC_ORE_REPLACEABLES,
+    ),
+    (
+        "minecraft:hoglin_repellents",
+        &Block::MINECRAFT_HOGLIN_REPELLENTS,
+    ),
+    (
+        "minecraft:huge_brown_mushroom_can_place_on",
+        &Block::MINECRAFT_HUGE_BROWN_MUSHROOM_CAN_PLACE_ON,
+    ),
+    (
+        "minecraft:huge_red_mushroom_can_place_on",
+        &Block::MINECRAFT_HUGE_RED_MUSHROOM_CAN_PLACE_ON,
+    ),
+    ("minecraft:ice", &Block::MINECRAFT_ICE),
+    (
+        "minecraft:ice_melts_when_destroyed_above",
+        &Block::MINECRAFT_ICE_MELTS_WHEN_DESTROYED_ABOVE,
+    ),
+    (
+        "minecraft:ice_spike_replaceable",
+        &Block::MINECRAFT_ICE_SPIKE_REPLACEABLE,
+    ),
+    ("minecraft:impermeable", &Block::MINECRAFT_IMPERMEABLE),
+    (
+        "minecraft:incorrect_for_copper_tool",
+        &Block::MINECRAFT_INCORRECT_FOR_COPPER_TOOL,
+    ),
+    (
+        "minecraft:incorrect_for_diamond_tool",
+        &Block::MINECRAFT_INCORRECT_FOR_DIAMOND_TOOL,
+    ),
+    (
+        "minecraft:incorrect_for_gold_tool",
+        &Block::MINECRAFT_INCORRECT_FOR_GOLD_TOOL,
+    ),
+    (
+        "minecraft:incorrect_for_iron_tool",
+        &Block::MINECRAFT_INCORRECT_FOR_IRON_TOOL,
+    ),
+    (
+        "minecraft:incorrect_for_netherite_tool",
+        &Block::MINECRAFT_INCORRECT_FOR_NETHERITE_TOOL,
+    ),
+    (
+        "minecraft:incorrect_for_stone_tool",
+        &Block::MINECRAFT_INCORRECT_FOR_STONE_TOOL,
+    ),
+    (
+        "minecraft:incorrect_for_wooden_tool",
+        &Block::MINECRAFT_INCORRECT_FOR_WOODEN_TOOL,
+    ),
+    ("minecraft:infiniburn_end", &Block::MINECRAFT_INFINIBURN_END),
+    (
+        "minecraft:infiniburn_nether",
+        &Block::MINECRAFT_INFINIBURN_NETHER,
+    ),
+    (
+        "minecraft:infiniburn_overworld",
+        &Block::MINECRAFT_INFINIBURN_OVERWORLD,
+    ),
+    (
+        "minecraft:inside_step_sound_blocks",
+        &Block::MINECRAFT_INSIDE_STEP_SOUND_BLOCKS,
+    ),
+    (
+        "minecraft:invalid_spawn_inside",
+        &Block::MINECRAFT_INVALID_SPAWN_INSIDE,
+    ),
+    ("minecraft:iron_ores", &Block::MINECRAFT_IRON_ORES),
+    ("minecraft:jungle_logs", &Block::MINECRAFT_JUNGLE_LOGS),
+    ("minecraft:lanterns", &Block::MINECRAFT_LANTERNS),
+    ("minecraft:lapis_ores", &Block::MINECRAFT_LAPIS_ORES),
+    (
+        "minecraft:lava_pool_stone_cannot_replace",
+        &Block::MINECRAFT_LAVA_POOL_STONE_CANNOT_REPLACE,
+    ),
+    ("minecraft:leaves", &Block::MINECRAFT_LEAVES),
+    ("minecraft:lightning_rods", &Block::MINECRAFT_LIGHTNING_RODS),
+    ("minecraft:logs", &Block::MINECRAFT_LOGS),
+    ("minecraft:logs_that_burn", &Block::MINECRAFT_LOGS_THAT_BURN),
+    (
+        "minecraft:lush_ground_replaceable",
+        &Block::MINECRAFT_LUSH_GROUND_REPLACEABLE,
+    ),
+    (
+        "minecraft:maintains_farmland",
+        &Block::MINECRAFT_MAINTAINS_FARMLAND,
+    ),
+    ("minecraft:mangrove_logs", &Block::MINECRAFT_MANGROVE_LOGS),
+    (
+        "minecraft:mangrove_logs_can_grow_through",
+        &Block::MINECRAFT_MANGROVE_LOGS_CAN_GROW_THROUGH,
+    ),
+    (
+        "minecraft:mangrove_roots_can_grow_through",
+        &Block::MINECRAFT_MANGROVE_ROOTS_CAN_GROW_THROUGH,
+    ),
+    ("minecraft:mineable/axe", &Block::MINECRAFT_MINEABLE_AXE),
+    ("minecraft:mineable/hoe", &Block::MINECRAFT_MINEABLE_HOE),
+    (
+        "minecraft:mineable/pickaxe",
+        &Block::MINECRAFT_MINEABLE_PICKAXE,
+    ),
+    (
+        "minecraft:mineable/shovel",
+        &Block::MINECRAFT_MINEABLE_SHOVEL,
+    ),
+    (
+        "minecraft:mob_interactable_doors",
+        &Block::MINECRAFT_MOB_INTERACTABLE_DOORS,
+    ),
+    (
+        "minecraft:mooshrooms_spawnable_on",
+        &Block::MINECRAFT_MOOSHROOMS_SPAWNABLE_ON,
+    ),
+    ("minecraft:moss_blocks", &Block::MINECRAFT_MOSS_BLOCKS),
+    (
+        "minecraft:moss_replaceable",
+        &Block::MINECRAFT_MOSS_REPLACEABLE,
+    ),
+    ("minecraft:mud", &Block::MINECRAFT_MUD),
+    (
+        "minecraft:needs_diamond_tool",
+        &Block::MINECRAFT_NEEDS_DIAMOND_TOOL,
+    ),
+    (
+        "minecraft:needs_iron_tool",
+        &Block::MINECRAFT_NEEDS_IRON_TOOL,
+    ),
+    (
+        "minecraft:needs_stone_tool",
+        &Block::MINECRAFT_NEEDS_STONE_TOOL,
+    ),
+    (
+        "minecraft:nether_portal_frame",
+        &Block::MINECRAFT_NETHER_PORTAL_FRAME,
+    ),
+    ("minecraft:nylium", &Block::MINECRAFT_NYLIUM),
+    ("minecraft:oak_logs", &Block::MINECRAFT_OAK_LOGS),
+    (
+        "minecraft:occludes_vibration_signals",
+        &Block::MINECRAFT_OCCLUDES_VIBRATION_SIGNALS,
+    ),
+    ("minecraft:ores", &Block::MINECRAFT_ORES),
+    (
+        "minecraft:overrides_mushroom_light_requirement",
+        &Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
+    ),
+    (
+        "minecraft:overworld_natural_logs",
+        &Block::MINECRAFT_OVERWORLD_NATURAL_LOGS,
+    ),
+    ("minecraft:pale_oak_logs", &Block::MINECRAFT_PALE_OAK_LOGS),
+    (
+        "minecraft:parrots_spawnable_on",
+        &Block::MINECRAFT_PARROTS_SPAWNABLE_ON,
+    ),
+    (
+        "minecraft:piglin_repellents",
+        &Block::MINECRAFT_PIGLIN_REPELLENTS,
+    ),
+    ("minecraft:planks", &Block::MINECRAFT_PLANKS),
+    (
+        "minecraft:polar_bear_immune_to",
+        &Block::MINECRAFT_POLAR_BEAR_IMMUNE_TO,
+    ),
+    (
+        "minecraft:polar_bears_spawnable_on_alternate",
+        &Block::MINECRAFT_POLAR_BEARS_SPAWNABLE_ON_ALTERNATE,
+    ),
+    ("minecraft:poplar_logs", &Block::MINECRAFT_POPLAR_LOGS),
+    ("minecraft:portals", &Block::MINECRAFT_PORTALS),
+    (
+        "minecraft:pressure_plates",
+        &Block::MINECRAFT_PRESSURE_PLATES,
+    ),
+    (
+        "minecraft:prevent_mob_spawning_inside",
+        &Block::MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE,
+    ),
+    (
+        "minecraft:prevents_nearby_leaf_decay",
+        &Block::MINECRAFT_PREVENTS_NEARBY_LEAF_DECAY,
+    ),
+    (
+        "minecraft:rabbits_spawnable_on",
+        &Block::MINECRAFT_RABBITS_SPAWNABLE_ON,
+    ),
+    ("minecraft:rails", &Block::MINECRAFT_RAILS),
+    ("minecraft:redstone_ores", &Block::MINECRAFT_REDSTONE_ORES),
+    ("minecraft:replaceable", &Block::MINECRAFT_REPLACEABLE),
+    (
+        "minecraft:replaceable_by_mushrooms",
+        &Block::MINECRAFT_REPLACEABLE_BY_MUSHROOMS,
+    ),
+    (
+        "minecraft:replaceable_by_trees",
+        &Block::MINECRAFT_REPLACEABLE_BY_TREES,
+    ),
+    (
+        "minecraft:required_for_poplar_leaf_ambience",
+        &Block::MINECRAFT_REQUIRED_FOR_POPLAR_LEAF_AMBIENCE,
+    ),
+    ("minecraft:sand", &Block::MINECRAFT_SAND),
+    ("minecraft:saplings", &Block::MINECRAFT_SAPLINGS),
+    (
+        "minecraft:sculk_growth_inhibitors",
+        &Block::MINECRAFT_SCULK_GROWTH_INHIBITORS,
+    ),
+    (
+        "minecraft:sculk_replaceable",
+        &Block::MINECRAFT_SCULK_REPLACEABLE,
+    ),
+    (
+        "minecraft:sculk_replaceable_world_gen",
+        &Block::MINECRAFT_SCULK_REPLACEABLE_WORLD_GEN,
+    ),
+    (
+        "minecraft:shears_extreme_breaking_speed",
+        &Block::MINECRAFT_SHEARS_EXTREME_BREAKING_SPEED,
+    ),
+    (
+        "minecraft:shears_major_breaking_speed",
+        &Block::MINECRAFT_SHEARS_MAJOR_BREAKING_SPEED,
+    ),
+    (
+        "minecraft:shears_minor_breaking_speed",
+        &Block::MINECRAFT_SHEARS_MINOR_BREAKING_SPEED,
+    ),
+    ("minecraft:shulker_boxes", &Block::MINECRAFT_SHULKER_BOXES),
+    (
+        "minecraft:shulker_does_not_teleport_to",
+        &Block::MINECRAFT_SHULKER_DOES_NOT_TELEPORT_TO,
+    ),
+    ("minecraft:signs", &Block::MINECRAFT_SIGNS),
+    ("minecraft:skulls", &Block::MINECRAFT_SKULLS),
+    ("minecraft:slabs", &Block::MINECRAFT_SLABS),
+    ("minecraft:small_flowers", &Block::MINECRAFT_SMALL_FLOWERS),
+    (
+        "minecraft:smelts_to_glass",
+        &Block::MINECRAFT_SMELTS_TO_GLASS,
+    ),
+    (
+        "minecraft:snaps_goat_horn",
+        &Block::MINECRAFT_SNAPS_GOAT_HORN,
+    ),
+    (
+        "minecraft:sniffer_diggable_block",
+        &Block::MINECRAFT_SNIFFER_DIGGABLE_BLOCK,
+    ),
+    (
+        "minecraft:sniffer_egg_hatch_boost",
+        &Block::MINECRAFT_SNIFFER_EGG_HATCH_BOOST,
+    ),
+    ("minecraft:snow", &Block::MINECRAFT_SNOW),
+    (
+        "minecraft:snow_golem_immune_to",
+        &Block::MINECRAFT_SNOW_GOLEM_IMMUNE_TO,
+    ),
+    (
+        "minecraft:soul_fire_base_blocks",
+        &Block::MINECRAFT_SOUL_FIRE_BASE_BLOCKS,
+    ),
+    (
+        "minecraft:soul_speed_blocks",
+        &Block::MINECRAFT_SOUL_SPEED_BLOCKS,
+    ),
+    (
+        "minecraft:speeds_up_zombie_villager_curing",
+        &Block::MINECRAFT_SPEEDS_UP_ZOMBIE_VILLAGER_CURING,
+    ),
+    ("minecraft:speleothems", &Block::MINECRAFT_SPELEOTHEMS),
+    ("minecraft:spruce_logs", &Block::MINECRAFT_SPRUCE_LOGS),
+    ("minecraft:stairs", &Block::MINECRAFT_STAIRS),
+    ("minecraft:standing_signs", &Block::MINECRAFT_STANDING_SIGNS),
+    ("minecraft:stone_bricks", &Block::MINECRAFT_STONE_BRICKS),
+    ("minecraft:stone_buttons", &Block::MINECRAFT_STONE_BUTTONS),
+    (
+        "minecraft:stone_ore_replaceables",
+        &Block::MINECRAFT_STONE_ORE_REPLACEABLES,
+    ),
+    (
+        "minecraft:stone_pressure_plates",
+        &Block::MINECRAFT_STONE_PRESSURE_PLATES,
+    ),
+    (
+        "minecraft:stray_immune_to",
+        &Block::MINECRAFT_STRAY_IMMUNE_TO,
+    ),
+    (
+        "minecraft:strider_warm_blocks",
+        &Block::MINECRAFT_STRIDER_WARM_BLOCKS,
+    ),
+    (
+        "minecraft:substrate_overworld",
+        &Block::MINECRAFT_SUBSTRATE_OVERWORLD,
+    ),
+    (
+        "minecraft:sulfur_spike_replaceable_blocks",
+        &Block::MINECRAFT_SULFUR_SPIKE_REPLACEABLE_BLOCKS,
+    ),
+    (
+        "minecraft:support_override_cactus_flower",
+        &Block::MINECRAFT_SUPPORT_OVERRIDE_CACTUS_FLOWER,
+    ),
+    (
+        "minecraft:support_override_snow_layer",
+        &Block::MINECRAFT_SUPPORT_OVERRIDE_SNOW_LAYER,
+    ),
+    (
+        "minecraft:supports_azalea",
+        &Block::MINECRAFT_SUPPORTS_AZALEA,
+    ),
+    (
+        "minecraft:supports_bamboo",
+        &Block::MINECRAFT_SUPPORTS_BAMBOO,
+    ),
+    (
+        "minecraft:supports_big_dripleaf",
+        &Block::MINECRAFT_SUPPORTS_BIG_DRIPLEAF,
+    ),
+    (
+        "minecraft:supports_cactus",
+        &Block::MINECRAFT_SUPPORTS_CACTUS,
+    ),
+    (
+        "minecraft:supports_chorus_flower",
+        &Block::MINECRAFT_SUPPORTS_CHORUS_FLOWER,
+    ),
+    (
+        "minecraft:supports_chorus_plant",
+        &Block::MINECRAFT_SUPPORTS_CHORUS_PLANT,
+    ),
+    ("minecraft:supports_cocoa", &Block::MINECRAFT_SUPPORTS_COCOA),
+    (
+        "minecraft:supports_crimson_fungus",
+        &Block::MINECRAFT_SUPPORTS_CRIMSON_FUNGUS,
+    ),
+    (
+        "minecraft:supports_crimson_roots",
+        &Block::MINECRAFT_SUPPORTS_CRIMSON_ROOTS,
+    ),
+    ("minecraft:supports_crops", &Block::MINECRAFT_SUPPORTS_CROPS),
+    (
+        "minecraft:supports_dry_vegetation",
+        &Block::MINECRAFT_SUPPORTS_DRY_VEGETATION,
+    ),
+    (
+        "minecraft:supports_frogspawn",
+        &Block::MINECRAFT_SUPPORTS_FROGSPAWN,
+    ),
+    (
+        "minecraft:supports_hanging_mangrove_propagule",
+        &Block::MINECRAFT_SUPPORTS_HANGING_MANGROVE_PROPAGULE,
+    ),
+    (
+        "minecraft:supports_lily_pad",
+        &Block::MINECRAFT_SUPPORTS_LILY_PAD,
+    ),
+    (
+        "minecraft:supports_mangrove_propagule",
+        &Block::MINECRAFT_SUPPORTS_MANGROVE_PROPAGULE,
+    ),
+    (
+        "minecraft:supports_melon_stem",
+        &Block::MINECRAFT_SUPPORTS_MELON_STEM,
+    ),
+    (
+        "minecraft:supports_melon_stem_fruit",
+        &Block::MINECRAFT_SUPPORTS_MELON_STEM_FRUIT,
+    ),
+    (
+        "minecraft:supports_nether_sprouts",
+        &Block::MINECRAFT_SUPPORTS_NETHER_SPROUTS,
+    ),
+    (
+        "minecraft:supports_nether_wart",
+        &Block::MINECRAFT_SUPPORTS_NETHER_WART,
+    ),
+    (
+        "minecraft:supports_pumpkin_stem",
+        &Block::MINECRAFT_SUPPORTS_PUMPKIN_STEM,
+    ),
+    (
+        "minecraft:supports_pumpkin_stem_fruit",
+        &Block::MINECRAFT_SUPPORTS_PUMPKIN_STEM_FRUIT,
+    ),
+    (
+        "minecraft:supports_small_dripleaf",
+        &Block::MINECRAFT_SUPPORTS_SMALL_DRIPLEAF,
+    ),
+    (
+        "minecraft:supports_stem_crops",
+        &Block::MINECRAFT_SUPPORTS_STEM_CROPS,
+    ),
+    (
+        "minecraft:supports_stem_fruit",
+        &Block::MINECRAFT_SUPPORTS_STEM_FRUIT,
+    ),
+    (
+        "minecraft:supports_sugar_cane",
+        &Block::MINECRAFT_SUPPORTS_SUGAR_CANE,
+    ),
+    (
+        "minecraft:supports_sugar_cane_adjacently",
+        &Block::MINECRAFT_SUPPORTS_SUGAR_CANE_ADJACENTLY,
+    ),
+    (
+        "minecraft:supports_vegetation",
+        &Block::MINECRAFT_SUPPORTS_VEGETATION,
+    ),
+    (
+        "minecraft:supports_warped_fungus",
+        &Block::MINECRAFT_SUPPORTS_WARPED_FUNGUS,
+    ),
+    (
+        "minecraft:supports_warped_roots",
+        &Block::MINECRAFT_SUPPORTS_WARPED_ROOTS,
+    ),
+    (
+        "minecraft:supports_wither_rose",
+        &Block::MINECRAFT_SUPPORTS_WITHER_ROSE,
+    ),
+    (
+        "minecraft:suppresses_bounce",
+        &Block::MINECRAFT_SUPPRESSES_BOUNCE,
+    ),
+    (
+        "minecraft:sword_efficient",
+        &Block::MINECRAFT_SWORD_EFFICIENT,
+    ),
+    (
+        "minecraft:sword_instantly_mines",
+        &Block::MINECRAFT_SWORD_INSTANTLY_MINES,
+    ),
+    ("minecraft:terracotta", &Block::MINECRAFT_TERRACOTTA),
+    (
+        "minecraft:trail_ruins_replaceable",
+        &Block::MINECRAFT_TRAIL_RUINS_REPLACEABLE,
+    ),
+    ("minecraft:trapdoors", &Block::MINECRAFT_TRAPDOORS),
+    (
+        "minecraft:triggers_ambient_desert_dry_vegetation_block_sounds",
+        &Block::MINECRAFT_TRIGGERS_AMBIENT_DESERT_DRY_VEGETATION_BLOCK_SOUNDS,
+    ),
+    (
+        "minecraft:triggers_ambient_desert_sand_block_sounds",
+        &Block::MINECRAFT_TRIGGERS_AMBIENT_DESERT_SAND_BLOCK_SOUNDS,
+    ),
+    (
+        "minecraft:triggers_ambient_dried_ghast_block_sounds",
+        &Block::MINECRAFT_TRIGGERS_AMBIENT_DRIED_GHAST_BLOCK_SOUNDS,
+    ),
+    (
+        "minecraft:turns_into_dirt_path",
+        &Block::MINECRAFT_TURNS_INTO_DIRT_PATH,
+    ),
+    (
+        "minecraft:turns_into_farmland",
+        &Block::MINECRAFT_TURNS_INTO_FARMLAND,
+    ),
+    ("minecraft:uncarvable", &Block::MINECRAFT_UNCARVABLE),
+    (
+        "minecraft:underwater_bonemeals",
+        &Block::MINECRAFT_UNDERWATER_BONEMEALS,
+    ),
+    (
+        "minecraft:unstable_bottom_center",
+        &Block::MINECRAFT_UNSTABLE_BOTTOM_CENTER,
+    ),
+    ("minecraft:valid_spawn", &Block::MINECRAFT_VALID_SPAWN),
+    (
+        "minecraft:vibration_resonators",
+        &Block::MINECRAFT_VIBRATION_RESONATORS,
+    ),
+    (
+        "minecraft:villager_babies_can_jump_on_bed",
+        &Block::MINECRAFT_VILLAGER_BABIES_CAN_JUMP_ON_BED,
+    ),
+    (
+        "minecraft:villagers_can_sleep_on_bed",
+        &Block::MINECRAFT_VILLAGERS_CAN_SLEEP_ON_BED,
+    ),
+    ("minecraft:wall_corals", &Block::MINECRAFT_WALL_CORALS),
+    (
+        "minecraft:wall_hanging_signs",
+        &Block::MINECRAFT_WALL_HANGING_SIGNS,
+    ),
+    (
+        "minecraft:wall_post_override",
+        &Block::MINECRAFT_WALL_POST_OVERRIDE,
+    ),
+    ("minecraft:wall_signs", &Block::MINECRAFT_WALL_SIGNS),
+    ("minecraft:walls", &Block::MINECRAFT_WALLS),
+    ("minecraft:warped_stems", &Block::MINECRAFT_WARPED_STEMS),
+    ("minecraft:wart_blocks", &Block::MINECRAFT_WART_BLOCKS),
+    (
+        "minecraft:washed_away_by_fluids",
+        &Block::MINECRAFT_WASHED_AWAY_BY_FLUIDS,
+    ),
+    ("minecraft:wither_immune", &Block::MINECRAFT_WITHER_IMMUNE),
+    (
+        "minecraft:wither_immune_to",
+        &Block::MINECRAFT_WITHER_IMMUNE_TO,
+    ),
+    (
+        "minecraft:wither_skeleton_immune_to",
+        &Block::MINECRAFT_WITHER_SKELETON_IMMUNE_TO,
+    ),
+    (
+        "minecraft:wither_summon_base_blocks",
+        &Block::MINECRAFT_WITHER_SUMMON_BASE_BLOCKS,
+    ),
+    (
+        "minecraft:wolves_spawnable_on",
+        &Block::MINECRAFT_WOLVES_SPAWNABLE_ON,
+    ),
+    ("minecraft:wooden_buttons", &Block::MINECRAFT_WOODEN_BUTTONS),
+    ("minecraft:wooden_doors", &Block::MINECRAFT_WOODEN_DOORS),
+    ("minecraft:wooden_fences", &Block::MINECRAFT_WOODEN_FENCES),
+    (
+        "minecraft:wooden_pressure_plates",
+        &Block::MINECRAFT_WOODEN_PRESSURE_PLATES,
+    ),
+    ("minecraft:wooden_shelves", &Block::MINECRAFT_WOODEN_SHELVES),
+    ("minecraft:wooden_slabs", &Block::MINECRAFT_WOODEN_SLABS),
+    ("minecraft:wooden_stairs", &Block::MINECRAFT_WOODEN_STAIRS),
+    (
+        "minecraft:wooden_trapdoors",
+        &Block::MINECRAFT_WOODEN_TRAPDOORS,
+    ),
+    ("minecraft:wool", &Block::MINECRAFT_WOOL),
+    ("minecraft:wool_carpets", &Block::MINECRAFT_WOOL_CARPETS),
+    ("minecraft:wool_slabs", &Block::MINECRAFT_WOOL_SLABS),
+    ("minecraft:wool_stairs", &Block::MINECRAFT_WOOL_STAIRS),
+]);
 static DAMAGETYPE_TAG_REFERENCES: &[(&str, &[&str])] = &[
     (
         "minecraft:always_hurts_ender_dragons",
@@ -26094,7 +27232,131 @@ pub mod DamageType {
     );
     pub const MINECRAFT_WITHER_IMMUNE_TO: Tag = (&["drown"], &[6u16], "minecraft:wither_immune_to");
 }
-static DAMAGETYPE_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:always_hurts_ender_dragons" => & DamageType :: MINECRAFT_ALWAYS_HURTS_ENDER_DRAGONS , "minecraft:always_kills_armor_stands" => & DamageType :: MINECRAFT_ALWAYS_KILLS_ARMOR_STANDS , "minecraft:always_most_significant_fall" => & DamageType :: MINECRAFT_ALWAYS_MOST_SIGNIFICANT_FALL , "minecraft:always_triggers_silverfish" => & DamageType :: MINECRAFT_ALWAYS_TRIGGERS_SILVERFISH , "minecraft:avoids_guardian_thorns" => & DamageType :: MINECRAFT_AVOIDS_GUARDIAN_THORNS , "minecraft:burn_from_stepping" => & DamageType :: MINECRAFT_BURN_FROM_STEPPING , "minecraft:burns_armor_stands" => & DamageType :: MINECRAFT_BURNS_ARMOR_STANDS , "minecraft:bypasses_armor" => & DamageType :: MINECRAFT_BYPASSES_ARMOR , "minecraft:bypasses_cooldown" => & DamageType :: MINECRAFT_BYPASSES_COOLDOWN , "minecraft:bypasses_effects" => & DamageType :: MINECRAFT_BYPASSES_EFFECTS , "minecraft:bypasses_enchantments" => & DamageType :: MINECRAFT_BYPASSES_ENCHANTMENTS , "minecraft:bypasses_invulnerability" => & DamageType :: MINECRAFT_BYPASSES_INVULNERABILITY , "minecraft:bypasses_resistance" => & DamageType :: MINECRAFT_BYPASSES_RESISTANCE , "minecraft:bypasses_shield" => & DamageType :: MINECRAFT_BYPASSES_SHIELD , "minecraft:bypasses_wolf_armor" => & DamageType :: MINECRAFT_BYPASSES_WOLF_ARMOR , "minecraft:can_break_armor_stand" => & DamageType :: MINECRAFT_CAN_BREAK_ARMOR_STAND , "minecraft:damages_helmet" => & DamageType :: MINECRAFT_DAMAGES_HELMET , "minecraft:ignites_armor_stands" => & DamageType :: MINECRAFT_IGNITES_ARMOR_STANDS , "minecraft:is_drowning" => & DamageType :: MINECRAFT_IS_DROWNING , "minecraft:is_explosion" => & DamageType :: MINECRAFT_IS_EXPLOSION , "minecraft:is_fall" => & DamageType :: MINECRAFT_IS_FALL , "minecraft:is_fire" => & DamageType :: MINECRAFT_IS_FIRE , "minecraft:is_freezing" => & DamageType :: MINECRAFT_IS_FREEZING , "minecraft:is_lightning" => & DamageType :: MINECRAFT_IS_LIGHTNING , "minecraft:is_player_attack" => & DamageType :: MINECRAFT_IS_PLAYER_ATTACK , "minecraft:is_projectile" => & DamageType :: MINECRAFT_IS_PROJECTILE , "minecraft:mace_smash" => & DamageType :: MINECRAFT_MACE_SMASH , "minecraft:no_anger" => & DamageType :: MINECRAFT_NO_ANGER , "minecraft:no_impact" => & DamageType :: MINECRAFT_NO_IMPACT , "minecraft:no_knockback" => & DamageType :: MINECRAFT_NO_KNOCKBACK , "minecraft:no_wolf_retaliation" => & DamageType :: MINECRAFT_NO_WOLF_RETALIATION , "minecraft:panic_causes" => & DamageType :: MINECRAFT_PANIC_CAUSES , "minecraft:panic_environmental_causes" => & DamageType :: MINECRAFT_PANIC_ENVIRONMENTAL_CAUSES , "minecraft:sulfur_cube_with_block_immune_to" => & DamageType :: MINECRAFT_SULFUR_CUBE_WITH_BLOCK_IMMUNE_TO , "minecraft:witch_resistant_to" => & DamageType :: MINECRAFT_WITCH_RESISTANT_TO , "minecraft:wither_immune_to" => & DamageType :: MINECRAFT_WITHER_IMMUNE_TO };
+static DAMAGETYPE_TAGS: TagMap = TagMap(&[
+    (
+        "minecraft:always_hurts_ender_dragons",
+        &DamageType::MINECRAFT_ALWAYS_HURTS_ENDER_DRAGONS,
+    ),
+    (
+        "minecraft:always_kills_armor_stands",
+        &DamageType::MINECRAFT_ALWAYS_KILLS_ARMOR_STANDS,
+    ),
+    (
+        "minecraft:always_most_significant_fall",
+        &DamageType::MINECRAFT_ALWAYS_MOST_SIGNIFICANT_FALL,
+    ),
+    (
+        "minecraft:always_triggers_silverfish",
+        &DamageType::MINECRAFT_ALWAYS_TRIGGERS_SILVERFISH,
+    ),
+    (
+        "minecraft:avoids_guardian_thorns",
+        &DamageType::MINECRAFT_AVOIDS_GUARDIAN_THORNS,
+    ),
+    (
+        "minecraft:burn_from_stepping",
+        &DamageType::MINECRAFT_BURN_FROM_STEPPING,
+    ),
+    (
+        "minecraft:burns_armor_stands",
+        &DamageType::MINECRAFT_BURNS_ARMOR_STANDS,
+    ),
+    (
+        "minecraft:bypasses_armor",
+        &DamageType::MINECRAFT_BYPASSES_ARMOR,
+    ),
+    (
+        "minecraft:bypasses_cooldown",
+        &DamageType::MINECRAFT_BYPASSES_COOLDOWN,
+    ),
+    (
+        "minecraft:bypasses_effects",
+        &DamageType::MINECRAFT_BYPASSES_EFFECTS,
+    ),
+    (
+        "minecraft:bypasses_enchantments",
+        &DamageType::MINECRAFT_BYPASSES_ENCHANTMENTS,
+    ),
+    (
+        "minecraft:bypasses_invulnerability",
+        &DamageType::MINECRAFT_BYPASSES_INVULNERABILITY,
+    ),
+    (
+        "minecraft:bypasses_resistance",
+        &DamageType::MINECRAFT_BYPASSES_RESISTANCE,
+    ),
+    (
+        "minecraft:bypasses_shield",
+        &DamageType::MINECRAFT_BYPASSES_SHIELD,
+    ),
+    (
+        "minecraft:bypasses_wolf_armor",
+        &DamageType::MINECRAFT_BYPASSES_WOLF_ARMOR,
+    ),
+    (
+        "minecraft:can_break_armor_stand",
+        &DamageType::MINECRAFT_CAN_BREAK_ARMOR_STAND,
+    ),
+    (
+        "minecraft:damages_helmet",
+        &DamageType::MINECRAFT_DAMAGES_HELMET,
+    ),
+    (
+        "minecraft:ignites_armor_stands",
+        &DamageType::MINECRAFT_IGNITES_ARMOR_STANDS,
+    ),
+    ("minecraft:is_drowning", &DamageType::MINECRAFT_IS_DROWNING),
+    (
+        "minecraft:is_explosion",
+        &DamageType::MINECRAFT_IS_EXPLOSION,
+    ),
+    ("minecraft:is_fall", &DamageType::MINECRAFT_IS_FALL),
+    ("minecraft:is_fire", &DamageType::MINECRAFT_IS_FIRE),
+    ("minecraft:is_freezing", &DamageType::MINECRAFT_IS_FREEZING),
+    (
+        "minecraft:is_lightning",
+        &DamageType::MINECRAFT_IS_LIGHTNING,
+    ),
+    (
+        "minecraft:is_player_attack",
+        &DamageType::MINECRAFT_IS_PLAYER_ATTACK,
+    ),
+    (
+        "minecraft:is_projectile",
+        &DamageType::MINECRAFT_IS_PROJECTILE,
+    ),
+    ("minecraft:mace_smash", &DamageType::MINECRAFT_MACE_SMASH),
+    ("minecraft:no_anger", &DamageType::MINECRAFT_NO_ANGER),
+    ("minecraft:no_impact", &DamageType::MINECRAFT_NO_IMPACT),
+    (
+        "minecraft:no_knockback",
+        &DamageType::MINECRAFT_NO_KNOCKBACK,
+    ),
+    (
+        "minecraft:no_wolf_retaliation",
+        &DamageType::MINECRAFT_NO_WOLF_RETALIATION,
+    ),
+    (
+        "minecraft:panic_causes",
+        &DamageType::MINECRAFT_PANIC_CAUSES,
+    ),
+    (
+        "minecraft:panic_environmental_causes",
+        &DamageType::MINECRAFT_PANIC_ENVIRONMENTAL_CAUSES,
+    ),
+    (
+        "minecraft:sulfur_cube_with_block_immune_to",
+        &DamageType::MINECRAFT_SULFUR_CUBE_WITH_BLOCK_IMMUNE_TO,
+    ),
+    (
+        "minecraft:witch_resistant_to",
+        &DamageType::MINECRAFT_WITCH_RESISTANT_TO,
+    ),
+    (
+        "minecraft:wither_immune_to",
+        &DamageType::MINECRAFT_WITHER_IMMUNE_TO,
+    ),
+]);
 #[allow(non_snake_case)]
 pub mod Dialog {
     use super::Tag;
@@ -26102,7 +27364,13 @@ pub mod Dialog {
         (&[], &[], "minecraft:pause_screen_additions");
     pub const MINECRAFT_QUICK_ACTIONS: Tag = (&[], &[], "minecraft:quick_actions");
 }
-static DIALOG_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:pause_screen_additions" => & Dialog :: MINECRAFT_PAUSE_SCREEN_ADDITIONS , "minecraft:quick_actions" => & Dialog :: MINECRAFT_QUICK_ACTIONS };
+static DIALOG_TAGS: TagMap = TagMap(&[
+    (
+        "minecraft:pause_screen_additions",
+        &Dialog::MINECRAFT_PAUSE_SCREEN_ADDITIONS,
+    ),
+    ("minecraft:quick_actions", &Dialog::MINECRAFT_QUICK_ACTIONS),
+]);
 static ENCHANTMENT_TAG_REFERENCES: &[(&str, &[&str])] = &[
     ("minecraft:double_trade_price", &["minecraft:treasure"]),
     ("minecraft:in_enchanting_table", &["minecraft:non_treasure"]),
@@ -26590,7 +27858,112 @@ pub mod Enchantment {
         "minecraft:treasure",
     );
 }
-static ENCHANTMENT_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:entity_auxiliary_movement_enhancements" => & Enchantment :: C_ENTITY_AUXILIARY_MOVEMENT_ENHANCEMENTS , "c:entity_defense_enhancements" => & Enchantment :: C_ENTITY_DEFENSE_ENHANCEMENTS , "c:entity_speed_enhancements" => & Enchantment :: C_ENTITY_SPEED_ENHANCEMENTS , "c:hidden_from_recipe_viewers" => & Enchantment :: C_HIDDEN_FROM_RECIPE_VIEWERS , "c:increase_block_drops" => & Enchantment :: C_INCREASE_BLOCK_DROPS , "c:increase_entity_drops" => & Enchantment :: C_INCREASE_ENTITY_DROPS , "c:weapon_damage_enhancements" => & Enchantment :: C_WEAPON_DAMAGE_ENHANCEMENTS , "minecraft:curse" => & Enchantment :: MINECRAFT_CURSE , "minecraft:double_trade_price" => & Enchantment :: MINECRAFT_DOUBLE_TRADE_PRICE , "minecraft:exclusive_set/armor" => & Enchantment :: MINECRAFT_EXCLUSIVE_SET_ARMOR , "minecraft:exclusive_set/boots" => & Enchantment :: MINECRAFT_EXCLUSIVE_SET_BOOTS , "minecraft:exclusive_set/bow" => & Enchantment :: MINECRAFT_EXCLUSIVE_SET_BOW , "minecraft:exclusive_set/crossbow" => & Enchantment :: MINECRAFT_EXCLUSIVE_SET_CROSSBOW , "minecraft:exclusive_set/damage" => & Enchantment :: MINECRAFT_EXCLUSIVE_SET_DAMAGE , "minecraft:exclusive_set/mining" => & Enchantment :: MINECRAFT_EXCLUSIVE_SET_MINING , "minecraft:exclusive_set/riptide" => & Enchantment :: MINECRAFT_EXCLUSIVE_SET_RIPTIDE , "minecraft:in_enchanting_table" => & Enchantment :: MINECRAFT_IN_ENCHANTING_TABLE , "minecraft:non_treasure" => & Enchantment :: MINECRAFT_NON_TREASURE , "minecraft:on_mob_spawn_equipment" => & Enchantment :: MINECRAFT_ON_MOB_SPAWN_EQUIPMENT , "minecraft:on_random_loot" => & Enchantment :: MINECRAFT_ON_RANDOM_LOOT , "minecraft:on_traded_equipment" => & Enchantment :: MINECRAFT_ON_TRADED_EQUIPMENT , "minecraft:prevents_bee_spawns_when_mining" => & Enchantment :: MINECRAFT_PREVENTS_BEE_SPAWNS_WHEN_MINING , "minecraft:prevents_decorated_pot_shattering" => & Enchantment :: MINECRAFT_PREVENTS_DECORATED_POT_SHATTERING , "minecraft:prevents_ice_melting" => & Enchantment :: MINECRAFT_PREVENTS_ICE_MELTING , "minecraft:prevents_infested_spawns" => & Enchantment :: MINECRAFT_PREVENTS_INFESTED_SPAWNS , "minecraft:smelts_loot" => & Enchantment :: MINECRAFT_SMELTS_LOOT , "minecraft:tooltip_order" => & Enchantment :: MINECRAFT_TOOLTIP_ORDER , "minecraft:tradeable" => & Enchantment :: MINECRAFT_TRADEABLE , "minecraft:treasure" => & Enchantment :: MINECRAFT_TREASURE };
+static ENCHANTMENT_TAGS: TagMap = TagMap(&[
+    (
+        "c:entity_auxiliary_movement_enhancements",
+        &Enchantment::C_ENTITY_AUXILIARY_MOVEMENT_ENHANCEMENTS,
+    ),
+    (
+        "c:entity_defense_enhancements",
+        &Enchantment::C_ENTITY_DEFENSE_ENHANCEMENTS,
+    ),
+    (
+        "c:entity_speed_enhancements",
+        &Enchantment::C_ENTITY_SPEED_ENHANCEMENTS,
+    ),
+    (
+        "c:hidden_from_recipe_viewers",
+        &Enchantment::C_HIDDEN_FROM_RECIPE_VIEWERS,
+    ),
+    (
+        "c:increase_block_drops",
+        &Enchantment::C_INCREASE_BLOCK_DROPS,
+    ),
+    (
+        "c:increase_entity_drops",
+        &Enchantment::C_INCREASE_ENTITY_DROPS,
+    ),
+    (
+        "c:weapon_damage_enhancements",
+        &Enchantment::C_WEAPON_DAMAGE_ENHANCEMENTS,
+    ),
+    ("minecraft:curse", &Enchantment::MINECRAFT_CURSE),
+    (
+        "minecraft:double_trade_price",
+        &Enchantment::MINECRAFT_DOUBLE_TRADE_PRICE,
+    ),
+    (
+        "minecraft:exclusive_set/armor",
+        &Enchantment::MINECRAFT_EXCLUSIVE_SET_ARMOR,
+    ),
+    (
+        "minecraft:exclusive_set/boots",
+        &Enchantment::MINECRAFT_EXCLUSIVE_SET_BOOTS,
+    ),
+    (
+        "minecraft:exclusive_set/bow",
+        &Enchantment::MINECRAFT_EXCLUSIVE_SET_BOW,
+    ),
+    (
+        "minecraft:exclusive_set/crossbow",
+        &Enchantment::MINECRAFT_EXCLUSIVE_SET_CROSSBOW,
+    ),
+    (
+        "minecraft:exclusive_set/damage",
+        &Enchantment::MINECRAFT_EXCLUSIVE_SET_DAMAGE,
+    ),
+    (
+        "minecraft:exclusive_set/mining",
+        &Enchantment::MINECRAFT_EXCLUSIVE_SET_MINING,
+    ),
+    (
+        "minecraft:exclusive_set/riptide",
+        &Enchantment::MINECRAFT_EXCLUSIVE_SET_RIPTIDE,
+    ),
+    (
+        "minecraft:in_enchanting_table",
+        &Enchantment::MINECRAFT_IN_ENCHANTING_TABLE,
+    ),
+    (
+        "minecraft:non_treasure",
+        &Enchantment::MINECRAFT_NON_TREASURE,
+    ),
+    (
+        "minecraft:on_mob_spawn_equipment",
+        &Enchantment::MINECRAFT_ON_MOB_SPAWN_EQUIPMENT,
+    ),
+    (
+        "minecraft:on_random_loot",
+        &Enchantment::MINECRAFT_ON_RANDOM_LOOT,
+    ),
+    (
+        "minecraft:on_traded_equipment",
+        &Enchantment::MINECRAFT_ON_TRADED_EQUIPMENT,
+    ),
+    (
+        "minecraft:prevents_bee_spawns_when_mining",
+        &Enchantment::MINECRAFT_PREVENTS_BEE_SPAWNS_WHEN_MINING,
+    ),
+    (
+        "minecraft:prevents_decorated_pot_shattering",
+        &Enchantment::MINECRAFT_PREVENTS_DECORATED_POT_SHATTERING,
+    ),
+    (
+        "minecraft:prevents_ice_melting",
+        &Enchantment::MINECRAFT_PREVENTS_ICE_MELTING,
+    ),
+    (
+        "minecraft:prevents_infested_spawns",
+        &Enchantment::MINECRAFT_PREVENTS_INFESTED_SPAWNS,
+    ),
+    ("minecraft:smelts_loot", &Enchantment::MINECRAFT_SMELTS_LOOT),
+    (
+        "minecraft:tooltip_order",
+        &Enchantment::MINECRAFT_TOOLTIP_ORDER,
+    ),
+    ("minecraft:tradeable", &Enchantment::MINECRAFT_TRADEABLE),
+    ("minecraft:treasure", &Enchantment::MINECRAFT_TREASURE),
+]);
 static ENTITYTYPE_TAG_REFERENCES: &[(&str, &[&str])] = &[
     ("c:boats", &["minecraft:boat"]),
     ("minecraft:can_breathe_under_water", &["minecraft:undead"]),
@@ -27285,7 +28658,186 @@ pub mod EntityType {
         "minecraft:zombies",
     );
 }
-static ENTITYTYPE_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:boats" => & EntityType :: C_BOATS , "c:bosses" => & EntityType :: C_BOSSES , "c:capturing_not_supported" => & EntityType :: C_CAPTURING_NOT_SUPPORTED , "c:item_frames" => & EntityType :: C_ITEM_FRAMES , "c:minecarts" => & EntityType :: C_MINECARTS , "c:teleporting_not_supported" => & EntityType :: C_TELEPORTING_NOT_SUPPORTED , "minecraft:accepts_iron_golem_gift" => & EntityType :: MINECRAFT_ACCEPTS_IRON_GOLEM_GIFT , "minecraft:aquatic" => & EntityType :: MINECRAFT_AQUATIC , "minecraft:arrows" => & EntityType :: MINECRAFT_ARROWS , "minecraft:arthropod" => & EntityType :: MINECRAFT_ARTHROPOD , "minecraft:axolotl_always_hostiles" => & EntityType :: MINECRAFT_AXOLOTL_ALWAYS_HOSTILES , "minecraft:axolotl_hunt_targets" => & EntityType :: MINECRAFT_AXOLOTL_HUNT_TARGETS , "minecraft:beehive_inhabitors" => & EntityType :: MINECRAFT_BEEHIVE_INHABITORS , "minecraft:boat" => & EntityType :: MINECRAFT_BOAT , "minecraft:burn_in_daylight" => & EntityType :: MINECRAFT_BURN_IN_DAYLIGHT , "minecraft:can_breathe_under_water" => & EntityType :: MINECRAFT_CAN_BREATHE_UNDER_WATER , "minecraft:can_equip_harness" => & EntityType :: MINECRAFT_CAN_EQUIP_HARNESS , "minecraft:can_equip_saddle" => & EntityType :: MINECRAFT_CAN_EQUIP_SADDLE , "minecraft:can_float_while_ridden" => & EntityType :: MINECRAFT_CAN_FLOAT_WHILE_RIDDEN , "minecraft:can_turn_in_boats" => & EntityType :: MINECRAFT_CAN_TURN_IN_BOATS , "minecraft:can_wear_horse_armor" => & EntityType :: MINECRAFT_CAN_WEAR_HORSE_ARMOR , "minecraft:can_wear_nautilus_armor" => & EntityType :: MINECRAFT_CAN_WEAR_NAUTILUS_ARMOR , "minecraft:candidate_for_iron_golem_gift" => & EntityType :: MINECRAFT_CANDIDATE_FOR_IRON_GOLEM_GIFT , "minecraft:cannot_be_age_locked" => & EntityType :: MINECRAFT_CANNOT_BE_AGE_LOCKED , "minecraft:cannot_be_dismounted_by_item_usage" => & EntityType :: MINECRAFT_CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE , "minecraft:cannot_be_pushed_onto_boats" => & EntityType :: MINECRAFT_CANNOT_BE_PUSHED_ONTO_BOATS , "minecraft:deflects_projectiles" => & EntityType :: MINECRAFT_DEFLECTS_PROJECTILES , "minecraft:dismounts_underwater" => & EntityType :: MINECRAFT_DISMOUNTS_UNDERWATER , "minecraft:fall_damage_immune" => & EntityType :: MINECRAFT_FALL_DAMAGE_IMMUNE , "minecraft:followable_friendly_mobs" => & EntityType :: MINECRAFT_FOLLOWABLE_FRIENDLY_MOBS , "minecraft:freeze_hurts_extra_types" => & EntityType :: MINECRAFT_FREEZE_HURTS_EXTRA_TYPES , "minecraft:freeze_immune_entity_types" => & EntityType :: MINECRAFT_FREEZE_IMMUNE_ENTITY_TYPES , "minecraft:frog_food" => & EntityType :: MINECRAFT_FROG_FOOD , "minecraft:ignores_poison_and_regen" => & EntityType :: MINECRAFT_IGNORES_POISON_AND_REGEN , "minecraft:illager" => & EntityType :: MINECRAFT_ILLAGER , "minecraft:illager_friends" => & EntityType :: MINECRAFT_ILLAGER_FRIENDS , "minecraft:immune_to_infested" => & EntityType :: MINECRAFT_IMMUNE_TO_INFESTED , "minecraft:immune_to_oozing" => & EntityType :: MINECRAFT_IMMUNE_TO_OOZING , "minecraft:impact_projectiles" => & EntityType :: MINECRAFT_IMPACT_PROJECTILES , "minecraft:inverted_healing_and_harm" => & EntityType :: MINECRAFT_INVERTED_HEALING_AND_HARM , "minecraft:nautilus_hostiles" => & EntityType :: MINECRAFT_NAUTILUS_HOSTILES , "minecraft:no_anger_from_wind_charge" => & EntityType :: MINECRAFT_NO_ANGER_FROM_WIND_CHARGE , "minecraft:non_controlling_rider" => & EntityType :: MINECRAFT_NON_CONTROLLING_RIDER , "minecraft:not_affected_by_geysers" => & EntityType :: MINECRAFT_NOT_AFFECTED_BY_GEYSERS , "minecraft:not_scary_for_pufferfish" => & EntityType :: MINECRAFT_NOT_SCARY_FOR_PUFFERFISH , "minecraft:powder_snow_walkable_mobs" => & EntityType :: MINECRAFT_POWDER_SNOW_WALKABLE_MOBS , "minecraft:raiders" => & EntityType :: MINECRAFT_RAIDERS , "minecraft:redirectable_projectile" => & EntityType :: MINECRAFT_REDIRECTABLE_PROJECTILE , "minecraft:sensitive_to_bane_of_arthropods" => & EntityType :: MINECRAFT_SENSITIVE_TO_BANE_OF_ARTHROPODS , "minecraft:sensitive_to_impaling" => & EntityType :: MINECRAFT_SENSITIVE_TO_IMPALING , "minecraft:sensitive_to_smite" => & EntityType :: MINECRAFT_SENSITIVE_TO_SMITE , "minecraft:skeletons" => & EntityType :: MINECRAFT_SKELETONS , "minecraft:undead" => & EntityType :: MINECRAFT_UNDEAD , "minecraft:wither_friends" => & EntityType :: MINECRAFT_WITHER_FRIENDS , "minecraft:zombies" => & EntityType :: MINECRAFT_ZOMBIES };
+static ENTITYTYPE_TAGS: TagMap = TagMap(&[
+    ("c:boats", &EntityType::C_BOATS),
+    ("c:bosses", &EntityType::C_BOSSES),
+    (
+        "c:capturing_not_supported",
+        &EntityType::C_CAPTURING_NOT_SUPPORTED,
+    ),
+    ("c:item_frames", &EntityType::C_ITEM_FRAMES),
+    ("c:minecarts", &EntityType::C_MINECARTS),
+    (
+        "c:teleporting_not_supported",
+        &EntityType::C_TELEPORTING_NOT_SUPPORTED,
+    ),
+    (
+        "minecraft:accepts_iron_golem_gift",
+        &EntityType::MINECRAFT_ACCEPTS_IRON_GOLEM_GIFT,
+    ),
+    ("minecraft:aquatic", &EntityType::MINECRAFT_AQUATIC),
+    ("minecraft:arrows", &EntityType::MINECRAFT_ARROWS),
+    ("minecraft:arthropod", &EntityType::MINECRAFT_ARTHROPOD),
+    (
+        "minecraft:axolotl_always_hostiles",
+        &EntityType::MINECRAFT_AXOLOTL_ALWAYS_HOSTILES,
+    ),
+    (
+        "minecraft:axolotl_hunt_targets",
+        &EntityType::MINECRAFT_AXOLOTL_HUNT_TARGETS,
+    ),
+    (
+        "minecraft:beehive_inhabitors",
+        &EntityType::MINECRAFT_BEEHIVE_INHABITORS,
+    ),
+    ("minecraft:boat", &EntityType::MINECRAFT_BOAT),
+    (
+        "minecraft:burn_in_daylight",
+        &EntityType::MINECRAFT_BURN_IN_DAYLIGHT,
+    ),
+    (
+        "minecraft:can_breathe_under_water",
+        &EntityType::MINECRAFT_CAN_BREATHE_UNDER_WATER,
+    ),
+    (
+        "minecraft:can_equip_harness",
+        &EntityType::MINECRAFT_CAN_EQUIP_HARNESS,
+    ),
+    (
+        "minecraft:can_equip_saddle",
+        &EntityType::MINECRAFT_CAN_EQUIP_SADDLE,
+    ),
+    (
+        "minecraft:can_float_while_ridden",
+        &EntityType::MINECRAFT_CAN_FLOAT_WHILE_RIDDEN,
+    ),
+    (
+        "minecraft:can_turn_in_boats",
+        &EntityType::MINECRAFT_CAN_TURN_IN_BOATS,
+    ),
+    (
+        "minecraft:can_wear_horse_armor",
+        &EntityType::MINECRAFT_CAN_WEAR_HORSE_ARMOR,
+    ),
+    (
+        "minecraft:can_wear_nautilus_armor",
+        &EntityType::MINECRAFT_CAN_WEAR_NAUTILUS_ARMOR,
+    ),
+    (
+        "minecraft:candidate_for_iron_golem_gift",
+        &EntityType::MINECRAFT_CANDIDATE_FOR_IRON_GOLEM_GIFT,
+    ),
+    (
+        "minecraft:cannot_be_age_locked",
+        &EntityType::MINECRAFT_CANNOT_BE_AGE_LOCKED,
+    ),
+    (
+        "minecraft:cannot_be_dismounted_by_item_usage",
+        &EntityType::MINECRAFT_CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE,
+    ),
+    (
+        "minecraft:cannot_be_pushed_onto_boats",
+        &EntityType::MINECRAFT_CANNOT_BE_PUSHED_ONTO_BOATS,
+    ),
+    (
+        "minecraft:deflects_projectiles",
+        &EntityType::MINECRAFT_DEFLECTS_PROJECTILES,
+    ),
+    (
+        "minecraft:dismounts_underwater",
+        &EntityType::MINECRAFT_DISMOUNTS_UNDERWATER,
+    ),
+    (
+        "minecraft:fall_damage_immune",
+        &EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE,
+    ),
+    (
+        "minecraft:followable_friendly_mobs",
+        &EntityType::MINECRAFT_FOLLOWABLE_FRIENDLY_MOBS,
+    ),
+    (
+        "minecraft:freeze_hurts_extra_types",
+        &EntityType::MINECRAFT_FREEZE_HURTS_EXTRA_TYPES,
+    ),
+    (
+        "minecraft:freeze_immune_entity_types",
+        &EntityType::MINECRAFT_FREEZE_IMMUNE_ENTITY_TYPES,
+    ),
+    ("minecraft:frog_food", &EntityType::MINECRAFT_FROG_FOOD),
+    (
+        "minecraft:ignores_poison_and_regen",
+        &EntityType::MINECRAFT_IGNORES_POISON_AND_REGEN,
+    ),
+    ("minecraft:illager", &EntityType::MINECRAFT_ILLAGER),
+    (
+        "minecraft:illager_friends",
+        &EntityType::MINECRAFT_ILLAGER_FRIENDS,
+    ),
+    (
+        "minecraft:immune_to_infested",
+        &EntityType::MINECRAFT_IMMUNE_TO_INFESTED,
+    ),
+    (
+        "minecraft:immune_to_oozing",
+        &EntityType::MINECRAFT_IMMUNE_TO_OOZING,
+    ),
+    (
+        "minecraft:impact_projectiles",
+        &EntityType::MINECRAFT_IMPACT_PROJECTILES,
+    ),
+    (
+        "minecraft:inverted_healing_and_harm",
+        &EntityType::MINECRAFT_INVERTED_HEALING_AND_HARM,
+    ),
+    (
+        "minecraft:nautilus_hostiles",
+        &EntityType::MINECRAFT_NAUTILUS_HOSTILES,
+    ),
+    (
+        "minecraft:no_anger_from_wind_charge",
+        &EntityType::MINECRAFT_NO_ANGER_FROM_WIND_CHARGE,
+    ),
+    (
+        "minecraft:non_controlling_rider",
+        &EntityType::MINECRAFT_NON_CONTROLLING_RIDER,
+    ),
+    (
+        "minecraft:not_affected_by_geysers",
+        &EntityType::MINECRAFT_NOT_AFFECTED_BY_GEYSERS,
+    ),
+    (
+        "minecraft:not_scary_for_pufferfish",
+        &EntityType::MINECRAFT_NOT_SCARY_FOR_PUFFERFISH,
+    ),
+    (
+        "minecraft:powder_snow_walkable_mobs",
+        &EntityType::MINECRAFT_POWDER_SNOW_WALKABLE_MOBS,
+    ),
+    ("minecraft:raiders", &EntityType::MINECRAFT_RAIDERS),
+    (
+        "minecraft:redirectable_projectile",
+        &EntityType::MINECRAFT_REDIRECTABLE_PROJECTILE,
+    ),
+    (
+        "minecraft:sensitive_to_bane_of_arthropods",
+        &EntityType::MINECRAFT_SENSITIVE_TO_BANE_OF_ARTHROPODS,
+    ),
+    (
+        "minecraft:sensitive_to_impaling",
+        &EntityType::MINECRAFT_SENSITIVE_TO_IMPALING,
+    ),
+    (
+        "minecraft:sensitive_to_smite",
+        &EntityType::MINECRAFT_SENSITIVE_TO_SMITE,
+    ),
+    ("minecraft:skeletons", &EntityType::MINECRAFT_SKELETONS),
+    ("minecraft:undead", &EntityType::MINECRAFT_UNDEAD),
+    (
+        "minecraft:wither_friends",
+        &EntityType::MINECRAFT_WITHER_FRIENDS,
+    ),
+    ("minecraft:zombies", &EntityType::MINECRAFT_ZOMBIES),
+]);
 static FLUID_TAG_REFERENCES: &[(&str, &[&str])] = &[
     ("c:lava", &["minecraft:lava"]),
     ("c:water", &["minecraft:water"]),
@@ -27342,7 +28894,57 @@ pub mod Fluid {
         "minecraft:water",
     );
 }
-static FLUID_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:beetroot_soup" => & Fluid :: C_BEETROOT_SOUP , "c:experience" => & Fluid :: C_EXPERIENCE , "c:gaseous" => & Fluid :: C_GASEOUS , "c:hidden_from_recipe_viewers" => & Fluid :: C_HIDDEN_FROM_RECIPE_VIEWERS , "c:honey" => & Fluid :: C_HONEY , "c:lava" => & Fluid :: C_LAVA , "c:milk" => & Fluid :: C_MILK , "c:mushroom_stew" => & Fluid :: C_MUSHROOM_STEW , "c:potion" => & Fluid :: C_POTION , "c:rabbit_stew" => & Fluid :: C_RABBIT_STEW , "c:suspicious_stew" => & Fluid :: C_SUSPICIOUS_STEW , "c:water" => & Fluid :: C_WATER , "minecraft:axolotl_tries_to_find" => & Fluid :: MINECRAFT_AXOLOTL_TRIES_TO_FIND , "minecraft:bubble_column_can_occupy" => & Fluid :: MINECRAFT_BUBBLE_COLUMN_CAN_OCCUPY , "minecraft:dolphin_tries_to_find" => & Fluid :: MINECRAFT_DOLPHIN_TRIES_TO_FIND , "minecraft:entity_floatable" => & Fluid :: MINECRAFT_ENTITY_FLOATABLE , "minecraft:frog_tries_to_find_land_near" => & Fluid :: MINECRAFT_FROG_TRIES_TO_FIND_LAND_NEAR , "minecraft:lava" => & Fluid :: MINECRAFT_LAVA , "minecraft:supports_frogspawn" => & Fluid :: MINECRAFT_SUPPORTS_FROGSPAWN , "minecraft:supports_lily_pad" => & Fluid :: MINECRAFT_SUPPORTS_LILY_PAD , "minecraft:supports_sugar_cane_adjacently" => & Fluid :: MINECRAFT_SUPPORTS_SUGAR_CANE_ADJACENTLY , "minecraft:water" => & Fluid :: MINECRAFT_WATER };
+static FLUID_TAGS: TagMap = TagMap(&[
+    ("c:beetroot_soup", &Fluid::C_BEETROOT_SOUP),
+    ("c:experience", &Fluid::C_EXPERIENCE),
+    ("c:gaseous", &Fluid::C_GASEOUS),
+    (
+        "c:hidden_from_recipe_viewers",
+        &Fluid::C_HIDDEN_FROM_RECIPE_VIEWERS,
+    ),
+    ("c:honey", &Fluid::C_HONEY),
+    ("c:lava", &Fluid::C_LAVA),
+    ("c:milk", &Fluid::C_MILK),
+    ("c:mushroom_stew", &Fluid::C_MUSHROOM_STEW),
+    ("c:potion", &Fluid::C_POTION),
+    ("c:rabbit_stew", &Fluid::C_RABBIT_STEW),
+    ("c:suspicious_stew", &Fluid::C_SUSPICIOUS_STEW),
+    ("c:water", &Fluid::C_WATER),
+    (
+        "minecraft:axolotl_tries_to_find",
+        &Fluid::MINECRAFT_AXOLOTL_TRIES_TO_FIND,
+    ),
+    (
+        "minecraft:bubble_column_can_occupy",
+        &Fluid::MINECRAFT_BUBBLE_COLUMN_CAN_OCCUPY,
+    ),
+    (
+        "minecraft:dolphin_tries_to_find",
+        &Fluid::MINECRAFT_DOLPHIN_TRIES_TO_FIND,
+    ),
+    (
+        "minecraft:entity_floatable",
+        &Fluid::MINECRAFT_ENTITY_FLOATABLE,
+    ),
+    (
+        "minecraft:frog_tries_to_find_land_near",
+        &Fluid::MINECRAFT_FROG_TRIES_TO_FIND_LAND_NEAR,
+    ),
+    ("minecraft:lava", &Fluid::MINECRAFT_LAVA),
+    (
+        "minecraft:supports_frogspawn",
+        &Fluid::MINECRAFT_SUPPORTS_FROGSPAWN,
+    ),
+    (
+        "minecraft:supports_lily_pad",
+        &Fluid::MINECRAFT_SUPPORTS_LILY_PAD,
+    ),
+    (
+        "minecraft:supports_sugar_cane_adjacently",
+        &Fluid::MINECRAFT_SUPPORTS_SUGAR_CANE_ADJACENTLY,
+    ),
+    ("minecraft:water", &Fluid::MINECRAFT_WATER),
+]);
 static GAMEEVENT_TAG_REFERENCES: &[(&str, &[&str])] = &[(
     "minecraft:warden_can_listen",
     &["minecraft:shrieker_can_listen"],
@@ -27507,7 +29109,25 @@ pub mod GameEvent {
         "minecraft:warden_can_listen",
     );
 }
-static GAMEEVENT_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:allay_can_listen" => & GameEvent :: MINECRAFT_ALLAY_CAN_LISTEN , "minecraft:ignore_vibrations_sneaking" => & GameEvent :: MINECRAFT_IGNORE_VIBRATIONS_SNEAKING , "minecraft:shrieker_can_listen" => & GameEvent :: MINECRAFT_SHRIEKER_CAN_LISTEN , "minecraft:vibrations" => & GameEvent :: MINECRAFT_VIBRATIONS , "minecraft:warden_can_listen" => & GameEvent :: MINECRAFT_WARDEN_CAN_LISTEN };
+static GAMEEVENT_TAGS: TagMap = TagMap(&[
+    (
+        "minecraft:allay_can_listen",
+        &GameEvent::MINECRAFT_ALLAY_CAN_LISTEN,
+    ),
+    (
+        "minecraft:ignore_vibrations_sneaking",
+        &GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING,
+    ),
+    (
+        "minecraft:shrieker_can_listen",
+        &GameEvent::MINECRAFT_SHRIEKER_CAN_LISTEN,
+    ),
+    ("minecraft:vibrations", &GameEvent::MINECRAFT_VIBRATIONS),
+    (
+        "minecraft:warden_can_listen",
+        &GameEvent::MINECRAFT_WARDEN_CAN_LISTEN,
+    ),
+]);
 static INSTRUMENT_TAG_REFERENCES: &[(&str, &[&str])] = &[(
     "minecraft:goat_horns",
     &[
@@ -27553,7 +29173,17 @@ pub mod Instrument {
         "minecraft:screaming_goat_horns",
     );
 }
-static INSTRUMENT_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:goat_horns" => & Instrument :: MINECRAFT_GOAT_HORNS , "minecraft:regular_goat_horns" => & Instrument :: MINECRAFT_REGULAR_GOAT_HORNS , "minecraft:screaming_goat_horns" => & Instrument :: MINECRAFT_SCREAMING_GOAT_HORNS };
+static INSTRUMENT_TAGS: TagMap = TagMap(&[
+    ("minecraft:goat_horns", &Instrument::MINECRAFT_GOAT_HORNS),
+    (
+        "minecraft:regular_goat_horns",
+        &Instrument::MINECRAFT_REGULAR_GOAT_HORNS,
+    ),
+    (
+        "minecraft:screaming_goat_horns",
+        &Instrument::MINECRAFT_SCREAMING_GOAT_HORNS,
+    ),
+]);
 static ITEM_TAG_DEFINITIONS: &[(&str, &[&str])] = &[
     (
         "c:animal_foods",
@@ -39778,7 +41408,907 @@ pub mod Item {
     pub const MINECRAFT_ZOMBIE_HORSE_FOOD: Tag =
         (&["red_mushroom"], &[318u16], "minecraft:zombie_horse_food");
 }
-static ITEM_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:animal_foods" => & Item :: C_ANIMAL_FOODS , "c:armors" => & Item :: C_ARMORS , "c:armors/horse" => & Item :: C_ARMORS_HORSE , "c:armors/humanoid" => & Item :: C_ARMORS_HUMANOID , "c:armors/nautilus" => & Item :: C_ARMORS_NAUTILUS , "c:armors/wolf" => & Item :: C_ARMORS_WOLF , "c:barrels" => & Item :: C_BARRELS , "c:barrels/wooden" => & Item :: C_BARRELS_WOODEN , "c:bars" => & Item :: C_BARS , "c:bars/copper" => & Item :: C_BARS_COPPER , "c:bars/iron" => & Item :: C_BARS_IRON , "c:bones" => & Item :: C_BONES , "c:bookshelves" => & Item :: C_BOOKSHELVES , "c:bricks" => & Item :: C_BRICKS , "c:bricks/nether" => & Item :: C_BRICKS_NETHER , "c:bricks/normal" => & Item :: C_BRICKS_NORMAL , "c:bricks/resin" => & Item :: C_BRICKS_RESIN , "c:buckets" => & Item :: C_BUCKETS , "c:buckets/empty" => & Item :: C_BUCKETS_EMPTY , "c:buckets/entity_dry" => & Item :: C_BUCKETS_ENTITY_DRY , "c:buckets/entity_water" => & Item :: C_BUCKETS_ENTITY_WATER , "c:buckets/lava" => & Item :: C_BUCKETS_LAVA , "c:buckets/milk" => & Item :: C_BUCKETS_MILK , "c:buckets/powder_snow" => & Item :: C_BUCKETS_POWDER_SNOW , "c:buckets/water" => & Item :: C_BUCKETS_WATER , "c:budding_blocks" => & Item :: C_BUDDING_BLOCKS , "c:buds" => & Item :: C_BUDS , "c:chains" => & Item :: C_CHAINS , "c:chests" => & Item :: C_CHESTS , "c:chests/ender" => & Item :: C_CHESTS_ENDER , "c:chests/trapped" => & Item :: C_CHESTS_TRAPPED , "c:chests/wooden" => & Item :: C_CHESTS_WOODEN , "c:clumps" => & Item :: C_CLUMPS , "c:clumps/resin" => & Item :: C_CLUMPS_RESIN , "c:clusters" => & Item :: C_CLUSTERS , "c:cobblestones" => & Item :: C_COBBLESTONES , "c:cobblestones/deepslate" => & Item :: C_COBBLESTONES_DEEPSLATE , "c:cobblestones/infested" => & Item :: C_COBBLESTONES_INFESTED , "c:cobblestones/mossy" => & Item :: C_COBBLESTONES_MOSSY , "c:cobblestones/normal" => & Item :: C_COBBLESTONES_NORMAL , "c:concrete_powders" => & Item :: C_CONCRETE_POWDERS , "c:concretes" => & Item :: C_CONCRETES , "c:crops" => & Item :: C_CROPS , "c:crops/beetroot" => & Item :: C_CROPS_BEETROOT , "c:crops/cactus" => & Item :: C_CROPS_CACTUS , "c:crops/carrot" => & Item :: C_CROPS_CARROT , "c:crops/cocoa_bean" => & Item :: C_CROPS_COCOA_BEAN , "c:crops/melon" => & Item :: C_CROPS_MELON , "c:crops/nether_wart" => & Item :: C_CROPS_NETHER_WART , "c:crops/potato" => & Item :: C_CROPS_POTATO , "c:crops/pumpkin" => & Item :: C_CROPS_PUMPKIN , "c:crops/sugar_cane" => & Item :: C_CROPS_SUGAR_CANE , "c:crops/wheat" => & Item :: C_CROPS_WHEAT , "c:drink_containing/bottle" => & Item :: C_DRINK_CONTAINING_BOTTLE , "c:drink_containing/bucket" => & Item :: C_DRINK_CONTAINING_BUCKET , "c:drinks" => & Item :: C_DRINKS , "c:drinks/honey" => & Item :: C_DRINKS_HONEY , "c:drinks/juice" => & Item :: C_DRINKS_JUICE , "c:drinks/magic" => & Item :: C_DRINKS_MAGIC , "c:drinks/milk" => & Item :: C_DRINKS_MILK , "c:drinks/ominous" => & Item :: C_DRINKS_OMINOUS , "c:drinks/water" => & Item :: C_DRINKS_WATER , "c:drinks/watery" => & Item :: C_DRINKS_WATERY , "c:dusts" => & Item :: C_DUSTS , "c:dusts/glowstone" => & Item :: C_DUSTS_GLOWSTONE , "c:dusts/redstone" => & Item :: C_DUSTS_REDSTONE , "c:dyeable" => & Item :: C_DYEABLE , "c:dyeable/dynamic" => & Item :: C_DYEABLE_DYNAMIC , "c:dyeable/simple" => & Item :: C_DYEABLE_SIMPLE , "c:dyeable/simple/redyeable" => & Item :: C_DYEABLE_SIMPLE_REDYEABLE , "c:dyeable/simple/undyed" => & Item :: C_DYEABLE_SIMPLE_UNDYED , "c:dyed" => & Item :: C_DYED , "c:dyed/black" => & Item :: C_DYED_BLACK , "c:dyed/blue" => & Item :: C_DYED_BLUE , "c:dyed/brown" => & Item :: C_DYED_BROWN , "c:dyed/cyan" => & Item :: C_DYED_CYAN , "c:dyed/gray" => & Item :: C_DYED_GRAY , "c:dyed/green" => & Item :: C_DYED_GREEN , "c:dyed/light_blue" => & Item :: C_DYED_LIGHT_BLUE , "c:dyed/light_gray" => & Item :: C_DYED_LIGHT_GRAY , "c:dyed/lime" => & Item :: C_DYED_LIME , "c:dyed/magenta" => & Item :: C_DYED_MAGENTA , "c:dyed/orange" => & Item :: C_DYED_ORANGE , "c:dyed/pink" => & Item :: C_DYED_PINK , "c:dyed/purple" => & Item :: C_DYED_PURPLE , "c:dyed/red" => & Item :: C_DYED_RED , "c:dyed/white" => & Item :: C_DYED_WHITE , "c:dyed/yellow" => & Item :: C_DYED_YELLOW , "c:dyes" => & Item :: C_DYES , "c:dyes/black" => & Item :: C_DYES_BLACK , "c:dyes/blue" => & Item :: C_DYES_BLUE , "c:dyes/brown" => & Item :: C_DYES_BROWN , "c:dyes/cyan" => & Item :: C_DYES_CYAN , "c:dyes/gray" => & Item :: C_DYES_GRAY , "c:dyes/green" => & Item :: C_DYES_GREEN , "c:dyes/light_blue" => & Item :: C_DYES_LIGHT_BLUE , "c:dyes/light_gray" => & Item :: C_DYES_LIGHT_GRAY , "c:dyes/lime" => & Item :: C_DYES_LIME , "c:dyes/magenta" => & Item :: C_DYES_MAGENTA , "c:dyes/orange" => & Item :: C_DYES_ORANGE , "c:dyes/pink" => & Item :: C_DYES_PINK , "c:dyes/purple" => & Item :: C_DYES_PURPLE , "c:dyes/red" => & Item :: C_DYES_RED , "c:dyes/white" => & Item :: C_DYES_WHITE , "c:dyes/yellow" => & Item :: C_DYES_YELLOW , "c:eggs" => & Item :: C_EGGS , "c:enchantables" => & Item :: C_ENCHANTABLES , "c:end_stones" => & Item :: C_END_STONES , "c:ender_pearls" => & Item :: C_ENDER_PEARLS , "c:feathers" => & Item :: C_FEATHERS , "c:fence_gates" => & Item :: C_FENCE_GATES , "c:fence_gates/wooden" => & Item :: C_FENCE_GATES_WOODEN , "c:fences" => & Item :: C_FENCES , "c:fences/nether_brick" => & Item :: C_FENCES_NETHER_BRICK , "c:fences/wooden" => & Item :: C_FENCES_WOODEN , "c:fertilizers" => & Item :: C_FERTILIZERS , "c:flowers" => & Item :: C_FLOWERS , "c:flowers/small" => & Item :: C_FLOWERS_SMALL , "c:flowers/tall" => & Item :: C_FLOWERS_TALL , "c:foods" => & Item :: C_FOODS , "c:foods/berry" => & Item :: C_FOODS_BERRY , "c:foods/bread" => & Item :: C_FOODS_BREAD , "c:foods/candy" => & Item :: C_FOODS_CANDY , "c:foods/cooked_fish" => & Item :: C_FOODS_COOKED_FISH , "c:foods/cooked_meat" => & Item :: C_FOODS_COOKED_MEAT , "c:foods/cookie" => & Item :: C_FOODS_COOKIE , "c:foods/dough" => & Item :: C_FOODS_DOUGH , "c:foods/edible_when_placed" => & Item :: C_FOODS_EDIBLE_WHEN_PLACED , "c:foods/food_poisoning" => & Item :: C_FOODS_FOOD_POISONING , "c:foods/fruit" => & Item :: C_FOODS_FRUIT , "c:foods/golden" => & Item :: C_FOODS_GOLDEN , "c:foods/pie" => & Item :: C_FOODS_PIE , "c:foods/raw_fish" => & Item :: C_FOODS_RAW_FISH , "c:foods/raw_meat" => & Item :: C_FOODS_RAW_MEAT , "c:foods/soup" => & Item :: C_FOODS_SOUP , "c:foods/vegetable" => & Item :: C_FOODS_VEGETABLE , "c:froglights" => & Item :: C_FROGLIGHTS , "c:gems" => & Item :: C_GEMS , "c:gems/amethyst" => & Item :: C_GEMS_AMETHYST , "c:gems/diamond" => & Item :: C_GEMS_DIAMOND , "c:gems/emerald" => & Item :: C_GEMS_EMERALD , "c:gems/lapis" => & Item :: C_GEMS_LAPIS , "c:gems/prismarine" => & Item :: C_GEMS_PRISMARINE , "c:gems/quartz" => & Item :: C_GEMS_QUARTZ , "c:glass_blocks" => & Item :: C_GLASS_BLOCKS , "c:glass_blocks/cheap" => & Item :: C_GLASS_BLOCKS_CHEAP , "c:glass_blocks/colorless" => & Item :: C_GLASS_BLOCKS_COLORLESS , "c:glass_blocks/tinted" => & Item :: C_GLASS_BLOCKS_TINTED , "c:glass_panes" => & Item :: C_GLASS_PANES , "c:glass_panes/colorless" => & Item :: C_GLASS_PANES_COLORLESS , "c:glazed_terracottas" => & Item :: C_GLAZED_TERRACOTTAS , "c:gravels" => & Item :: C_GRAVELS , "c:gunpowders" => & Item :: C_GUNPOWDERS , "c:hidden_from_recipe_viewers" => & Item :: C_HIDDEN_FROM_RECIPE_VIEWERS , "c:ingots" => & Item :: C_INGOTS , "c:ingots/copper" => & Item :: C_INGOTS_COPPER , "c:ingots/gold" => & Item :: C_INGOTS_GOLD , "c:ingots/iron" => & Item :: C_INGOTS_IRON , "c:ingots/netherite" => & Item :: C_INGOTS_NETHERITE , "c:leathers" => & Item :: C_LEATHERS , "c:mushrooms" => & Item :: C_MUSHROOMS , "c:music_discs" => & Item :: C_MUSIC_DISCS , "c:natural_logs" => & Item :: C_NATURAL_LOGS , "c:natural_logs/nether" => & Item :: C_NATURAL_LOGS_NETHER , "c:natural_logs/overworld" => & Item :: C_NATURAL_LOGS_OVERWORLD , "c:natural_woods" => & Item :: C_NATURAL_WOODS , "c:nether_stars" => & Item :: C_NETHER_STARS , "c:netherracks" => & Item :: C_NETHERRACKS , "c:nuggets" => & Item :: C_NUGGETS , "c:nuggets/copper" => & Item :: C_NUGGETS_COPPER , "c:nuggets/gold" => & Item :: C_NUGGETS_GOLD , "c:nuggets/iron" => & Item :: C_NUGGETS_IRON , "c:obsidians" => & Item :: C_OBSIDIANS , "c:obsidians/crying" => & Item :: C_OBSIDIANS_CRYING , "c:obsidians/normal" => & Item :: C_OBSIDIANS_NORMAL , "c:ore_bearing_ground/deepslate" => & Item :: C_ORE_BEARING_GROUND_DEEPSLATE , "c:ore_bearing_ground/netherrack" => & Item :: C_ORE_BEARING_GROUND_NETHERRACK , "c:ore_bearing_ground/stone" => & Item :: C_ORE_BEARING_GROUND_STONE , "c:ore_rates/dense" => & Item :: C_ORE_RATES_DENSE , "c:ore_rates/singular" => & Item :: C_ORE_RATES_SINGULAR , "c:ore_rates/sparse" => & Item :: C_ORE_RATES_SPARSE , "c:ores" => & Item :: C_ORES , "c:ores/coal" => & Item :: C_ORES_COAL , "c:ores/copper" => & Item :: C_ORES_COPPER , "c:ores/diamond" => & Item :: C_ORES_DIAMOND , "c:ores/emerald" => & Item :: C_ORES_EMERALD , "c:ores/gold" => & Item :: C_ORES_GOLD , "c:ores/iron" => & Item :: C_ORES_IRON , "c:ores/lapis" => & Item :: C_ORES_LAPIS , "c:ores/netherite_scrap" => & Item :: C_ORES_NETHERITE_SCRAP , "c:ores/quartz" => & Item :: C_ORES_QUARTZ , "c:ores/redstone" => & Item :: C_ORES_REDSTONE , "c:ores_in_ground/deepslate" => & Item :: C_ORES_IN_GROUND_DEEPSLATE , "c:ores_in_ground/netherrack" => & Item :: C_ORES_IN_GROUND_NETHERRACK , "c:ores_in_ground/stone" => & Item :: C_ORES_IN_GROUND_STONE , "c:player_workstations/crafting_tables" => & Item :: C_PLAYER_WORKSTATIONS_CRAFTING_TABLES , "c:player_workstations/furnaces" => & Item :: C_PLAYER_WORKSTATIONS_FURNACES , "c:potions" => & Item :: C_POTIONS , "c:potions/bottle" => & Item :: C_POTIONS_BOTTLE , "c:pumpkins" => & Item :: C_PUMPKINS , "c:pumpkins/carved" => & Item :: C_PUMPKINS_CARVED , "c:pumpkins/jack_o_lanterns" => & Item :: C_PUMPKINS_JACK_O_LANTERNS , "c:pumpkins/normal" => & Item :: C_PUMPKINS_NORMAL , "c:raw_materials" => & Item :: C_RAW_MATERIALS , "c:raw_materials/copper" => & Item :: C_RAW_MATERIALS_COPPER , "c:raw_materials/gold" => & Item :: C_RAW_MATERIALS_GOLD , "c:raw_materials/iron" => & Item :: C_RAW_MATERIALS_IRON , "c:rods" => & Item :: C_RODS , "c:rods/blaze" => & Item :: C_RODS_BLAZE , "c:rods/breeze" => & Item :: C_RODS_BREEZE , "c:rods/wooden" => & Item :: C_RODS_WOODEN , "c:ropes" => & Item :: C_ROPES , "c:sands" => & Item :: C_SANDS , "c:sands/colorless" => & Item :: C_SANDS_COLORLESS , "c:sands/red" => & Item :: C_SANDS_RED , "c:sandstone/blocks" => & Item :: C_SANDSTONE_BLOCKS , "c:sandstone/red_blocks" => & Item :: C_SANDSTONE_RED_BLOCKS , "c:sandstone/red_slabs" => & Item :: C_SANDSTONE_RED_SLABS , "c:sandstone/red_stairs" => & Item :: C_SANDSTONE_RED_STAIRS , "c:sandstone/slabs" => & Item :: C_SANDSTONE_SLABS , "c:sandstone/stairs" => & Item :: C_SANDSTONE_STAIRS , "c:sandstone/uncolored_blocks" => & Item :: C_SANDSTONE_UNCOLORED_BLOCKS , "c:sandstone/uncolored_slabs" => & Item :: C_SANDSTONE_UNCOLORED_SLABS , "c:sandstone/uncolored_stairs" => & Item :: C_SANDSTONE_UNCOLORED_STAIRS , "c:seeds" => & Item :: C_SEEDS , "c:seeds/beetroot" => & Item :: C_SEEDS_BEETROOT , "c:seeds/melon" => & Item :: C_SEEDS_MELON , "c:seeds/pitcher_plant" => & Item :: C_SEEDS_PITCHER_PLANT , "c:seeds/pumpkin" => & Item :: C_SEEDS_PUMPKIN , "c:seeds/torchflower" => & Item :: C_SEEDS_TORCHFLOWER , "c:seeds/wheat" => & Item :: C_SEEDS_WHEAT , "c:shulker_boxes" => & Item :: C_SHULKER_BOXES , "c:slime_balls" => & Item :: C_SLIME_BALLS , "c:stones" => & Item :: C_STONES , "c:storage_blocks" => & Item :: C_STORAGE_BLOCKS , "c:storage_blocks/bone_meal" => & Item :: C_STORAGE_BLOCKS_BONE_MEAL , "c:storage_blocks/coal" => & Item :: C_STORAGE_BLOCKS_COAL , "c:storage_blocks/copper" => & Item :: C_STORAGE_BLOCKS_COPPER , "c:storage_blocks/diamond" => & Item :: C_STORAGE_BLOCKS_DIAMOND , "c:storage_blocks/dried_kelp" => & Item :: C_STORAGE_BLOCKS_DRIED_KELP , "c:storage_blocks/emerald" => & Item :: C_STORAGE_BLOCKS_EMERALD , "c:storage_blocks/gold" => & Item :: C_STORAGE_BLOCKS_GOLD , "c:storage_blocks/iron" => & Item :: C_STORAGE_BLOCKS_IRON , "c:storage_blocks/lapis" => & Item :: C_STORAGE_BLOCKS_LAPIS , "c:storage_blocks/netherite" => & Item :: C_STORAGE_BLOCKS_NETHERITE , "c:storage_blocks/raw_copper" => & Item :: C_STORAGE_BLOCKS_RAW_COPPER , "c:storage_blocks/raw_gold" => & Item :: C_STORAGE_BLOCKS_RAW_GOLD , "c:storage_blocks/raw_iron" => & Item :: C_STORAGE_BLOCKS_RAW_IRON , "c:storage_blocks/redstone" => & Item :: C_STORAGE_BLOCKS_REDSTONE , "c:storage_blocks/resin" => & Item :: C_STORAGE_BLOCKS_RESIN , "c:storage_blocks/slime" => & Item :: C_STORAGE_BLOCKS_SLIME , "c:storage_blocks/wheat" => & Item :: C_STORAGE_BLOCKS_WHEAT , "c:strings" => & Item :: C_STRINGS , "c:stripped_logs" => & Item :: C_STRIPPED_LOGS , "c:stripped_woods" => & Item :: C_STRIPPED_WOODS , "c:tools" => & Item :: C_TOOLS , "c:tools/bow" => & Item :: C_TOOLS_BOW , "c:tools/brush" => & Item :: C_TOOLS_BRUSH , "c:tools/crossbow" => & Item :: C_TOOLS_CROSSBOW , "c:tools/fishing_rod" => & Item :: C_TOOLS_FISHING_ROD , "c:tools/igniter" => & Item :: C_TOOLS_IGNITER , "c:tools/mace" => & Item :: C_TOOLS_MACE , "c:tools/melee_weapon" => & Item :: C_TOOLS_MELEE_WEAPON , "c:tools/mining_tool" => & Item :: C_TOOLS_MINING_TOOL , "c:tools/ranged_weapon" => & Item :: C_TOOLS_RANGED_WEAPON , "c:tools/shear" => & Item :: C_TOOLS_SHEAR , "c:tools/shield" => & Item :: C_TOOLS_SHIELD , "c:tools/trident" => & Item :: C_TOOLS_TRIDENT , "c:tools/wrench" => & Item :: C_TOOLS_WRENCH , "c:villager_job_sites" => & Item :: C_VILLAGER_JOB_SITES , "minecraft:acacia_logs" => & Item :: MINECRAFT_ACACIA_LOGS , "minecraft:anvil" => & Item :: MINECRAFT_ANVIL , "minecraft:armadillo_food" => & Item :: MINECRAFT_ARMADILLO_FOOD , "minecraft:arrows" => & Item :: MINECRAFT_ARROWS , "minecraft:axes" => & Item :: MINECRAFT_AXES , "minecraft:axolotl_food" => & Item :: MINECRAFT_AXOLOTL_FOOD , "minecraft:bamboo_blocks" => & Item :: MINECRAFT_BAMBOO_BLOCKS , "minecraft:banners" => & Item :: MINECRAFT_BANNERS , "minecraft:bars" => & Item :: MINECRAFT_BARS , "minecraft:beacon_payment_items" => & Item :: MINECRAFT_BEACON_PAYMENT_ITEMS , "minecraft:beds" => & Item :: MINECRAFT_BEDS , "minecraft:bee_food" => & Item :: MINECRAFT_BEE_FOOD , "minecraft:birch_logs" => & Item :: MINECRAFT_BIRCH_LOGS , "minecraft:boats" => & Item :: MINECRAFT_BOATS , "minecraft:book_cloning_target" => & Item :: MINECRAFT_BOOK_CLONING_TARGET , "minecraft:bookshelf_books" => & Item :: MINECRAFT_BOOKSHELF_BOOKS , "minecraft:breaks_decorated_pots" => & Item :: MINECRAFT_BREAKS_DECORATED_POTS , "minecraft:brewing_potion_inputs" => & Item :: MINECRAFT_BREWING_POTION_INPUTS , "minecraft:bundles" => & Item :: MINECRAFT_BUNDLES , "minecraft:buttons" => & Item :: MINECRAFT_BUTTONS , "minecraft:camel_food" => & Item :: MINECRAFT_CAMEL_FOOD , "minecraft:camel_husk_food" => & Item :: MINECRAFT_CAMEL_HUSK_FOOD , "minecraft:candles" => & Item :: MINECRAFT_CANDLES , "minecraft:cat_collar_dyes" => & Item :: MINECRAFT_CAT_COLLAR_DYES , "minecraft:cat_food" => & Item :: MINECRAFT_CAT_FOOD , "minecraft:cauldron_can_remove_dye" => & Item :: MINECRAFT_CAULDRON_CAN_REMOVE_DYE , "minecraft:chains" => & Item :: MINECRAFT_CHAINS , "minecraft:cherry_logs" => & Item :: MINECRAFT_CHERRY_LOGS , "minecraft:chest_armor" => & Item :: MINECRAFT_CHEST_ARMOR , "minecraft:chest_boats" => & Item :: MINECRAFT_CHEST_BOATS , "minecraft:chicken_food" => & Item :: MINECRAFT_CHICKEN_FOOD , "minecraft:clonable_maps" => & Item :: MINECRAFT_CLONABLE_MAPS , "minecraft:cluster_max_harvestables" => & Item :: MINECRAFT_CLUSTER_MAX_HARVESTABLES , "minecraft:coal_ores" => & Item :: MINECRAFT_COAL_ORES , "minecraft:coals" => & Item :: MINECRAFT_COALS , "minecraft:compasses" => & Item :: MINECRAFT_COMPASSES , "minecraft:completes_find_tree_tutorial" => & Item :: MINECRAFT_COMPLETES_FIND_TREE_TUTORIAL , "minecraft:concrete" => & Item :: MINECRAFT_CONCRETE , "minecraft:concrete_powders" => & Item :: MINECRAFT_CONCRETE_POWDERS , "minecraft:concrete_slabs" => & Item :: MINECRAFT_CONCRETE_SLABS , "minecraft:concrete_stairs" => & Item :: MINECRAFT_CONCRETE_STAIRS , "minecraft:copper" => & Item :: MINECRAFT_COPPER , "minecraft:copper_chests" => & Item :: MINECRAFT_COPPER_CHESTS , "minecraft:copper_golem_statues" => & Item :: MINECRAFT_COPPER_GOLEM_STATUES , "minecraft:copper_ores" => & Item :: MINECRAFT_COPPER_ORES , "minecraft:copper_tool_materials" => & Item :: MINECRAFT_COPPER_TOOL_MATERIALS , "minecraft:cow_food" => & Item :: MINECRAFT_COW_FOOD , "minecraft:creeper_drop_music_discs" => & Item :: MINECRAFT_CREEPER_DROP_MUSIC_DISCS , "minecraft:creeper_igniters" => & Item :: MINECRAFT_CREEPER_IGNITERS , "minecraft:crimson_stems" => & Item :: MINECRAFT_CRIMSON_STEMS , "minecraft:cushions" => & Item :: MINECRAFT_CUSHIONS , "minecraft:dampens_vibrations" => & Item :: MINECRAFT_DAMPENS_VIBRATIONS , "minecraft:dark_oak_logs" => & Item :: MINECRAFT_DARK_OAK_LOGS , "minecraft:decorated_pot_ingredients" => & Item :: MINECRAFT_DECORATED_POT_INGREDIENTS , "minecraft:decorated_pot_sherds" => & Item :: MINECRAFT_DECORATED_POT_SHERDS , "minecraft:diamond_ores" => & Item :: MINECRAFT_DIAMOND_ORES , "minecraft:diamond_tool_materials" => & Item :: MINECRAFT_DIAMOND_TOOL_MATERIALS , "minecraft:dirt" => & Item :: MINECRAFT_DIRT , "minecraft:doors" => & Item :: MINECRAFT_DOORS , "minecraft:douses_campfires" => & Item :: MINECRAFT_DOUSES_CAMPFIRES , "minecraft:drowned_preferred_weapons" => & Item :: MINECRAFT_DROWNED_PREFERRED_WEAPONS , "minecraft:duplicates_allays" => & Item :: MINECRAFT_DUPLICATES_ALLAYS , "minecraft:dyes" => & Item :: MINECRAFT_DYES , "minecraft:eggs" => & Item :: MINECRAFT_EGGS , "minecraft:emerald_ores" => & Item :: MINECRAFT_EMERALD_ORES , "minecraft:enchantable/armor" => & Item :: MINECRAFT_ENCHANTABLE_ARMOR , "minecraft:enchantable/bow" => & Item :: MINECRAFT_ENCHANTABLE_BOW , "minecraft:enchantable/chest_armor" => & Item :: MINECRAFT_ENCHANTABLE_CHEST_ARMOR , "minecraft:enchantable/crossbow" => & Item :: MINECRAFT_ENCHANTABLE_CROSSBOW , "minecraft:enchantable/durability" => & Item :: MINECRAFT_ENCHANTABLE_DURABILITY , "minecraft:enchantable/equippable" => & Item :: MINECRAFT_ENCHANTABLE_EQUIPPABLE , "minecraft:enchantable/fire_aspect" => & Item :: MINECRAFT_ENCHANTABLE_FIRE_ASPECT , "minecraft:enchantable/fishing" => & Item :: MINECRAFT_ENCHANTABLE_FISHING , "minecraft:enchantable/foot_armor" => & Item :: MINECRAFT_ENCHANTABLE_FOOT_ARMOR , "minecraft:enchantable/head_armor" => & Item :: MINECRAFT_ENCHANTABLE_HEAD_ARMOR , "minecraft:enchantable/leg_armor" => & Item :: MINECRAFT_ENCHANTABLE_LEG_ARMOR , "minecraft:enchantable/lunge" => & Item :: MINECRAFT_ENCHANTABLE_LUNGE , "minecraft:enchantable/mace" => & Item :: MINECRAFT_ENCHANTABLE_MACE , "minecraft:enchantable/melee_weapon" => & Item :: MINECRAFT_ENCHANTABLE_MELEE_WEAPON , "minecraft:enchantable/mining" => & Item :: MINECRAFT_ENCHANTABLE_MINING , "minecraft:enchantable/mining_loot" => & Item :: MINECRAFT_ENCHANTABLE_MINING_LOOT , "minecraft:enchantable/sharp_weapon" => & Item :: MINECRAFT_ENCHANTABLE_SHARP_WEAPON , "minecraft:enchantable/sweeping" => & Item :: MINECRAFT_ENCHANTABLE_SWEEPING , "minecraft:enchantable/trident" => & Item :: MINECRAFT_ENCHANTABLE_TRIDENT , "minecraft:enchantable/vanishing" => & Item :: MINECRAFT_ENCHANTABLE_VANISHING , "minecraft:enchantable/weapon" => & Item :: MINECRAFT_ENCHANTABLE_WEAPON , "minecraft:extendable_maps" => & Item :: MINECRAFT_EXTENDABLE_MAPS , "minecraft:fence_gates" => & Item :: MINECRAFT_FENCE_GATES , "minecraft:fences" => & Item :: MINECRAFT_FENCES , "minecraft:fishes" => & Item :: MINECRAFT_FISHES , "minecraft:flowers" => & Item :: MINECRAFT_FLOWERS , "minecraft:foot_armor" => & Item :: MINECRAFT_FOOT_ARMOR , "minecraft:fox_food" => & Item :: MINECRAFT_FOX_FOOD , "minecraft:freeze_immune_wearables" => & Item :: MINECRAFT_FREEZE_IMMUNE_WEARABLES , "minecraft:frog_food" => & Item :: MINECRAFT_FROG_FOOD , "minecraft:furnace_fuel_bottom_takeable" => & Item :: MINECRAFT_FURNACE_FUEL_BOTTOM_TAKEABLE , "minecraft:furnace_minecart_fuel" => & Item :: MINECRAFT_FURNACE_MINECART_FUEL , "minecraft:gaze_disguise_equipment" => & Item :: MINECRAFT_GAZE_DISGUISE_EQUIPMENT , "minecraft:glazed_terracotta" => & Item :: MINECRAFT_GLAZED_TERRACOTTA , "minecraft:goat_food" => & Item :: MINECRAFT_GOAT_FOOD , "minecraft:gold_ores" => & Item :: MINECRAFT_GOLD_ORES , "minecraft:gold_tool_materials" => & Item :: MINECRAFT_GOLD_TOOL_MATERIALS , "minecraft:grass_blocks" => & Item :: MINECRAFT_GRASS_BLOCKS , "minecraft:hanging_signs" => & Item :: MINECRAFT_HANGING_SIGNS , "minecraft:happy_ghast_food" => & Item :: MINECRAFT_HAPPY_GHAST_FOOD , "minecraft:happy_ghast_tempt_items" => & Item :: MINECRAFT_HAPPY_GHAST_TEMPT_ITEMS , "minecraft:harnesses" => & Item :: MINECRAFT_HARNESSES , "minecraft:head_armor" => & Item :: MINECRAFT_HEAD_ARMOR , "minecraft:hoes" => & Item :: MINECRAFT_HOES , "minecraft:hoglin_food" => & Item :: MINECRAFT_HOGLIN_FOOD , "minecraft:horse_food" => & Item :: MINECRAFT_HORSE_FOOD , "minecraft:horse_tempt_items" => & Item :: MINECRAFT_HORSE_TEMPT_ITEMS , "minecraft:ignored_by_piglin_babies" => & Item :: MINECRAFT_IGNORED_BY_PIGLIN_BABIES , "minecraft:iron_ores" => & Item :: MINECRAFT_IRON_ORES , "minecraft:iron_tool_materials" => & Item :: MINECRAFT_IRON_TOOL_MATERIALS , "minecraft:jungle_logs" => & Item :: MINECRAFT_JUNGLE_LOGS , "minecraft:lanterns" => & Item :: MINECRAFT_LANTERNS , "minecraft:lapis_ores" => & Item :: MINECRAFT_LAPIS_ORES , "minecraft:leaves" => & Item :: MINECRAFT_LEAVES , "minecraft:lectern_books" => & Item :: MINECRAFT_LECTERN_BOOKS , "minecraft:leg_armor" => & Item :: MINECRAFT_LEG_ARMOR , "minecraft:lightning_rods" => & Item :: MINECRAFT_LIGHTNING_RODS , "minecraft:llama_food" => & Item :: MINECRAFT_LLAMA_FOOD , "minecraft:llama_tempt_items" => & Item :: MINECRAFT_LLAMA_TEMPT_ITEMS , "minecraft:logs" => & Item :: MINECRAFT_LOGS , "minecraft:logs_that_burn" => & Item :: MINECRAFT_LOGS_THAT_BURN , "minecraft:loom_dyes" => & Item :: MINECRAFT_LOOM_DYES , "minecraft:loom_patterns" => & Item :: MINECRAFT_LOOM_PATTERNS , "minecraft:mangrove_logs" => & Item :: MINECRAFT_MANGROVE_LOGS , "minecraft:map_invisibility_equipment" => & Item :: MINECRAFT_MAP_INVISIBILITY_EQUIPMENT , "minecraft:meat" => & Item :: MINECRAFT_MEAT , "minecraft:metal_nuggets" => & Item :: MINECRAFT_METAL_NUGGETS , "minecraft:moss_blocks" => & Item :: MINECRAFT_MOSS_BLOCKS , "minecraft:mud" => & Item :: MINECRAFT_MUD , "minecraft:mushrooms" => & Item :: MINECRAFT_MUSHROOMS , "minecraft:nautilus_bucket_food" => & Item :: MINECRAFT_NAUTILUS_BUCKET_FOOD , "minecraft:nautilus_food" => & Item :: MINECRAFT_NAUTILUS_FOOD , "minecraft:nautilus_taming_items" => & Item :: MINECRAFT_NAUTILUS_TAMING_ITEMS , "minecraft:netherite_tool_materials" => & Item :: MINECRAFT_NETHERITE_TOOL_MATERIALS , "minecraft:non_flammable_wood" => & Item :: MINECRAFT_NON_FLAMMABLE_WOOD , "minecraft:noteblock_top_instruments" => & Item :: MINECRAFT_NOTEBLOCK_TOP_INSTRUMENTS , "minecraft:oak_logs" => & Item :: MINECRAFT_OAK_LOGS , "minecraft:ocelot_food" => & Item :: MINECRAFT_OCELOT_FOOD , "minecraft:ores" => & Item :: MINECRAFT_ORES , "minecraft:pale_oak_logs" => & Item :: MINECRAFT_PALE_OAK_LOGS , "minecraft:panda_eats_from_ground" => & Item :: MINECRAFT_PANDA_EATS_FROM_GROUND , "minecraft:panda_food" => & Item :: MINECRAFT_PANDA_FOOD , "minecraft:parrot_food" => & Item :: MINECRAFT_PARROT_FOOD , "minecraft:parrot_poisonous_food" => & Item :: MINECRAFT_PARROT_POISONOUS_FOOD , "minecraft:pickaxes" => & Item :: MINECRAFT_PICKAXES , "minecraft:pig_food" => & Item :: MINECRAFT_PIG_FOOD , "minecraft:piglin_food" => & Item :: MINECRAFT_PIGLIN_FOOD , "minecraft:piglin_loved" => & Item :: MINECRAFT_PIGLIN_LOVED , "minecraft:piglin_preferred_weapons" => & Item :: MINECRAFT_PIGLIN_PREFERRED_WEAPONS , "minecraft:piglin_repellents" => & Item :: MINECRAFT_PIGLIN_REPELLENTS , "minecraft:piglin_safe_armor" => & Item :: MINECRAFT_PIGLIN_SAFE_ARMOR , "minecraft:pillager_preferred_weapons" => & Item :: MINECRAFT_PILLAGER_PREFERRED_WEAPONS , "minecraft:planks" => & Item :: MINECRAFT_PLANKS , "minecraft:poplar_logs" => & Item :: MINECRAFT_POPLAR_LOGS , "minecraft:rabbit_food" => & Item :: MINECRAFT_RABBIT_FOOD , "minecraft:rails" => & Item :: MINECRAFT_RAILS , "minecraft:redstone_ores" => & Item :: MINECRAFT_REDSTONE_ORES , "minecraft:repairs_chain_armor" => & Item :: MINECRAFT_REPAIRS_CHAIN_ARMOR , "minecraft:repairs_copper_armor" => & Item :: MINECRAFT_REPAIRS_COPPER_ARMOR , "minecraft:repairs_diamond_armor" => & Item :: MINECRAFT_REPAIRS_DIAMOND_ARMOR , "minecraft:repairs_gold_armor" => & Item :: MINECRAFT_REPAIRS_GOLD_ARMOR , "minecraft:repairs_iron_armor" => & Item :: MINECRAFT_REPAIRS_IRON_ARMOR , "minecraft:repairs_leather_armor" => & Item :: MINECRAFT_REPAIRS_LEATHER_ARMOR , "minecraft:repairs_netherite_armor" => & Item :: MINECRAFT_REPAIRS_NETHERITE_ARMOR , "minecraft:repairs_turtle_helmet" => & Item :: MINECRAFT_REPAIRS_TURTLE_HELMET , "minecraft:repairs_wolf_armor" => & Item :: MINECRAFT_REPAIRS_WOLF_ARMOR , "minecraft:sand" => & Item :: MINECRAFT_SAND , "minecraft:saplings" => & Item :: MINECRAFT_SAPLINGS , "minecraft:shearable_from_copper_golem" => & Item :: MINECRAFT_SHEARABLE_FROM_COPPER_GOLEM , "minecraft:sheep_food" => & Item :: MINECRAFT_SHEEP_FOOD , "minecraft:shovels" => & Item :: MINECRAFT_SHOVELS , "minecraft:shulker_boxes" => & Item :: MINECRAFT_SHULKER_BOXES , "minecraft:signs" => & Item :: MINECRAFT_SIGNS , "minecraft:skeleton_preferred_weapons" => & Item :: MINECRAFT_SKELETON_PREFERRED_WEAPONS , "minecraft:skulls" => & Item :: MINECRAFT_SKULLS , "minecraft:slabs" => & Item :: MINECRAFT_SLABS , "minecraft:small_flowers" => & Item :: MINECRAFT_SMALL_FLOWERS , "minecraft:smelts_to_glass" => & Item :: MINECRAFT_SMELTS_TO_GLASS , "minecraft:sniffer_food" => & Item :: MINECRAFT_SNIFFER_FOOD , "minecraft:soul_fire_base_blocks" => & Item :: MINECRAFT_SOUL_FIRE_BASE_BLOCKS , "minecraft:spears" => & Item :: MINECRAFT_SPEARS , "minecraft:spruce_logs" => & Item :: MINECRAFT_SPRUCE_LOGS , "minecraft:stairs" => & Item :: MINECRAFT_STAIRS , "minecraft:stone_bricks" => & Item :: MINECRAFT_STONE_BRICKS , "minecraft:stone_buttons" => & Item :: MINECRAFT_STONE_BUTTONS , "minecraft:stone_crafting_materials" => & Item :: MINECRAFT_STONE_CRAFTING_MATERIALS , "minecraft:stone_tool_materials" => & Item :: MINECRAFT_STONE_TOOL_MATERIALS , "minecraft:strider_food" => & Item :: MINECRAFT_STRIDER_FOOD , "minecraft:strider_tempt_items" => & Item :: MINECRAFT_STRIDER_TEMPT_ITEMS , "minecraft:sulfur_cube_archetype/bouncy" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_BOUNCY , "minecraft:sulfur_cube_archetype/explosive" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_EXPLOSIVE , "minecraft:sulfur_cube_archetype/fast_flat" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_FAST_FLAT , "minecraft:sulfur_cube_archetype/fast_sliding" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_FAST_SLIDING , "minecraft:sulfur_cube_archetype/high_resistance" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_HIGH_RESISTANCE , "minecraft:sulfur_cube_archetype/hot" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_HOT , "minecraft:sulfur_cube_archetype/light" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_LIGHT , "minecraft:sulfur_cube_archetype/regular" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_REGULAR , "minecraft:sulfur_cube_archetype/slow_bouncy" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_SLOW_BOUNCY , "minecraft:sulfur_cube_archetype/slow_flat" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_SLOW_FLAT , "minecraft:sulfur_cube_archetype/slow_sliding" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_SLOW_SLIDING , "minecraft:sulfur_cube_archetype/sticky" => & Item :: MINECRAFT_SULFUR_CUBE_ARCHETYPE_STICKY , "minecraft:sulfur_cube_food" => & Item :: MINECRAFT_SULFUR_CUBE_FOOD , "minecraft:sulfur_cube_swallowable" => & Item :: MINECRAFT_SULFUR_CUBE_SWALLOWABLE , "minecraft:swords" => & Item :: MINECRAFT_SWORDS , "minecraft:terracotta" => & Item :: MINECRAFT_TERRACOTTA , "minecraft:trapdoors" => & Item :: MINECRAFT_TRAPDOORS , "minecraft:trim_materials" => & Item :: MINECRAFT_TRIM_MATERIALS , "minecraft:trimmable_armor" => & Item :: MINECRAFT_TRIMMABLE_ARMOR , "minecraft:turtle_food" => & Item :: MINECRAFT_TURTLE_FOOD , "minecraft:villager_picks_up" => & Item :: MINECRAFT_VILLAGER_PICKS_UP , "minecraft:villager_plantable_seeds" => & Item :: MINECRAFT_VILLAGER_PLANTABLE_SEEDS , "minecraft:walls" => & Item :: MINECRAFT_WALLS , "minecraft:warped_stems" => & Item :: MINECRAFT_WARPED_STEMS , "minecraft:wart_blocks" => & Item :: MINECRAFT_WART_BLOCKS , "minecraft:wither_skeleton_disliked_weapons" => & Item :: MINECRAFT_WITHER_SKELETON_DISLIKED_WEAPONS , "minecraft:wolf_collar_dyes" => & Item :: MINECRAFT_WOLF_COLLAR_DYES , "minecraft:wolf_food" => & Item :: MINECRAFT_WOLF_FOOD , "minecraft:wooden_buttons" => & Item :: MINECRAFT_WOODEN_BUTTONS , "minecraft:wooden_doors" => & Item :: MINECRAFT_WOODEN_DOORS , "minecraft:wooden_fences" => & Item :: MINECRAFT_WOODEN_FENCES , "minecraft:wooden_pressure_plates" => & Item :: MINECRAFT_WOODEN_PRESSURE_PLATES , "minecraft:wooden_shelves" => & Item :: MINECRAFT_WOODEN_SHELVES , "minecraft:wooden_slabs" => & Item :: MINECRAFT_WOODEN_SLABS , "minecraft:wooden_stairs" => & Item :: MINECRAFT_WOODEN_STAIRS , "minecraft:wooden_tool_materials" => & Item :: MINECRAFT_WOODEN_TOOL_MATERIALS , "minecraft:wooden_trapdoors" => & Item :: MINECRAFT_WOODEN_TRAPDOORS , "minecraft:wool" => & Item :: MINECRAFT_WOOL , "minecraft:wool_carpets" => & Item :: MINECRAFT_WOOL_CARPETS , "minecraft:wool_slabs" => & Item :: MINECRAFT_WOOL_SLABS , "minecraft:wool_stairs" => & Item :: MINECRAFT_WOOL_STAIRS , "minecraft:zombie_horse_food" => & Item :: MINECRAFT_ZOMBIE_HORSE_FOOD };
+static ITEM_TAGS: TagMap = TagMap(&[
+    ("c:animal_foods", &Item::C_ANIMAL_FOODS),
+    ("c:armors", &Item::C_ARMORS),
+    ("c:armors/horse", &Item::C_ARMORS_HORSE),
+    ("c:armors/humanoid", &Item::C_ARMORS_HUMANOID),
+    ("c:armors/nautilus", &Item::C_ARMORS_NAUTILUS),
+    ("c:armors/wolf", &Item::C_ARMORS_WOLF),
+    ("c:barrels", &Item::C_BARRELS),
+    ("c:barrels/wooden", &Item::C_BARRELS_WOODEN),
+    ("c:bars", &Item::C_BARS),
+    ("c:bars/copper", &Item::C_BARS_COPPER),
+    ("c:bars/iron", &Item::C_BARS_IRON),
+    ("c:bones", &Item::C_BONES),
+    ("c:bookshelves", &Item::C_BOOKSHELVES),
+    ("c:bricks", &Item::C_BRICKS),
+    ("c:bricks/nether", &Item::C_BRICKS_NETHER),
+    ("c:bricks/normal", &Item::C_BRICKS_NORMAL),
+    ("c:bricks/resin", &Item::C_BRICKS_RESIN),
+    ("c:buckets", &Item::C_BUCKETS),
+    ("c:buckets/empty", &Item::C_BUCKETS_EMPTY),
+    ("c:buckets/entity_dry", &Item::C_BUCKETS_ENTITY_DRY),
+    ("c:buckets/entity_water", &Item::C_BUCKETS_ENTITY_WATER),
+    ("c:buckets/lava", &Item::C_BUCKETS_LAVA),
+    ("c:buckets/milk", &Item::C_BUCKETS_MILK),
+    ("c:buckets/powder_snow", &Item::C_BUCKETS_POWDER_SNOW),
+    ("c:buckets/water", &Item::C_BUCKETS_WATER),
+    ("c:budding_blocks", &Item::C_BUDDING_BLOCKS),
+    ("c:buds", &Item::C_BUDS),
+    ("c:chains", &Item::C_CHAINS),
+    ("c:chests", &Item::C_CHESTS),
+    ("c:chests/ender", &Item::C_CHESTS_ENDER),
+    ("c:chests/trapped", &Item::C_CHESTS_TRAPPED),
+    ("c:chests/wooden", &Item::C_CHESTS_WOODEN),
+    ("c:clumps", &Item::C_CLUMPS),
+    ("c:clumps/resin", &Item::C_CLUMPS_RESIN),
+    ("c:clusters", &Item::C_CLUSTERS),
+    ("c:cobblestones", &Item::C_COBBLESTONES),
+    ("c:cobblestones/deepslate", &Item::C_COBBLESTONES_DEEPSLATE),
+    ("c:cobblestones/infested", &Item::C_COBBLESTONES_INFESTED),
+    ("c:cobblestones/mossy", &Item::C_COBBLESTONES_MOSSY),
+    ("c:cobblestones/normal", &Item::C_COBBLESTONES_NORMAL),
+    ("c:concrete_powders", &Item::C_CONCRETE_POWDERS),
+    ("c:concretes", &Item::C_CONCRETES),
+    ("c:crops", &Item::C_CROPS),
+    ("c:crops/beetroot", &Item::C_CROPS_BEETROOT),
+    ("c:crops/cactus", &Item::C_CROPS_CACTUS),
+    ("c:crops/carrot", &Item::C_CROPS_CARROT),
+    ("c:crops/cocoa_bean", &Item::C_CROPS_COCOA_BEAN),
+    ("c:crops/melon", &Item::C_CROPS_MELON),
+    ("c:crops/nether_wart", &Item::C_CROPS_NETHER_WART),
+    ("c:crops/potato", &Item::C_CROPS_POTATO),
+    ("c:crops/pumpkin", &Item::C_CROPS_PUMPKIN),
+    ("c:crops/sugar_cane", &Item::C_CROPS_SUGAR_CANE),
+    ("c:crops/wheat", &Item::C_CROPS_WHEAT),
+    (
+        "c:drink_containing/bottle",
+        &Item::C_DRINK_CONTAINING_BOTTLE,
+    ),
+    (
+        "c:drink_containing/bucket",
+        &Item::C_DRINK_CONTAINING_BUCKET,
+    ),
+    ("c:drinks", &Item::C_DRINKS),
+    ("c:drinks/honey", &Item::C_DRINKS_HONEY),
+    ("c:drinks/juice", &Item::C_DRINKS_JUICE),
+    ("c:drinks/magic", &Item::C_DRINKS_MAGIC),
+    ("c:drinks/milk", &Item::C_DRINKS_MILK),
+    ("c:drinks/ominous", &Item::C_DRINKS_OMINOUS),
+    ("c:drinks/water", &Item::C_DRINKS_WATER),
+    ("c:drinks/watery", &Item::C_DRINKS_WATERY),
+    ("c:dusts", &Item::C_DUSTS),
+    ("c:dusts/glowstone", &Item::C_DUSTS_GLOWSTONE),
+    ("c:dusts/redstone", &Item::C_DUSTS_REDSTONE),
+    ("c:dyeable", &Item::C_DYEABLE),
+    ("c:dyeable/dynamic", &Item::C_DYEABLE_DYNAMIC),
+    ("c:dyeable/simple", &Item::C_DYEABLE_SIMPLE),
+    (
+        "c:dyeable/simple/redyeable",
+        &Item::C_DYEABLE_SIMPLE_REDYEABLE,
+    ),
+    ("c:dyeable/simple/undyed", &Item::C_DYEABLE_SIMPLE_UNDYED),
+    ("c:dyed", &Item::C_DYED),
+    ("c:dyed/black", &Item::C_DYED_BLACK),
+    ("c:dyed/blue", &Item::C_DYED_BLUE),
+    ("c:dyed/brown", &Item::C_DYED_BROWN),
+    ("c:dyed/cyan", &Item::C_DYED_CYAN),
+    ("c:dyed/gray", &Item::C_DYED_GRAY),
+    ("c:dyed/green", &Item::C_DYED_GREEN),
+    ("c:dyed/light_blue", &Item::C_DYED_LIGHT_BLUE),
+    ("c:dyed/light_gray", &Item::C_DYED_LIGHT_GRAY),
+    ("c:dyed/lime", &Item::C_DYED_LIME),
+    ("c:dyed/magenta", &Item::C_DYED_MAGENTA),
+    ("c:dyed/orange", &Item::C_DYED_ORANGE),
+    ("c:dyed/pink", &Item::C_DYED_PINK),
+    ("c:dyed/purple", &Item::C_DYED_PURPLE),
+    ("c:dyed/red", &Item::C_DYED_RED),
+    ("c:dyed/white", &Item::C_DYED_WHITE),
+    ("c:dyed/yellow", &Item::C_DYED_YELLOW),
+    ("c:dyes", &Item::C_DYES),
+    ("c:dyes/black", &Item::C_DYES_BLACK),
+    ("c:dyes/blue", &Item::C_DYES_BLUE),
+    ("c:dyes/brown", &Item::C_DYES_BROWN),
+    ("c:dyes/cyan", &Item::C_DYES_CYAN),
+    ("c:dyes/gray", &Item::C_DYES_GRAY),
+    ("c:dyes/green", &Item::C_DYES_GREEN),
+    ("c:dyes/light_blue", &Item::C_DYES_LIGHT_BLUE),
+    ("c:dyes/light_gray", &Item::C_DYES_LIGHT_GRAY),
+    ("c:dyes/lime", &Item::C_DYES_LIME),
+    ("c:dyes/magenta", &Item::C_DYES_MAGENTA),
+    ("c:dyes/orange", &Item::C_DYES_ORANGE),
+    ("c:dyes/pink", &Item::C_DYES_PINK),
+    ("c:dyes/purple", &Item::C_DYES_PURPLE),
+    ("c:dyes/red", &Item::C_DYES_RED),
+    ("c:dyes/white", &Item::C_DYES_WHITE),
+    ("c:dyes/yellow", &Item::C_DYES_YELLOW),
+    ("c:eggs", &Item::C_EGGS),
+    ("c:enchantables", &Item::C_ENCHANTABLES),
+    ("c:end_stones", &Item::C_END_STONES),
+    ("c:ender_pearls", &Item::C_ENDER_PEARLS),
+    ("c:feathers", &Item::C_FEATHERS),
+    ("c:fence_gates", &Item::C_FENCE_GATES),
+    ("c:fence_gates/wooden", &Item::C_FENCE_GATES_WOODEN),
+    ("c:fences", &Item::C_FENCES),
+    ("c:fences/nether_brick", &Item::C_FENCES_NETHER_BRICK),
+    ("c:fences/wooden", &Item::C_FENCES_WOODEN),
+    ("c:fertilizers", &Item::C_FERTILIZERS),
+    ("c:flowers", &Item::C_FLOWERS),
+    ("c:flowers/small", &Item::C_FLOWERS_SMALL),
+    ("c:flowers/tall", &Item::C_FLOWERS_TALL),
+    ("c:foods", &Item::C_FOODS),
+    ("c:foods/berry", &Item::C_FOODS_BERRY),
+    ("c:foods/bread", &Item::C_FOODS_BREAD),
+    ("c:foods/candy", &Item::C_FOODS_CANDY),
+    ("c:foods/cooked_fish", &Item::C_FOODS_COOKED_FISH),
+    ("c:foods/cooked_meat", &Item::C_FOODS_COOKED_MEAT),
+    ("c:foods/cookie", &Item::C_FOODS_COOKIE),
+    ("c:foods/dough", &Item::C_FOODS_DOUGH),
+    (
+        "c:foods/edible_when_placed",
+        &Item::C_FOODS_EDIBLE_WHEN_PLACED,
+    ),
+    ("c:foods/food_poisoning", &Item::C_FOODS_FOOD_POISONING),
+    ("c:foods/fruit", &Item::C_FOODS_FRUIT),
+    ("c:foods/golden", &Item::C_FOODS_GOLDEN),
+    ("c:foods/pie", &Item::C_FOODS_PIE),
+    ("c:foods/raw_fish", &Item::C_FOODS_RAW_FISH),
+    ("c:foods/raw_meat", &Item::C_FOODS_RAW_MEAT),
+    ("c:foods/soup", &Item::C_FOODS_SOUP),
+    ("c:foods/vegetable", &Item::C_FOODS_VEGETABLE),
+    ("c:froglights", &Item::C_FROGLIGHTS),
+    ("c:gems", &Item::C_GEMS),
+    ("c:gems/amethyst", &Item::C_GEMS_AMETHYST),
+    ("c:gems/diamond", &Item::C_GEMS_DIAMOND),
+    ("c:gems/emerald", &Item::C_GEMS_EMERALD),
+    ("c:gems/lapis", &Item::C_GEMS_LAPIS),
+    ("c:gems/prismarine", &Item::C_GEMS_PRISMARINE),
+    ("c:gems/quartz", &Item::C_GEMS_QUARTZ),
+    ("c:glass_blocks", &Item::C_GLASS_BLOCKS),
+    ("c:glass_blocks/cheap", &Item::C_GLASS_BLOCKS_CHEAP),
+    ("c:glass_blocks/colorless", &Item::C_GLASS_BLOCKS_COLORLESS),
+    ("c:glass_blocks/tinted", &Item::C_GLASS_BLOCKS_TINTED),
+    ("c:glass_panes", &Item::C_GLASS_PANES),
+    ("c:glass_panes/colorless", &Item::C_GLASS_PANES_COLORLESS),
+    ("c:glazed_terracottas", &Item::C_GLAZED_TERRACOTTAS),
+    ("c:gravels", &Item::C_GRAVELS),
+    ("c:gunpowders", &Item::C_GUNPOWDERS),
+    (
+        "c:hidden_from_recipe_viewers",
+        &Item::C_HIDDEN_FROM_RECIPE_VIEWERS,
+    ),
+    ("c:ingots", &Item::C_INGOTS),
+    ("c:ingots/copper", &Item::C_INGOTS_COPPER),
+    ("c:ingots/gold", &Item::C_INGOTS_GOLD),
+    ("c:ingots/iron", &Item::C_INGOTS_IRON),
+    ("c:ingots/netherite", &Item::C_INGOTS_NETHERITE),
+    ("c:leathers", &Item::C_LEATHERS),
+    ("c:mushrooms", &Item::C_MUSHROOMS),
+    ("c:music_discs", &Item::C_MUSIC_DISCS),
+    ("c:natural_logs", &Item::C_NATURAL_LOGS),
+    ("c:natural_logs/nether", &Item::C_NATURAL_LOGS_NETHER),
+    ("c:natural_logs/overworld", &Item::C_NATURAL_LOGS_OVERWORLD),
+    ("c:natural_woods", &Item::C_NATURAL_WOODS),
+    ("c:nether_stars", &Item::C_NETHER_STARS),
+    ("c:netherracks", &Item::C_NETHERRACKS),
+    ("c:nuggets", &Item::C_NUGGETS),
+    ("c:nuggets/copper", &Item::C_NUGGETS_COPPER),
+    ("c:nuggets/gold", &Item::C_NUGGETS_GOLD),
+    ("c:nuggets/iron", &Item::C_NUGGETS_IRON),
+    ("c:obsidians", &Item::C_OBSIDIANS),
+    ("c:obsidians/crying", &Item::C_OBSIDIANS_CRYING),
+    ("c:obsidians/normal", &Item::C_OBSIDIANS_NORMAL),
+    (
+        "c:ore_bearing_ground/deepslate",
+        &Item::C_ORE_BEARING_GROUND_DEEPSLATE,
+    ),
+    (
+        "c:ore_bearing_ground/netherrack",
+        &Item::C_ORE_BEARING_GROUND_NETHERRACK,
+    ),
+    (
+        "c:ore_bearing_ground/stone",
+        &Item::C_ORE_BEARING_GROUND_STONE,
+    ),
+    ("c:ore_rates/dense", &Item::C_ORE_RATES_DENSE),
+    ("c:ore_rates/singular", &Item::C_ORE_RATES_SINGULAR),
+    ("c:ore_rates/sparse", &Item::C_ORE_RATES_SPARSE),
+    ("c:ores", &Item::C_ORES),
+    ("c:ores/coal", &Item::C_ORES_COAL),
+    ("c:ores/copper", &Item::C_ORES_COPPER),
+    ("c:ores/diamond", &Item::C_ORES_DIAMOND),
+    ("c:ores/emerald", &Item::C_ORES_EMERALD),
+    ("c:ores/gold", &Item::C_ORES_GOLD),
+    ("c:ores/iron", &Item::C_ORES_IRON),
+    ("c:ores/lapis", &Item::C_ORES_LAPIS),
+    ("c:ores/netherite_scrap", &Item::C_ORES_NETHERITE_SCRAP),
+    ("c:ores/quartz", &Item::C_ORES_QUARTZ),
+    ("c:ores/redstone", &Item::C_ORES_REDSTONE),
+    (
+        "c:ores_in_ground/deepslate",
+        &Item::C_ORES_IN_GROUND_DEEPSLATE,
+    ),
+    (
+        "c:ores_in_ground/netherrack",
+        &Item::C_ORES_IN_GROUND_NETHERRACK,
+    ),
+    ("c:ores_in_ground/stone", &Item::C_ORES_IN_GROUND_STONE),
+    (
+        "c:player_workstations/crafting_tables",
+        &Item::C_PLAYER_WORKSTATIONS_CRAFTING_TABLES,
+    ),
+    (
+        "c:player_workstations/furnaces",
+        &Item::C_PLAYER_WORKSTATIONS_FURNACES,
+    ),
+    ("c:potions", &Item::C_POTIONS),
+    ("c:potions/bottle", &Item::C_POTIONS_BOTTLE),
+    ("c:pumpkins", &Item::C_PUMPKINS),
+    ("c:pumpkins/carved", &Item::C_PUMPKINS_CARVED),
+    (
+        "c:pumpkins/jack_o_lanterns",
+        &Item::C_PUMPKINS_JACK_O_LANTERNS,
+    ),
+    ("c:pumpkins/normal", &Item::C_PUMPKINS_NORMAL),
+    ("c:raw_materials", &Item::C_RAW_MATERIALS),
+    ("c:raw_materials/copper", &Item::C_RAW_MATERIALS_COPPER),
+    ("c:raw_materials/gold", &Item::C_RAW_MATERIALS_GOLD),
+    ("c:raw_materials/iron", &Item::C_RAW_MATERIALS_IRON),
+    ("c:rods", &Item::C_RODS),
+    ("c:rods/blaze", &Item::C_RODS_BLAZE),
+    ("c:rods/breeze", &Item::C_RODS_BREEZE),
+    ("c:rods/wooden", &Item::C_RODS_WOODEN),
+    ("c:ropes", &Item::C_ROPES),
+    ("c:sands", &Item::C_SANDS),
+    ("c:sands/colorless", &Item::C_SANDS_COLORLESS),
+    ("c:sands/red", &Item::C_SANDS_RED),
+    ("c:sandstone/blocks", &Item::C_SANDSTONE_BLOCKS),
+    ("c:sandstone/red_blocks", &Item::C_SANDSTONE_RED_BLOCKS),
+    ("c:sandstone/red_slabs", &Item::C_SANDSTONE_RED_SLABS),
+    ("c:sandstone/red_stairs", &Item::C_SANDSTONE_RED_STAIRS),
+    ("c:sandstone/slabs", &Item::C_SANDSTONE_SLABS),
+    ("c:sandstone/stairs", &Item::C_SANDSTONE_STAIRS),
+    (
+        "c:sandstone/uncolored_blocks",
+        &Item::C_SANDSTONE_UNCOLORED_BLOCKS,
+    ),
+    (
+        "c:sandstone/uncolored_slabs",
+        &Item::C_SANDSTONE_UNCOLORED_SLABS,
+    ),
+    (
+        "c:sandstone/uncolored_stairs",
+        &Item::C_SANDSTONE_UNCOLORED_STAIRS,
+    ),
+    ("c:seeds", &Item::C_SEEDS),
+    ("c:seeds/beetroot", &Item::C_SEEDS_BEETROOT),
+    ("c:seeds/melon", &Item::C_SEEDS_MELON),
+    ("c:seeds/pitcher_plant", &Item::C_SEEDS_PITCHER_PLANT),
+    ("c:seeds/pumpkin", &Item::C_SEEDS_PUMPKIN),
+    ("c:seeds/torchflower", &Item::C_SEEDS_TORCHFLOWER),
+    ("c:seeds/wheat", &Item::C_SEEDS_WHEAT),
+    ("c:shulker_boxes", &Item::C_SHULKER_BOXES),
+    ("c:slime_balls", &Item::C_SLIME_BALLS),
+    ("c:stones", &Item::C_STONES),
+    ("c:storage_blocks", &Item::C_STORAGE_BLOCKS),
+    (
+        "c:storage_blocks/bone_meal",
+        &Item::C_STORAGE_BLOCKS_BONE_MEAL,
+    ),
+    ("c:storage_blocks/coal", &Item::C_STORAGE_BLOCKS_COAL),
+    ("c:storage_blocks/copper", &Item::C_STORAGE_BLOCKS_COPPER),
+    ("c:storage_blocks/diamond", &Item::C_STORAGE_BLOCKS_DIAMOND),
+    (
+        "c:storage_blocks/dried_kelp",
+        &Item::C_STORAGE_BLOCKS_DRIED_KELP,
+    ),
+    ("c:storage_blocks/emerald", &Item::C_STORAGE_BLOCKS_EMERALD),
+    ("c:storage_blocks/gold", &Item::C_STORAGE_BLOCKS_GOLD),
+    ("c:storage_blocks/iron", &Item::C_STORAGE_BLOCKS_IRON),
+    ("c:storage_blocks/lapis", &Item::C_STORAGE_BLOCKS_LAPIS),
+    (
+        "c:storage_blocks/netherite",
+        &Item::C_STORAGE_BLOCKS_NETHERITE,
+    ),
+    (
+        "c:storage_blocks/raw_copper",
+        &Item::C_STORAGE_BLOCKS_RAW_COPPER,
+    ),
+    (
+        "c:storage_blocks/raw_gold",
+        &Item::C_STORAGE_BLOCKS_RAW_GOLD,
+    ),
+    (
+        "c:storage_blocks/raw_iron",
+        &Item::C_STORAGE_BLOCKS_RAW_IRON,
+    ),
+    (
+        "c:storage_blocks/redstone",
+        &Item::C_STORAGE_BLOCKS_REDSTONE,
+    ),
+    ("c:storage_blocks/resin", &Item::C_STORAGE_BLOCKS_RESIN),
+    ("c:storage_blocks/slime", &Item::C_STORAGE_BLOCKS_SLIME),
+    ("c:storage_blocks/wheat", &Item::C_STORAGE_BLOCKS_WHEAT),
+    ("c:strings", &Item::C_STRINGS),
+    ("c:stripped_logs", &Item::C_STRIPPED_LOGS),
+    ("c:stripped_woods", &Item::C_STRIPPED_WOODS),
+    ("c:tools", &Item::C_TOOLS),
+    ("c:tools/bow", &Item::C_TOOLS_BOW),
+    ("c:tools/brush", &Item::C_TOOLS_BRUSH),
+    ("c:tools/crossbow", &Item::C_TOOLS_CROSSBOW),
+    ("c:tools/fishing_rod", &Item::C_TOOLS_FISHING_ROD),
+    ("c:tools/igniter", &Item::C_TOOLS_IGNITER),
+    ("c:tools/mace", &Item::C_TOOLS_MACE),
+    ("c:tools/melee_weapon", &Item::C_TOOLS_MELEE_WEAPON),
+    ("c:tools/mining_tool", &Item::C_TOOLS_MINING_TOOL),
+    ("c:tools/ranged_weapon", &Item::C_TOOLS_RANGED_WEAPON),
+    ("c:tools/shear", &Item::C_TOOLS_SHEAR),
+    ("c:tools/shield", &Item::C_TOOLS_SHIELD),
+    ("c:tools/trident", &Item::C_TOOLS_TRIDENT),
+    ("c:tools/wrench", &Item::C_TOOLS_WRENCH),
+    ("c:villager_job_sites", &Item::C_VILLAGER_JOB_SITES),
+    ("minecraft:acacia_logs", &Item::MINECRAFT_ACACIA_LOGS),
+    ("minecraft:anvil", &Item::MINECRAFT_ANVIL),
+    ("minecraft:armadillo_food", &Item::MINECRAFT_ARMADILLO_FOOD),
+    ("minecraft:arrows", &Item::MINECRAFT_ARROWS),
+    ("minecraft:axes", &Item::MINECRAFT_AXES),
+    ("minecraft:axolotl_food", &Item::MINECRAFT_AXOLOTL_FOOD),
+    ("minecraft:bamboo_blocks", &Item::MINECRAFT_BAMBOO_BLOCKS),
+    ("minecraft:banners", &Item::MINECRAFT_BANNERS),
+    ("minecraft:bars", &Item::MINECRAFT_BARS),
+    (
+        "minecraft:beacon_payment_items",
+        &Item::MINECRAFT_BEACON_PAYMENT_ITEMS,
+    ),
+    ("minecraft:beds", &Item::MINECRAFT_BEDS),
+    ("minecraft:bee_food", &Item::MINECRAFT_BEE_FOOD),
+    ("minecraft:birch_logs", &Item::MINECRAFT_BIRCH_LOGS),
+    ("minecraft:boats", &Item::MINECRAFT_BOATS),
+    (
+        "minecraft:book_cloning_target",
+        &Item::MINECRAFT_BOOK_CLONING_TARGET,
+    ),
+    (
+        "minecraft:bookshelf_books",
+        &Item::MINECRAFT_BOOKSHELF_BOOKS,
+    ),
+    (
+        "minecraft:breaks_decorated_pots",
+        &Item::MINECRAFT_BREAKS_DECORATED_POTS,
+    ),
+    (
+        "minecraft:brewing_potion_inputs",
+        &Item::MINECRAFT_BREWING_POTION_INPUTS,
+    ),
+    ("minecraft:bundles", &Item::MINECRAFT_BUNDLES),
+    ("minecraft:buttons", &Item::MINECRAFT_BUTTONS),
+    ("minecraft:camel_food", &Item::MINECRAFT_CAMEL_FOOD),
+    (
+        "minecraft:camel_husk_food",
+        &Item::MINECRAFT_CAMEL_HUSK_FOOD,
+    ),
+    ("minecraft:candles", &Item::MINECRAFT_CANDLES),
+    (
+        "minecraft:cat_collar_dyes",
+        &Item::MINECRAFT_CAT_COLLAR_DYES,
+    ),
+    ("minecraft:cat_food", &Item::MINECRAFT_CAT_FOOD),
+    (
+        "minecraft:cauldron_can_remove_dye",
+        &Item::MINECRAFT_CAULDRON_CAN_REMOVE_DYE,
+    ),
+    ("minecraft:chains", &Item::MINECRAFT_CHAINS),
+    ("minecraft:cherry_logs", &Item::MINECRAFT_CHERRY_LOGS),
+    ("minecraft:chest_armor", &Item::MINECRAFT_CHEST_ARMOR),
+    ("minecraft:chest_boats", &Item::MINECRAFT_CHEST_BOATS),
+    ("minecraft:chicken_food", &Item::MINECRAFT_CHICKEN_FOOD),
+    ("minecraft:clonable_maps", &Item::MINECRAFT_CLONABLE_MAPS),
+    (
+        "minecraft:cluster_max_harvestables",
+        &Item::MINECRAFT_CLUSTER_MAX_HARVESTABLES,
+    ),
+    ("minecraft:coal_ores", &Item::MINECRAFT_COAL_ORES),
+    ("minecraft:coals", &Item::MINECRAFT_COALS),
+    ("minecraft:compasses", &Item::MINECRAFT_COMPASSES),
+    (
+        "minecraft:completes_find_tree_tutorial",
+        &Item::MINECRAFT_COMPLETES_FIND_TREE_TUTORIAL,
+    ),
+    ("minecraft:concrete", &Item::MINECRAFT_CONCRETE),
+    (
+        "minecraft:concrete_powders",
+        &Item::MINECRAFT_CONCRETE_POWDERS,
+    ),
+    ("minecraft:concrete_slabs", &Item::MINECRAFT_CONCRETE_SLABS),
+    (
+        "minecraft:concrete_stairs",
+        &Item::MINECRAFT_CONCRETE_STAIRS,
+    ),
+    ("minecraft:copper", &Item::MINECRAFT_COPPER),
+    ("minecraft:copper_chests", &Item::MINECRAFT_COPPER_CHESTS),
+    (
+        "minecraft:copper_golem_statues",
+        &Item::MINECRAFT_COPPER_GOLEM_STATUES,
+    ),
+    ("minecraft:copper_ores", &Item::MINECRAFT_COPPER_ORES),
+    (
+        "minecraft:copper_tool_materials",
+        &Item::MINECRAFT_COPPER_TOOL_MATERIALS,
+    ),
+    ("minecraft:cow_food", &Item::MINECRAFT_COW_FOOD),
+    (
+        "minecraft:creeper_drop_music_discs",
+        &Item::MINECRAFT_CREEPER_DROP_MUSIC_DISCS,
+    ),
+    (
+        "minecraft:creeper_igniters",
+        &Item::MINECRAFT_CREEPER_IGNITERS,
+    ),
+    ("minecraft:crimson_stems", &Item::MINECRAFT_CRIMSON_STEMS),
+    ("minecraft:cushions", &Item::MINECRAFT_CUSHIONS),
+    (
+        "minecraft:dampens_vibrations",
+        &Item::MINECRAFT_DAMPENS_VIBRATIONS,
+    ),
+    ("minecraft:dark_oak_logs", &Item::MINECRAFT_DARK_OAK_LOGS),
+    (
+        "minecraft:decorated_pot_ingredients",
+        &Item::MINECRAFT_DECORATED_POT_INGREDIENTS,
+    ),
+    (
+        "minecraft:decorated_pot_sherds",
+        &Item::MINECRAFT_DECORATED_POT_SHERDS,
+    ),
+    ("minecraft:diamond_ores", &Item::MINECRAFT_DIAMOND_ORES),
+    (
+        "minecraft:diamond_tool_materials",
+        &Item::MINECRAFT_DIAMOND_TOOL_MATERIALS,
+    ),
+    ("minecraft:dirt", &Item::MINECRAFT_DIRT),
+    ("minecraft:doors", &Item::MINECRAFT_DOORS),
+    (
+        "minecraft:douses_campfires",
+        &Item::MINECRAFT_DOUSES_CAMPFIRES,
+    ),
+    (
+        "minecraft:drowned_preferred_weapons",
+        &Item::MINECRAFT_DROWNED_PREFERRED_WEAPONS,
+    ),
+    (
+        "minecraft:duplicates_allays",
+        &Item::MINECRAFT_DUPLICATES_ALLAYS,
+    ),
+    ("minecraft:dyes", &Item::MINECRAFT_DYES),
+    ("minecraft:eggs", &Item::MINECRAFT_EGGS),
+    ("minecraft:emerald_ores", &Item::MINECRAFT_EMERALD_ORES),
+    (
+        "minecraft:enchantable/armor",
+        &Item::MINECRAFT_ENCHANTABLE_ARMOR,
+    ),
+    (
+        "minecraft:enchantable/bow",
+        &Item::MINECRAFT_ENCHANTABLE_BOW,
+    ),
+    (
+        "minecraft:enchantable/chest_armor",
+        &Item::MINECRAFT_ENCHANTABLE_CHEST_ARMOR,
+    ),
+    (
+        "minecraft:enchantable/crossbow",
+        &Item::MINECRAFT_ENCHANTABLE_CROSSBOW,
+    ),
+    (
+        "minecraft:enchantable/durability",
+        &Item::MINECRAFT_ENCHANTABLE_DURABILITY,
+    ),
+    (
+        "minecraft:enchantable/equippable",
+        &Item::MINECRAFT_ENCHANTABLE_EQUIPPABLE,
+    ),
+    (
+        "minecraft:enchantable/fire_aspect",
+        &Item::MINECRAFT_ENCHANTABLE_FIRE_ASPECT,
+    ),
+    (
+        "minecraft:enchantable/fishing",
+        &Item::MINECRAFT_ENCHANTABLE_FISHING,
+    ),
+    (
+        "minecraft:enchantable/foot_armor",
+        &Item::MINECRAFT_ENCHANTABLE_FOOT_ARMOR,
+    ),
+    (
+        "minecraft:enchantable/head_armor",
+        &Item::MINECRAFT_ENCHANTABLE_HEAD_ARMOR,
+    ),
+    (
+        "minecraft:enchantable/leg_armor",
+        &Item::MINECRAFT_ENCHANTABLE_LEG_ARMOR,
+    ),
+    (
+        "minecraft:enchantable/lunge",
+        &Item::MINECRAFT_ENCHANTABLE_LUNGE,
+    ),
+    (
+        "minecraft:enchantable/mace",
+        &Item::MINECRAFT_ENCHANTABLE_MACE,
+    ),
+    (
+        "minecraft:enchantable/melee_weapon",
+        &Item::MINECRAFT_ENCHANTABLE_MELEE_WEAPON,
+    ),
+    (
+        "minecraft:enchantable/mining",
+        &Item::MINECRAFT_ENCHANTABLE_MINING,
+    ),
+    (
+        "minecraft:enchantable/mining_loot",
+        &Item::MINECRAFT_ENCHANTABLE_MINING_LOOT,
+    ),
+    (
+        "minecraft:enchantable/sharp_weapon",
+        &Item::MINECRAFT_ENCHANTABLE_SHARP_WEAPON,
+    ),
+    (
+        "minecraft:enchantable/sweeping",
+        &Item::MINECRAFT_ENCHANTABLE_SWEEPING,
+    ),
+    (
+        "minecraft:enchantable/trident",
+        &Item::MINECRAFT_ENCHANTABLE_TRIDENT,
+    ),
+    (
+        "minecraft:enchantable/vanishing",
+        &Item::MINECRAFT_ENCHANTABLE_VANISHING,
+    ),
+    (
+        "minecraft:enchantable/weapon",
+        &Item::MINECRAFT_ENCHANTABLE_WEAPON,
+    ),
+    (
+        "minecraft:extendable_maps",
+        &Item::MINECRAFT_EXTENDABLE_MAPS,
+    ),
+    ("minecraft:fence_gates", &Item::MINECRAFT_FENCE_GATES),
+    ("minecraft:fences", &Item::MINECRAFT_FENCES),
+    ("minecraft:fishes", &Item::MINECRAFT_FISHES),
+    ("minecraft:flowers", &Item::MINECRAFT_FLOWERS),
+    ("minecraft:foot_armor", &Item::MINECRAFT_FOOT_ARMOR),
+    ("minecraft:fox_food", &Item::MINECRAFT_FOX_FOOD),
+    (
+        "minecraft:freeze_immune_wearables",
+        &Item::MINECRAFT_FREEZE_IMMUNE_WEARABLES,
+    ),
+    ("minecraft:frog_food", &Item::MINECRAFT_FROG_FOOD),
+    (
+        "minecraft:furnace_fuel_bottom_takeable",
+        &Item::MINECRAFT_FURNACE_FUEL_BOTTOM_TAKEABLE,
+    ),
+    (
+        "minecraft:furnace_minecart_fuel",
+        &Item::MINECRAFT_FURNACE_MINECART_FUEL,
+    ),
+    (
+        "minecraft:gaze_disguise_equipment",
+        &Item::MINECRAFT_GAZE_DISGUISE_EQUIPMENT,
+    ),
+    (
+        "minecraft:glazed_terracotta",
+        &Item::MINECRAFT_GLAZED_TERRACOTTA,
+    ),
+    ("minecraft:goat_food", &Item::MINECRAFT_GOAT_FOOD),
+    ("minecraft:gold_ores", &Item::MINECRAFT_GOLD_ORES),
+    (
+        "minecraft:gold_tool_materials",
+        &Item::MINECRAFT_GOLD_TOOL_MATERIALS,
+    ),
+    ("minecraft:grass_blocks", &Item::MINECRAFT_GRASS_BLOCKS),
+    ("minecraft:hanging_signs", &Item::MINECRAFT_HANGING_SIGNS),
+    (
+        "minecraft:happy_ghast_food",
+        &Item::MINECRAFT_HAPPY_GHAST_FOOD,
+    ),
+    (
+        "minecraft:happy_ghast_tempt_items",
+        &Item::MINECRAFT_HAPPY_GHAST_TEMPT_ITEMS,
+    ),
+    ("minecraft:harnesses", &Item::MINECRAFT_HARNESSES),
+    ("minecraft:head_armor", &Item::MINECRAFT_HEAD_ARMOR),
+    ("minecraft:hoes", &Item::MINECRAFT_HOES),
+    ("minecraft:hoglin_food", &Item::MINECRAFT_HOGLIN_FOOD),
+    ("minecraft:horse_food", &Item::MINECRAFT_HORSE_FOOD),
+    (
+        "minecraft:horse_tempt_items",
+        &Item::MINECRAFT_HORSE_TEMPT_ITEMS,
+    ),
+    (
+        "minecraft:ignored_by_piglin_babies",
+        &Item::MINECRAFT_IGNORED_BY_PIGLIN_BABIES,
+    ),
+    ("minecraft:iron_ores", &Item::MINECRAFT_IRON_ORES),
+    (
+        "minecraft:iron_tool_materials",
+        &Item::MINECRAFT_IRON_TOOL_MATERIALS,
+    ),
+    ("minecraft:jungle_logs", &Item::MINECRAFT_JUNGLE_LOGS),
+    ("minecraft:lanterns", &Item::MINECRAFT_LANTERNS),
+    ("minecraft:lapis_ores", &Item::MINECRAFT_LAPIS_ORES),
+    ("minecraft:leaves", &Item::MINECRAFT_LEAVES),
+    ("minecraft:lectern_books", &Item::MINECRAFT_LECTERN_BOOKS),
+    ("minecraft:leg_armor", &Item::MINECRAFT_LEG_ARMOR),
+    ("minecraft:lightning_rods", &Item::MINECRAFT_LIGHTNING_RODS),
+    ("minecraft:llama_food", &Item::MINECRAFT_LLAMA_FOOD),
+    (
+        "minecraft:llama_tempt_items",
+        &Item::MINECRAFT_LLAMA_TEMPT_ITEMS,
+    ),
+    ("minecraft:logs", &Item::MINECRAFT_LOGS),
+    ("minecraft:logs_that_burn", &Item::MINECRAFT_LOGS_THAT_BURN),
+    ("minecraft:loom_dyes", &Item::MINECRAFT_LOOM_DYES),
+    ("minecraft:loom_patterns", &Item::MINECRAFT_LOOM_PATTERNS),
+    ("minecraft:mangrove_logs", &Item::MINECRAFT_MANGROVE_LOGS),
+    (
+        "minecraft:map_invisibility_equipment",
+        &Item::MINECRAFT_MAP_INVISIBILITY_EQUIPMENT,
+    ),
+    ("minecraft:meat", &Item::MINECRAFT_MEAT),
+    ("minecraft:metal_nuggets", &Item::MINECRAFT_METAL_NUGGETS),
+    ("minecraft:moss_blocks", &Item::MINECRAFT_MOSS_BLOCKS),
+    ("minecraft:mud", &Item::MINECRAFT_MUD),
+    ("minecraft:mushrooms", &Item::MINECRAFT_MUSHROOMS),
+    (
+        "minecraft:nautilus_bucket_food",
+        &Item::MINECRAFT_NAUTILUS_BUCKET_FOOD,
+    ),
+    ("minecraft:nautilus_food", &Item::MINECRAFT_NAUTILUS_FOOD),
+    (
+        "minecraft:nautilus_taming_items",
+        &Item::MINECRAFT_NAUTILUS_TAMING_ITEMS,
+    ),
+    (
+        "minecraft:netherite_tool_materials",
+        &Item::MINECRAFT_NETHERITE_TOOL_MATERIALS,
+    ),
+    (
+        "minecraft:non_flammable_wood",
+        &Item::MINECRAFT_NON_FLAMMABLE_WOOD,
+    ),
+    (
+        "minecraft:noteblock_top_instruments",
+        &Item::MINECRAFT_NOTEBLOCK_TOP_INSTRUMENTS,
+    ),
+    ("minecraft:oak_logs", &Item::MINECRAFT_OAK_LOGS),
+    ("minecraft:ocelot_food", &Item::MINECRAFT_OCELOT_FOOD),
+    ("minecraft:ores", &Item::MINECRAFT_ORES),
+    ("minecraft:pale_oak_logs", &Item::MINECRAFT_PALE_OAK_LOGS),
+    (
+        "minecraft:panda_eats_from_ground",
+        &Item::MINECRAFT_PANDA_EATS_FROM_GROUND,
+    ),
+    ("minecraft:panda_food", &Item::MINECRAFT_PANDA_FOOD),
+    ("minecraft:parrot_food", &Item::MINECRAFT_PARROT_FOOD),
+    (
+        "minecraft:parrot_poisonous_food",
+        &Item::MINECRAFT_PARROT_POISONOUS_FOOD,
+    ),
+    ("minecraft:pickaxes", &Item::MINECRAFT_PICKAXES),
+    ("minecraft:pig_food", &Item::MINECRAFT_PIG_FOOD),
+    ("minecraft:piglin_food", &Item::MINECRAFT_PIGLIN_FOOD),
+    ("minecraft:piglin_loved", &Item::MINECRAFT_PIGLIN_LOVED),
+    (
+        "minecraft:piglin_preferred_weapons",
+        &Item::MINECRAFT_PIGLIN_PREFERRED_WEAPONS,
+    ),
+    (
+        "minecraft:piglin_repellents",
+        &Item::MINECRAFT_PIGLIN_REPELLENTS,
+    ),
+    (
+        "minecraft:piglin_safe_armor",
+        &Item::MINECRAFT_PIGLIN_SAFE_ARMOR,
+    ),
+    (
+        "minecraft:pillager_preferred_weapons",
+        &Item::MINECRAFT_PILLAGER_PREFERRED_WEAPONS,
+    ),
+    ("minecraft:planks", &Item::MINECRAFT_PLANKS),
+    ("minecraft:poplar_logs", &Item::MINECRAFT_POPLAR_LOGS),
+    ("minecraft:rabbit_food", &Item::MINECRAFT_RABBIT_FOOD),
+    ("minecraft:rails", &Item::MINECRAFT_RAILS),
+    ("minecraft:redstone_ores", &Item::MINECRAFT_REDSTONE_ORES),
+    (
+        "minecraft:repairs_chain_armor",
+        &Item::MINECRAFT_REPAIRS_CHAIN_ARMOR,
+    ),
+    (
+        "minecraft:repairs_copper_armor",
+        &Item::MINECRAFT_REPAIRS_COPPER_ARMOR,
+    ),
+    (
+        "minecraft:repairs_diamond_armor",
+        &Item::MINECRAFT_REPAIRS_DIAMOND_ARMOR,
+    ),
+    (
+        "minecraft:repairs_gold_armor",
+        &Item::MINECRAFT_REPAIRS_GOLD_ARMOR,
+    ),
+    (
+        "minecraft:repairs_iron_armor",
+        &Item::MINECRAFT_REPAIRS_IRON_ARMOR,
+    ),
+    (
+        "minecraft:repairs_leather_armor",
+        &Item::MINECRAFT_REPAIRS_LEATHER_ARMOR,
+    ),
+    (
+        "minecraft:repairs_netherite_armor",
+        &Item::MINECRAFT_REPAIRS_NETHERITE_ARMOR,
+    ),
+    (
+        "minecraft:repairs_turtle_helmet",
+        &Item::MINECRAFT_REPAIRS_TURTLE_HELMET,
+    ),
+    (
+        "minecraft:repairs_wolf_armor",
+        &Item::MINECRAFT_REPAIRS_WOLF_ARMOR,
+    ),
+    ("minecraft:sand", &Item::MINECRAFT_SAND),
+    ("minecraft:saplings", &Item::MINECRAFT_SAPLINGS),
+    (
+        "minecraft:shearable_from_copper_golem",
+        &Item::MINECRAFT_SHEARABLE_FROM_COPPER_GOLEM,
+    ),
+    ("minecraft:sheep_food", &Item::MINECRAFT_SHEEP_FOOD),
+    ("minecraft:shovels", &Item::MINECRAFT_SHOVELS),
+    ("minecraft:shulker_boxes", &Item::MINECRAFT_SHULKER_BOXES),
+    ("minecraft:signs", &Item::MINECRAFT_SIGNS),
+    (
+        "minecraft:skeleton_preferred_weapons",
+        &Item::MINECRAFT_SKELETON_PREFERRED_WEAPONS,
+    ),
+    ("minecraft:skulls", &Item::MINECRAFT_SKULLS),
+    ("minecraft:slabs", &Item::MINECRAFT_SLABS),
+    ("minecraft:small_flowers", &Item::MINECRAFT_SMALL_FLOWERS),
+    (
+        "minecraft:smelts_to_glass",
+        &Item::MINECRAFT_SMELTS_TO_GLASS,
+    ),
+    ("minecraft:sniffer_food", &Item::MINECRAFT_SNIFFER_FOOD),
+    (
+        "minecraft:soul_fire_base_blocks",
+        &Item::MINECRAFT_SOUL_FIRE_BASE_BLOCKS,
+    ),
+    ("minecraft:spears", &Item::MINECRAFT_SPEARS),
+    ("minecraft:spruce_logs", &Item::MINECRAFT_SPRUCE_LOGS),
+    ("minecraft:stairs", &Item::MINECRAFT_STAIRS),
+    ("minecraft:stone_bricks", &Item::MINECRAFT_STONE_BRICKS),
+    ("minecraft:stone_buttons", &Item::MINECRAFT_STONE_BUTTONS),
+    (
+        "minecraft:stone_crafting_materials",
+        &Item::MINECRAFT_STONE_CRAFTING_MATERIALS,
+    ),
+    (
+        "minecraft:stone_tool_materials",
+        &Item::MINECRAFT_STONE_TOOL_MATERIALS,
+    ),
+    ("minecraft:strider_food", &Item::MINECRAFT_STRIDER_FOOD),
+    (
+        "minecraft:strider_tempt_items",
+        &Item::MINECRAFT_STRIDER_TEMPT_ITEMS,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/bouncy",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_BOUNCY,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/explosive",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_EXPLOSIVE,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/fast_flat",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_FAST_FLAT,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/fast_sliding",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_FAST_SLIDING,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/high_resistance",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_HIGH_RESISTANCE,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/hot",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_HOT,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/light",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_LIGHT,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/regular",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_REGULAR,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/slow_bouncy",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_SLOW_BOUNCY,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/slow_flat",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_SLOW_FLAT,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/slow_sliding",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_SLOW_SLIDING,
+    ),
+    (
+        "minecraft:sulfur_cube_archetype/sticky",
+        &Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_STICKY,
+    ),
+    (
+        "minecraft:sulfur_cube_food",
+        &Item::MINECRAFT_SULFUR_CUBE_FOOD,
+    ),
+    (
+        "minecraft:sulfur_cube_swallowable",
+        &Item::MINECRAFT_SULFUR_CUBE_SWALLOWABLE,
+    ),
+    ("minecraft:swords", &Item::MINECRAFT_SWORDS),
+    ("minecraft:terracotta", &Item::MINECRAFT_TERRACOTTA),
+    ("minecraft:trapdoors", &Item::MINECRAFT_TRAPDOORS),
+    ("minecraft:trim_materials", &Item::MINECRAFT_TRIM_MATERIALS),
+    (
+        "minecraft:trimmable_armor",
+        &Item::MINECRAFT_TRIMMABLE_ARMOR,
+    ),
+    ("minecraft:turtle_food", &Item::MINECRAFT_TURTLE_FOOD),
+    (
+        "minecraft:villager_picks_up",
+        &Item::MINECRAFT_VILLAGER_PICKS_UP,
+    ),
+    (
+        "minecraft:villager_plantable_seeds",
+        &Item::MINECRAFT_VILLAGER_PLANTABLE_SEEDS,
+    ),
+    ("minecraft:walls", &Item::MINECRAFT_WALLS),
+    ("minecraft:warped_stems", &Item::MINECRAFT_WARPED_STEMS),
+    ("minecraft:wart_blocks", &Item::MINECRAFT_WART_BLOCKS),
+    (
+        "minecraft:wither_skeleton_disliked_weapons",
+        &Item::MINECRAFT_WITHER_SKELETON_DISLIKED_WEAPONS,
+    ),
+    (
+        "minecraft:wolf_collar_dyes",
+        &Item::MINECRAFT_WOLF_COLLAR_DYES,
+    ),
+    ("minecraft:wolf_food", &Item::MINECRAFT_WOLF_FOOD),
+    ("minecraft:wooden_buttons", &Item::MINECRAFT_WOODEN_BUTTONS),
+    ("minecraft:wooden_doors", &Item::MINECRAFT_WOODEN_DOORS),
+    ("minecraft:wooden_fences", &Item::MINECRAFT_WOODEN_FENCES),
+    (
+        "minecraft:wooden_pressure_plates",
+        &Item::MINECRAFT_WOODEN_PRESSURE_PLATES,
+    ),
+    ("minecraft:wooden_shelves", &Item::MINECRAFT_WOODEN_SHELVES),
+    ("minecraft:wooden_slabs", &Item::MINECRAFT_WOODEN_SLABS),
+    ("minecraft:wooden_stairs", &Item::MINECRAFT_WOODEN_STAIRS),
+    (
+        "minecraft:wooden_tool_materials",
+        &Item::MINECRAFT_WOODEN_TOOL_MATERIALS,
+    ),
+    (
+        "minecraft:wooden_trapdoors",
+        &Item::MINECRAFT_WOODEN_TRAPDOORS,
+    ),
+    ("minecraft:wool", &Item::MINECRAFT_WOOL),
+    ("minecraft:wool_carpets", &Item::MINECRAFT_WOOL_CARPETS),
+    ("minecraft:wool_slabs", &Item::MINECRAFT_WOOL_SLABS),
+    ("minecraft:wool_stairs", &Item::MINECRAFT_WOOL_STAIRS),
+    (
+        "minecraft:zombie_horse_food",
+        &Item::MINECRAFT_ZOMBIE_HORSE_FOOD,
+    ),
+]);
 #[allow(non_snake_case)]
 pub mod PaintingVariant {
     use super::Tag;
@@ -39841,8 +42371,8 @@ pub mod PaintingVariant {
         "minecraft:placeable",
     );
 }
-static PAINTINGVARIANT_TAGS: phf::Map<&'static str, &'static Tag> =
-    phf::phf_map! { "minecraft:placeable" => & PaintingVariant :: MINECRAFT_PLACEABLE };
+static PAINTINGVARIANT_TAGS: TagMap =
+    TagMap(&[("minecraft:placeable", &PaintingVariant::MINECRAFT_PLACEABLE)]);
 static POINTOFINTERESTTYPE_TAG_REFERENCES: &[(&str, &[&str])] =
     &[("minecraft:village", &["minecraft:acquirable_job_site"])];
 #[allow(non_snake_case)]
@@ -39899,7 +42429,17 @@ pub mod PointOfInterestType {
         "minecraft:village",
     );
 }
-static POINTOFINTERESTTYPE_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:acquirable_job_site" => & PointOfInterestType :: MINECRAFT_ACQUIRABLE_JOB_SITE , "minecraft:bee_home" => & PointOfInterestType :: MINECRAFT_BEE_HOME , "minecraft:village" => & PointOfInterestType :: MINECRAFT_VILLAGE };
+static POINTOFINTERESTTYPE_TAGS: TagMap = TagMap(&[
+    (
+        "minecraft:acquirable_job_site",
+        &PointOfInterestType::MINECRAFT_ACQUIRABLE_JOB_SITE,
+    ),
+    (
+        "minecraft:bee_home",
+        &PointOfInterestType::MINECRAFT_BEE_HOME,
+    ),
+    ("minecraft:village", &PointOfInterestType::MINECRAFT_VILLAGE),
+]);
 #[allow(non_snake_case)]
 pub mod Potion {
     use super::Tag;
@@ -39967,7 +42507,26 @@ pub mod Potion {
         "minecraft:tradeable",
     );
 }
-static POTION_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:hidden_from_recipe_viewers" => & Potion :: C_HIDDEN_FROM_RECIPE_VIEWERS , "minecraft:douses_fire" => & Potion :: MINECRAFT_DOUSES_FIRE , "minecraft:extinguishes_entities" => & Potion :: MINECRAFT_EXTINGUISHES_ENTITIES , "minecraft:hurts_water_sensitive_entities" => & Potion :: MINECRAFT_HURTS_WATER_SENSITIVE_ENTITIES , "minecraft:rehydrates_axolotls" => & Potion :: MINECRAFT_REHYDRATES_AXOLOTLS , "minecraft:tradeable" => & Potion :: MINECRAFT_TRADEABLE };
+static POTION_TAGS: TagMap = TagMap(&[
+    (
+        "c:hidden_from_recipe_viewers",
+        &Potion::C_HIDDEN_FROM_RECIPE_VIEWERS,
+    ),
+    ("minecraft:douses_fire", &Potion::MINECRAFT_DOUSES_FIRE),
+    (
+        "minecraft:extinguishes_entities",
+        &Potion::MINECRAFT_EXTINGUISHES_ENTITIES,
+    ),
+    (
+        "minecraft:hurts_water_sensitive_entities",
+        &Potion::MINECRAFT_HURTS_WATER_SENSITIVE_ENTITIES,
+    ),
+    (
+        "minecraft:rehydrates_axolotls",
+        &Potion::MINECRAFT_REHYDRATES_AXOLOTLS,
+    ),
+    ("minecraft:tradeable", &Potion::MINECRAFT_TRADEABLE),
+]);
 static TIMELINE_TAG_REFERENCES: &[(&str, &[&str])] = &[
     ("minecraft:in_end", &["minecraft:universal"]),
     ("minecraft:in_nether", &["minecraft:universal"]),
@@ -39985,7 +42544,12 @@ pub mod Timeline {
     );
     pub const MINECRAFT_UNIVERSAL: Tag = (&["villager_schedule"], &[3u16], "minecraft:universal");
 }
-static TIMELINE_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:in_end" => & Timeline :: MINECRAFT_IN_END , "minecraft:in_nether" => & Timeline :: MINECRAFT_IN_NETHER , "minecraft:in_overworld" => & Timeline :: MINECRAFT_IN_OVERWORLD , "minecraft:universal" => & Timeline :: MINECRAFT_UNIVERSAL };
+static TIMELINE_TAGS: TagMap = TagMap(&[
+    ("minecraft:in_end", &Timeline::MINECRAFT_IN_END),
+    ("minecraft:in_nether", &Timeline::MINECRAFT_IN_NETHER),
+    ("minecraft:in_overworld", &Timeline::MINECRAFT_IN_OVERWORLD),
+    ("minecraft:universal", &Timeline::MINECRAFT_UNIVERSAL),
+]);
 static VILLAGERTRADE_TAG_REFERENCES: &[(&str, &[&str])] = &[
     (
         "minecraft:armorer/level_1",
@@ -40823,7 +43387,300 @@ pub mod VillagerTrade {
         "minecraft:weaponsmith/level_5",
     );
 }
-static VILLAGERTRADE_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:armorer/level_1" => & VillagerTrade :: MINECRAFT_ARMORER_LEVEL_1 , "minecraft:armorer/level_2" => & VillagerTrade :: MINECRAFT_ARMORER_LEVEL_2 , "minecraft:armorer/level_3" => & VillagerTrade :: MINECRAFT_ARMORER_LEVEL_3 , "minecraft:armorer/level_4" => & VillagerTrade :: MINECRAFT_ARMORER_LEVEL_4 , "minecraft:armorer/level_5" => & VillagerTrade :: MINECRAFT_ARMORER_LEVEL_5 , "minecraft:butcher/level_1" => & VillagerTrade :: MINECRAFT_BUTCHER_LEVEL_1 , "minecraft:butcher/level_2" => & VillagerTrade :: MINECRAFT_BUTCHER_LEVEL_2 , "minecraft:butcher/level_3" => & VillagerTrade :: MINECRAFT_BUTCHER_LEVEL_3 , "minecraft:butcher/level_4" => & VillagerTrade :: MINECRAFT_BUTCHER_LEVEL_4 , "minecraft:butcher/level_5" => & VillagerTrade :: MINECRAFT_BUTCHER_LEVEL_5 , "minecraft:cartographer/level_1" => & VillagerTrade :: MINECRAFT_CARTOGRAPHER_LEVEL_1 , "minecraft:cartographer/level_2" => & VillagerTrade :: MINECRAFT_CARTOGRAPHER_LEVEL_2 , "minecraft:cartographer/level_3" => & VillagerTrade :: MINECRAFT_CARTOGRAPHER_LEVEL_3 , "minecraft:cartographer/level_4" => & VillagerTrade :: MINECRAFT_CARTOGRAPHER_LEVEL_4 , "minecraft:cartographer/level_5" => & VillagerTrade :: MINECRAFT_CARTOGRAPHER_LEVEL_5 , "minecraft:cleric/level_1" => & VillagerTrade :: MINECRAFT_CLERIC_LEVEL_1 , "minecraft:cleric/level_2" => & VillagerTrade :: MINECRAFT_CLERIC_LEVEL_2 , "minecraft:cleric/level_3" => & VillagerTrade :: MINECRAFT_CLERIC_LEVEL_3 , "minecraft:cleric/level_4" => & VillagerTrade :: MINECRAFT_CLERIC_LEVEL_4 , "minecraft:cleric/level_5" => & VillagerTrade :: MINECRAFT_CLERIC_LEVEL_5 , "minecraft:common_smith/level_1" => & VillagerTrade :: MINECRAFT_COMMON_SMITH_LEVEL_1 , "minecraft:common_smith/level_2" => & VillagerTrade :: MINECRAFT_COMMON_SMITH_LEVEL_2 , "minecraft:common_smith/level_3" => & VillagerTrade :: MINECRAFT_COMMON_SMITH_LEVEL_3 , "minecraft:common_smith/level_4" => & VillagerTrade :: MINECRAFT_COMMON_SMITH_LEVEL_4 , "minecraft:common_smith/level_5" => & VillagerTrade :: MINECRAFT_COMMON_SMITH_LEVEL_5 , "minecraft:farmer/level_1" => & VillagerTrade :: MINECRAFT_FARMER_LEVEL_1 , "minecraft:farmer/level_2" => & VillagerTrade :: MINECRAFT_FARMER_LEVEL_2 , "minecraft:farmer/level_3" => & VillagerTrade :: MINECRAFT_FARMER_LEVEL_3 , "minecraft:farmer/level_4" => & VillagerTrade :: MINECRAFT_FARMER_LEVEL_4 , "minecraft:farmer/level_5" => & VillagerTrade :: MINECRAFT_FARMER_LEVEL_5 , "minecraft:fisherman/level_1" => & VillagerTrade :: MINECRAFT_FISHERMAN_LEVEL_1 , "minecraft:fisherman/level_2" => & VillagerTrade :: MINECRAFT_FISHERMAN_LEVEL_2 , "minecraft:fisherman/level_3" => & VillagerTrade :: MINECRAFT_FISHERMAN_LEVEL_3 , "minecraft:fisherman/level_4" => & VillagerTrade :: MINECRAFT_FISHERMAN_LEVEL_4 , "minecraft:fisherman/level_5" => & VillagerTrade :: MINECRAFT_FISHERMAN_LEVEL_5 , "minecraft:fletcher/level_1" => & VillagerTrade :: MINECRAFT_FLETCHER_LEVEL_1 , "minecraft:fletcher/level_2" => & VillagerTrade :: MINECRAFT_FLETCHER_LEVEL_2 , "minecraft:fletcher/level_3" => & VillagerTrade :: MINECRAFT_FLETCHER_LEVEL_3 , "minecraft:fletcher/level_4" => & VillagerTrade :: MINECRAFT_FLETCHER_LEVEL_4 , "minecraft:fletcher/level_5" => & VillagerTrade :: MINECRAFT_FLETCHER_LEVEL_5 , "minecraft:leatherworker/level_1" => & VillagerTrade :: MINECRAFT_LEATHERWORKER_LEVEL_1 , "minecraft:leatherworker/level_2" => & VillagerTrade :: MINECRAFT_LEATHERWORKER_LEVEL_2 , "minecraft:leatherworker/level_3" => & VillagerTrade :: MINECRAFT_LEATHERWORKER_LEVEL_3 , "minecraft:leatherworker/level_4" => & VillagerTrade :: MINECRAFT_LEATHERWORKER_LEVEL_4 , "minecraft:leatherworker/level_5" => & VillagerTrade :: MINECRAFT_LEATHERWORKER_LEVEL_5 , "minecraft:librarian/level_1" => & VillagerTrade :: MINECRAFT_LIBRARIAN_LEVEL_1 , "minecraft:librarian/level_2" => & VillagerTrade :: MINECRAFT_LIBRARIAN_LEVEL_2 , "minecraft:librarian/level_3" => & VillagerTrade :: MINECRAFT_LIBRARIAN_LEVEL_3 , "minecraft:librarian/level_4" => & VillagerTrade :: MINECRAFT_LIBRARIAN_LEVEL_4 , "minecraft:librarian/level_5" => & VillagerTrade :: MINECRAFT_LIBRARIAN_LEVEL_5 , "minecraft:mason/level_1" => & VillagerTrade :: MINECRAFT_MASON_LEVEL_1 , "minecraft:mason/level_2" => & VillagerTrade :: MINECRAFT_MASON_LEVEL_2 , "minecraft:mason/level_3" => & VillagerTrade :: MINECRAFT_MASON_LEVEL_3 , "minecraft:mason/level_4" => & VillagerTrade :: MINECRAFT_MASON_LEVEL_4 , "minecraft:mason/level_5" => & VillagerTrade :: MINECRAFT_MASON_LEVEL_5 , "minecraft:shepherd/level_1" => & VillagerTrade :: MINECRAFT_SHEPHERD_LEVEL_1 , "minecraft:shepherd/level_2" => & VillagerTrade :: MINECRAFT_SHEPHERD_LEVEL_2 , "minecraft:shepherd/level_3" => & VillagerTrade :: MINECRAFT_SHEPHERD_LEVEL_3 , "minecraft:shepherd/level_4" => & VillagerTrade :: MINECRAFT_SHEPHERD_LEVEL_4 , "minecraft:shepherd/level_5" => & VillagerTrade :: MINECRAFT_SHEPHERD_LEVEL_5 , "minecraft:toolsmith/level_1" => & VillagerTrade :: MINECRAFT_TOOLSMITH_LEVEL_1 , "minecraft:toolsmith/level_2" => & VillagerTrade :: MINECRAFT_TOOLSMITH_LEVEL_2 , "minecraft:toolsmith/level_3" => & VillagerTrade :: MINECRAFT_TOOLSMITH_LEVEL_3 , "minecraft:toolsmith/level_4" => & VillagerTrade :: MINECRAFT_TOOLSMITH_LEVEL_4 , "minecraft:toolsmith/level_5" => & VillagerTrade :: MINECRAFT_TOOLSMITH_LEVEL_5 , "minecraft:wandering_trader/buying" => & VillagerTrade :: MINECRAFT_WANDERING_TRADER_BUYING , "minecraft:wandering_trader/common" => & VillagerTrade :: MINECRAFT_WANDERING_TRADER_COMMON , "minecraft:wandering_trader/uncommon" => & VillagerTrade :: MINECRAFT_WANDERING_TRADER_UNCOMMON , "minecraft:weaponsmith/level_1" => & VillagerTrade :: MINECRAFT_WEAPONSMITH_LEVEL_1 , "minecraft:weaponsmith/level_2" => & VillagerTrade :: MINECRAFT_WEAPONSMITH_LEVEL_2 , "minecraft:weaponsmith/level_3" => & VillagerTrade :: MINECRAFT_WEAPONSMITH_LEVEL_3 , "minecraft:weaponsmith/level_4" => & VillagerTrade :: MINECRAFT_WEAPONSMITH_LEVEL_4 , "minecraft:weaponsmith/level_5" => & VillagerTrade :: MINECRAFT_WEAPONSMITH_LEVEL_5 };
+static VILLAGERTRADE_TAGS: TagMap = TagMap(&[
+    (
+        "minecraft:armorer/level_1",
+        &VillagerTrade::MINECRAFT_ARMORER_LEVEL_1,
+    ),
+    (
+        "minecraft:armorer/level_2",
+        &VillagerTrade::MINECRAFT_ARMORER_LEVEL_2,
+    ),
+    (
+        "minecraft:armorer/level_3",
+        &VillagerTrade::MINECRAFT_ARMORER_LEVEL_3,
+    ),
+    (
+        "minecraft:armorer/level_4",
+        &VillagerTrade::MINECRAFT_ARMORER_LEVEL_4,
+    ),
+    (
+        "minecraft:armorer/level_5",
+        &VillagerTrade::MINECRAFT_ARMORER_LEVEL_5,
+    ),
+    (
+        "minecraft:butcher/level_1",
+        &VillagerTrade::MINECRAFT_BUTCHER_LEVEL_1,
+    ),
+    (
+        "minecraft:butcher/level_2",
+        &VillagerTrade::MINECRAFT_BUTCHER_LEVEL_2,
+    ),
+    (
+        "minecraft:butcher/level_3",
+        &VillagerTrade::MINECRAFT_BUTCHER_LEVEL_3,
+    ),
+    (
+        "minecraft:butcher/level_4",
+        &VillagerTrade::MINECRAFT_BUTCHER_LEVEL_4,
+    ),
+    (
+        "minecraft:butcher/level_5",
+        &VillagerTrade::MINECRAFT_BUTCHER_LEVEL_5,
+    ),
+    (
+        "minecraft:cartographer/level_1",
+        &VillagerTrade::MINECRAFT_CARTOGRAPHER_LEVEL_1,
+    ),
+    (
+        "minecraft:cartographer/level_2",
+        &VillagerTrade::MINECRAFT_CARTOGRAPHER_LEVEL_2,
+    ),
+    (
+        "minecraft:cartographer/level_3",
+        &VillagerTrade::MINECRAFT_CARTOGRAPHER_LEVEL_3,
+    ),
+    (
+        "minecraft:cartographer/level_4",
+        &VillagerTrade::MINECRAFT_CARTOGRAPHER_LEVEL_4,
+    ),
+    (
+        "minecraft:cartographer/level_5",
+        &VillagerTrade::MINECRAFT_CARTOGRAPHER_LEVEL_5,
+    ),
+    (
+        "minecraft:cleric/level_1",
+        &VillagerTrade::MINECRAFT_CLERIC_LEVEL_1,
+    ),
+    (
+        "minecraft:cleric/level_2",
+        &VillagerTrade::MINECRAFT_CLERIC_LEVEL_2,
+    ),
+    (
+        "minecraft:cleric/level_3",
+        &VillagerTrade::MINECRAFT_CLERIC_LEVEL_3,
+    ),
+    (
+        "minecraft:cleric/level_4",
+        &VillagerTrade::MINECRAFT_CLERIC_LEVEL_4,
+    ),
+    (
+        "minecraft:cleric/level_5",
+        &VillagerTrade::MINECRAFT_CLERIC_LEVEL_5,
+    ),
+    (
+        "minecraft:common_smith/level_1",
+        &VillagerTrade::MINECRAFT_COMMON_SMITH_LEVEL_1,
+    ),
+    (
+        "minecraft:common_smith/level_2",
+        &VillagerTrade::MINECRAFT_COMMON_SMITH_LEVEL_2,
+    ),
+    (
+        "minecraft:common_smith/level_3",
+        &VillagerTrade::MINECRAFT_COMMON_SMITH_LEVEL_3,
+    ),
+    (
+        "minecraft:common_smith/level_4",
+        &VillagerTrade::MINECRAFT_COMMON_SMITH_LEVEL_4,
+    ),
+    (
+        "minecraft:common_smith/level_5",
+        &VillagerTrade::MINECRAFT_COMMON_SMITH_LEVEL_5,
+    ),
+    (
+        "minecraft:farmer/level_1",
+        &VillagerTrade::MINECRAFT_FARMER_LEVEL_1,
+    ),
+    (
+        "minecraft:farmer/level_2",
+        &VillagerTrade::MINECRAFT_FARMER_LEVEL_2,
+    ),
+    (
+        "minecraft:farmer/level_3",
+        &VillagerTrade::MINECRAFT_FARMER_LEVEL_3,
+    ),
+    (
+        "minecraft:farmer/level_4",
+        &VillagerTrade::MINECRAFT_FARMER_LEVEL_4,
+    ),
+    (
+        "minecraft:farmer/level_5",
+        &VillagerTrade::MINECRAFT_FARMER_LEVEL_5,
+    ),
+    (
+        "minecraft:fisherman/level_1",
+        &VillagerTrade::MINECRAFT_FISHERMAN_LEVEL_1,
+    ),
+    (
+        "minecraft:fisherman/level_2",
+        &VillagerTrade::MINECRAFT_FISHERMAN_LEVEL_2,
+    ),
+    (
+        "minecraft:fisherman/level_3",
+        &VillagerTrade::MINECRAFT_FISHERMAN_LEVEL_3,
+    ),
+    (
+        "minecraft:fisherman/level_4",
+        &VillagerTrade::MINECRAFT_FISHERMAN_LEVEL_4,
+    ),
+    (
+        "minecraft:fisherman/level_5",
+        &VillagerTrade::MINECRAFT_FISHERMAN_LEVEL_5,
+    ),
+    (
+        "minecraft:fletcher/level_1",
+        &VillagerTrade::MINECRAFT_FLETCHER_LEVEL_1,
+    ),
+    (
+        "minecraft:fletcher/level_2",
+        &VillagerTrade::MINECRAFT_FLETCHER_LEVEL_2,
+    ),
+    (
+        "minecraft:fletcher/level_3",
+        &VillagerTrade::MINECRAFT_FLETCHER_LEVEL_3,
+    ),
+    (
+        "minecraft:fletcher/level_4",
+        &VillagerTrade::MINECRAFT_FLETCHER_LEVEL_4,
+    ),
+    (
+        "minecraft:fletcher/level_5",
+        &VillagerTrade::MINECRAFT_FLETCHER_LEVEL_5,
+    ),
+    (
+        "minecraft:leatherworker/level_1",
+        &VillagerTrade::MINECRAFT_LEATHERWORKER_LEVEL_1,
+    ),
+    (
+        "minecraft:leatherworker/level_2",
+        &VillagerTrade::MINECRAFT_LEATHERWORKER_LEVEL_2,
+    ),
+    (
+        "minecraft:leatherworker/level_3",
+        &VillagerTrade::MINECRAFT_LEATHERWORKER_LEVEL_3,
+    ),
+    (
+        "minecraft:leatherworker/level_4",
+        &VillagerTrade::MINECRAFT_LEATHERWORKER_LEVEL_4,
+    ),
+    (
+        "minecraft:leatherworker/level_5",
+        &VillagerTrade::MINECRAFT_LEATHERWORKER_LEVEL_5,
+    ),
+    (
+        "minecraft:librarian/level_1",
+        &VillagerTrade::MINECRAFT_LIBRARIAN_LEVEL_1,
+    ),
+    (
+        "minecraft:librarian/level_2",
+        &VillagerTrade::MINECRAFT_LIBRARIAN_LEVEL_2,
+    ),
+    (
+        "minecraft:librarian/level_3",
+        &VillagerTrade::MINECRAFT_LIBRARIAN_LEVEL_3,
+    ),
+    (
+        "minecraft:librarian/level_4",
+        &VillagerTrade::MINECRAFT_LIBRARIAN_LEVEL_4,
+    ),
+    (
+        "minecraft:librarian/level_5",
+        &VillagerTrade::MINECRAFT_LIBRARIAN_LEVEL_5,
+    ),
+    (
+        "minecraft:mason/level_1",
+        &VillagerTrade::MINECRAFT_MASON_LEVEL_1,
+    ),
+    (
+        "minecraft:mason/level_2",
+        &VillagerTrade::MINECRAFT_MASON_LEVEL_2,
+    ),
+    (
+        "minecraft:mason/level_3",
+        &VillagerTrade::MINECRAFT_MASON_LEVEL_3,
+    ),
+    (
+        "minecraft:mason/level_4",
+        &VillagerTrade::MINECRAFT_MASON_LEVEL_4,
+    ),
+    (
+        "minecraft:mason/level_5",
+        &VillagerTrade::MINECRAFT_MASON_LEVEL_5,
+    ),
+    (
+        "minecraft:shepherd/level_1",
+        &VillagerTrade::MINECRAFT_SHEPHERD_LEVEL_1,
+    ),
+    (
+        "minecraft:shepherd/level_2",
+        &VillagerTrade::MINECRAFT_SHEPHERD_LEVEL_2,
+    ),
+    (
+        "minecraft:shepherd/level_3",
+        &VillagerTrade::MINECRAFT_SHEPHERD_LEVEL_3,
+    ),
+    (
+        "minecraft:shepherd/level_4",
+        &VillagerTrade::MINECRAFT_SHEPHERD_LEVEL_4,
+    ),
+    (
+        "minecraft:shepherd/level_5",
+        &VillagerTrade::MINECRAFT_SHEPHERD_LEVEL_5,
+    ),
+    (
+        "minecraft:toolsmith/level_1",
+        &VillagerTrade::MINECRAFT_TOOLSMITH_LEVEL_1,
+    ),
+    (
+        "minecraft:toolsmith/level_2",
+        &VillagerTrade::MINECRAFT_TOOLSMITH_LEVEL_2,
+    ),
+    (
+        "minecraft:toolsmith/level_3",
+        &VillagerTrade::MINECRAFT_TOOLSMITH_LEVEL_3,
+    ),
+    (
+        "minecraft:toolsmith/level_4",
+        &VillagerTrade::MINECRAFT_TOOLSMITH_LEVEL_4,
+    ),
+    (
+        "minecraft:toolsmith/level_5",
+        &VillagerTrade::MINECRAFT_TOOLSMITH_LEVEL_5,
+    ),
+    (
+        "minecraft:wandering_trader/buying",
+        &VillagerTrade::MINECRAFT_WANDERING_TRADER_BUYING,
+    ),
+    (
+        "minecraft:wandering_trader/common",
+        &VillagerTrade::MINECRAFT_WANDERING_TRADER_COMMON,
+    ),
+    (
+        "minecraft:wandering_trader/uncommon",
+        &VillagerTrade::MINECRAFT_WANDERING_TRADER_UNCOMMON,
+    ),
+    (
+        "minecraft:weaponsmith/level_1",
+        &VillagerTrade::MINECRAFT_WEAPONSMITH_LEVEL_1,
+    ),
+    (
+        "minecraft:weaponsmith/level_2",
+        &VillagerTrade::MINECRAFT_WEAPONSMITH_LEVEL_2,
+    ),
+    (
+        "minecraft:weaponsmith/level_3",
+        &VillagerTrade::MINECRAFT_WEAPONSMITH_LEVEL_3,
+    ),
+    (
+        "minecraft:weaponsmith/level_4",
+        &VillagerTrade::MINECRAFT_WEAPONSMITH_LEVEL_4,
+    ),
+    (
+        "minecraft:weaponsmith/level_5",
+        &VillagerTrade::MINECRAFT_WEAPONSMITH_LEVEL_5,
+    ),
+]);
 static WORLDGENBIOME_TAG_REFERENCES: &[(&str, &[&str])] = &[
     ("c:is_aquatic", &["c:is_ocean", "c:is_river"]),
     ("c:is_badlands", &["minecraft:is_badlands"]),
@@ -42899,7 +45756,490 @@ pub mod WorldgenBiome {
         "minecraft:without_zombie_sieges",
     );
 }
-static WORLDGENBIOME_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:hidden_from_locator_selection" => & WorldgenBiome :: C_HIDDEN_FROM_LOCATOR_SELECTION , "c:is_aquatic" => & WorldgenBiome :: C_IS_AQUATIC , "c:is_aquatic_icy" => & WorldgenBiome :: C_IS_AQUATIC_ICY , "c:is_badlands" => & WorldgenBiome :: C_IS_BADLANDS , "c:is_beach" => & WorldgenBiome :: C_IS_BEACH , "c:is_birch_forest" => & WorldgenBiome :: C_IS_BIRCH_FOREST , "c:is_cave" => & WorldgenBiome :: C_IS_CAVE , "c:is_cold" => & WorldgenBiome :: C_IS_COLD , "c:is_cold/end" => & WorldgenBiome :: C_IS_COLD_END , "c:is_cold/nether" => & WorldgenBiome :: C_IS_COLD_NETHER , "c:is_cold/overworld" => & WorldgenBiome :: C_IS_COLD_OVERWORLD , "c:is_dark_forest" => & WorldgenBiome :: C_IS_DARK_FOREST , "c:is_dead" => & WorldgenBiome :: C_IS_DEAD , "c:is_deep_ocean" => & WorldgenBiome :: C_IS_DEEP_OCEAN , "c:is_dense_vegetation" => & WorldgenBiome :: C_IS_DENSE_VEGETATION , "c:is_dense_vegetation/end" => & WorldgenBiome :: C_IS_DENSE_VEGETATION_END , "c:is_dense_vegetation/nether" => & WorldgenBiome :: C_IS_DENSE_VEGETATION_NETHER , "c:is_dense_vegetation/overworld" => & WorldgenBiome :: C_IS_DENSE_VEGETATION_OVERWORLD , "c:is_desert" => & WorldgenBiome :: C_IS_DESERT , "c:is_dry" => & WorldgenBiome :: C_IS_DRY , "c:is_dry/end" => & WorldgenBiome :: C_IS_DRY_END , "c:is_dry/nether" => & WorldgenBiome :: C_IS_DRY_NETHER , "c:is_dry/overworld" => & WorldgenBiome :: C_IS_DRY_OVERWORLD , "c:is_end" => & WorldgenBiome :: C_IS_END , "c:is_floral" => & WorldgenBiome :: C_IS_FLORAL , "c:is_flower_forest" => & WorldgenBiome :: C_IS_FLOWER_FOREST , "c:is_forest" => & WorldgenBiome :: C_IS_FOREST , "c:is_hill" => & WorldgenBiome :: C_IS_HILL , "c:is_hot" => & WorldgenBiome :: C_IS_HOT , "c:is_hot/end" => & WorldgenBiome :: C_IS_HOT_END , "c:is_hot/nether" => & WorldgenBiome :: C_IS_HOT_NETHER , "c:is_hot/overworld" => & WorldgenBiome :: C_IS_HOT_OVERWORLD , "c:is_icy" => & WorldgenBiome :: C_IS_ICY , "c:is_jungle" => & WorldgenBiome :: C_IS_JUNGLE , "c:is_lush" => & WorldgenBiome :: C_IS_LUSH , "c:is_magical" => & WorldgenBiome :: C_IS_MAGICAL , "c:is_mountain" => & WorldgenBiome :: C_IS_MOUNTAIN , "c:is_mountain/peak" => & WorldgenBiome :: C_IS_MOUNTAIN_PEAK , "c:is_mountain/slope" => & WorldgenBiome :: C_IS_MOUNTAIN_SLOPE , "c:is_mushroom" => & WorldgenBiome :: C_IS_MUSHROOM , "c:is_nether" => & WorldgenBiome :: C_IS_NETHER , "c:is_nether_forest" => & WorldgenBiome :: C_IS_NETHER_FOREST , "c:is_ocean" => & WorldgenBiome :: C_IS_OCEAN , "c:is_old_growth" => & WorldgenBiome :: C_IS_OLD_GROWTH , "c:is_outer_end_island" => & WorldgenBiome :: C_IS_OUTER_END_ISLAND , "c:is_overworld" => & WorldgenBiome :: C_IS_OVERWORLD , "c:is_plains" => & WorldgenBiome :: C_IS_PLAINS , "c:is_plateau" => & WorldgenBiome :: C_IS_PLATEAU , "c:is_rare" => & WorldgenBiome :: C_IS_RARE , "c:is_river" => & WorldgenBiome :: C_IS_RIVER , "c:is_sandy" => & WorldgenBiome :: C_IS_SANDY , "c:is_savanna" => & WorldgenBiome :: C_IS_SAVANNA , "c:is_shallow_ocean" => & WorldgenBiome :: C_IS_SHALLOW_OCEAN , "c:is_snowy" => & WorldgenBiome :: C_IS_SNOWY , "c:is_snowy_plains" => & WorldgenBiome :: C_IS_SNOWY_PLAINS , "c:is_sparse_vegetation" => & WorldgenBiome :: C_IS_SPARSE_VEGETATION , "c:is_sparse_vegetation/end" => & WorldgenBiome :: C_IS_SPARSE_VEGETATION_END , "c:is_sparse_vegetation/nether" => & WorldgenBiome :: C_IS_SPARSE_VEGETATION_NETHER , "c:is_sparse_vegetation/overworld" => & WorldgenBiome :: C_IS_SPARSE_VEGETATION_OVERWORLD , "c:is_spooky" => & WorldgenBiome :: C_IS_SPOOKY , "c:is_stony_shores" => & WorldgenBiome :: C_IS_STONY_SHORES , "c:is_swamp" => & WorldgenBiome :: C_IS_SWAMP , "c:is_taiga" => & WorldgenBiome :: C_IS_TAIGA , "c:is_temperate" => & WorldgenBiome :: C_IS_TEMPERATE , "c:is_temperate/end" => & WorldgenBiome :: C_IS_TEMPERATE_END , "c:is_temperate/nether" => & WorldgenBiome :: C_IS_TEMPERATE_NETHER , "c:is_temperate/overworld" => & WorldgenBiome :: C_IS_TEMPERATE_OVERWORLD , "c:is_tree/coniferous" => & WorldgenBiome :: C_IS_TREE_CONIFEROUS , "c:is_tree/deciduous" => & WorldgenBiome :: C_IS_TREE_DECIDUOUS , "c:is_tree/jungle" => & WorldgenBiome :: C_IS_TREE_JUNGLE , "c:is_tree/savanna" => & WorldgenBiome :: C_IS_TREE_SAVANNA , "c:is_underground" => & WorldgenBiome :: C_IS_UNDERGROUND , "c:is_void" => & WorldgenBiome :: C_IS_VOID , "c:is_wasteland" => & WorldgenBiome :: C_IS_WASTELAND , "c:is_wet" => & WorldgenBiome :: C_IS_WET , "c:is_wet/end" => & WorldgenBiome :: C_IS_WET_END , "c:is_wet/nether" => & WorldgenBiome :: C_IS_WET_NETHER , "c:is_wet/overworld" => & WorldgenBiome :: C_IS_WET_OVERWORLD , "c:is_windswept" => & WorldgenBiome :: C_IS_WINDSWEPT , "c:no_default_monsters" => & WorldgenBiome :: C_NO_DEFAULT_MONSTERS , "c:primary_wood_type" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE , "c:primary_wood_type/acacia" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_ACACIA , "c:primary_wood_type/bamboo" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_BAMBOO , "c:primary_wood_type/birch" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_BIRCH , "c:primary_wood_type/cherry" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_CHERRY , "c:primary_wood_type/crimson" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_CRIMSON , "c:primary_wood_type/dark_oak" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_DARK_OAK , "c:primary_wood_type/jungle" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_JUNGLE , "c:primary_wood_type/mangrove" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_MANGROVE , "c:primary_wood_type/oak" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_OAK , "c:primary_wood_type/pale_oak" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_PALE_OAK , "c:primary_wood_type/spruce" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_SPRUCE , "c:primary_wood_type/warped" => & WorldgenBiome :: C_PRIMARY_WOOD_TYPE_WARPED , "minecraft:allows_surface_slime_spawns" => & WorldgenBiome :: MINECRAFT_ALLOWS_SURFACE_SLIME_SPAWNS , "minecraft:allows_tropical_fish_spawns_at_any_height" => & WorldgenBiome :: MINECRAFT_ALLOWS_TROPICAL_FISH_SPAWNS_AT_ANY_HEIGHT , "minecraft:has_structure/abandoned_camp_bamboo_jungle" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_BAMBOO_JUNGLE , "minecraft:has_structure/abandoned_camp_birch_forest" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_BIRCH_FOREST , "minecraft:has_structure/abandoned_camp_cherry_grove" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_CHERRY_GROVE , "minecraft:has_structure/abandoned_camp_dappled_forest" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_DAPPLED_FOREST , "minecraft:has_structure/abandoned_camp_flower_forest" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_FLOWER_FOREST , "minecraft:has_structure/abandoned_camp_forest" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_FOREST , "minecraft:has_structure/abandoned_camp_meadow" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_MEADOW , "minecraft:has_structure/abandoned_camp_old_growth_birch_forest" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_OLD_GROWTH_BIRCH_FOREST , "minecraft:has_structure/abandoned_camp_old_growth_pine_taiga" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_OLD_GROWTH_PINE_TAIGA , "minecraft:has_structure/abandoned_camp_old_growth_spruce_taiga" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_OLD_GROWTH_SPRUCE_TAIGA , "minecraft:has_structure/abandoned_camp_pale_garden" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_PALE_GARDEN , "minecraft:has_structure/abandoned_camp_savanna" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SAVANNA , "minecraft:has_structure/abandoned_camp_snowy_taiga" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SNOWY_TAIGA , "minecraft:has_structure/abandoned_camp_sparse_jungle" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SPARSE_JUNGLE , "minecraft:has_structure/abandoned_camp_swamp" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SWAMP , "minecraft:has_structure/abandoned_camp_taiga" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_TAIGA , "minecraft:has_structure/abandoned_camp_windswept_forest" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_WINDSWEPT_FOREST , "minecraft:has_structure/abandoned_camp_wooded_badlands" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_WOODED_BADLANDS , "minecraft:has_structure/ancient_city" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_ANCIENT_CITY , "minecraft:has_structure/bastion_remnant" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_BASTION_REMNANT , "minecraft:has_structure/buried_treasure" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_BURIED_TREASURE , "minecraft:has_structure/desert_pyramid" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_DESERT_PYRAMID , "minecraft:has_structure/end_city" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_END_CITY , "minecraft:has_structure/igloo" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_IGLOO , "minecraft:has_structure/jungle_temple" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_JUNGLE_TEMPLE , "minecraft:has_structure/mineshaft" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_MINESHAFT , "minecraft:has_structure/mineshaft_mesa" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_MINESHAFT_MESA , "minecraft:has_structure/nether_fortress" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_NETHER_FORTRESS , "minecraft:has_structure/nether_fossil" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_NETHER_FOSSIL , "minecraft:has_structure/ocean_monument" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_OCEAN_MONUMENT , "minecraft:has_structure/ocean_ruin_cold" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_OCEAN_RUIN_COLD , "minecraft:has_structure/ocean_ruin_warm" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_OCEAN_RUIN_WARM , "minecraft:has_structure/pillager_outpost" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_PILLAGER_OUTPOST , "minecraft:has_structure/ruined_portal_desert" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_DESERT , "minecraft:has_structure/ruined_portal_jungle" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_JUNGLE , "minecraft:has_structure/ruined_portal_mountain" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_MOUNTAIN , "minecraft:has_structure/ruined_portal_nether" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_NETHER , "minecraft:has_structure/ruined_portal_ocean" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_OCEAN , "minecraft:has_structure/ruined_portal_standard" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_STANDARD , "minecraft:has_structure/ruined_portal_swamp" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_SWAMP , "minecraft:has_structure/shipwreck" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_SHIPWRECK , "minecraft:has_structure/shipwreck_beached" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_SHIPWRECK_BEACHED , "minecraft:has_structure/stronghold" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_STRONGHOLD , "minecraft:has_structure/swamp_hut" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_SWAMP_HUT , "minecraft:has_structure/trail_ruins" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_TRAIL_RUINS , "minecraft:has_structure/trial_chambers" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_TRIAL_CHAMBERS , "minecraft:has_structure/village_desert" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_VILLAGE_DESERT , "minecraft:has_structure/village_plains" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_VILLAGE_PLAINS , "minecraft:has_structure/village_savanna" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_VILLAGE_SAVANNA , "minecraft:has_structure/village_snowy" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_VILLAGE_SNOWY , "minecraft:has_structure/village_taiga" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_VILLAGE_TAIGA , "minecraft:has_structure/woodland_mansion" => & WorldgenBiome :: MINECRAFT_HAS_STRUCTURE_WOODLAND_MANSION , "minecraft:is_badlands" => & WorldgenBiome :: MINECRAFT_IS_BADLANDS , "minecraft:is_beach" => & WorldgenBiome :: MINECRAFT_IS_BEACH , "minecraft:is_deep_ocean" => & WorldgenBiome :: MINECRAFT_IS_DEEP_OCEAN , "minecraft:is_end" => & WorldgenBiome :: MINECRAFT_IS_END , "minecraft:is_forest" => & WorldgenBiome :: MINECRAFT_IS_FOREST , "minecraft:is_hill" => & WorldgenBiome :: MINECRAFT_IS_HILL , "minecraft:is_jungle" => & WorldgenBiome :: MINECRAFT_IS_JUNGLE , "minecraft:is_mountain" => & WorldgenBiome :: MINECRAFT_IS_MOUNTAIN , "minecraft:is_nether" => & WorldgenBiome :: MINECRAFT_IS_NETHER , "minecraft:is_ocean" => & WorldgenBiome :: MINECRAFT_IS_OCEAN , "minecraft:is_overworld" => & WorldgenBiome :: MINECRAFT_IS_OVERWORLD , "minecraft:is_river" => & WorldgenBiome :: MINECRAFT_IS_RIVER , "minecraft:is_savanna" => & WorldgenBiome :: MINECRAFT_IS_SAVANNA , "minecraft:is_taiga" => & WorldgenBiome :: MINECRAFT_IS_TAIGA , "minecraft:mineshaft_blocking" => & WorldgenBiome :: MINECRAFT_MINESHAFT_BLOCKING , "minecraft:more_frequent_drowned_spawns" => & WorldgenBiome :: MINECRAFT_MORE_FREQUENT_DROWNED_SPAWNS , "minecraft:polar_bears_spawn_on_alternate_blocks" => & WorldgenBiome :: MINECRAFT_POLAR_BEARS_SPAWN_ON_ALTERNATE_BLOCKS , "minecraft:produces_corals_from_bonemeal" => & WorldgenBiome :: MINECRAFT_PRODUCES_CORALS_FROM_BONEMEAL , "minecraft:reduce_water_ambient_spawns" => & WorldgenBiome :: MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS , "minecraft:required_ocean_monument_surrounding" => & WorldgenBiome :: MINECRAFT_REQUIRED_OCEAN_MONUMENT_SURROUNDING , "minecraft:spawns_cold_variant_farm_animals" => & WorldgenBiome :: MINECRAFT_SPAWNS_COLD_VARIANT_FARM_ANIMALS , "minecraft:spawns_cold_variant_frogs" => & WorldgenBiome :: MINECRAFT_SPAWNS_COLD_VARIANT_FROGS , "minecraft:spawns_coral_variant_zombie_nautilus" => & WorldgenBiome :: MINECRAFT_SPAWNS_CORAL_VARIANT_ZOMBIE_NAUTILUS , "minecraft:spawns_gold_rabbits" => & WorldgenBiome :: MINECRAFT_SPAWNS_GOLD_RABBITS , "minecraft:spawns_snow_foxes" => & WorldgenBiome :: MINECRAFT_SPAWNS_SNOW_FOXES , "minecraft:spawns_warm_variant_farm_animals" => & WorldgenBiome :: MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS , "minecraft:spawns_warm_variant_frogs" => & WorldgenBiome :: MINECRAFT_SPAWNS_WARM_VARIANT_FROGS , "minecraft:spawns_white_rabbits" => & WorldgenBiome :: MINECRAFT_SPAWNS_WHITE_RABBITS , "minecraft:stronghold_biased_to" => & WorldgenBiome :: MINECRAFT_STRONGHOLD_BIASED_TO , "minecraft:water_on_map_outlines" => & WorldgenBiome :: MINECRAFT_WATER_ON_MAP_OUTLINES , "minecraft:without_wandering_trader_spawns" => & WorldgenBiome :: MINECRAFT_WITHOUT_WANDERING_TRADER_SPAWNS , "minecraft:without_zombie_sieges" => & WorldgenBiome :: MINECRAFT_WITHOUT_ZOMBIE_SIEGES };
+static WORLDGENBIOME_TAGS: TagMap = TagMap(&[
+    (
+        "c:hidden_from_locator_selection",
+        &WorldgenBiome::C_HIDDEN_FROM_LOCATOR_SELECTION,
+    ),
+    ("c:is_aquatic", &WorldgenBiome::C_IS_AQUATIC),
+    ("c:is_aquatic_icy", &WorldgenBiome::C_IS_AQUATIC_ICY),
+    ("c:is_badlands", &WorldgenBiome::C_IS_BADLANDS),
+    ("c:is_beach", &WorldgenBiome::C_IS_BEACH),
+    ("c:is_birch_forest", &WorldgenBiome::C_IS_BIRCH_FOREST),
+    ("c:is_cave", &WorldgenBiome::C_IS_CAVE),
+    ("c:is_cold", &WorldgenBiome::C_IS_COLD),
+    ("c:is_cold/end", &WorldgenBiome::C_IS_COLD_END),
+    ("c:is_cold/nether", &WorldgenBiome::C_IS_COLD_NETHER),
+    ("c:is_cold/overworld", &WorldgenBiome::C_IS_COLD_OVERWORLD),
+    ("c:is_dark_forest", &WorldgenBiome::C_IS_DARK_FOREST),
+    ("c:is_dead", &WorldgenBiome::C_IS_DEAD),
+    ("c:is_deep_ocean", &WorldgenBiome::C_IS_DEEP_OCEAN),
+    (
+        "c:is_dense_vegetation",
+        &WorldgenBiome::C_IS_DENSE_VEGETATION,
+    ),
+    (
+        "c:is_dense_vegetation/end",
+        &WorldgenBiome::C_IS_DENSE_VEGETATION_END,
+    ),
+    (
+        "c:is_dense_vegetation/nether",
+        &WorldgenBiome::C_IS_DENSE_VEGETATION_NETHER,
+    ),
+    (
+        "c:is_dense_vegetation/overworld",
+        &WorldgenBiome::C_IS_DENSE_VEGETATION_OVERWORLD,
+    ),
+    ("c:is_desert", &WorldgenBiome::C_IS_DESERT),
+    ("c:is_dry", &WorldgenBiome::C_IS_DRY),
+    ("c:is_dry/end", &WorldgenBiome::C_IS_DRY_END),
+    ("c:is_dry/nether", &WorldgenBiome::C_IS_DRY_NETHER),
+    ("c:is_dry/overworld", &WorldgenBiome::C_IS_DRY_OVERWORLD),
+    ("c:is_end", &WorldgenBiome::C_IS_END),
+    ("c:is_floral", &WorldgenBiome::C_IS_FLORAL),
+    ("c:is_flower_forest", &WorldgenBiome::C_IS_FLOWER_FOREST),
+    ("c:is_forest", &WorldgenBiome::C_IS_FOREST),
+    ("c:is_hill", &WorldgenBiome::C_IS_HILL),
+    ("c:is_hot", &WorldgenBiome::C_IS_HOT),
+    ("c:is_hot/end", &WorldgenBiome::C_IS_HOT_END),
+    ("c:is_hot/nether", &WorldgenBiome::C_IS_HOT_NETHER),
+    ("c:is_hot/overworld", &WorldgenBiome::C_IS_HOT_OVERWORLD),
+    ("c:is_icy", &WorldgenBiome::C_IS_ICY),
+    ("c:is_jungle", &WorldgenBiome::C_IS_JUNGLE),
+    ("c:is_lush", &WorldgenBiome::C_IS_LUSH),
+    ("c:is_magical", &WorldgenBiome::C_IS_MAGICAL),
+    ("c:is_mountain", &WorldgenBiome::C_IS_MOUNTAIN),
+    ("c:is_mountain/peak", &WorldgenBiome::C_IS_MOUNTAIN_PEAK),
+    ("c:is_mountain/slope", &WorldgenBiome::C_IS_MOUNTAIN_SLOPE),
+    ("c:is_mushroom", &WorldgenBiome::C_IS_MUSHROOM),
+    ("c:is_nether", &WorldgenBiome::C_IS_NETHER),
+    ("c:is_nether_forest", &WorldgenBiome::C_IS_NETHER_FOREST),
+    ("c:is_ocean", &WorldgenBiome::C_IS_OCEAN),
+    ("c:is_old_growth", &WorldgenBiome::C_IS_OLD_GROWTH),
+    (
+        "c:is_outer_end_island",
+        &WorldgenBiome::C_IS_OUTER_END_ISLAND,
+    ),
+    ("c:is_overworld", &WorldgenBiome::C_IS_OVERWORLD),
+    ("c:is_plains", &WorldgenBiome::C_IS_PLAINS),
+    ("c:is_plateau", &WorldgenBiome::C_IS_PLATEAU),
+    ("c:is_rare", &WorldgenBiome::C_IS_RARE),
+    ("c:is_river", &WorldgenBiome::C_IS_RIVER),
+    ("c:is_sandy", &WorldgenBiome::C_IS_SANDY),
+    ("c:is_savanna", &WorldgenBiome::C_IS_SAVANNA),
+    ("c:is_shallow_ocean", &WorldgenBiome::C_IS_SHALLOW_OCEAN),
+    ("c:is_snowy", &WorldgenBiome::C_IS_SNOWY),
+    ("c:is_snowy_plains", &WorldgenBiome::C_IS_SNOWY_PLAINS),
+    (
+        "c:is_sparse_vegetation",
+        &WorldgenBiome::C_IS_SPARSE_VEGETATION,
+    ),
+    (
+        "c:is_sparse_vegetation/end",
+        &WorldgenBiome::C_IS_SPARSE_VEGETATION_END,
+    ),
+    (
+        "c:is_sparse_vegetation/nether",
+        &WorldgenBiome::C_IS_SPARSE_VEGETATION_NETHER,
+    ),
+    (
+        "c:is_sparse_vegetation/overworld",
+        &WorldgenBiome::C_IS_SPARSE_VEGETATION_OVERWORLD,
+    ),
+    ("c:is_spooky", &WorldgenBiome::C_IS_SPOOKY),
+    ("c:is_stony_shores", &WorldgenBiome::C_IS_STONY_SHORES),
+    ("c:is_swamp", &WorldgenBiome::C_IS_SWAMP),
+    ("c:is_taiga", &WorldgenBiome::C_IS_TAIGA),
+    ("c:is_temperate", &WorldgenBiome::C_IS_TEMPERATE),
+    ("c:is_temperate/end", &WorldgenBiome::C_IS_TEMPERATE_END),
+    (
+        "c:is_temperate/nether",
+        &WorldgenBiome::C_IS_TEMPERATE_NETHER,
+    ),
+    (
+        "c:is_temperate/overworld",
+        &WorldgenBiome::C_IS_TEMPERATE_OVERWORLD,
+    ),
+    ("c:is_tree/coniferous", &WorldgenBiome::C_IS_TREE_CONIFEROUS),
+    ("c:is_tree/deciduous", &WorldgenBiome::C_IS_TREE_DECIDUOUS),
+    ("c:is_tree/jungle", &WorldgenBiome::C_IS_TREE_JUNGLE),
+    ("c:is_tree/savanna", &WorldgenBiome::C_IS_TREE_SAVANNA),
+    ("c:is_underground", &WorldgenBiome::C_IS_UNDERGROUND),
+    ("c:is_void", &WorldgenBiome::C_IS_VOID),
+    ("c:is_wasteland", &WorldgenBiome::C_IS_WASTELAND),
+    ("c:is_wet", &WorldgenBiome::C_IS_WET),
+    ("c:is_wet/end", &WorldgenBiome::C_IS_WET_END),
+    ("c:is_wet/nether", &WorldgenBiome::C_IS_WET_NETHER),
+    ("c:is_wet/overworld", &WorldgenBiome::C_IS_WET_OVERWORLD),
+    ("c:is_windswept", &WorldgenBiome::C_IS_WINDSWEPT),
+    (
+        "c:no_default_monsters",
+        &WorldgenBiome::C_NO_DEFAULT_MONSTERS,
+    ),
+    ("c:primary_wood_type", &WorldgenBiome::C_PRIMARY_WOOD_TYPE),
+    (
+        "c:primary_wood_type/acacia",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_ACACIA,
+    ),
+    (
+        "c:primary_wood_type/bamboo",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_BAMBOO,
+    ),
+    (
+        "c:primary_wood_type/birch",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_BIRCH,
+    ),
+    (
+        "c:primary_wood_type/cherry",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_CHERRY,
+    ),
+    (
+        "c:primary_wood_type/crimson",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_CRIMSON,
+    ),
+    (
+        "c:primary_wood_type/dark_oak",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_DARK_OAK,
+    ),
+    (
+        "c:primary_wood_type/jungle",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_JUNGLE,
+    ),
+    (
+        "c:primary_wood_type/mangrove",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_MANGROVE,
+    ),
+    (
+        "c:primary_wood_type/oak",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_OAK,
+    ),
+    (
+        "c:primary_wood_type/pale_oak",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_PALE_OAK,
+    ),
+    (
+        "c:primary_wood_type/spruce",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_SPRUCE,
+    ),
+    (
+        "c:primary_wood_type/warped",
+        &WorldgenBiome::C_PRIMARY_WOOD_TYPE_WARPED,
+    ),
+    (
+        "minecraft:allows_surface_slime_spawns",
+        &WorldgenBiome::MINECRAFT_ALLOWS_SURFACE_SLIME_SPAWNS,
+    ),
+    (
+        "minecraft:allows_tropical_fish_spawns_at_any_height",
+        &WorldgenBiome::MINECRAFT_ALLOWS_TROPICAL_FISH_SPAWNS_AT_ANY_HEIGHT,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_bamboo_jungle",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_BAMBOO_JUNGLE,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_birch_forest",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_BIRCH_FOREST,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_cherry_grove",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_CHERRY_GROVE,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_dappled_forest",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_DAPPLED_FOREST,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_flower_forest",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_FLOWER_FOREST,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_forest",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_FOREST,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_meadow",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_MEADOW,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_old_growth_birch_forest",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_OLD_GROWTH_BIRCH_FOREST,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_old_growth_pine_taiga",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_OLD_GROWTH_PINE_TAIGA,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_old_growth_spruce_taiga",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_OLD_GROWTH_SPRUCE_TAIGA,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_pale_garden",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_PALE_GARDEN,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_savanna",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SAVANNA,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_snowy_taiga",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SNOWY_TAIGA,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_sparse_jungle",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SPARSE_JUNGLE,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_swamp",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_SWAMP,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_taiga",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_TAIGA,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_windswept_forest",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_WINDSWEPT_FOREST,
+    ),
+    (
+        "minecraft:has_structure/abandoned_camp_wooded_badlands",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ABANDONED_CAMP_WOODED_BADLANDS,
+    ),
+    (
+        "minecraft:has_structure/ancient_city",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_ANCIENT_CITY,
+    ),
+    (
+        "minecraft:has_structure/bastion_remnant",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_BASTION_REMNANT,
+    ),
+    (
+        "minecraft:has_structure/buried_treasure",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_BURIED_TREASURE,
+    ),
+    (
+        "minecraft:has_structure/desert_pyramid",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_DESERT_PYRAMID,
+    ),
+    (
+        "minecraft:has_structure/end_city",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_END_CITY,
+    ),
+    (
+        "minecraft:has_structure/igloo",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_IGLOO,
+    ),
+    (
+        "minecraft:has_structure/jungle_temple",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_JUNGLE_TEMPLE,
+    ),
+    (
+        "minecraft:has_structure/mineshaft",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_MINESHAFT,
+    ),
+    (
+        "minecraft:has_structure/mineshaft_mesa",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_MINESHAFT_MESA,
+    ),
+    (
+        "minecraft:has_structure/nether_fortress",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_NETHER_FORTRESS,
+    ),
+    (
+        "minecraft:has_structure/nether_fossil",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_NETHER_FOSSIL,
+    ),
+    (
+        "minecraft:has_structure/ocean_monument",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_OCEAN_MONUMENT,
+    ),
+    (
+        "minecraft:has_structure/ocean_ruin_cold",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_OCEAN_RUIN_COLD,
+    ),
+    (
+        "minecraft:has_structure/ocean_ruin_warm",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_OCEAN_RUIN_WARM,
+    ),
+    (
+        "minecraft:has_structure/pillager_outpost",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_PILLAGER_OUTPOST,
+    ),
+    (
+        "minecraft:has_structure/ruined_portal_desert",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_DESERT,
+    ),
+    (
+        "minecraft:has_structure/ruined_portal_jungle",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_JUNGLE,
+    ),
+    (
+        "minecraft:has_structure/ruined_portal_mountain",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_MOUNTAIN,
+    ),
+    (
+        "minecraft:has_structure/ruined_portal_nether",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_NETHER,
+    ),
+    (
+        "minecraft:has_structure/ruined_portal_ocean",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_OCEAN,
+    ),
+    (
+        "minecraft:has_structure/ruined_portal_standard",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_STANDARD,
+    ),
+    (
+        "minecraft:has_structure/ruined_portal_swamp",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_RUINED_PORTAL_SWAMP,
+    ),
+    (
+        "minecraft:has_structure/shipwreck",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_SHIPWRECK,
+    ),
+    (
+        "minecraft:has_structure/shipwreck_beached",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_SHIPWRECK_BEACHED,
+    ),
+    (
+        "minecraft:has_structure/stronghold",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_STRONGHOLD,
+    ),
+    (
+        "minecraft:has_structure/swamp_hut",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_SWAMP_HUT,
+    ),
+    (
+        "minecraft:has_structure/trail_ruins",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_TRAIL_RUINS,
+    ),
+    (
+        "minecraft:has_structure/trial_chambers",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_TRIAL_CHAMBERS,
+    ),
+    (
+        "minecraft:has_structure/village_desert",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_VILLAGE_DESERT,
+    ),
+    (
+        "minecraft:has_structure/village_plains",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_VILLAGE_PLAINS,
+    ),
+    (
+        "minecraft:has_structure/village_savanna",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_VILLAGE_SAVANNA,
+    ),
+    (
+        "minecraft:has_structure/village_snowy",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_VILLAGE_SNOWY,
+    ),
+    (
+        "minecraft:has_structure/village_taiga",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_VILLAGE_TAIGA,
+    ),
+    (
+        "minecraft:has_structure/woodland_mansion",
+        &WorldgenBiome::MINECRAFT_HAS_STRUCTURE_WOODLAND_MANSION,
+    ),
+    (
+        "minecraft:is_badlands",
+        &WorldgenBiome::MINECRAFT_IS_BADLANDS,
+    ),
+    ("minecraft:is_beach", &WorldgenBiome::MINECRAFT_IS_BEACH),
+    (
+        "minecraft:is_deep_ocean",
+        &WorldgenBiome::MINECRAFT_IS_DEEP_OCEAN,
+    ),
+    ("minecraft:is_end", &WorldgenBiome::MINECRAFT_IS_END),
+    ("minecraft:is_forest", &WorldgenBiome::MINECRAFT_IS_FOREST),
+    ("minecraft:is_hill", &WorldgenBiome::MINECRAFT_IS_HILL),
+    ("minecraft:is_jungle", &WorldgenBiome::MINECRAFT_IS_JUNGLE),
+    (
+        "minecraft:is_mountain",
+        &WorldgenBiome::MINECRAFT_IS_MOUNTAIN,
+    ),
+    ("minecraft:is_nether", &WorldgenBiome::MINECRAFT_IS_NETHER),
+    ("minecraft:is_ocean", &WorldgenBiome::MINECRAFT_IS_OCEAN),
+    (
+        "minecraft:is_overworld",
+        &WorldgenBiome::MINECRAFT_IS_OVERWORLD,
+    ),
+    ("minecraft:is_river", &WorldgenBiome::MINECRAFT_IS_RIVER),
+    ("minecraft:is_savanna", &WorldgenBiome::MINECRAFT_IS_SAVANNA),
+    ("minecraft:is_taiga", &WorldgenBiome::MINECRAFT_IS_TAIGA),
+    (
+        "minecraft:mineshaft_blocking",
+        &WorldgenBiome::MINECRAFT_MINESHAFT_BLOCKING,
+    ),
+    (
+        "minecraft:more_frequent_drowned_spawns",
+        &WorldgenBiome::MINECRAFT_MORE_FREQUENT_DROWNED_SPAWNS,
+    ),
+    (
+        "minecraft:polar_bears_spawn_on_alternate_blocks",
+        &WorldgenBiome::MINECRAFT_POLAR_BEARS_SPAWN_ON_ALTERNATE_BLOCKS,
+    ),
+    (
+        "minecraft:produces_corals_from_bonemeal",
+        &WorldgenBiome::MINECRAFT_PRODUCES_CORALS_FROM_BONEMEAL,
+    ),
+    (
+        "minecraft:reduce_water_ambient_spawns",
+        &WorldgenBiome::MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS,
+    ),
+    (
+        "minecraft:required_ocean_monument_surrounding",
+        &WorldgenBiome::MINECRAFT_REQUIRED_OCEAN_MONUMENT_SURROUNDING,
+    ),
+    (
+        "minecraft:spawns_cold_variant_farm_animals",
+        &WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANT_FARM_ANIMALS,
+    ),
+    (
+        "minecraft:spawns_cold_variant_frogs",
+        &WorldgenBiome::MINECRAFT_SPAWNS_COLD_VARIANT_FROGS,
+    ),
+    (
+        "minecraft:spawns_coral_variant_zombie_nautilus",
+        &WorldgenBiome::MINECRAFT_SPAWNS_CORAL_VARIANT_ZOMBIE_NAUTILUS,
+    ),
+    (
+        "minecraft:spawns_gold_rabbits",
+        &WorldgenBiome::MINECRAFT_SPAWNS_GOLD_RABBITS,
+    ),
+    (
+        "minecraft:spawns_snow_foxes",
+        &WorldgenBiome::MINECRAFT_SPAWNS_SNOW_FOXES,
+    ),
+    (
+        "minecraft:spawns_warm_variant_farm_animals",
+        &WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FARM_ANIMALS,
+    ),
+    (
+        "minecraft:spawns_warm_variant_frogs",
+        &WorldgenBiome::MINECRAFT_SPAWNS_WARM_VARIANT_FROGS,
+    ),
+    (
+        "minecraft:spawns_white_rabbits",
+        &WorldgenBiome::MINECRAFT_SPAWNS_WHITE_RABBITS,
+    ),
+    (
+        "minecraft:stronghold_biased_to",
+        &WorldgenBiome::MINECRAFT_STRONGHOLD_BIASED_TO,
+    ),
+    (
+        "minecraft:water_on_map_outlines",
+        &WorldgenBiome::MINECRAFT_WATER_ON_MAP_OUTLINES,
+    ),
+    (
+        "minecraft:without_wandering_trader_spawns",
+        &WorldgenBiome::MINECRAFT_WITHOUT_WANDERING_TRADER_SPAWNS,
+    ),
+    (
+        "minecraft:without_zombie_sieges",
+        &WorldgenBiome::MINECRAFT_WITHOUT_ZOMBIE_SIEGES,
+    ),
+]);
 #[allow(non_snake_case)]
 pub mod WorldgenConfiguredFeature {
     use super::Tag;
@@ -42918,7 +46258,10 @@ pub mod WorldgenConfiguredFeature {
         "minecraft:can_spawn_from_bone_meal",
     );
 }
-static WORLDGENCONFIGUREDFEATURE_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:can_spawn_from_bone_meal" => & WorldgenConfiguredFeature :: MINECRAFT_CAN_SPAWN_FROM_BONE_MEAL };
+static WORLDGENCONFIGUREDFEATURE_TAGS: TagMap = TagMap(&[(
+    "minecraft:can_spawn_from_bone_meal",
+    &WorldgenConfiguredFeature::MINECRAFT_CAN_SPAWN_FROM_BONE_MEAL,
+)]);
 #[allow(non_snake_case)]
 pub mod WorldgenFlatLevelGeneratorPreset {
     use super::Tag;
@@ -42938,7 +46281,10 @@ pub mod WorldgenFlatLevelGeneratorPreset {
         "minecraft:visible",
     );
 }
-static WORLDGENFLATLEVELGENERATORPRESET_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:visible" => & WorldgenFlatLevelGeneratorPreset :: MINECRAFT_VISIBLE };
+static WORLDGENFLATLEVELGENERATORPRESET_TAGS: TagMap = TagMap(&[(
+    "minecraft:visible",
+    &WorldgenFlatLevelGeneratorPreset::MINECRAFT_VISIBLE,
+)]);
 static WORLDGENSTRUCTURE_TAG_REFERENCES: &[(&str, &[&str])] = &[(
     "minecraft:dolphin_located",
     &["minecraft:ocean_ruin", "minecraft:shipwreck"],
@@ -43130,7 +46476,145 @@ pub mod WorldgenStructure {
         "minecraft:village",
     );
 }
-static WORLDGENSTRUCTURE_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "c:hidden_from_displayers" => & WorldgenStructure :: C_HIDDEN_FROM_DISPLAYERS , "c:hidden_from_locator_selection" => & WorldgenStructure :: C_HIDDEN_FROM_LOCATOR_SELECTION , "minecraft:abandoned_camp" => & WorldgenStructure :: MINECRAFT_ABANDONED_CAMP , "minecraft:cats_spawn_as_black" => & WorldgenStructure :: MINECRAFT_CATS_SPAWN_AS_BLACK , "minecraft:cats_spawn_in" => & WorldgenStructure :: MINECRAFT_CATS_SPAWN_IN , "minecraft:dolphin_located" => & WorldgenStructure :: MINECRAFT_DOLPHIN_LOCATED , "minecraft:eye_of_ender_located" => & WorldgenStructure :: MINECRAFT_EYE_OF_ENDER_LOCATED , "minecraft:mineshaft" => & WorldgenStructure :: MINECRAFT_MINESHAFT , "minecraft:ocean_ruin" => & WorldgenStructure :: MINECRAFT_OCEAN_RUIN , "minecraft:on_abandoned_camp_bamboo_jungle" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_BAMBOO_JUNGLE , "minecraft:on_abandoned_camp_birch_forest" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_BIRCH_FOREST , "minecraft:on_abandoned_camp_cherry_grove" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_CHERRY_GROVE , "minecraft:on_abandoned_camp_dappled_forest" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_DAPPLED_FOREST , "minecraft:on_abandoned_camp_flower_forest" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_FLOWER_FOREST , "minecraft:on_abandoned_camp_pale_garden" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_PALE_GARDEN , "minecraft:on_abandoned_camp_swamp" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_SWAMP , "minecraft:on_abandoned_camp_windswept_forest" => & WorldgenStructure :: MINECRAFT_ON_ABANDONED_CAMP_WINDSWEPT_FOREST , "minecraft:on_ancient_city_maps" => & WorldgenStructure :: MINECRAFT_ON_ANCIENT_CITY_MAPS , "minecraft:on_buried_trial_chambers_maps" => & WorldgenStructure :: MINECRAFT_ON_BURIED_TRIAL_CHAMBERS_MAPS , "minecraft:on_desert_pyramid_maps" => & WorldgenStructure :: MINECRAFT_ON_DESERT_PYRAMID_MAPS , "minecraft:on_desert_village_maps" => & WorldgenStructure :: MINECRAFT_ON_DESERT_VILLAGE_MAPS , "minecraft:on_jungle_pyramid_maps" => & WorldgenStructure :: MINECRAFT_ON_JUNGLE_PYRAMID_MAPS , "minecraft:on_mineshaft_maps" => & WorldgenStructure :: MINECRAFT_ON_MINESHAFT_MAPS , "minecraft:on_ocean_monument_maps" => & WorldgenStructure :: MINECRAFT_ON_OCEAN_MONUMENT_MAPS , "minecraft:on_ocean_ruin_warm_maps" => & WorldgenStructure :: MINECRAFT_ON_OCEAN_RUIN_WARM_MAPS , "minecraft:on_plains_village_maps" => & WorldgenStructure :: MINECRAFT_ON_PLAINS_VILLAGE_MAPS , "minecraft:on_savanna_village_maps" => & WorldgenStructure :: MINECRAFT_ON_SAVANNA_VILLAGE_MAPS , "minecraft:on_snowy_village_maps" => & WorldgenStructure :: MINECRAFT_ON_SNOWY_VILLAGE_MAPS , "minecraft:on_swamp_hut_maps" => & WorldgenStructure :: MINECRAFT_ON_SWAMP_HUT_MAPS , "minecraft:on_taiga_village_maps" => & WorldgenStructure :: MINECRAFT_ON_TAIGA_VILLAGE_MAPS , "minecraft:on_treasure_maps" => & WorldgenStructure :: MINECRAFT_ON_TREASURE_MAPS , "minecraft:on_woodland_mansion_maps" => & WorldgenStructure :: MINECRAFT_ON_WOODLAND_MANSION_MAPS , "minecraft:ruined_portal" => & WorldgenStructure :: MINECRAFT_RUINED_PORTAL , "minecraft:shipwreck" => & WorldgenStructure :: MINECRAFT_SHIPWRECK , "minecraft:village" => & WorldgenStructure :: MINECRAFT_VILLAGE };
+static WORLDGENSTRUCTURE_TAGS: TagMap = TagMap(&[
+    (
+        "c:hidden_from_displayers",
+        &WorldgenStructure::C_HIDDEN_FROM_DISPLAYERS,
+    ),
+    (
+        "c:hidden_from_locator_selection",
+        &WorldgenStructure::C_HIDDEN_FROM_LOCATOR_SELECTION,
+    ),
+    (
+        "minecraft:abandoned_camp",
+        &WorldgenStructure::MINECRAFT_ABANDONED_CAMP,
+    ),
+    (
+        "minecraft:cats_spawn_as_black",
+        &WorldgenStructure::MINECRAFT_CATS_SPAWN_AS_BLACK,
+    ),
+    (
+        "minecraft:cats_spawn_in",
+        &WorldgenStructure::MINECRAFT_CATS_SPAWN_IN,
+    ),
+    (
+        "minecraft:dolphin_located",
+        &WorldgenStructure::MINECRAFT_DOLPHIN_LOCATED,
+    ),
+    (
+        "minecraft:eye_of_ender_located",
+        &WorldgenStructure::MINECRAFT_EYE_OF_ENDER_LOCATED,
+    ),
+    (
+        "minecraft:mineshaft",
+        &WorldgenStructure::MINECRAFT_MINESHAFT,
+    ),
+    (
+        "minecraft:ocean_ruin",
+        &WorldgenStructure::MINECRAFT_OCEAN_RUIN,
+    ),
+    (
+        "minecraft:on_abandoned_camp_bamboo_jungle",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_BAMBOO_JUNGLE,
+    ),
+    (
+        "minecraft:on_abandoned_camp_birch_forest",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_BIRCH_FOREST,
+    ),
+    (
+        "minecraft:on_abandoned_camp_cherry_grove",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_CHERRY_GROVE,
+    ),
+    (
+        "minecraft:on_abandoned_camp_dappled_forest",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_DAPPLED_FOREST,
+    ),
+    (
+        "minecraft:on_abandoned_camp_flower_forest",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_FLOWER_FOREST,
+    ),
+    (
+        "minecraft:on_abandoned_camp_pale_garden",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_PALE_GARDEN,
+    ),
+    (
+        "minecraft:on_abandoned_camp_swamp",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_SWAMP,
+    ),
+    (
+        "minecraft:on_abandoned_camp_windswept_forest",
+        &WorldgenStructure::MINECRAFT_ON_ABANDONED_CAMP_WINDSWEPT_FOREST,
+    ),
+    (
+        "minecraft:on_ancient_city_maps",
+        &WorldgenStructure::MINECRAFT_ON_ANCIENT_CITY_MAPS,
+    ),
+    (
+        "minecraft:on_buried_trial_chambers_maps",
+        &WorldgenStructure::MINECRAFT_ON_BURIED_TRIAL_CHAMBERS_MAPS,
+    ),
+    (
+        "minecraft:on_desert_pyramid_maps",
+        &WorldgenStructure::MINECRAFT_ON_DESERT_PYRAMID_MAPS,
+    ),
+    (
+        "minecraft:on_desert_village_maps",
+        &WorldgenStructure::MINECRAFT_ON_DESERT_VILLAGE_MAPS,
+    ),
+    (
+        "minecraft:on_jungle_pyramid_maps",
+        &WorldgenStructure::MINECRAFT_ON_JUNGLE_PYRAMID_MAPS,
+    ),
+    (
+        "minecraft:on_mineshaft_maps",
+        &WorldgenStructure::MINECRAFT_ON_MINESHAFT_MAPS,
+    ),
+    (
+        "minecraft:on_ocean_monument_maps",
+        &WorldgenStructure::MINECRAFT_ON_OCEAN_MONUMENT_MAPS,
+    ),
+    (
+        "minecraft:on_ocean_ruin_warm_maps",
+        &WorldgenStructure::MINECRAFT_ON_OCEAN_RUIN_WARM_MAPS,
+    ),
+    (
+        "minecraft:on_plains_village_maps",
+        &WorldgenStructure::MINECRAFT_ON_PLAINS_VILLAGE_MAPS,
+    ),
+    (
+        "minecraft:on_savanna_village_maps",
+        &WorldgenStructure::MINECRAFT_ON_SAVANNA_VILLAGE_MAPS,
+    ),
+    (
+        "minecraft:on_snowy_village_maps",
+        &WorldgenStructure::MINECRAFT_ON_SNOWY_VILLAGE_MAPS,
+    ),
+    (
+        "minecraft:on_swamp_hut_maps",
+        &WorldgenStructure::MINECRAFT_ON_SWAMP_HUT_MAPS,
+    ),
+    (
+        "minecraft:on_taiga_village_maps",
+        &WorldgenStructure::MINECRAFT_ON_TAIGA_VILLAGE_MAPS,
+    ),
+    (
+        "minecraft:on_treasure_maps",
+        &WorldgenStructure::MINECRAFT_ON_TREASURE_MAPS,
+    ),
+    (
+        "minecraft:on_woodland_mansion_maps",
+        &WorldgenStructure::MINECRAFT_ON_WOODLAND_MANSION_MAPS,
+    ),
+    (
+        "minecraft:ruined_portal",
+        &WorldgenStructure::MINECRAFT_RUINED_PORTAL,
+    ),
+    (
+        "minecraft:shipwreck",
+        &WorldgenStructure::MINECRAFT_SHIPWRECK,
+    ),
+    ("minecraft:village", &WorldgenStructure::MINECRAFT_VILLAGE),
+]);
 static WORLDGENWORLDPRESET_TAG_REFERENCES: &[(&str, &[&str])] =
     &[("minecraft:extended", &["minecraft:normal"])];
 #[allow(non_snake_case)]
@@ -43160,9 +46644,15 @@ pub mod WorldgenWorldPreset {
         "minecraft:normal",
     );
 }
-static WORLDGENWORLDPRESET_TAGS: phf::Map<&'static str, &'static Tag> = phf::phf_map! { "minecraft:extended" => & WorldgenWorldPreset :: MINECRAFT_EXTENDED , "minecraft:normal" => & WorldgenWorldPreset :: MINECRAFT_NORMAL };
+static WORLDGENWORLDPRESET_TAGS: TagMap = TagMap(&[
+    (
+        "minecraft:extended",
+        &WorldgenWorldPreset::MINECRAFT_EXTENDED,
+    ),
+    ("minecraft:normal", &WorldgenWorldPreset::MINECRAFT_NORMAL),
+]);
 #[must_use]
-pub const fn get_latest_map(key: RegistryKey) -> &'static phf::Map<&'static str, &'static Tag> {
+pub const fn get_latest_map(key: RegistryKey) -> &'static TagMap {
     match key {
         RegistryKey::BannerPattern => &BANNERPATTERN_TAGS,
         RegistryKey::Block => &BLOCK_TAGS,
@@ -43239,7 +46729,7 @@ pub fn get_tag_references(tag_category: RegistryKey, tag: &str) -> &'static [&'s
 pub const fn get_registry_key_tags(
     version: JavaMinecraftVersion,
     tag_category: RegistryKey,
-) -> Option<&'static phf::Map<&'static str, &'static Tag>> {
+) -> Option<&'static TagMap> {
     if !tag_category.is_valid_for_version(version) {
         return None;
     }

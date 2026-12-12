@@ -457,10 +457,10 @@ pub(crate) fn build() -> TokenStream {
                     tag_entries.push(quote! {
                         pub const #tag_const_name: Tag = (&[#(#values),*], &[#(#ids),*], #tag_name);
                     });
-                    tag_map_entries.push(quote! { #tag_name => &#key_pascal::#tag_const_name });
+                    tag_map_entries.push(quote! { (#tag_name, &#key_pascal::#tag_const_name) });
                 } else {
                     tag_map_entries
-                        .push(quote! { #tag_name => &(&[#(#values),*], &[#(#ids),*], #tag_name) });
+                        .push(quote! { (#tag_name, &(&[#(#values),*], &[#(#ids),*], #tag_name)) });
                 }
             }
 
@@ -500,16 +500,16 @@ pub(crate) fn build() -> TokenStream {
                         use super::Tag;
                         #(#tag_entries)*
                     }
-                    static #dict_name: phf::Map<&'static str, &'static Tag> = phf::phf_map! {
+                    static #dict_name: TagMap = TagMap(&[
                         #(#tag_map_entries),*
-                    };
+                    ]);
                 });
                 latest_match_arms.push(quote! { RegistryKey::#key_pascal => &#dict_name });
             } else {
                 all_version_code.push(quote! {
-                    static #dict_name: phf::Map<&'static str, &'static Tag> = phf::phf_map! {
+                    static #dict_name: TagMap = TagMap(&[
                         #(#tag_map_entries),*
-                    };
+                    ]);
                 });
                 ver_cat_match_arms.push(quote! { RegistryKey::#key_pascal => Some(&#dict_name) });
             }
@@ -518,7 +518,7 @@ pub(crate) fn build() -> TokenStream {
         if !is_latest {
             all_version_code.push(quote! {
                 #[allow(non_snake_case, unreachable_patterns)]
-                const fn #fn_name(key: RegistryKey) -> Option<&'static phf::Map<&'static str, &'static Tag>> {
+                const fn #fn_name(key: RegistryKey) -> Option<&'static TagMap> {
                     match key {
                         #(#ver_cat_match_arms,)*
                         _ => None,
@@ -555,6 +555,39 @@ pub(crate) fn build() -> TokenStream {
         /// Member names, member ids and the tag's own name (`namespace:path`).
         pub type Tag = (&'static [&'static str], &'static [u16], &'static str);
 
+        #[derive(Copy, Clone, Debug)]
+        pub struct TagMap(pub &'static [(&'static str, &'static Tag)]);
+
+        impl TagMap {
+            #[must_use]
+            pub fn get(&self, key: &str) -> Option<&&'static Tag> {
+                self.0
+                    .binary_search_by_key(&key, |&(k, _)| k)
+                    .ok()
+                    .map(|i| &self.0[i].1)
+            }
+
+            pub fn entries(
+                &self,
+            ) -> impl ExactSizeIterator<Item = (&'static &'static str, &'static &'static Tag)> {
+                self.0.iter().map(|(k, v)| (k, v))
+            }
+
+            pub fn keys(&self) -> impl ExactSizeIterator<Item = &'static &'static str> {
+                self.0.iter().map(|(k, _)| k)
+            }
+
+            #[must_use]
+            pub const fn len(&self) -> usize {
+                self.0.len()
+            }
+
+            #[must_use]
+            pub const fn is_empty(&self) -> bool {
+                self.0.is_empty()
+            }
+        }
+
         #registry_key_enum
 
         #(#latest_tag_modules)*
@@ -562,7 +595,7 @@ pub(crate) fn build() -> TokenStream {
         #(#all_version_code)*
 
         #[must_use]
-        pub const fn get_latest_map(key: RegistryKey) -> &'static phf::Map<&'static str, &'static Tag> {
+        pub const fn get_latest_map(key: RegistryKey) -> &'static TagMap {
             match key {
                 #(#latest_match_arms,)*
             }
@@ -611,7 +644,7 @@ pub(crate) fn build() -> TokenStream {
         }
 
         #[must_use]
-        pub const fn get_registry_key_tags(version: JavaMinecraftVersion, tag_category: RegistryKey) -> Option<&'static phf::Map<&'static str, &'static Tag>> {
+        pub const fn get_registry_key_tags(version: JavaMinecraftVersion, tag_category: RegistryKey) -> Option<&'static TagMap> {
             if !tag_category.is_valid_for_version(version) {
                 return None;
             }
