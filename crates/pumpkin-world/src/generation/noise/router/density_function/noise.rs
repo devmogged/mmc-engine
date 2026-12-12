@@ -96,11 +96,13 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for ShiftA {
 
     fn sample_volume(&self, buffer: &mut [f32], volume: &DensityVolume) {
         buffer.fill(0.0);
-        self.sampler
-            .add_to_volume(buffer, volume, SHIFT_COORDINATE_FACTOR, 0.0, 1.0);
-        for value in buffer.iter_mut() {
-            *value *= SHIFT_VALUE_FACTOR;
-        }
+        self.sampler.add_to_volume(
+            buffer,
+            volume,
+            SHIFT_COORDINATE_FACTOR,
+            0.0,
+            SHIFT_VALUE_FACTOR,
+        );
     }
 }
 

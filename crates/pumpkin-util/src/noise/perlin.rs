@@ -302,7 +302,24 @@ impl Noise for PerlinNoise {
         amplitude: f32,
     ) {
         let mut corners = Corners::zero();
-        if y_scale == 0.0 && volume.size_y > 1 {
+        let mut x_stack = [(0i32, 0i32, 0.0f32, 0.0f32); 64];
+        let mut x_heap = Vec::new();
+        let x_samples: &mut [(i32, i32, f32, f32)] = if volume.size_x <= x_stack.len() {
+            &mut x_stack[..volume.size_x]
+        } else {
+            x_heap.resize(volume.size_x, (0i32, 0i32, 0.0f32, 0.0f32));
+            &mut x_heap
+        };
+        for (index_x, slot) in x_samples.iter_mut().enumerate() {
+            let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
+            let floor_x = floor_to_i32(x);
+            let relative_x = (x - f64::from(floor_x)) as f32;
+            let x0 = self.permute(floor_x);
+            let x1 = self.permute(floor_x + 1);
+            let alpha_x = smoothstep(relative_x);
+            *slot = (x0, x1, relative_x, alpha_x);
+        }
+        if y_scale == 0.0 {
             let y = self.offset_y;
             let floor_y = floor_to_i32(y);
             let relative_y = (y - f64::from(floor_y)) as f32;
@@ -313,13 +330,7 @@ impl Noise for PerlinNoise {
                 let floor_z = floor_to_i32(z);
                 let relative_z = (z - f64::from(floor_z)) as f32;
                 let alpha_z = smoothstep(relative_z);
-                for index_x in 0..volume.size_x {
-                    let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
-                    let floor_x = floor_to_i32(x);
-                    let relative_x = (x - f64::from(floor_x)) as f32;
-                    let x0 = self.permute(floor_x);
-                    let x1 = self.permute(floor_x + 1);
-                    let alpha_x = smoothstep(relative_x);
+                for &(x0, x1, relative_x, alpha_x) in x_samples.iter() {
                     self.corners(
                         x0,
                         x1,
@@ -330,10 +341,15 @@ impl Noise for PerlinNoise {
                         &mut corners,
                     );
                     let val = amplitude * corners.lerp(alpha_x, alpha_y, alpha_z, relative_y);
-                    for out in &mut buffer[index..index + volume.size_y] {
-                        *out += val;
+                    if volume.size_y == 1 {
+                        buffer[index] += val;
+                        index += 1;
+                    } else {
+                        for out in &mut buffer[index..index + volume.size_y] {
+                            *out += val;
+                        }
+                        index += volume.size_y;
                     }
-                    index += volume.size_y;
                 }
             }
             return;
@@ -352,24 +368,6 @@ impl Noise for PerlinNoise {
             let relative_y = (y - f64::from(floor_y)) as f32;
             let alpha_y = smoothstep(relative_y);
             *slot = (floor_y, relative_y, alpha_y);
-        }
-
-        let mut x_stack = [(0i32, 0i32, 0.0f32, 0.0f32); 64];
-        let mut x_heap = Vec::new();
-        let x_samples: &mut [(i32, i32, f32, f32)] = if volume.size_x <= x_stack.len() {
-            &mut x_stack[..volume.size_x]
-        } else {
-            x_heap.resize(volume.size_x, (0i32, 0i32, 0.0f32, 0.0f32));
-            &mut x_heap
-        };
-        for (index_x, slot) in x_samples.iter_mut().enumerate() {
-            let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
-            let floor_x = floor_to_i32(x);
-            let relative_x = (x - f64::from(floor_x)) as f32;
-            let x0 = self.permute(floor_x);
-            let x1 = self.permute(floor_x + 1);
-            let alpha_x = smoothstep(relative_x);
-            *slot = (x0, x1, relative_x, alpha_x);
         }
 
         let mut index = 0;
@@ -565,6 +563,46 @@ impl<N: Noise> Noise for NoiseStack<N> {
         y_scale: f64,
         amplitude: f32,
     ) {
+        if y_scale == 0.0 && volume.size_y > 1 && self.layers.len() > 1 {
+            let flat = DensityVolume::new(
+                volume.size_x,
+                1,
+                volume.size_z,
+                volume.min_block_x,
+                0,
+                volume.min_block_z,
+                volume.step_block_x,
+                1,
+                volume.step_block_z,
+            );
+            let cols = volume.size_x * volume.size_z;
+            let mut col_stack = [0.0f32; 256];
+            let mut col_heap = Vec::new();
+            let col_buf: &mut [f32] = if cols <= col_stack.len() {
+                &mut col_stack[..cols]
+            } else {
+                col_heap.resize(cols, 0.0f32);
+                &mut col_heap
+            };
+            for layer in &self.layers {
+                let frequency = layer.frequency;
+                layer.noise.add_to_volume(
+                    col_buf,
+                    &flat,
+                    xz_scale * frequency,
+                    0.0,
+                    amplitude * layer.amplitude,
+                );
+            }
+            let size_y = volume.size_y;
+            for (col_idx, &val) in col_buf.iter().enumerate() {
+                let start = col_idx * size_y;
+                for out in &mut buffer[start..start + size_y] {
+                    *out += val;
+                }
+            }
+            return;
+        }
         for layer in &self.layers {
             let frequency = layer.frequency;
             layer.noise.add_to_volume(
