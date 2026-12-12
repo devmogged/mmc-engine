@@ -12,13 +12,13 @@ impl TagMap {
             .ok()
             .map(|i| &self.0[i].1)
     }
-    pub fn entries(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (&'static &'static str, &'static &'static Tag)> {
-        self.0.iter().map(|(k, v)| (k, v))
+    #[must_use]
+    pub fn entries(&self) -> TagEntries {
+        TagEntries(self.0.iter())
     }
-    pub fn keys(&self) -> impl ExactSizeIterator<Item = &'static &'static str> {
-        self.0.iter().map(|(k, _)| k)
+    #[must_use]
+    pub fn keys(&self) -> TagKeys {
+        TagKeys(self.0.iter())
     }
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -29,6 +29,28 @@ impl TagMap {
         self.0.is_empty()
     }
 }
+pub struct TagEntries(std::slice::Iter<'static, (&'static str, &'static Tag)>);
+impl Iterator for TagEntries {
+    type Item = (&'static &'static str, &'static &'static Tag);
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(k, v)| (k, v))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl ExactSizeIterator for TagEntries {}
+pub struct TagKeys(std::slice::Iter<'static, (&'static str, &'static Tag)>);
+impl Iterator for TagKeys {
+    type Item = &'static &'static str;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(k, _)| k)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl ExactSizeIterator for TagKeys {}
 #[derive(Eq, PartialEq, Hash, Debug, Clone, Copy)]
 pub enum RegistryKey {
     BannerPattern,
