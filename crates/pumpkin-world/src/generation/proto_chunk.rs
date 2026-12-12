@@ -810,6 +810,9 @@ pub struct ProtoChunk {
     generation_bottom_y: i8,
     sea_level: i32,
     pub stage: StagedChunkEnum,
+    pub skip_spawn_mobs: bool,
+    pub initial_inhabited_time: u64,
+    pub loaded_from_disk: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
@@ -946,6 +949,9 @@ impl ProtoChunk {
             generation_bottom_y,
             sea_level,
             stage: StagedChunkEnum::Empty,
+            skip_spawn_mobs: false,
+            initial_inhabited_time: 0,
+            loaded_from_disk: false,
             light: ChunkLight {
                 sky_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
@@ -1985,6 +1991,10 @@ impl ProtoChunk {
             return;
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
+        if chunk.skip_spawn_mobs {
+            cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+            return;
+        }
 
         let biome = chunk.get_terrain_gen_biome(
             section_to_block(chunk.x),

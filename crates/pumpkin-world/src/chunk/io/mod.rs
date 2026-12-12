@@ -27,6 +27,7 @@ pub enum LoadedData<D: Send, Err: error::Error> {
 
     /// The chunk data was not found
     Missing(Vector2<i32>),
+    CleanGenerated(Vector2<i32>, u64),
 
     /// An error occurred while loading the chunk data
     Error((Vector2<i32>, Err)),
@@ -37,6 +38,7 @@ impl<D: Send, E: error::Error> LoadedData<D, E> {
         match self {
             Self::Loaded(data) => LoadedData::Loaded(map(data)),
             Self::Missing(pos) => LoadedData::Missing(pos),
+            Self::CleanGenerated(pos, inh) => LoadedData::CleanGenerated(pos, inh),
             Self::Error(err) => LoadedData::Error(err),
         }
     }
@@ -45,6 +47,12 @@ impl<D: Send, E: error::Error> LoadedData<D, E> {
 pub trait Dirtiable {
     fn is_dirty(&self) -> bool;
     fn mark_dirty(&self, flag: bool);
+    fn is_virgin_clean(&self) -> bool {
+        false
+    }
+    fn inhabited_time(&self) -> u64 {
+        0
+    }
 }
 
 /// Trait to handle the IO of chunks
@@ -169,6 +177,13 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
         config: &Self::Config,
     ) -> Result<Self::Encoded, ChunkWritingError> {
         Self::encode_chunk(nbt, config)
+    }
+
+    fn stage_clean_chunk(&mut self, _index: usize, _inhabited_time: u64) -> bool {
+        false
+    }
+    fn clean_chunk_inhabited(&self, _index: usize) -> Option<u64> {
+        None
     }
 
     /// Replaces the chunk at `index`. It is readable right away and reaches the disk on the

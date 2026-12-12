@@ -50,6 +50,7 @@ struct RegionEntry<R, D> {
     entity_uuids: Option<Arc<EntityUuidLedger>>,
     region: Vector2<i32>,
     pending: Mutex<FxHashMap<usize, Arc<D>>>,
+    pending_clean: Mutex<FxHashMap<usize, u64>>,
     save_lock: tokio::sync::Mutex<()>,
     state: OnceCell<RwLock<RegionState<R>>>,
     /// xxh64 of the NBT last read or staged for each chunk, 0 when unknown. Saving a chunk whose
@@ -71,6 +72,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             entity_uuids,
             region,
             pending: Mutex::new(FxHashMap::default()),
+            pending_clean: Mutex::new(FxHashMap::default()),
             save_lock: tokio::sync::Mutex::new(()),
             state: OnceCell::new(),
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
@@ -108,7 +110,12 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty();
+            .is_empty()
+            || !self
+                .pending_clean
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty();
         pending
             || self.state().is_some_and(|state| {
                 state
@@ -228,6 +235,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         })
     }
 
+    #[expect(clippy::too_many_lines)]
     async fn save_pending(
         self: &Arc<Self>,
         config: R::Config,
@@ -239,6 +247,11 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
+            && self
+                .pending_clean
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
         {
             return Ok(());
         }
@@ -249,6 +262,12 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         let chunks = std::mem::take(
             &mut *self
                 .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let clean_chunks = std::mem::take(
+            &mut *self
+                .pending_clean
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
@@ -295,6 +314,11 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut error = None;
             let mut staged = false;
+            for (index, inh) in clean_chunks {
+                if state.file.stage_clean_chunk(index, inh) {
+                    staged = true;
+                }
+            }
             for chunk in encoded {
                 match chunk {
                     Ok(Some((index, hash, chunk, identities))) => {
@@ -566,6 +590,7 @@ where
     R: RegionFile,
     D: SingleChunkDataSerializer,
 {
+    #[expect(clippy::too_many_lines)]
     async fn fetch_chunks_with<'a>(
         &'a self,
         folder: &'a LevelFolder,
@@ -626,7 +651,12 @@ where
                             } else {
                                 state.file.read_chunk(index)
                             };
-                            (pos, raw)
+                            let clean_inh = if matches!(raw, Ok(None)) {
+                                state.file.clean_chunk_inhabited(index)
+                            } else {
+                                None
+                            };
+                            (pos, raw, clean_inh)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -639,29 +669,35 @@ where
 
                 let (tx, mut rx) = mpsc::channel(raw_chunks.len().max(1));
                 rayon::spawn(move || {
-                    raw_chunks.into_par_iter().for_each(|(pos, nbt)| {
-                        let loaded = match nbt {
-                            Ok(None) => LoadedData::Missing(pos),
-                            Ok(Some(raw)) => match R::decode_chunk(raw) {
-                                Err(err) => LoadedData::Error((pos, err)),
-                                Ok(nbt) => {
-                                    // Keep a hash a concurrent save already recorded.
-                                    let _ = entry.hashes[region_chunk_index(pos)].compare_exchange(
-                                        0,
-                                        xxh64(&nbt, 0),
-                                        Ordering::Relaxed,
-                                        Ordering::Relaxed,
-                                    );
-                                    match decode(&nbt, pos) {
-                                        Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
-                                        Err(err) => LoadedData::Error((pos, err)),
+                    raw_chunks
+                        .into_par_iter()
+                        .for_each(|(pos, nbt, clean_inh)| {
+                            let loaded = match nbt {
+                                Ok(None) => clean_inh.map_or_else(
+                                    || LoadedData::Missing(pos),
+                                    |inh| LoadedData::CleanGenerated(pos, inh),
+                                ),
+                                Ok(Some(raw)) => match R::decode_chunk(raw) {
+                                    Err(err) => LoadedData::Error((pos, err)),
+                                    Ok(nbt) => {
+                                        // Keep a hash a concurrent save already recorded.
+                                        let _ = entry.hashes[region_chunk_index(pos)]
+                                            .compare_exchange(
+                                                0,
+                                                xxh64(&nbt, 0),
+                                                Ordering::Relaxed,
+                                                Ordering::Relaxed,
+                                            );
+                                        match decode(&nbt, pos) {
+                                            Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
+                                            Err(err) => LoadedData::Error((pos, err)),
+                                        }
                                     }
-                                }
-                            },
-                            Err(err) => LoadedData::Error((pos, err)),
-                        };
-                        let _ = tx.blocking_send(loaded);
-                    });
+                                },
+                                Err(err) => LoadedData::Error((pos, err)),
+                            };
+                            let _ = tx.blocking_send(loaded);
+                        });
                 });
 
                 while let Some(item) = rx.recv().await {
@@ -710,6 +746,16 @@ where
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(region_chunk_index(pos), chunk);
+            } else if chunk.is_virgin_clean() {
+                let region = region_of(pos);
+                let entry = entries.entry(region).or_insert_with(|| {
+                    self.entry(region, D::file_path(folder, &R::file_name(region)))
+                });
+                entry
+                    .pending_clean
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(region_chunk_index(pos), chunk.inhabited_time());
             }
         }
 

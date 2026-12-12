@@ -1032,9 +1032,13 @@ impl GenerationSchedule {
                     return;
                 };
                 let dirty = match &chunk {
-                    Chunk::Level(chunk) => chunk.is_dirty(),
+                    Chunk::Level(chunk) => chunk.is_dirty() || chunk.is_virgin_clean(),
                     Chunk::Proto(proto) => {
-                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
+                        proto.loaded_from_disk
+                            && !matches!(
+                                proto.stage,
+                                StagedChunkEnum::Empty | StagedChunkEnum::None
+                            )
                     }
                 };
                 if dirty {
@@ -1065,9 +1069,12 @@ impl GenerationSchedule {
         for (pos, holder) in &mut self.chunk_map {
             if let Some(chunk) = &holder.chunk {
                 let should_save = match chunk {
-                    Chunk::Level(sync_chunk) => sync_chunk.is_dirty(),
+                    Chunk::Level(sync_chunk) => {
+                        sync_chunk.is_dirty() || sync_chunk.is_virgin_clean()
+                    }
                     Chunk::Proto(proto) => {
                         save_proto_chunk
+                            && proto.loaded_from_disk
                             && !matches!(
                                 proto.stage,
                                 crate::chunk_system::chunk_state::StagedChunkEnum::Empty

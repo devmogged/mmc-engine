@@ -293,6 +293,7 @@ impl Chunk {
         pending_block_entities
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn upgrade_to_level_chunk(
         &mut self,
         dimension: &Dimension,
@@ -316,6 +317,7 @@ impl Chunk {
                 status: ChunkStatus::Empty,
                 blending_data: None,
                 dirty: AtomicBool::new(false),
+                virgin: false,
                 inhabited_time: AtomicU64::new(0),
                 custom_data: Mutex::new(NbtCompound::new()),
                 preserved_tags: Mutex::new(NbtCompound::new()),
@@ -388,6 +390,13 @@ impl Chunk {
             std::sync::OnceLock::new()
         };
 
+        let is_virgin = !proto_chunk.loaded_from_disk
+            && proto_chunk.stage >= StagedChunkEnum::Spawn
+            && *lighting_config == LightingEngineConfig::Default
+            && proto_chunk.block_ticks.is_empty()
+            && proto_chunk.fluid_ticks.is_empty()
+            && proto_chunk.post_processing.is_empty()
+            && pending_block_entities.is_empty();
         let chunk = ChunkData {
             light_engine: Mutex::new(light_data),
             light_populated: AtomicBool::new(is_lit),
@@ -395,14 +404,15 @@ impl Chunk {
             heightmap: Mutex::new(heightmaps),
             x: proto_chunk.x,
             z: proto_chunk.z,
-            dirty: AtomicBool::new(true),
+            dirty: AtomicBool::new(!is_virgin),
+            virgin: is_virgin,
             block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
             post_processing: Mutex::new(proto_chunk.post_processing),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
-            inhabited_time: AtomicU64::new(0),
+            inhabited_time: AtomicU64::new(proto_chunk.initial_inhabited_time),
             custom_data: Mutex::new(NbtCompound::new()),
             preserved_tags: Mutex::new(preserved_tags),
             structure_spawn_bounds,

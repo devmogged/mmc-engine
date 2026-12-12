@@ -77,9 +77,16 @@ pub struct PumpFile {
     /// When true, this region is stored as a Pump v2 solid columnar file (`PUMP\0\0\0\2`).
     v2_solid: bool,
     /// Decoded Pump v2 chunk payloads & timestamps (loaded lazily or initialized on v2 open).
-    v2_chunks: OnceLock<FxHashMap<usize, (u64, Bytes)>>,
+    v2_chunks: OnceLock<V2RegionData>,
     /// Chunk indices deleted since last v2 flush.
     v2_deleted: FxHashSet<usize>,
+    v2_staged_clean: FxHashMap<usize, u64>,
+}
+
+#[derive(Default)]
+struct V2RegionData {
+    chunks: FxHashMap<usize, (u64, Bytes)>,
+    clean: FxHashMap<usize, u64>,
 }
 
 impl PumpFile {
@@ -95,22 +102,32 @@ impl PumpFile {
         self.v2_solid = enabled;
     }
 
-    fn load_v2_map(&self) -> Result<&FxHashMap<usize, (u64, Bytes)>, ChunkReadingError> {
-        if let Some(map) = self.v2_chunks.get() {
-            return Ok(map);
+    fn load_v2_data(&self) -> Result<&V2RegionData, ChunkReadingError> {
+        if let Some(data) = self.v2_chunks.get() {
+            return Ok(data);
         }
-        let map = if self.file.is_some() && self.file_len >= HEADER_BYTES_V2 as u64 {
+        let data = if self.file.is_some() && self.file_len >= HEADER_BYTES_V2 as u64 {
             let raw = std::fs::read(&self.path).map_err(ChunkReadingError::IoError)?;
             let decoded = pump_v2::decode_region(&raw)?;
-            let mut m = FxHashMap::with_capacity_and_hasher(decoded.chunks.len(), FxBuildHasher);
+            let mut chunks =
+                FxHashMap::with_capacity_and_hasher(decoded.chunks.len(), FxBuildHasher);
             for chunk in decoded.chunks {
-                m.insert(usize::from(chunk.index), (chunk.timestamp, chunk.payload));
+                chunks.insert(usize::from(chunk.index), (chunk.timestamp, chunk.payload));
             }
-            m
+            let mut clean =
+                FxHashMap::with_capacity_and_hasher(decoded.clean_chunks.len(), FxBuildHasher);
+            for (slot, inh) in decoded.clean_chunks {
+                clean.insert(usize::from(slot), inh);
+            }
+            V2RegionData { chunks, clean }
         } else {
-            FxHashMap::default()
+            V2RegionData::default()
         };
-        Ok(self.v2_chunks.get_or_init(|| map))
+        Ok(self.v2_chunks.get_or_init(|| data))
+    }
+
+    fn load_v2_map(&self) -> Result<&FxHashMap<usize, (u64, Bytes)>, ChunkReadingError> {
+        Ok(&self.load_v2_data()?.chunks)
     }
 
     fn flush_v2(
@@ -118,7 +135,7 @@ impl PumpFile {
         sync: bool,
         sync_file: impl Fn(&File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        if self.staged.is_empty() && self.v2_deleted.is_empty() {
+        if self.staged.is_empty() && self.v2_deleted.is_empty() && self.v2_staged_clean.is_empty() {
             if sync
                 && self.unsynced
                 && let Some(file) = &self.file
@@ -176,7 +193,32 @@ impl PumpFile {
             .collect();
         chunks.sort_unstable_by_key(|c| c.index);
 
-        let bytes = pump_v2::encode_region(self.region.x, self.region.y, &chunks)?;
+        let mut clean_merged: FxHashMap<usize, u64> = if self.v2_chunks.get().is_some()
+            || (self.file.is_some() && self.offsets.iter().all(|&o| o == 0))
+        {
+            self.load_v2_data()
+                .map_err(|e| std::io::Error::other(format!("{e:?}")))?
+                .clean
+                .clone()
+        } else {
+            FxHashMap::default()
+        };
+        for (&idx, &inh) in &self.v2_staged_clean {
+            clean_merged.insert(idx, inh);
+        }
+        for &idx in &self.v2_deleted {
+            clean_merged.remove(&idx);
+        }
+        for &idx in merged.keys() {
+            clean_merged.remove(&idx);
+        }
+        let mut clean_vec: Vec<(u16, u64)> = clean_merged
+            .into_iter()
+            .map(|(i, inh)| (i as u16, inh))
+            .collect();
+        clean_vec.sort_unstable_by_key(|&(i, _)| i);
+        let bytes =
+            pump_v2::encode_region_with_clean(self.region.x, self.region.y, &chunks, &clean_vec)?;
         let parent = self.path.parent().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent")
         })?;
@@ -197,6 +239,7 @@ impl PumpFile {
         self.v2_chunks = OnceLock::new();
         self.staged.clear();
         self.v2_deleted.clear();
+        self.v2_staged_clean.clear();
         self.unsynced = !sync;
         Ok(())
     }
@@ -418,6 +461,7 @@ impl RegionFile for PumpFile {
             v2_solid: true,
             v2_chunks: OnceLock::new(),
             v2_deleted: FxHashSet::default(),
+            v2_staged_clean: FxHashMap::default(),
         };
         this.used_sectors.set(0, HEADER_SECTORS, true);
 
@@ -495,7 +539,12 @@ impl RegionFile for PumpFile {
             return false;
         }
         if self.v2_solid {
-            return self.load_v2_map().is_ok_and(|map| map.contains_key(&index));
+            if self.v2_staged_clean.contains_key(&index) {
+                return true;
+            }
+            return self
+                .load_v2_data()
+                .is_ok_and(|d| d.chunks.contains_key(&index) || d.clean.contains_key(&index));
         }
         self.offsets[index] != 0 && self.lengths[index] != 0
     }

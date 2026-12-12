@@ -156,6 +156,17 @@ pub async fn io_read_work(
                         break;
                     }
                 }
+                LoadedData::CleanGenerated(pos, inhabited_time) => {
+                    let mut proto = ProtoChunk::new(pos.x, pos.y, &level.world_gen());
+                    proto.skip_spawn_mobs = true;
+                    proto.initial_inhabited_time = inhabited_time;
+                    if send
+                        .send((pos, RecvChunk::IO(Chunk::Proto(Box::new(proto)))))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                     if send
                         .send((
