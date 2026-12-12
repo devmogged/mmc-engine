@@ -598,7 +598,7 @@ impl pumpkin::plugin::world::Host for PluginHostState {
     fn get_blocks_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
         use pumpkin_data::tag::Taggable;
         Ok(pumpkin_data::Block::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+            .map(|vals| vals.iter().map(str::to_string).collect())
             .unwrap_or_default())
     }
 
@@ -650,7 +650,7 @@ impl pumpkin::plugin::world::Host for PluginHostState {
     fn get_entity_types_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
         use pumpkin_data::tag::Taggable;
         Ok(pumpkin_data::entity::EntityType::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
+            .map(|vals| vals.iter().map(str::to_string).collect())
             .unwrap_or_default())
     }
 

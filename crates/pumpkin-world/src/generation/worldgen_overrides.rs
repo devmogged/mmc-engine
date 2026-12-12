@@ -138,7 +138,8 @@ impl WorldgenOverrides {
             .map(|(name, ids)| {
                 let key: &'static str = Box::leak(name.clone().into_boxed_str());
                 let ids: &'static [u16] = Box::leak(ids.into_boxed_slice());
-                let tag: pumpkin_data::tag::Tag = (&[], ids, key);
+                let tag: pumpkin_data::tag::Tag =
+                    (pumpkin_data::tag::PackedStrSlice::EMPTY, ids, key);
                 (name, tag)
             })
             .collect();

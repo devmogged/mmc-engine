@@ -21,6 +21,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
 use rand::RngExt;
+use rand::seq::IteratorRandom;
 
 pub struct BoneMealItem;
 
@@ -37,13 +38,13 @@ fn is_full_water_source(block: &Block, state: &BlockState) -> bool {
 }
 
 fn pick_random_tagged_block(
-    tag_keys: &[&'static str],
+    tag_keys: tag::PackedStrSlice,
     rng: &mut impl RngExt,
 ) -> Option<&'static Block> {
-    if tag_keys.is_empty() {
-        return None;
-    }
-    Block::from_registry_key(tag_keys[rng.random_range(0..tag_keys.len())])
+    tag_keys
+        .iter()
+        .choose(rng)
+        .and_then(Block::from_registry_key)
 }
 
 fn pick_coral_growth(

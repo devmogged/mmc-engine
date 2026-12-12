@@ -365,7 +365,7 @@ impl CommandExecutor for LocatePoiExecutor {
                     .flatten()
                     .map(|name| {
                         if name.contains(':') {
-                            (*name).to_string()
+                            name.to_string()
                         } else {
                             format!("minecraft:{name}")
                         }

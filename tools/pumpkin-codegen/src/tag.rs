@@ -476,14 +476,15 @@ pub(crate) fn build() -> TokenStream {
                     tag_name.replace([':', '/', '.', '-'], "_").to_uppercase()
                 );
 
+                let packed_values = values.join("\0");
                 if is_latest {
                     tag_entries.push(quote! {
-                        pub const #tag_const_name: Tag = (&[#(#values),*], &[#(#ids),*], #tag_name);
+                        pub const #tag_const_name: Tag = (PackedStrSlice(#packed_values), &[#(#ids),*], #tag_name);
                     });
                     tag_map_entries.push(quote! { (#tag_name, &#key_pascal::#tag_const_name) });
                 } else {
                     tag_map_entries
-                        .push(quote! { (#tag_name, &(&[#(#values),*], &[#(#ids),*], #tag_name)) });
+                        .push(quote! { (#tag_name, &(PackedStrSlice(#packed_values), &[#(#ids),*], #tag_name)) });
                 }
             }
 
@@ -531,7 +532,7 @@ pub(crate) fn build() -> TokenStream {
                 latest_tag_modules.push(quote! {
                     #[allow(non_snake_case)]
                     pub mod #key_pascal {
-                        use super::Tag;
+                        use super::{PackedStrSlice, Tag};
                         #(#tag_entries)*
                     }
                     static #dict_name: TagMap<'static> = TagMap(&[
@@ -586,8 +587,44 @@ pub(crate) fn build() -> TokenStream {
     quote! {
         use pumpkin_util::version::JavaMinecraftVersion;
 
+        /// NUL-delimited static string list stored in `.rodata` with zero pointer tables.
+        #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+        pub struct PackedStrSlice(pub &'static str);
+
+        impl PackedStrSlice {
+            pub const EMPTY: Self = Self("");
+
+            #[inline]
+            #[must_use]
+            pub const fn iter(self) -> TagStrIter {
+                TagStrIter(self.0)
+            }
+
+            #[inline]
+            #[must_use]
+            pub const fn is_empty(self) -> bool {
+                self.0.is_empty()
+            }
+
+            #[inline]
+            #[must_use]
+            pub fn contains(self, target: &str) -> bool {
+                self.iter().any(|s| s == target)
+            }
+        }
+
+        impl IntoIterator for PackedStrSlice {
+            type Item = &'static str;
+            type IntoIter = TagStrIter;
+
+            #[inline]
+            fn into_iter(self) -> Self::IntoIter {
+                self.iter()
+            }
+        }
+
         /// Member names, member ids and the tag's own name (`namespace:path`).
-        pub type Tag = (&'static [&'static str], &'static [u16], &'static str);
+        pub type Tag = (PackedStrSlice, &'static [u16], &'static str);
 
         #[derive(Copy, Clone, Debug)]
         pub struct TagMap<'a>(pub &'a [(&'a str, &'static Tag)]);
@@ -668,7 +705,7 @@ pub(crate) fn build() -> TokenStream {
         }
 
         #[must_use]
-        pub fn get_tag_values(tag_category: RegistryKey, tag: &str) -> Option<&'static [&'static str]> {
+        pub fn get_tag_values(tag_category: RegistryKey, tag: &str) -> Option<PackedStrSlice> {
             get_latest_map(tag_category).get(tag).map(|t| t.0)
         }
 
@@ -775,7 +812,7 @@ pub(crate) fn build() -> TokenStream {
             }
 
             #[must_use]
-            fn get_tag_values(tag: &str) -> Option<&'static [&'static str]> {
+            fn get_tag_values(tag: &str) -> Option<PackedStrSlice> {
                 let tag = tag.strip_prefix('#').unwrap_or(tag);
                 get_tag_values(Self::tag_key(), tag).or_else(|| {
                     if !tag.contains(':') {
