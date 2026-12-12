@@ -299,16 +299,23 @@ struct IdMap {
 /// the read can overlap other startup work.
 pub struct SavedIds(IdMap);
 
+const REGISTRY_COMPACT_MAGIC: [u8; 6] = *b"MREG\x00\x03";
+
 impl SavedIds {
     /// Reads the saved ids, or starts empty when the file does not exist yet.
     pub fn read(path: &Path) -> io::Result<Self> {
-        if let Some(cached) = read_id_map_sidecar(path) {
-            return Ok(Self(cached));
-        }
         match fs::read(path) {
             Ok(bytes) => {
+                if let Some(payload) = bytes.strip_prefix(&REGISTRY_COMPACT_MAGIC) {
+                    use std::io::Read;
+                    let mut dec = flate2::read::ZlibDecoder::new(payload);
+                    let mut raw = Vec::new();
+                    dec.read_to_end(&mut raw)?;
+                    let loaded = decode_id_map_binary(&raw)
+                        .ok_or_else(|| invalid("corrupt compact registry id map"))?;
+                    return Ok(Self(loaded));
+                }
                 let loaded: IdMap = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-                write_id_map_sidecar(path, &loaded);
                 Ok(Self(loaded))
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self(IdMap::default())),
@@ -331,37 +338,8 @@ impl IdMap {
     }
 }
 
-const REGISTRY_SIDECAR_MAGIC: [u8; 6] = *b"MREG\x00\x02";
-
-fn file_stamp(path: &Path) -> Option<(u64, u64, u32)> {
-    let meta = fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some((meta.len(), dur.as_secs(), dur.subsec_nanos()))
-}
-
-fn sidecar_path(json_path: &Path) -> std::path::PathBuf {
-    use std::hash::{Hash, Hasher};
-    let abs = fs::canonicalize(json_path).unwrap_or_else(|_| json_path.to_path_buf());
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    abs.hash(&mut hasher);
-    let digest = hasher.finish();
-    std::path::Path::new("cache/moddedmc").join(format!("registry-{digest:016x}.bin"))
-}
-
-fn read_id_map_sidecar(json_path: &Path) -> Option<IdMap> {
-    let (json_len, secs, nanos) = file_stamp(json_path)?;
-    let bin_path = sidecar_path(json_path);
-    let raw = fs::read(&bin_path).ok()?;
-    if raw.len() < 26 || raw[..6] != REGISTRY_SIDECAR_MAGIC {
-        return None;
-    }
-    let mut pos = 6usize;
-    let read_u64 = |pos: &mut usize| -> Option<u64> {
-        let bytes: [u8; 8] = raw.get(*pos..*pos + 8)?.try_into().ok()?;
-        *pos += 8;
-        Some(u64::from_le_bytes(bytes))
-    };
+fn decode_id_map_binary(raw: &[u8]) -> Option<IdMap> {
+    let mut pos = 0usize;
     let read_u32 = |pos: &mut usize| -> Option<u32> {
         let bytes: [u8; 4] = raw.get(*pos..*pos + 4)?.try_into().ok()?;
         *pos += 4;
@@ -372,12 +350,6 @@ fn read_id_map_sidecar(json_path: &Path) -> Option<IdMap> {
         *pos += 2;
         Some(u16::from_le_bytes(bytes))
     };
-    if read_u64(&mut pos)? != json_len
-        || read_u64(&mut pos)? != secs
-        || read_u32(&mut pos)? != nanos
-    {
-        return None;
-    }
     let read_u16_map = |pos: &mut usize| -> Option<HashMap<String, u16>> {
         let count = read_u32(pos)? as usize;
         if count > raw.len().saturating_sub(*pos) / 6 {
@@ -449,26 +421,11 @@ fn shared_prefix_len(a: &str, b: &str) -> usize {
     n.min(usize::from(u16::MAX))
 }
 
-fn write_id_map_sidecar(json_path: &Path, ids: &IdMap) {
-    let Some((json_len, secs, nanos)) = file_stamp(json_path) else {
-        return;
-    };
-    let bin_path = sidecar_path(json_path);
-    if let Some(parent) = bin_path.parent()
-        && fs::create_dir_all(parent).is_err()
-    {
-        return;
-    }
-    let draft = bin_path.with_extension("bin.tmp");
-    let write = || -> io::Result<()> {
-        let mut file = BufWriter::new(fs::File::create(&draft)?);
-        file.write_all(&REGISTRY_SIDECAR_MAGIC)?;
-        file.write_all(&json_len.to_le_bytes())?;
-        file.write_all(&secs.to_le_bytes())?;
-        file.write_all(&nanos.to_le_bytes())?;
-        let write_u16_map = |w: &mut BufWriter<fs::File>,
-                             map: &HashMap<String, u16>|
-         -> io::Result<()> {
+fn write_id_map_compact(w: &mut impl Write, ids: &IdMap) -> io::Result<()> {
+    w.write_all(&REGISTRY_COMPACT_MAGIC)?;
+    let mut enc = flate2::write::ZlibEncoder::new(w, flate2::Compression::default());
+    let write_u16_map =
+        |w: &mut flate2::write::ZlibEncoder<&mut _>, map: &HashMap<String, u16>| -> io::Result<()> {
             let mut entries: Vec<(&str, u16)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
             entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
             w.write_all(&(entries.len() as u32).to_le_bytes())?;
@@ -484,9 +441,8 @@ fn write_id_map_sidecar(json_path: &Path, ids: &IdMap) {
             }
             Ok(())
         };
-        let write_u32_map = |w: &mut BufWriter<fs::File>,
-                             map: &HashMap<String, u32>|
-         -> io::Result<()> {
+    let write_u32_map =
+        |w: &mut flate2::write::ZlibEncoder<&mut _>, map: &HashMap<String, u32>| -> io::Result<()> {
             let mut entries: Vec<(&str, u32)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
             entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
             w.write_all(&(entries.len() as u32).to_le_bytes())?;
@@ -502,16 +458,12 @@ fn write_id_map_sidecar(json_path: &Path, ids: &IdMap) {
             }
             Ok(())
         };
-        write_u16_map(&mut file, &ids.blocks)?;
-        write_u32_map(&mut file, &ids.states)?;
-        write_u16_map(&mut file, &ids.items)?;
-        write_u16_map(&mut file, &ids.fluids)?;
-        file.flush()?;
-        drop(file);
-        fs::rename(&draft, &bin_path)?;
-        Ok(())
-    };
-    let _ = write();
+    write_u16_map(&mut enc, &ids.blocks)?;
+    write_u32_map(&mut enc, &ids.states)?;
+    write_u16_map(&mut enc, &ids.items)?;
+    write_u16_map(&mut enc, &ids.fluids)?;
+    enc.finish()?;
+    Ok(())
 }
 
 fn shape_key(boxes: &[BoundingBox]) -> Vec<[u64; 6]> {
@@ -1084,12 +1036,11 @@ impl Registry {
             fs::create_dir_all(parent)?;
             let draft = path.with_extension("tmp");
             let mut file = BufWriter::new(fs::File::create(&draft)?);
-            serde_json::to_writer(&mut file, &ids).map_err(io::Error::other)?;
+            write_id_map_compact(&mut file, &ids)?;
             file.flush()?;
             file.get_ref().sync_all()?;
             drop(file);
             fs::rename(draft, path)?;
-            write_id_map_sidecar(path, &ids);
         }
         Ok(registry)
     }
