@@ -854,28 +854,58 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    let spawn_origin = (world.dimension == Dimension::OVERWORLD).then(|| {
+        let info = world.level_info.load();
+        (info.spawn_x, info.spawn_y, info.spawn_z)
+    });
+    let mut rand_gen = rng();
+    spawn_for_chunk_fast(
+        world,
+        chunk_pos,
+        chunk,
+        spawn_state,
+        spawn_list,
+        is_thundering,
+        spawn_origin,
+        &mut rand_gen,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_for_chunk_fast(
+    world: &Arc<World>,
+    chunk_pos: Vector2<i32>,
+    chunk: &Arc<ChunkData>,
+    spawn_state: &SpawnState,
+    spawn_list: &Vec<&'static MobCategory>,
+    is_thundering: bool,
+    spawn_origin: Option<(i32, i32, i32)>,
+    rand_gen: &mut impl rand::Rng,
+) {
     let players_near = spawn_state
         .local_mob_cap_calculator
         .get_players_near(world, chunk_pos);
     if players_near.is_empty() {
         return;
     }
-    let mut rand_gen = rng();
     for category in spawn_list {
         if spawn_state
             .local_mob_cap_calculator
             .can_spawn_for_players(category, &players_near)
         {
             let random_pos =
-                get_random_pos_within_with_rng(world.min_y, chunk_pos, chunk, &mut rand_gen);
+                get_random_pos_within_with_rng(world.min_y, chunk_pos, chunk, rand_gen);
             if random_pos.0.y > world.min_y {
-                spawn_category_for_position(
+                spawn_category_for_position_fast(
                     category,
                     world,
                     random_pos,
-                    &chunk_pos,
+                    chunk_pos,
+                    Some(chunk),
                     spawn_state,
                     is_thundering,
+                    spawn_origin,
+                    rand_gen,
                 );
             }
         }
@@ -1132,7 +1162,6 @@ pub fn adjust_spawn_position(
     pos
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn spawn_category_for_position(
     category: &'static MobCategory,
     world: &Arc<World>,
@@ -1141,8 +1170,50 @@ pub fn spawn_category_for_position(
     spawn_state: &SpawnState,
     is_thundering: bool,
 ) {
+    let spawn_origin = (world.dimension == Dimension::OVERWORLD).then(|| {
+        let info = world.level_info.load();
+        (info.spawn_x, info.spawn_y, info.spawn_z)
+    });
+    let mut rand_gen = rng();
+    spawn_category_for_position_fast(
+        category,
+        world,
+        pos,
+        *chunk_pos,
+        None,
+        spawn_state,
+        is_thundering,
+        spawn_origin,
+        &mut rand_gen,
+    );
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn spawn_category_for_position_fast(
+    category: &'static MobCategory,
+    world: &Arc<World>,
+    pos: BlockPos,
+    chunk_pos: Vector2<i32>,
+    chunk: Option<&ChunkData>,
+    spawn_state: &SpawnState,
+    is_thundering: bool,
+    spawn_origin: Option<(i32, i32, i32)>,
+    rand_gen: &mut impl rand::Rng,
+) {
     let y_start = pos.0.y;
-    let state = world.get_block_state(&pos);
+    let state = if let Some(chunk) = chunk
+        && get_section_cord(pos.0.x) == chunk_pos.x
+        && get_section_cord(pos.0.z) == chunk_pos.y
+    {
+        let raw = chunk.section.get_block_absolute_y(
+            (pos.0.x & 15) as usize,
+            y_start,
+            (pos.0.z & 15) as usize,
+        );
+        BlockState::from_id(raw.unwrap_or(Block::AIR.default_state.id))
+    } else {
+        world.get_block_state(&pos)
+    };
     if state.is_solid_block() {
         return;
     }
@@ -1153,7 +1224,7 @@ pub fn spawn_category_for_position(
         let mut x = pos.0.x;
         let mut z = pos.0.z;
         let mut current_spawner: Option<SpawnEntry> = None;
-        let mut max = (rng().random::<f32>() * 4.0).ceil() as i32;
+        let mut max = (rand_gen.random::<f32>() * 4.0).ceil() as i32;
         let mut group_size = 0;
         let mut group_data = None;
         let group = NEXT_SPAWN_GROUP.fetch_add(1, Relaxed);
@@ -1161,8 +1232,8 @@ pub fn spawn_category_for_position(
         let mut ll = 0;
 
         while ll < max {
-            x += rng().random_range(0..6) - rng().random_range(0..6);
-            z += rng().random_range(0..6) - rng().random_range(0..6);
+            x += rand_gen.random_range(0..6) - rand_gen.random_range(0..6);
+            z += rand_gen.random_range(0..6) - rand_gen.random_range(0..6);
             let check_pos = BlockPos::new(x, y_start, z);
             let xx = f64::from(x) + 0.5;
             let zz = f64::from(z) + 0.5;
@@ -1172,20 +1243,23 @@ pub fn spawn_category_for_position(
                 .nearest_player_distance_sq(world, xx, f64::from(y_start), zz);
 
             if let Some(player_distance_sq) = nearest_player_distance_sq
-                && is_right_distance_to_player_and_spawn_point(
+                && is_right_distance_fast(
                     world,
                     &check_pos,
                     chunk_pos,
                     player_distance_sq,
+                    spawn_origin,
                 )
             {
                 if current_spawner.is_none() {
-                    let Some(entry) = choose_spawn_entry(world, category, &check_pos) else {
+                    let Some(entry) = choose_spawn_entry_fast(
+                        world, category, &check_pos, chunk_pos, chunk, rand_gen,
+                    ) else {
                         break;
                     };
                     current_spawner = Some(entry);
                     let (min_count, max_count) = entry.counts();
-                    max = min_count + rng().random_range(0..=(max_count - min_count).max(0));
+                    max = min_count + rand_gen.random_range(0..=(max_count - min_count).max(0));
                 }
 
                 let Some(entry) = current_spawner else {
@@ -1206,7 +1280,7 @@ pub fn spawn_category_for_position(
                 {
                     entity
                         .get_entity()
-                        .set_rotation(rng().random::<f32>() * 360.0, 0.0);
+                        .set_rotation(rand_gen.random::<f32>() * 360.0, 0.0);
 
                     let is_valid_for_mob = entity.get_mob().is_none_or(|mob| {
                         let despawn_dist =
@@ -1268,6 +1342,42 @@ pub fn get_nearest_player(pos: &Vector3<f64>, player_positions: &[Vector3<f64>])
 }
 
 #[must_use]
+fn is_right_distance_fast(
+    world: &World,
+    pos: &BlockPos,
+    chunk_pos: Vector2<i32>,
+    nearest_player_distance_sq: f64,
+    spawn_origin: Option<(i32, i32, i32)>,
+) -> bool {
+    if nearest_player_distance_sq <= 576.0 {
+        return false;
+    }
+
+    if let Some((spawn_x, spawn_y, spawn_z)) = spawn_origin {
+        let dx = f64::from(spawn_x - pos.0.x);
+        let dy = (f64::from(spawn_y) + 0.5) - f64::from(pos.0.y);
+        let dz = f64::from(spawn_z - pos.0.z);
+        if dx * dx + dy * dy + dz * dz < 576.0 {
+            return false;
+        }
+    }
+
+    let chunk_x = get_section_cord(pos.0.x);
+    let chunk_z = get_section_cord(pos.0.z);
+    let target_chunk = Vector2::new(chunk_x, chunk_z);
+    target_chunk == chunk_pos
+        || (world
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&target_chunk)
+            && world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_block(pos.0.x, pos.0.z))
+}
+
 pub fn is_right_distance_to_player_and_spawn_point(
     world: &World,
     pos: &BlockPos,
@@ -1421,6 +1531,68 @@ pub fn get_random_spawn_mob_at(
 
 /// Vanilla `NaturalSpawner.getRandomSpawnMobAt`, including embedder entries.
 #[must_use]
+fn choose_spawn_entry_fast(
+    world: &Arc<World>,
+    category: &'static MobCategory,
+    block_pos: &BlockPos,
+    chunk_pos: Vector2<i32>,
+    chunk: Option<&ChunkData>,
+    rand_gen: &mut impl rand::Rng,
+) -> Option<SpawnEntry> {
+    let same_chunk = chunk.filter(|_| {
+        get_section_cord(block_pos.0.x) == chunk_pos.x
+            && get_section_cord(block_pos.0.z) == chunk_pos.y
+    });
+    let biome = same_chunk.map_or_else(
+        || world.level.get_rough_biome(block_pos),
+        |chunk| {
+            let id = chunk.section.get_rough_biome_absolute_y(
+                (block_pos.0.x & 15) as usize,
+                block_pos.0.y,
+                (block_pos.0.z & 15) as usize,
+            );
+            Biome::from_id(id.unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
+        },
+    );
+    if category == &MobCategory::WATER_AMBIENT
+        && biome.has_tag(&MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS)
+        && rand_gen.random::<f32>() < 0.98f32
+    {
+        None
+    } else {
+        let structure_pool = same_chunk.map_or_else(
+            || structure_spawn_pool_at(world, category, block_pos),
+            |chunk| {
+                world
+                    .level
+                    .with_chunk_structure_spawn_bounds(chunk, |bounds| {
+                        if bounds.is_empty() {
+                            return None;
+                        }
+                        let below_is_nether_bricks = category == &MobCategory::MONSTER
+                            && bounds.iter().any(|entry| {
+                                entry.structure == pumpkin_data::structures::StructureKeys::Fortress
+                            })
+                            && world.get_block(&block_pos.down()).id == Block::NETHER_BRICKS.id;
+                        structure_spawn_pool_in_bounds(
+                            bounds,
+                            category,
+                            block_pos,
+                            below_is_nether_bricks,
+                            EMBEDDER_STRUCTURE_SPAWNS.get().copied(),
+                        )
+                    })
+            },
+        );
+        let (vanilla, added) = structure_pool.map_or_else(
+            || (pool(biome, category), None),
+            |structure| (structure.vanilla, structure.added),
+        );
+        let added = added.unwrap_or_else(|| embedder_entries(biome, category));
+        choose_weighted(vanilla, &added)
+    }
+}
+
 pub fn choose_spawn_entry(
     world: &Arc<World>,
     category: &'static MobCategory,

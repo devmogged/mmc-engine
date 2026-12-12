@@ -4493,22 +4493,25 @@ impl World {
         const INHABITED_TIME_BATCH_SIZE: usize = 1024;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
-        let active_chunks = self
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let empty_chunks = FxHashSet::default();
-        let random_tick_chunks = if random_tick_speed > 0 {
-            &*active_chunks
-        } else {
-            &empty_chunks
+        let active_coords: Vec<Vector2<i32>> = {
+            let guard = self
+                .active_chunks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.iter().copied().collect()
         };
+        let mut active_loaded: Vec<(Vector2<i32>, Arc<ChunkData>)> =
+            Vec::with_capacity(active_coords.len());
+        for pos in active_coords {
+            if let Some(chunk) = self.level.loaded_chunks.get(&pos) {
+                active_loaded.push((pos, chunk.value().clone()));
+            }
+        }
         let dbg_timing = tracing::enabled!(tracing::Level::DEBUG);
         let t0 = dbg_timing.then(std::time::Instant::now);
         let tick_data = self
             .level
-            .get_tick_data(random_tick_chunks, random_tick_speed);
+            .get_tick_data_for_chunks(&active_loaded, random_tick_speed);
         let t1 = dbg_timing.then(std::time::Instant::now);
 
         // Native callbacks need the scheduler's order relative to other block ticks.
@@ -4659,27 +4662,42 @@ impl World {
         let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
 
+        let mut tick_rng = rng();
+
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        if random_tick_speed > 0 || (self.is_raining() && self.is_thundering()) {
-            for &chunk_pos in active_chunks.iter() {
-                self.tick_chunk_weather(chunk_pos, random_tick_speed);
+        let is_thundering = self.is_raining() && self.is_thundering();
+        if random_tick_speed > 0 || is_thundering {
+            for &(chunk_pos, _) in &active_loaded {
+                self.tick_chunk_weather_loaded(
+                    chunk_pos,
+                    random_tick_speed,
+                    is_thundering,
+                    &mut tick_rng,
+                );
             }
         }
 
         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
         if !spawn_list.is_empty() {
             let _chunk_cache = self.enter_chunk_lookup_cache();
-            let mut spawning_chunks = Vec::new();
-            for pos in active_chunks.iter() {
-                if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
-                    spawning_chunks.push((*pos, chunk));
-                }
-            }
+            let spawn_origin = (self.dimension == Dimension::OVERWORLD).then(|| {
+                let info = self.level_info.load();
+                (info.spawn_x, info.spawn_y, info.spawn_z)
+            });
+            let thundering = self.is_thundering();
+            active_loaded.shuffle(&mut tick_rng);
 
-            spawning_chunks.shuffle(&mut rng());
-
-            for (pos, chunk) in spawning_chunks {
-                self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
+            for (pos, chunk) in &active_loaded {
+                natural_spawner::spawn_for_chunk_fast(
+                    self,
+                    *pos,
+                    chunk,
+                    &spawn_state,
+                    &spawn_list,
+                    thundering,
+                    spawn_origin,
+                    &mut tick_rng,
+                );
             }
         }
 
@@ -4690,26 +4708,19 @@ impl World {
             self.wandering_trader_spawner.tick(self);
         }
 
-        // Batch these cheap lookups and atomic increments to avoid waking Rayon
-        // workers for tiny tasks every tick, while retaining parallelism for large sets.
+        // Batch these cheap atomic increments without re-querying loaded_chunks.
         let t4 = dbg_timing.then(std::time::Instant::now);
-        let active_chunks_len = active_chunks.len();
+        let active_chunks_len = active_loaded.len();
         if active_chunks_len <= INHABITED_TIME_BATCH_SIZE {
-            for pos in active_chunks.iter() {
-                if let Some(chunk) = self.level.loaded_chunks.get(pos) {
-                    chunk.inhabited_time.fetch_add(1, Relaxed);
-                }
+            for (_, chunk) in &active_loaded {
+                chunk.inhabited_time.fetch_add(1, Relaxed);
             }
         } else {
-            let loaded_chunks = &self.level.loaded_chunks;
-            let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
-            active_chunks_vec
+            active_loaded
                 .par_iter()
                 .with_min_len(INHABITED_TIME_BATCH_SIZE)
-                .for_each(|pos| {
-                    if let Some(chunk) = loaded_chunks.get(pos) {
-                        chunk.inhabited_time.fetch_add(1, Relaxed);
-                    }
+                .for_each(|(_, chunk)| {
+                    chunk.inhabited_time.fetch_add(1, Relaxed);
                 });
         }
         if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t0, t1, t2, t3, t4) {
@@ -5609,12 +5620,14 @@ impl World {
         );
     }
 
-    fn tick_chunk_weather(self: &Arc<Self>, chunk_pos: Vector2<i32>, random_tick_speed: i64) {
-        if !self.level.is_chunk_loaded(&chunk_pos) {
-            return;
-        }
-        let mut rand_gen = rng();
-        if self.is_raining() && self.is_thundering() && rand_gen.random_range(0..100_000) == 0 {
+    fn tick_chunk_weather_loaded(
+        self: &Arc<Self>,
+        chunk_pos: Vector2<i32>,
+        random_tick_speed: i64,
+        is_thundering: bool,
+        rand_gen: &mut impl rand::Rng,
+    ) {
+        if is_thundering && rand_gen.random_range(0..100_000) == 0 {
             self.tick_thunder(chunk_pos);
         }
         let samples = random_tick_speed.max(0);

@@ -843,6 +843,83 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         }
     }
 
+    /// Samples `samples` random coordinates using vanilla's 32-bit LCG
+    /// (`state = state * 3 + 1013904223`), matching the storage variant once per
+    /// section instead of once per sample.
+    #[inline]
+    pub fn sample_random_ticks(
+        &self,
+        lcg: &mut u32,
+        samples: usize,
+        mut on_sample: impl FnMut(usize, usize, usize, V),
+    ) {
+        const LCG_ADD: u32 = 1_013_904_223;
+        #[inline]
+        const fn next_coords(lcg: &mut u32) -> (usize, usize, usize) {
+            *lcg = lcg.wrapping_mul(3).wrapping_add(LCG_ADD);
+            let r = *lcg >> 2;
+            let x = (r & 0xF) as usize;
+            let z = ((r >> 8) & 0xF) as usize;
+            let y = ((r >> 16) & 0xF) as usize;
+            (x, y, z)
+        }
+
+        match self {
+            Self::Homogeneous(value) => {
+                let value = *value;
+                for _ in 0..samples {
+                    let (x, y, z) = next_coords(lcg);
+                    on_sample(x, y, z, value);
+                }
+            }
+            Self::Heterogeneous(data) => match &data.storage {
+                PaletteStorage::Dense(cube) => {
+                    for _ in 0..samples {
+                        let (x, y, z) = next_coords(lcg);
+                        on_sample(x, y, z, cube[y][z][x]);
+                    }
+                }
+                PaletteStorage::Indexed(indices) => {
+                    let palette = &data.palette;
+                    for _ in 0..samples {
+                        let (x, y, z) = next_coords(lcg);
+                        on_sample(x, y, z, palette[indices[y][z][x] as usize]);
+                    }
+                }
+                PaletteStorage::Packed1(bits) => {
+                    let palette = &data.palette;
+                    for _ in 0..samples {
+                        let (x, y, z) = next_coords(lcg);
+                        let flat = HeterogeneousPaletteData::<V, DIM>::flat_index(x, y, z);
+                        let idx =
+                            HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, flat) as usize;
+                        on_sample(x, y, z, palette[idx]);
+                    }
+                }
+                PaletteStorage::Packed2(crumbs) => {
+                    let palette = &data.palette;
+                    for _ in 0..samples {
+                        let (x, y, z) = next_coords(lcg);
+                        let flat = HeterogeneousPaletteData::<V, DIM>::flat_index(x, y, z);
+                        let idx =
+                            HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, flat) as usize;
+                        on_sample(x, y, z, palette[idx]);
+                    }
+                }
+                PaletteStorage::Packed4(nibbles) => {
+                    let palette = &data.palette;
+                    for _ in 0..samples {
+                        let (x, y, z) = next_coords(lcg);
+                        let flat = HeterogeneousPaletteData::<V, DIM>::flat_index(x, y, z);
+                        let idx =
+                            HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, flat) as usize;
+                        on_sample(x, y, z, palette[idx]);
+                    }
+                }
+            },
+        }
+    }
+
     pub fn set(&mut self, x: usize, y: usize, z: usize, value: V) -> V {
         debug_assert!(x < Self::SIZE);
         debug_assert!(y < Self::SIZE);
