@@ -238,7 +238,9 @@ impl StaticChunkNoiseFunctionComponentImpl for IntervalSelect {
         let mut branches: Vec<Option<BranchSource>> = Vec::with_capacity(branch_count);
         for (i, &function_index) in self.functions_indices.iter().enumerate() {
             let (min_y, max_y) = bounds[i];
-            if min_y != usize::MAX {
+            if min_y == usize::MAX {
+                branches.push(None);
+            } else {
                 branches.push(Some(sample_branch_slab(
                     component_stack,
                     function_index,
@@ -246,8 +248,6 @@ impl StaticChunkNoiseFunctionComponentImpl for IntervalSelect {
                     min_y,
                     max_y,
                 )));
-            } else {
-                branches.push(None);
             }
         }
 
