@@ -997,7 +997,7 @@ impl EntityBase for ItemEntity {
             return false;
         }
         let entity = &self.entity;
-        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(2);
+        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
         if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
             return false;
         }
@@ -1017,7 +1017,6 @@ impl EntityBase for ItemEntity {
     }
 
     fn tick_isolated(&self, _caller: &dyn EntityBase, _server: &Server) {
-        self.entity.tick_count.fetch_add(1, Relaxed);
         self.decrement_pickup_delay();
         let age = self.item_age.load(Relaxed);
         if age != INFINITE_LIFETIME {
@@ -1061,17 +1060,13 @@ impl EntityBase for ItemEntity {
         let merge_wake_tick =
             if !self.resting_merged.load(Relaxed) && self.mergeable_item_id().is_some() {
                 let tc = self.entity.tick_count.load(Relaxed);
-                if tc % 2 == 0 {
-                    let rem = tc.rem_euclid(40);
-                    let ticks_until_merge =
-                        u64::from(u32::try_from((38 - rem).rem_euclid(40) / 2).unwrap_or(0));
-                    if ticks_until_merge == 0 {
-                        return None;
-                    }
-                    current_tick.saturating_add(ticks_until_merge)
-                } else {
-                    u64::MAX
+                let rem = tc.rem_euclid(40);
+                let ticks_until_merge =
+                    u64::from(u32::try_from((39 - rem).rem_euclid(40)).unwrap_or(0));
+                if ticks_until_merge == 0 {
+                    return None;
                 }
+                current_tick.saturating_add(ticks_until_merge)
             } else {
                 u64::MAX
             };
@@ -1090,9 +1085,7 @@ impl EntityBase for ItemEntity {
             && elapsed > 0
         {
             let delta = i32::try_from(elapsed).unwrap_or(i32::MAX);
-            self.entity
-                .tick_count
-                .fetch_add(delta.saturating_mul(2), Relaxed);
+            self.entity.tick_count.fetch_add(delta, Relaxed);
             let age = self.item_age.load(Relaxed);
             if age != INFINITE_LIFETIME {
                 self.item_age.store(age.saturating_add(delta), Relaxed);
@@ -1104,7 +1097,7 @@ impl EntityBase for ItemEntity {
         let entity = &self.entity;
         let world = entity.world.load();
         if let Some(pos) = self.resting_pos(&world) {
-            let next_tick = entity.tick_count.load(Relaxed).wrapping_add(2);
+            let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
             let entities = if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
                 MERGE_DISTANCE
             } else {
@@ -1140,7 +1133,7 @@ impl EntityBase for ItemEntity {
                 .expand(horizontal, vertical, horizontal);
             super::mob::game_event_listener_links(&world, false, &moved, &mut links);
         }
-        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(2);
+        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
         let on_ground = entity.on_ground.load(Relaxed);
         let moved_block =
             BlockPos::floored_v(entity.last_pos.load()) != BlockPos::floored_v(entity.pos.load());
@@ -1235,7 +1228,7 @@ impl EntityBase for ItemEntity {
         let chunk_pos = entity.chunk_pos.load();
         let block_gen = world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y);
         if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
-            let tick_count = entity.tick_count.fetch_add(1, Relaxed).wrapping_add(1);
+            let tick_count = entity.tick_count.load(Relaxed);
             self.decrement_pickup_delay();
             let _ = self.process_age_and_merge_inner(tick_count, 40);
             return;
