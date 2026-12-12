@@ -830,7 +830,7 @@ pub fn build() -> TokenStream {
                 let dye = r.dye.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Dye {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
                         target: #target,
                         dye: #dye,
                         result: #result,
@@ -842,7 +842,7 @@ pub fn build() -> TokenStream {
                 let material = r.material.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::Imbue {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Imbue {
                         source: #source,
                         material: #material,
                         result: #result,
@@ -854,7 +854,7 @@ pub fn build() -> TokenStream {
                 let target = r.target.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::ShieldDecoration {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::ShieldDecoration {
                         banner: #banner,
                         target: #target,
                         result: #result,
@@ -865,7 +865,7 @@ pub fn build() -> TokenStream {
                 let banner = r.banner.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BannerDuplicate {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
                         banner: #banner,
                         result: #result,
                     })
@@ -879,7 +879,7 @@ pub fn build() -> TokenStream {
                     .map_or((0i32, 1i32), |b| b.to_i32_range(0, 2));
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::BookCloning {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BookCloning {
                         source: #source,
                         material: #material,
                         allowed_generations: (#min_gen, #max_gen),
@@ -902,7 +902,7 @@ pub fn build() -> TokenStream {
                 let dye = r.dye.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkStar {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkStar {
                         shapes: &[#(#shapes),*],
                         trail: #trail,
                         twinkle: #twinkle,
@@ -917,7 +917,7 @@ pub fn build() -> TokenStream {
                 let dye = r.dye.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkStarFade {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkStarFade {
                         target: #target,
                         dye: #dye,
                         result: #result,
@@ -930,7 +930,7 @@ pub fn build() -> TokenStream {
                 let star = r.star.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::FireworkRocket {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkRocket {
                         shell: #shell,
                         fuel: #fuel,
                         star: #star,
@@ -943,7 +943,7 @@ pub fn build() -> TokenStream {
                 let material = r.material.to_token_stream();
                 let result = r.result.to_token_stream();
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::MapExtending {
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::MapExtending {
                         map: #map,
                         material: #material,
                         result: #result,
@@ -952,7 +952,7 @@ pub fn build() -> TokenStream {
             }
             RecipeTypes::CraftingSpecialRepairItem => {
                 crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(SpecialCraftingRecipe::RepairItem)
+                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::RepairItem)
                 });
             }
             RecipeTypes::CraftingSpecial => {}
@@ -1049,7 +1049,7 @@ pub fn build() -> TokenStream {
             CraftingDecoratedPot {
                 category: RecipeCategoryTypes,
             },
-            CraftingSpecial(SpecialCraftingRecipe),
+            CraftingSpecial(&'static SpecialCraftingRecipe),
         }
 
         #[allow(dead_code)]
