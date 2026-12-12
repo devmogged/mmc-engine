@@ -2193,34 +2193,47 @@ pub fn build() -> TokenStream {
         });
     }
 
-    let mut type_from_raw_id_arms = TokenStream::new();
-    let mut type_from_name = TokenStream::new();
-
     let mut constants = TokenStream::new();
     let mut bedrock_constants = TokenStream::new();
-    let mut mapping_constants = TokenStream::new();
 
     let mut all_bedrock_items = Vec::new();
-
-    let mut all_java_items = Vec::new();
-    let mut all_java_item_ids = Vec::new();
     let vanilla_count = items.values().map(|item| item.id).max().unwrap_or_default() + 1;
 
-    for (name, item) in &items {
-        let const_ident = format_ident!("{}", name.to_shouty_snake_case());
+    // Sort items by dense vanilla id `0..vanilla_count` for O(1) static indexing.
+    let mut items_by_id: Vec<(&String, &Item)> = items.iter().collect();
+    items_by_id.sort_by_key(|(_, item)| item.id);
+    assert_eq!(
+        items_by_id.len(),
+        usize::from(vanilla_count),
+        "Item IDs must be dense 0..VANILLA_COUNT"
+    );
+    for (expected_id, (_, item)) in items_by_id.iter().enumerate() {
+        assert_eq!(
+            usize::from(item.id),
+            expected_id,
+            "Item IDs must be dense 0..VANILLA_COUNT"
+        );
+    }
 
-        let components = &item.components;
-        let components_tokens = components.to_token_stream();
+    let mut items_static_entries = TokenStream::new();
+    let mut item_by_key_indices: Vec<LitInt> = Vec::with_capacity(items.len());
+
+    // `items` is a BTreeMap, so keys are already sorted lexicographically for binary search.
+    for (name, item) in &items {
+        item_by_key_indices.push(LitInt::new(&item.id.to_string(), Span::call_site()));
+
+        let const_ident = format_ident!("{}", name.to_shouty_snake_case());
+        let components_tokens = item.components.to_token_stream();
 
         let crafting_remainder = item
             .crafting_remainder
             .as_ref()
             .map(|remainder| {
-                let name = remainder
+                let rem_name = remainder
                     .id
                     .strip_prefix("minecraft:")
                     .unwrap_or(&remainder.id);
-                let ident = format_ident!("{}", name.to_shouty_snake_case());
+                let ident = format_ident!("{}", rem_name.to_shouty_snake_case());
                 quote! { Some(&Self::#ident) }
             })
             .unwrap_or_else(|| quote! { None });
@@ -2235,23 +2248,22 @@ pub fn build() -> TokenStream {
                 components: &[#components_tokens],
             };
         });
-
-        type_from_raw_id_arms.extend(quote! {
-            #id_lit => Some(&Self::#const_ident),
-        });
-
-        type_from_name.extend(quote! {
-            #name => Some(&Self::#const_ident),
-        });
-
-        all_java_items.push(const_ident);
-        all_java_item_ids.push(id_lit);
     }
 
-    let bedrock_id_by_key: std::collections::HashMap<String, i16> = bedrock_item_definitions
-        .iter()
-        .map(|item| (item.registry_key.clone(), item.id))
-        .collect();
+    for (name, _) in &items_by_id {
+        let const_ident = format_ident!("{}", name.to_shouty_snake_case());
+        items_static_entries.extend(quote! {
+            Item::#const_ident,
+        });
+    }
+    let items_count_lit = LitInt::new(&items_by_id.len().to_string(), Span::call_site());
+
+    let bedrock_info_by_key: std::collections::HashMap<String, (i16, usize)> =
+        bedrock_item_definitions
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| (item.registry_key.clone(), (item.id, idx)))
+            .collect();
 
     for item in bedrock_item_definitions {
         let const_ident = format_ident!(
@@ -2293,40 +2305,43 @@ pub fn build() -> TokenStream {
     let all_bedrock_items_count_lit =
         LitInt::new(&all_bedrock_items.len().to_string(), Span::call_site());
 
-    for (java_name, mapping) in &be_item_remaps {
-        let java_const_ident = format_ident!("{}", java_name.to_shouty_snake_case());
-        let bedrock_const_ident = format_ident!(
-            "{}",
-            mapping
-                .identifier
-                .split(':')
-                .next_back()
-                .unwrap()
-                .to_shouty_snake_case()
-        );
-
+    // Emit one dense static array of `JavaToBedrockItemMapping` indexed by Java item ID.
+    let mut mappings_static_entries = TokenStream::new();
+    for (java_name, item) in &items_by_id {
+        let mapping = &be_item_remaps[java_name];
+        let java_idx_lit = LitInt::new(&item.id.to_string(), Span::call_site());
+        let &(_, bedrock_idx) = bedrock_info_by_key
+            .get(&mapping.identifier)
+            .unwrap_or_else(|| {
+                panic!(
+                    "Missing bedrock item for identifier: {}",
+                    mapping.identifier
+                )
+            });
+        let bedrock_idx_lit = LitInt::new(&bedrock_idx.to_string(), Span::call_site());
         let data_lit = LitInt::new(&mapping.data.to_string(), Span::call_site());
 
-        mapping_constants.extend(quote! {
-            pub const #java_const_ident: Self = Self {
-                java_item: &Item::#java_const_ident,
-
-                bedrock_item: &BedrockItem::#bedrock_const_ident,
+        mappings_static_entries.extend(quote! {
+            JavaToBedrockItemMapping {
+                java_item: &ITEMS[#java_idx_lit],
+                bedrock_item: BedrockItem::ALL_BEDROCK_ITEMS[#bedrock_idx_lit],
                 bedrock_data: #data_lit,
-                bedrock_block_state: 0
-            };
+                bedrock_block_state: 0,
+            },
         });
     }
 
-    let mut bedrock_to_java_arms = TokenStream::new();
+    // Build sorted `.rodata` lookup tables for `from_bedrock` preserving exact first-match priority
+    // of iterating `be_item_remaps` (BTreeMap by java_name).
+    let mut bedrock_exact_entries: Vec<(i16, u32, u16)> = Vec::new();
     let mut seen_bedrock_pairs = std::collections::HashSet::new();
 
-    let mut bedrock_id_fallback_arms = TokenStream::new();
+    let mut bedrock_fallback_entries: Vec<(i16, u16)> = Vec::new();
     let mut seen_bedrock_ids = std::collections::HashSet::new();
 
     for (java_name, mapping) in &be_item_remaps {
-        let java_const_ident = format_ident!("{}", java_name.to_shouty_snake_case());
-        let bedrock_id = *bedrock_id_by_key
+        let java_id = items[*java_name].id;
+        let &(bedrock_id, _) = bedrock_info_by_key
             .get(&mapping.identifier)
             .unwrap_or_else(|| {
                 panic!(
@@ -2337,21 +2352,33 @@ pub fn build() -> TokenStream {
         let bedrock_data = mapping.data;
 
         if seen_bedrock_pairs.insert((bedrock_id, bedrock_data)) {
-            let id_lit = syn::LitInt::new(&bedrock_id.to_string(), proc_macro2::Span::call_site());
-            let data_lit =
-                syn::LitInt::new(&bedrock_data.to_string(), proc_macro2::Span::call_site());
-            bedrock_to_java_arms.extend(quote! {
-                (#id_lit, #data_lit) => Some(&Self::#java_const_ident),
-            });
+            bedrock_exact_entries.push((bedrock_id, bedrock_data, java_id));
         }
-
         if seen_bedrock_ids.insert(bedrock_id) {
-            let id_lit = syn::LitInt::new(&bedrock_id.to_string(), proc_macro2::Span::call_site());
-            bedrock_id_fallback_arms.extend(quote! {
-                #id_lit => Some(&Self::#java_const_ident),
-            });
+            bedrock_fallback_entries.push((bedrock_id, java_id));
         }
     }
+    bedrock_exact_entries.sort_unstable_by_key(|&(id, data, _)| (id, data));
+    bedrock_fallback_entries.sort_unstable_by_key(|&(id, _)| id);
+
+    let bedrock_exact_len_lit =
+        LitInt::new(&bedrock_exact_entries.len().to_string(), Span::call_site());
+    let bedrock_exact_tokens = bedrock_exact_entries.iter().map(|&(id, data, java_id)| {
+        let id_lit = LitInt::new(&id.to_string(), Span::call_site());
+        let data_lit = LitInt::new(&data.to_string(), Span::call_site());
+        let java_lit = LitInt::new(&java_id.to_string(), Span::call_site());
+        quote! { (#id_lit, #data_lit, #java_lit) }
+    });
+
+    let bedrock_fallback_len_lit = LitInt::new(
+        &bedrock_fallback_entries.len().to_string(),
+        Span::call_site(),
+    );
+    let bedrock_fallback_tokens = bedrock_fallback_entries.iter().map(|&(id, java_id)| {
+        let id_lit = LitInt::new(&id.to_string(), Span::call_site());
+        let java_lit = LitInt::new(&java_id.to_string(), Span::call_site());
+        quote! { (#id_lit, #java_lit) }
+    });
 
     quote! {
         #[allow(clippy::wildcard_imports, clippy::enum_glob_use, clippy::too_many_lines)]
@@ -2488,12 +2515,16 @@ pub fn build() -> TokenStream {
             #[must_use]
             pub fn from_registry_key(name: &str) -> Option<&'static Self> {
                 let name = name.strip_prefix("minecraft:").unwrap_or(name);
-                match name {
-                    #type_from_name
-                    #[cfg(feature = "block")]
-                    _ if name.contains(':') => crate::content::item_by_name(name),
-                    _ => None
+                if let Ok(pos) = ITEM_BY_KEY.binary_search_by_key(&name, |&id| {
+                    ITEMS[usize::from(id)].registry_key
+                }) {
+                    return Some(&ITEMS[usize::from(ITEM_BY_KEY[pos])]);
                 }
+                #[cfg(feature = "block")]
+                if name.contains(':') {
+                    return crate::content::item_by_name(name);
+                }
+                None
             }
 
             #[doc = "Try to parse an item from a raw id."]
@@ -2509,13 +2540,18 @@ pub fn build() -> TokenStream {
             pub const VANILLA_COUNT: u16 = #vanilla_count;
 
             #[must_use]
-            pub const fn from_vanilla_id(id: u16) -> Option<&'static Self> {
-                match id {
-                    #type_from_raw_id_arms
-                    _ => None
-                }
+            pub fn from_vanilla_id(id: u16) -> Option<&'static Self> {
+                ITEMS.get(usize::from(id))
             }
         }
+
+        static ITEMS: [Item; #items_count_lit] = [
+            #items_static_entries
+        ];
+
+        static ITEM_BY_KEY: [u16; #items_count_lit] = [
+            #( #item_by_key_indices, )*
+        ];
 
         impl Taggable for Item {
             #[inline]
@@ -2542,26 +2578,37 @@ pub fn build() -> TokenStream {
             ];
         }
 
-        impl JavaToBedrockItemMapping {
-            #mapping_constants
+        static JAVA_TO_BEDROCK_MAPPINGS: [JavaToBedrockItemMapping; #items_count_lit] = [
+            #mappings_static_entries
+        ];
 
+        static BEDROCK_EXACT_LOOKUP: [(i16, u32, u16); #bedrock_exact_len_lit] = [
+            #( #bedrock_exact_tokens, )*
+        ];
+
+        static BEDROCK_FALLBACK_LOOKUP: [(i16, u16); #bedrock_fallback_len_lit] = [
+            #( #bedrock_fallback_tokens, )*
+        ];
+
+        impl JavaToBedrockItemMapping {
             #[must_use]
-            pub const fn from_java_item_id(item_id: u16) -> Option<&'static Self> {
-                match item_id {
-                    #( #all_java_item_ids => Some(&Self::#all_java_items), )*
-                    _ => None,
-                }
+            pub fn from_java_item_id(item_id: u16) -> Option<&'static Self> {
+                JAVA_TO_BEDROCK_MAPPINGS.get(usize::from(item_id))
             }
 
             #[must_use]
             pub fn from_bedrock(bedrock_id: i16, bedrock_data: u32) -> Option<&'static Self> {
-                match (bedrock_id, bedrock_data) {
-                    #bedrock_to_java_arms
-                    _ => match bedrock_id {
-                        #bedrock_id_fallback_arms
-                        _ => None,
-                    }
+                if let Ok(pos) = BEDROCK_EXACT_LOOKUP
+                    .binary_search_by_key(&(bedrock_id, bedrock_data), |&(id, data, _)| (id, data))
+                {
+                    return Some(&JAVA_TO_BEDROCK_MAPPINGS[usize::from(BEDROCK_EXACT_LOOKUP[pos].2)]);
                 }
+                if let Ok(pos) = BEDROCK_FALLBACK_LOOKUP
+                    .binary_search_by_key(&bedrock_id, |&(id, _)| id)
+                {
+                    return Some(&JAVA_TO_BEDROCK_MAPPINGS[usize::from(BEDROCK_FALLBACK_LOOKUP[pos].1)]);
+                }
+                None
             }
         }
     }
