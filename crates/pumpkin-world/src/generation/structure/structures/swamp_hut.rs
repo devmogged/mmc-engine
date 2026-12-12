@@ -27,6 +27,10 @@ use crate::{
     },
 };
 
+pub(in crate::generation::structure) const WIDTH: i32 = 7;
+pub(in crate::generation::structure) const HEIGHT: i32 = 7;
+pub(in crate::generation::structure) const DEPTH: i32 = 9;
+
 #[derive(Deserialize)]
 pub struct SwampHutGenerator;
 
@@ -44,9 +48,9 @@ impl StructureGenerator for SwampHutGenerator {
             x,
             64,
             z,
-            7,
-            7,
-            9,
+            WIDTH,
+            HEIGHT,
+            DEPTH,
             facing.get_axis(),
         );
         shiftable_piece.piece.set_facing(Some(facing));
@@ -133,7 +137,7 @@ impl StructurePieceBase for SwampHutPiece {
         &mut self,
         chunk: &mut ProtoChunk,
         block_registry: &dyn WorldPortalExt,
-        _random: &mut RandomGenerator,
+        random: &mut RandomGenerator,
         _seed: i64,
         chunk_box: &BlockBox,
     ) {
@@ -146,6 +150,8 @@ impl StructurePieceBase for SwampHutPiece {
 
         let box_limit = *chunk_box;
         let p = &self.shiftable_structure_piece.piece;
+
+        p.place_registered_chests(chunk, chunk_box, random);
 
         let spruce_planks = Block::SPRUCE_PLANKS.default_state;
         let oak_log = Block::OAK_LOG.default_state;
