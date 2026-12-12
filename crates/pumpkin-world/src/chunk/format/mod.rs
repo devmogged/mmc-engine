@@ -100,12 +100,25 @@ impl PathFromLevelFolder for ChunkData {
 impl Dirtiable for ChunkData {
     #[inline]
     fn mark_dirty(&self, flag: bool) {
+        if flag {
+            self.virgin.store(false, Ordering::Relaxed);
+        }
         self.dirty.store(flag, Ordering::Relaxed);
     }
 
     #[inline]
     fn is_dirty(&self) -> bool {
         self.dirty.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn is_virgin_clean(&self) -> bool {
+        self.virgin.load(Ordering::Relaxed) && !self.dirty.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn inhabited_time(&self) -> u64 {
+        self.inhabited_time.load(Ordering::Relaxed)
     }
 }
 
@@ -734,7 +747,7 @@ impl ChunkData {
             x: position.x,
             z: position.y,
             dirty: AtomicBool::new(removed),
-            virgin: false,
+            virgin: AtomicBool::new(false),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             post_processing: std::sync::Mutex::new(post_processing),
@@ -1506,7 +1519,7 @@ impl ChunkData {
             x: position.x,
             z: position.y,
             dirty: AtomicBool::new(removed),
-            virgin: false,
+            virgin: AtomicBool::new(false),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             post_processing: std::sync::Mutex::new(post_processing),
