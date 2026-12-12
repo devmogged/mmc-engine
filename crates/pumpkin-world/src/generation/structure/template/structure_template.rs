@@ -1047,9 +1047,8 @@ impl StructureTemplate {
         );
         let author = static_template.author().to_string();
 
-        let entities = static_template.entities();
-        let mut entity_info_list = Vec::with_capacity(entities.len());
-        for e in entities {
+        let mut entity_info_list = Vec::with_capacity(static_template.entities().len());
+        for e in static_template.entities() {
             let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(e.nbt_idx));
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
@@ -1085,12 +1084,11 @@ impl StructureTemplate {
         let (ys, rest) = rest.split_at(block_count);
         let (zs, states) = rest.split_at(block_count);
 
-        let palette_count = static_template.palette_count();
-        let mut palettes = Vec::with_capacity(palette_count);
+        let mut palettes = Vec::with_capacity(static_template.palette_count());
         let mut legacy_palette = Vec::new();
         let mut legacy_blocks = Vec::new();
 
-        for palette_idx in 0..palette_count {
+        for palette_idx in 0..static_template.palette_count() {
             let static_palette = static_template.palette(palette_idx);
             let palette_entries: Vec<PaletteEntry> = static_palette
                 .iter()
