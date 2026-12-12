@@ -1739,31 +1739,53 @@ impl ProtoChunk {
         ore_random_deriver: &XoroshiroSplitter,
         surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
     ) {
-        let volume = *noise_sampler.volume();
-        let densities = noise_sampler.sample_density();
+        let full_volume = *noise_sampler.volume();
+        let cell_y = (noise_sampler.vertical_cell_block_count() as usize).max(1);
+        let slab_height = 32usize.max(cell_y).next_multiple_of(cell_y);
 
-        for z in 0..volume.size_z {
-            let block_z = volume.block_z(z);
-            for x in 0..volume.size_x {
-                let block_x = volume.block_x(x);
-                for y in (0..volume.size_y).rev() {
-                    let block_y = volume.block_y(y);
-                    let index = volume.index_unchecked(x, y, z);
-                    let (block_state, mark_fluid) = noise_sampler.sample_block_state(
-                        ore_random_deriver,
-                        &Vector3::new(block_x, block_y, block_z),
-                        densities.density[index],
-                        densities.vein_sample(index).as_ref(),
-                        surface_height_estimate_sampler,
-                    );
-                    let block_state = block_state.unwrap_or(generator.default_block);
-                    // Noise is the first stage to place blocks, so air is already there.
-                    if block_state.id != BlockStateId::AIR {
-                        self.set_block_state(block_x, block_y, block_z, block_state);
-                        if mark_fluid && block_state.is_liquid() {
-                            self.mark_pos_for_post_processing(BlockPos::new(
-                                block_x, block_y, block_z,
-                            ));
+        let mut y_end = full_volume.size_y;
+        while y_end > 0 {
+            let rem = y_end % slab_height;
+            let slab_len = if rem == 0 { slab_height } else { rem };
+            let y_start = y_end - slab_len;
+            y_end = y_start;
+
+            let volume = crate::generation::noise::router::density_volume::DensityVolume::new(
+                full_volume.size_x,
+                slab_len,
+                full_volume.size_z,
+                full_volume.min_block_x,
+                full_volume.min_block_y + y_start as i32 * full_volume.step_block_y,
+                full_volume.min_block_z,
+                full_volume.step_block_x,
+                full_volume.step_block_y,
+                full_volume.step_block_z,
+            );
+            let densities = noise_sampler.sample_density_volume(&volume);
+
+            for z in 0..volume.size_z {
+                let block_z = volume.block_z(z);
+                for x in 0..volume.size_x {
+                    let block_x = volume.block_x(x);
+                    for y in (0..volume.size_y).rev() {
+                        let block_y = volume.block_y(y);
+                        let index = volume.index_unchecked(x, y, z);
+                        let (block_state, mark_fluid) = noise_sampler.sample_block_state(
+                            ore_random_deriver,
+                            &Vector3::new(block_x, block_y, block_z),
+                            densities.density[index],
+                            densities.vein_sample(index).as_ref(),
+                            surface_height_estimate_sampler,
+                        );
+                        let block_state = block_state.unwrap_or(generator.default_block);
+                        // Noise is the first stage to place blocks, so air is already there.
+                        if block_state.id != BlockStateId::AIR {
+                            self.set_block_state(block_x, block_y, block_z, block_state);
+                            if mark_fluid && block_state.is_liquid() {
+                                self.mark_pos_for_post_processing(BlockPos::new(
+                                    block_x, block_y, block_z,
+                                ));
+                            }
                         }
                     }
                 }
@@ -2767,4 +2789,152 @@ fn structure_entity_position(nbt: &NbtCompound) -> Option<(i32, i32, i32)> {
             .map(|value| value.floor() as i32)
     };
     Some((coordinate(0)?, coordinate(1)?, coordinate(2)?))
+}
+
+#[cfg(test)]
+mod noise_slab_tests {
+    use super::*;
+    use crate::generation::{
+        generator::{GeneratorInit, VanillaGenerator, WorldGenerator},
+        noise::{
+            CHUNK_DIM, ChunkNoiseGenerator,
+            router::{
+                density_volume::DensityVolume,
+                surface_height_sampler::{
+                    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
+                },
+            },
+        },
+        positions::chunk_pos,
+        proto_chunk::StandardChunkFluidLevelSampler,
+    };
+    use pumpkin_data::{Block, dimension::Dimension};
+    use pumpkin_util::{math::vector3::Vector3, world_seed::Seed};
+
+    #[test]
+    #[expect(clippy::too_many_lines)]
+    fn populate_noise_slabs_match_full_volume() {
+        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            Seed(20261126),
+            Dimension::OVERWORLD,
+        )));
+        let WorldGenerator::Noise(generator) = &world_gen else {
+            unreachable!()
+        };
+        let settings = generator.settings;
+        let shape = &settings.shape;
+        let surface_config = SurfaceHeightSamplerBuilderOptions::new(
+            i32::from(shape.min_y),
+            i32::from(shape.max_y()),
+            shape.vertical_cell_block_count() as usize,
+        );
+
+        for (cx, cz) in [(0, 0), (1, -2), (-5, 7), (12, 13)] {
+            let mut chunk_slab = ProtoChunk::new(cx, cz, &world_gen);
+            let mut chunk_full = ProtoChunk::new(cx, cz, &world_gen);
+
+            let start_x = chunk_pos::start_block_x(cx);
+            let start_z = chunk_pos::start_block_z(cz);
+            let volume = DensityVolume::with_block_step(
+                CHUNK_DIM as usize,
+                shape.height as usize,
+                CHUNK_DIM as usize,
+                start_x,
+                i32::from(shape.min_y),
+                start_z,
+            );
+
+            let make_fluid = || {
+                StandardChunkFluidLevelSampler::new(
+                    FluidLevel::new(
+                        settings.sea_level,
+                        Block::from_state_id(settings.default_fluid.id),
+                    ),
+                    FluidLevel::new(-54, &Block::LAVA),
+                )
+            };
+
+            let mut sampler_slab = ChunkNoiseGenerator::new(
+                &generator.base_router.noise,
+                &generator.random_config,
+                volume,
+                shape,
+                make_fluid(),
+                settings.aquifers_enabled,
+                settings.ore_veins_enabled,
+                Vec::new(),
+                Vec::new(),
+                None,
+            );
+            let mut height_slab = SurfaceHeightEstimateSampler::generate(
+                &generator.base_router.surface_estimator,
+                &surface_config,
+            );
+            chunk_slab.populate_noise(
+                generator,
+                &mut sampler_slab,
+                &generator.random_config.ore_random_deriver,
+                &mut height_slab,
+            );
+
+            let mut sampler_full = ChunkNoiseGenerator::new(
+                &generator.base_router.noise,
+                &generator.random_config,
+                volume,
+                shape,
+                make_fluid(),
+                settings.aquifers_enabled,
+                settings.ore_veins_enabled,
+                Vec::new(),
+                Vec::new(),
+                None,
+            );
+            let mut height_full = SurfaceHeightEstimateSampler::generate(
+                &generator.base_router.surface_estimator,
+                &surface_config,
+            );
+            let densities = sampler_full.sample_density();
+            for z in 0..volume.size_z {
+                let block_z = volume.block_z(z);
+                for x in 0..volume.size_x {
+                    let block_x = volume.block_x(x);
+                    for y in (0..volume.size_y).rev() {
+                        let block_y = volume.block_y(y);
+                        let index = volume.index_unchecked(x, y, z);
+                        let (block_state, mark_fluid) = sampler_full.sample_block_state(
+                            &generator.random_config.ore_random_deriver,
+                            &Vector3::new(block_x, block_y, block_z),
+                            densities.density[index],
+                            densities.vein_sample(index).as_ref(),
+                            &mut height_full,
+                        );
+                        let block_state = block_state.unwrap_or(generator.default_block);
+                        if block_state.id != BlockStateId::AIR {
+                            chunk_full.set_block_state(block_x, block_y, block_z, block_state);
+                            if mark_fluid && block_state.is_liquid() {
+                                chunk_full.mark_pos_for_post_processing(BlockPos::new(
+                                    block_x, block_y, block_z,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let min_y = i32::from(shape.min_y);
+            let max_y = min_y + i32::from(shape.height);
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in min_y..max_y {
+                        let pos = Vector3::new(x, y, z);
+                        assert_eq!(
+                            chunk_slab.get_block_state(&pos),
+                            chunk_full.get_block_state(&pos),
+                            "mismatch at chunk ({cx}, {cz}) local ({x}, {y}, {z})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -192,16 +192,33 @@ impl<'a> ChunkNoiseGenerator<'a> {
         &self.volume
     }
 
+    #[must_use]
+    pub const fn vertical_cell_block_count(&self) -> u8 {
+        self.generation_shape.vertical_cell_block_count()
+    }
+
     pub fn sample_density(&mut self) -> ChunkDensities {
-        let mut density = DensityBuffer::acquire(&self.volume);
-        self.router.final_density_volume(&mut density, &self.volume);
-        let veins = self.ore_veins.then(|| {
-            let mut toggle = DensityBuffer::acquire(&self.volume);
-            self.router.vein_toggle_volume(&mut toggle, &self.volume);
-            let mut ridged = DensityBuffer::acquire(&self.volume);
-            self.router.vein_ridged_volume(&mut ridged, &self.volume);
-            [toggle, ridged]
-        });
+        let volume = self.volume;
+        self.sample_density_volume(&volume)
+    }
+
+    pub fn sample_density_volume(&mut self, volume: &DensityVolume) -> ChunkDensities {
+        let mut density = DensityBuffer::acquire(volume);
+        self.router.final_density_volume(&mut density, volume);
+        let veins = (self.ore_veins
+            && volume.min_block_y <= crate::generation::noise::ore_sampler::vein_type::MAX_Y
+            && volume.max_block_y() >= crate::generation::noise::ore_sampler::vein_type::MIN_Y)
+            .then(|| {
+                let mut toggle = DensityBuffer::acquire(volume);
+                self.router.vein_toggle_volume(&mut toggle, volume);
+                let has_vein = toggle.iter().any(|&v| v.abs() >= 0.4);
+                has_vein.then(|| {
+                    let mut ridged = DensityBuffer::acquire(volume);
+                    self.router.vein_ridged_volume(&mut ridged, volume);
+                    [toggle, ridged]
+                })
+            })
+            .flatten();
         ChunkDensities { density, veins }
     }
 
