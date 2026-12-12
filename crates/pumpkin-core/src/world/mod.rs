@@ -3131,9 +3131,13 @@ impl World {
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
         let t_packets = std::time::Instant::now();
-        self.players.load().par_iter().for_each(|player| {
-            player.process_inbound_packets();
-        });
+        match self.players.load().as_slice() {
+            [] => {}
+            [player] => player.process_inbound_packets(),
+            many => many.par_iter().for_each(|player| {
+                player.process_inbound_packets();
+            }),
+        }
         let packet_elapsed = t_packets.elapsed();
         let t_active = std::time::Instant::now();
         self.update_active_chunks();
@@ -3156,9 +3160,13 @@ impl World {
 
         let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
-        players.par_iter().for_each(|player| {
-            player.tick(server);
-        });
+        match players.as_slice() {
+            [] => {}
+            [player] => player.tick(server),
+            many => many.par_iter().for_each(|player| {
+                player.tick(server);
+            }),
+        }
         self.encoded_chunk_cache.clear();
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
@@ -3228,12 +3236,12 @@ impl World {
                     && self.entity_type_count(&EntityType::COMMAND_BLOCK_MINECART) > 0)
         };
         let allow_sleeping = !has_minecart && !entity_islands::plugins_observe_entity_ticks(server);
-        let (tickable, idle_entities): (Vec<&Arc<dyn EntityBase>>, Vec<_>) = {
+        let (tickable, idle_indices): (Vec<&Arc<dyn EntityBase>>, Vec<usize>) = {
             let mut scheduler = self
                 .sleeping_scheduler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (awake_indices, idle_indices) = scheduler.prepare_tick(
+            let (awake_indices, idle_slice) = scheduler.prepare_tick(
                 self,
                 &entities_to_tick,
                 &active_loaded_chunks,
@@ -3248,13 +3256,7 @@ impl World {
             let idle = if tickable.is_empty() {
                 Vec::new()
             } else {
-                idle_indices
-                    .iter()
-                    .map(|&idx| {
-                        let base = entities_to_tick[idx].get_entity();
-                        (base.entity_id, base.bounding_box.load())
-                    })
-                    .collect()
+                idle_slice.to_vec()
             };
             (tickable, idle)
         };
@@ -3278,7 +3280,8 @@ impl World {
         // Entities that can affect each other tick in list order; separate islands run in
         // parallel.
         let islands_config = &server.advanced_config.world.entity_islands;
-        let plan_islands = !needs_ordered_entity_ticks
+        let plan_islands = !tickable.is_empty()
+            && !needs_ordered_entity_ticks
             && !entity_islands::plugins_observe_entity_ticks(server)
             && self
                 .island_schedule
@@ -3456,6 +3459,13 @@ impl World {
                         .iter()
                         .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
                         .collect();
+                    let idle_entities: Vec<_> = idle_indices
+                        .iter()
+                        .map(|&idx| {
+                            let base = entities_to_tick[idx].get_entity();
+                            (base.entity_id, base.bounding_box.load())
+                        })
+                        .collect();
                     let mut active_islands = entity_islands::partition_reaches(
                         &ids,
                         &reaches,
@@ -3549,6 +3559,13 @@ impl World {
                     let player_bodies: Vec<_> = players
                         .iter()
                         .map(|player| (player.get_entity().entity_id, pickup_body(player).0))
+                        .collect();
+                    let idle_entities: Vec<_> = idle_indices
+                        .iter()
+                        .map(|&idx| {
+                            let base = entities_to_tick[idx].get_entity();
+                            (base.entity_id, base.bounding_box.load())
+                        })
                         .collect();
                     let mut islands = entity_islands::partition_reaches(
                         &ids,
