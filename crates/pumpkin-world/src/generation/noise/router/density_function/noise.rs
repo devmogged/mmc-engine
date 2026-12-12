@@ -692,6 +692,19 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for InterpolatedNoiseSampl
             max_second_y,
         );
 
+        self.blend_limit_slabs(buffer, volume, &first, &second);
+    }
+}
+
+impl InterpolatedNoiseSampler {
+    fn blend_limit_slabs(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        first: &LimitSlab,
+        second: &LimitSlab,
+    ) {
+        let size_y = volume.size_y;
         let mut col = 0usize;
         for z in 0..volume.size_z {
             let bz = f64::from(volume.block_z(z)) * self.xz_multiplier;
