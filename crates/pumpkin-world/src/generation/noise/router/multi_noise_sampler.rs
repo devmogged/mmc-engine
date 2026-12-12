@@ -69,6 +69,9 @@ impl<'a> MultiNoiseSampler<'a> {
     }
 
     pub fn fill_volume(&mut self, volume: DensityVolume) {
+        // Return previously pooled buffers to thread-local storage before acquiring new ones.
+        self.buffers = None;
+        self.volume = None;
         let indices = [
             self.temperature,
             self.humidity,
