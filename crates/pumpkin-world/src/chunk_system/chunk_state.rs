@@ -393,9 +393,6 @@ impl Chunk {
         let is_virgin = !proto_chunk.loaded_from_disk
             && proto_chunk.stage >= StagedChunkEnum::Spawn
             && *lighting_config == LightingEngineConfig::Default
-            && proto_chunk.block_ticks.is_empty()
-            && proto_chunk.fluid_ticks.is_empty()
-            && proto_chunk.post_processing.is_empty()
             && pending_block_entities.is_empty();
         let chunk = ChunkData {
             light_engine: Mutex::new(light_data),
