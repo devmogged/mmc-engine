@@ -3,7 +3,7 @@ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::
 use rustc_hash::FxHashMap;
 
 use crate::entity::ai::pathfinder::{
-    node::{Coordinate, Node, PathType, Target},
+    node::{Coordinate, Node, PathType, PathTypeSet, Target},
     node_evaluator::{BaseNodeEvaluator, MobData, NodeEvaluator},
     pathfinding_context::PathfindingContext,
 };
