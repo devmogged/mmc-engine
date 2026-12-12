@@ -236,12 +236,8 @@ fn check_dynamic_condition(
         DynamicLootCondition::LocationCheck { offset, predicate } => {
             predicates::matches_location(*offset, predicate, params)
         }
-        DynamicLootCondition::MatchBlock(predicate) => {
-            predicates::matches_block(predicate.get(), params)
-        }
-        DynamicLootCondition::MatchTool(predicate) => {
-            predicates::matches_tool(predicate.get(), params)
-        }
+        DynamicLootCondition::MatchBlock(predicate) => predicates::matches_block(predicate, params),
+        DynamicLootCondition::MatchTool(predicate) => predicates::matches_tool(predicate, params),
         DynamicLootCondition::WeatherCheck {
             raining,
             thundering,
@@ -316,7 +312,7 @@ fn check_dynamic_condition(
             direct_attacker_weapon_has_enchantment(params, tag)
         }
         DynamicLootCondition::DamageSourceProperties(predicate) => {
-            predicates::matches_damage_source(predicate.get(), params)
+            predicates::matches_damage_source(predicate, params)
         }
         DynamicLootCondition::TimeCheck { value, period } => {
             predicates::matches_time(value, *period, params)
@@ -341,8 +337,8 @@ fn check_condition(
         LootCondition::LocationCheck(check) => {
             predicates::matches_location(check.offset, check.predicate.get(), params)
         }
-        LootCondition::MatchBlock(predicate) => predicates::matches_block(predicate, params),
-        LootCondition::MatchTool(predicate) => predicates::matches_tool(predicate, params),
+        LootCondition::MatchBlock(predicate) => predicates::matches_block(predicate.get(), params),
+        LootCondition::MatchTool(predicate) => predicates::matches_tool(predicate.get(), params),
         LootCondition::WeatherCheck {
             raining,
             thundering,
@@ -411,7 +407,7 @@ fn check_condition(
             direct_attacker_weapon_has_enchantment(params, tag)
         }
         LootCondition::DamageSourceProperties(predicate) => {
-            predicates::matches_damage_source(predicate, params)
+            predicates::matches_damage_source(predicate.get(), params)
         }
         LootCondition::TimeCheck(check) => {
             predicates::matches_time(check.value.get(), check.period, params)
