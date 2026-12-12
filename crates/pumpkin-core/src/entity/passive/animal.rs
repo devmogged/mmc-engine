@@ -31,6 +31,11 @@ pub fn default_walk_target_value(world: &World, pos: &BlockPos) -> f32 {
 pub trait Animal: Mob {
     fn is_food(&self, item_stack: &ItemStack) -> bool;
 
+    /// Number of offspring from a single successful breeding event.
+    fn litter_size(&self, _partner: &dyn EntityBase) -> u32 {
+        1
+    }
+
     fn get_breed_offspring(&self, _partner: &dyn EntityBase) -> Arc<dyn EntityBase> {
         let entity = self.get_entity();
         from_type(

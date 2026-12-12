@@ -206,14 +206,36 @@ impl BreedGoal {
 
         // Vanilla `getLoveCause`: this parent's breeder, else the mate's.
         let love_cause = first.or(second);
-        if let Some(player) = love_cause.and_then(|uuid| world.get_player_by_uuid(uuid)) {
-            player.increment_stat(
-                pumpkin_data::statistic::StatisticCategory::Custom,
-                pumpkin_data::statistic::CustomStatistic::AnimalsBred as i32,
-                1,
-            );
-            player.trigger_bred_animals(mob, mate, baby.as_deref());
+        let breeder = love_cause.and_then(|uuid| world.get_player_by_uuid(uuid));
+        let award = |child: Option<&dyn EntityBase>| {
+            if let Some(player) = &breeder {
+                player.increment_stat(
+                    pumpkin_data::statistic::StatisticCategory::Custom,
+                    pumpkin_data::statistic::CustomStatistic::AnimalsBred as i32,
+                    1,
+                );
+                player.trigger_bred_animals(mob, mate, child);
+            }
+        };
+
+        // Extra siblings precede the first child and share one cooldown and XP roll.
+        if kind.is_none()
+            && baby.is_some()
+            && let Some(animal) = animal
+        {
+            for _ in 1..animal.litter_size(mate) {
+                let sibling = animal.get_breed_offspring(mate);
+                if sibling.get_mob().is_some_and(Mob::spawn_as_baby) {
+                    award(Some(sibling.as_ref()));
+                    crate::entity::mob::spawn::mark_spawn(
+                        sibling.as_ref(),
+                        crate::entity::mob::spawn::EntitySpawnReason::Breeding,
+                    );
+                    world_full.spawn_entity(sibling);
+                }
+            }
         }
+        award(baby.as_deref());
 
         mob_entity.reset_love_ticks();
         mob_entity
