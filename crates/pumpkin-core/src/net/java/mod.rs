@@ -193,7 +193,9 @@ impl PreUseGesture {
             .store(if active { Self::ACTIVE } else { 0 }, Ordering::Relaxed);
     }
 
-    fn finish_placement(&self) -> bool {
+    // A server-consumed use ends the delimited physical click even if the
+    // client predicted Pass and already sent a fallback item-use packet.
+    fn finish_action(&self) -> bool {
         let state = self.0.load(Ordering::Relaxed);
         if state & Self::ACTIVE == 0 {
             return false;
@@ -265,6 +267,32 @@ fn pre_use_gesture_offers_each_hand_once_and_suppresses_fallback_after_handling(
     }
     gesture.set(false);
     assert_eq!(gesture.offer(Hand::Left, || Some(Pass)), Pass);
+}
+
+#[cfg(test)]
+#[test]
+fn consumed_block_use_claims_only_the_current_delimited_gesture() {
+    use PreUseRayResult::{Handled, Pass};
+    use pumpkin_util::Hand;
+
+    let gesture = PreUseGesture::default();
+    assert!(!gesture.finish_action());
+    assert!(!gesture.handled());
+    gesture.set(true);
+    assert_eq!(gesture.offer(Hand::Right, || Some(Pass)), Pass);
+    assert!(!gesture.handled());
+    assert!(gesture.finish_action());
+    assert!(gesture.handled());
+    for hand in [Hand::Right, Hand::Left] {
+        assert_eq!(
+            gesture.offer(hand, || panic!("consumed block use fell through")),
+            Handled
+        );
+    }
+    gesture.set(false);
+    gesture.set(true);
+    assert!(!gesture.handled());
+    assert_eq!(gesture.offer(Hand::Right, || Some(Pass)), Pass);
 }
 
 #[cfg(test)]
