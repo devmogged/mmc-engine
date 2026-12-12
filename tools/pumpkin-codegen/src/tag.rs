@@ -318,6 +318,29 @@ fn load_datapack_tags(data_dir: &std::path::Path) -> DatapackTags {
 
 /// Generates the `TokenStream` for the `Tag` type, `RegistryKey` enum, tag
 /// modules, and the `Taggable` trait with its lookup helpers.
+
+fn build_packed_str_table<'a>(
+    entries: impl IntoIterator<Item = (&'a str, &'a [String])>,
+) -> (String, Vec<(u32, u32, u32, u32)>) {
+    let mut data = String::new();
+    let mut ranges = Vec::new();
+    for (key, values) in entries {
+        let ks = u32::try_from(data.len()).expect("packed tag string blob overflow");
+        data.push_str(key);
+        let ke = u32::try_from(data.len()).expect("packed tag string blob overflow");
+        let vs = ke;
+        for (i, v) in values.iter().enumerate() {
+            if i > 0 {
+                data.push('\0');
+            }
+            data.push_str(v);
+        }
+        let ve = u32::try_from(data.len()).expect("packed tag string blob overflow");
+        ranges.push((ks, ke, vs, ve));
+    }
+    (data, ranges)
+}
+
 pub(crate) fn build() -> TokenStream {
     let versions = [("26_3", "V_26_3")];
 
@@ -467,32 +490,43 @@ pub(crate) fn build() -> TokenStream {
             if is_latest {
                 if matches!(key.as_str(), "item" | "block") {
                     let definitions = format_ident!("{}_TAG_DEFINITIONS", key.to_uppercase());
-                    let direct_entries = raw_tags
-                        .get(&key)
-                        .into_iter()
-                        .flatten()
-                        .map(|(name, values)| quote! { (#name, &[#(#values),*]) });
+                    let (blob, ranges) = build_packed_str_table(
+                        raw_tags
+                            .get(&key)
+                            .into_iter()
+                            .flatten()
+                            .map(|(name, values)| (name.as_str(), values.as_slice())),
+                    );
+                    let range_tokens = ranges.into_iter().map(|(ks, ke, vs, ve)| {
+                        quote! { (#ks, #ke, #vs, #ve) }
+                    });
                     latest_tag_modules.push(quote! {
-                        static #definitions: &[(&str, &[&str])] = &[
-                            #(#direct_entries),*
-                        ];
+                        static #definitions: PackedStrTable = PackedStrTable {
+                            data: #blob,
+                            entries: &[#(#range_tokens),*],
+                        };
                     });
                 }
-                let ref_entries: Vec<_> = references
-                    .get(&key)
-                    .into_iter()
-                    .flatten()
-                    .map(|(tag_name, refs)| quote! { (#tag_name, &[#(#refs),*]) })
-                    .collect();
-                if !ref_entries.is_empty() {
+                if let Some(key_refs) = references.get(&key)
+                    && !key_refs.is_empty()
+                {
                     let refs_name =
                         format_ident!("{}_TAG_REFERENCES", key.to_pascal_case().to_uppercase());
-                    latest_tag_modules.push(quote! {
-                        static #refs_name: &[(&str, &[&str])] = &[
-                            #(#ref_entries),*
-                        ];
+                    let (blob, ranges) = build_packed_str_table(
+                        key_refs
+                            .iter()
+                            .map(|(tag_name, refs)| (tag_name.as_str(), refs.as_slice())),
+                    );
+                    let range_tokens = ranges.into_iter().map(|(ks, ke, vs, ve)| {
+                        quote! { (#ks, #ke, #vs, #ve) }
                     });
-                    reference_match_arms.push(quote! { RegistryKey::#key_pascal => #refs_name });
+                    latest_tag_modules.push(quote! {
+                        static #refs_name: PackedStrTable = PackedStrTable {
+                            data: #blob,
+                            entries: &[#(#range_tokens),*],
+                        };
+                    });
+                    reference_match_arms.push(quote! { RegistryKey::#key_pascal => &#refs_name });
                 }
                 latest_tag_modules.push(quote! {
                     #[allow(non_snake_case)]
@@ -643,36 +677,60 @@ pub(crate) fn build() -> TokenStream {
             get_latest_map(tag_category).get(tag).map(|t| t.1)
         }
 
-        fn lookup_str_slice(
-            table: &'static [(&'static str, &'static [&'static str])],
-            key: &str,
-        ) -> &'static [&'static str] {
+        struct PackedStrTable {
+            data: &'static str,
+            entries: &'static [(u32, u32, u32, u32)],
+        }
+
+        /// Iterator over NUL-delimited static strings stored in `.rodata`.
+        #[derive(Clone, Debug)]
+        pub struct TagStrIter(&'static str);
+
+        impl Iterator for TagStrIter {
+            type Item = &'static str;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                if self.0.is_empty() {
+                    return None;
+                }
+                let (head, tail) = self.0.split_once('\0').unwrap_or((self.0, ""));
+                self.0 = tail;
+                Some(head)
+            }
+        }
+
+        fn lookup_packed_strs(table: &PackedStrTable, key: &str) -> TagStrIter {
+            let data = table.data;
             table
-                .binary_search_by_key(&key, |&(k, _)| k)
-                .map_or(&[], |i| table[i].1)
+                .entries
+                .binary_search_by_key(&key, |&(ks, ke, _, _)| &data[ks as usize..ke as usize])
+                .map_or(TagStrIter(""), |i| {
+                    let (_, _, vs, ve) = table.entries[i];
+                    TagStrIter(&data[vs as usize..ve as usize])
+                })
         }
 
         /// Direct vanilla item tag entries, including unexpanded nested references.
         #[must_use]
-        pub fn get_item_tag_definition(tag: &str) -> &'static [&'static str] {
-            lookup_str_slice(ITEM_TAG_DEFINITIONS, tag)
+        pub fn get_item_tag_definition(tag: &str) -> TagStrIter {
+            lookup_packed_strs(&ITEM_TAG_DEFINITIONS, tag)
         }
 
         /// Direct vanilla block tag entries, including unexpanded nested references.
         #[must_use]
-        pub fn get_block_tag_definition(tag: &str) -> &'static [&'static str] {
-            lookup_str_slice(BLOCK_TAG_DEFINITIONS, tag)
+        pub fn get_block_tag_definition(tag: &str) -> TagStrIter {
+            lookup_packed_strs(&BLOCK_TAG_DEFINITIONS, tag)
         }
 
         /// The tags a generated tag names directly with `#`. Its members already include theirs;
         /// this lets datapacks that extend a nested tag reach the tags around it.
         #[must_use]
-        pub fn get_tag_references(tag_category: RegistryKey, tag: &str) -> &'static [&'static str] {
-            let references: &'static [(&'static str, &'static [&'static str])] = match tag_category {
+        pub fn get_tag_references(tag_category: RegistryKey, tag: &str) -> TagStrIter {
+            let references: &PackedStrTable = match tag_category {
                 #(#reference_match_arms,)*
-                _ => return &[],
+                _ => return TagStrIter(""),
             };
-            lookup_str_slice(references, tag)
+            lookup_packed_strs(references, tag)
         }
 
         #[must_use]
