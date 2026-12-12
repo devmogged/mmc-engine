@@ -5,6 +5,7 @@ use std::{
 };
 
 use pumpkin_data::{BlockStateId, chunk::Biome, fluid::Fluid, structures::StructureKeys};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
     random::{RandomGenerator, RandomImpl},
@@ -13,7 +14,7 @@ use pumpkin_util::{
 use crate::{
     ProtoChunk,
     generation::{
-        native_features::replace_native_state,
+        native_features::{initialize_native_entity, replace_native_state},
         structure::{
             piece::StructurePieceType,
             structures::{
@@ -199,14 +200,39 @@ impl Region<'_> {
             .is_some_and(|id| Fluid::fluid_state_of(id).0 != &Fluid::EMPTY)
     }
 
+    fn checked_replacement(
+        &self,
+        pos: Vector3<i32>,
+        expected: u32,
+        next: u32,
+    ) -> Option<(BlockStateId, BlockStateId)> {
+        let old = self.read(pos).filter(|id| id.as_u32() == expected)?;
+        Some((old, BlockStateId::from_runtime_id(next)?))
+    }
+
     pub fn replace(&mut self, pos: Vector3<i32>, expected: u32, next: u32) -> bool {
-        let (Some(old), Some(new)) = (
-            self.read(pos).filter(|id| id.as_u32() == expected),
-            BlockStateId::from_runtime_id(next),
-        ) else {
+        let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
             return false;
         };
         replace_native_state(self.chunk, &pos, old, new)
+    }
+
+    /// Initialize a fresh block entity inside both the piece and the current chunk.
+    pub fn replace_with_block_entity(
+        &mut self,
+        pos: Vector3<i32>,
+        expected: u32,
+        next: u32,
+        payload: NbtCompound,
+    ) -> bool {
+        let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
+            return false;
+        };
+        initialize_native_entity(self.chunk, pos, old, new, payload)
+    }
+
+    pub fn next_i64(&mut self) -> i64 {
+        self.random.next_i64()
     }
 
     /// Fill the biome palettes of chunk sections intersecting the inclusive Y interval.
@@ -230,4 +256,49 @@ impl Region<'_> {
     pub fn next_int(&mut self, exclusive: i32) -> Option<i32> {
         (exclusive > 0).then(|| self.random.next_bounded_i32(exclusive))
     }
+}
+
+#[test]
+fn structure_entities_respect_chunk_bounds_and_preserve_loot() {
+    use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+    use pumpkin_data::{Block, dimension::Dimension};
+    use pumpkin_util::{random::legacy_rand::LegacyRand, world_seed::Seed};
+
+    let generator = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        Seed(42),
+        Dimension::OVERWORLD,
+    )));
+    let mut chunk = ProtoChunk::new(0, 0, &generator);
+    let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+    let mut region = Region {
+        chunk: &mut chunk,
+        bounds: BlockBox::new(1, 0, 1, 17, 4, 4),
+        chunk_box: BlockBox::new(0, 0, 0, 15, 4, 15),
+        random: &mut random,
+        seed: 42,
+    };
+    let air = Block::AIR.default_state.id.as_u32();
+    let barrel = Block::BARREL.default_state.id.as_u32();
+    let pos = Vector3::new(1, 1, 1);
+    let mut payload = NbtCompound::new();
+    payload.put_string("LootTable", "test:buried".into());
+    payload.put_string("id", "minecraft:chest".into());
+    payload.put_int("x", 17);
+    for x in [0, 17] {
+        assert!(!region.replace_with_block_entity(
+            Vector3::new(x, 1, 1),
+            air,
+            barrel,
+            payload.clone()
+        ));
+    }
+    assert!(!region.replace_with_block_entity(pos, barrel, barrel, payload.clone()));
+    assert!(region.replace_with_block_entity(pos, air, barrel, payload.clone()));
+    assert!(!region.replace_with_block_entity(pos, barrel, barrel, payload));
+    assert_eq!(region.read(pos), Some(Block::BARREL.default_state.id));
+    assert_eq!(chunk.pending_block_entities.len(), 1);
+    let saved = &chunk.pending_block_entities[0];
+    assert_eq!(saved.get_string("id"), Some("minecraft:barrel"));
+    assert_eq!(saved.get_int("x"), Some(1));
+    assert_eq!(saved.get_string("LootTable"), Some("test:buried"));
 }
