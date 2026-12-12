@@ -9,10 +9,24 @@ const CACHE_SIZE: usize = 4096;
 const CACHE_MASK: usize = CACHE_SIZE - 1;
 const MAX_RETAINED_OVERFLOW_CAP: usize = 512;
 
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+struct CacheEntry {
+    key: i64,
+    stamp: u32,
+    path_type: PathType,
+}
+
+impl CacheEntry {
+    const EMPTY: Self = Self {
+        key: 0,
+        stamp: 0,
+        path_type: PathType::Blocked,
+    };
+}
+
 struct PooledBuffers {
-    positions: Vec<i64>,
-    stamps: Vec<u32>,
-    path_types: Vec<PathType>,
+    entries: Vec<CacheEntry>,
     overflow_cache: FxHashMap<Vector3<i32>, PathType>,
     generation: u32,
 }
@@ -25,9 +39,7 @@ thread_local! {
 /// Acquiring a cache reuses existing buffers with O(1) generation bump (zero heap alloc / memset).
 #[derive(Debug, Clone)]
 pub struct PathTypeCache {
-    positions: Vec<i64>,
-    stamps: Vec<u32>,
-    path_types: Vec<PathType>,
+    entries: Vec<CacheEntry>,
     generation: u32,
     overflow_cache: FxHashMap<Vector3<i32>, PathType>,
 }
@@ -39,22 +51,18 @@ impl PathTypeCache {
         if let Some(mut buf) = pooled {
             buf.generation = buf.generation.wrapping_add(1);
             if buf.generation == 0 {
-                buf.stamps.fill(0);
+                buf.entries.fill(CacheEntry::EMPTY);
                 buf.generation = 1;
             }
             buf.overflow_cache.clear();
             Self {
-                positions: buf.positions,
-                stamps: buf.stamps,
-                path_types: buf.path_types,
+                entries: buf.entries,
                 generation: buf.generation,
                 overflow_cache: buf.overflow_cache,
             }
         } else {
             Self {
-                positions: vec![0; CACHE_SIZE],
-                stamps: vec![0; CACHE_SIZE],
-                path_types: vec![PathType::Blocked; CACHE_SIZE],
+                entries: vec![CacheEntry::EMPTY; CACHE_SIZE],
                 generation: 1,
                 overflow_cache: FxHashMap::default(),
             }
@@ -72,7 +80,9 @@ impl PathTypeCache {
             return cached_type;
         }
 
-        if let Some(&cached_type) = self.overflow_cache.get(&pos) {
+        if !self.overflow_cache.is_empty()
+            && let Some(&cached_type) = self.overflow_cache.get(&pos)
+        {
             return cached_type;
         }
 
@@ -90,6 +100,10 @@ impl PathTypeCache {
             return Some(cached_type);
         }
 
+        if self.overflow_cache.is_empty() {
+            return None;
+        }
+
         self.overflow_cache.get(&pos).copied()
     }
 
@@ -100,51 +114,59 @@ impl PathTypeCache {
     }
 
     fn insert_internal(&mut self, pos: Vector3<i32>, key: i64, index: usize, path_type: PathType) {
-        if self.stamps[index] != self.generation || self.positions[index] != key {
-            self.positions[index] = key;
-            self.stamps[index] = self.generation;
-            self.path_types[index] = path_type;
+        let entry = &mut self.entries[index];
+        if entry.stamp != self.generation || entry.key != key {
+            entry.key = key;
+            entry.stamp = self.generation;
+            entry.path_type = path_type;
         } else {
             self.overflow_cache.insert(pos, path_type);
         }
     }
 
+    #[inline]
     fn get_from_array(&self, index: usize, key: i64) -> Option<PathType> {
-        (self.stamps[index] == self.generation && self.positions[index] == key)
-            .then(|| self.path_types[index])
+        let entry = self.entries[index];
+        (entry.stamp == self.generation && entry.key == key).then_some(entry.path_type)
     }
 
     pub fn invalidate(&mut self, pos: Vector3<i32>) {
         let key = Self::position_to_key(pos);
         let index = Self::key_to_index(key);
 
-        if self.stamps[index] == self.generation && self.positions[index] == key {
-            self.stamps[index] = 0;
+        let entry = &mut self.entries[index];
+        if entry.stamp == self.generation && entry.key == key {
+            entry.stamp = 0;
         }
 
-        self.overflow_cache.remove(&pos);
+        if !self.overflow_cache.is_empty() {
+            self.overflow_cache.remove(&pos);
+        }
     }
 
     pub fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
-            self.stamps.fill(0);
+            self.entries.fill(CacheEntry::EMPTY);
             self.generation = 1;
         }
         self.overflow_cache.clear();
     }
 
+    #[inline]
     fn position_to_key(pos: Vector3<i32>) -> i64 {
         ((i64::from(pos.x) & 0x03FF_FFFF) << 38)
             | ((i64::from(pos.z) & 0x03FF_FFFF) << 12)
             | (i64::from(pos.y) & 0xFFF)
     }
 
+    #[inline]
     const fn key_to_index(key: i64) -> usize {
         let hash = Self::hash_long(key);
         (hash as usize) & CACHE_MASK
     }
 
+    #[inline]
     const fn hash_long(mut x: i64) -> i64 {
         x ^= x >> 32;
         x = x.wrapping_mul(0xd6e8_feb8_6659_fd93u64 as i64);
@@ -163,10 +185,7 @@ impl Default for PathTypeCache {
 
 impl Drop for PathTypeCache {
     fn drop(&mut self) {
-        if self.positions.len() == CACHE_SIZE
-            && self.stamps.len() == CACHE_SIZE
-            && self.path_types.len() == CACHE_SIZE
-        {
+        if self.entries.len() == CACHE_SIZE {
             let _ = TLS_CACHE_POOL.try_with(|cell| {
                 let mut slot = cell.borrow_mut();
                 if slot.is_none() {
@@ -177,9 +196,7 @@ impl Drop for PathTypeCache {
                         overflow.clear();
                     }
                     *slot = Some(PooledBuffers {
-                        positions: std::mem::take(&mut self.positions),
-                        stamps: std::mem::take(&mut self.stamps),
-                        path_types: std::mem::take(&mut self.path_types),
+                        entries: std::mem::take(&mut self.entries),
                         overflow_cache: overflow,
                         generation: self.generation,
                     });

@@ -975,7 +975,7 @@ pub fn install_protected_break_context(hook: ProtectedBreakWithContext) -> bool 
 }
 
 fn dispatch_protected_break(
-    world: &World,
+    world: &Arc<World>,
     pos: BlockPos,
     state: BlockStateId,
     player: Option<&Arc<Player>>,
@@ -3873,27 +3873,35 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let serial_hoppers: Vec<_> = {
-                let _watch_guard = self.enter_watched_sections_snapshot();
-                block_entities
-                    .par_chunks(16)
-                    .flat_map_iter(|chunk| {
-                        let _mutation_batch = self.enter_block_mutation_batch();
-                        let _chunk_cache = self.enter_chunk_lookup_cache();
-                        let mut hoppers = Vec::new();
-                        for be in chunk {
-                            if be
-                                .as_any()
-                                .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
-                                .is_some_and(|hopper| hopper.has_journaled_content_endpoint(self))
-                            {
-                                hoppers.push(be);
-                            } else {
-                                be.tick(self);
-                            }
+                fn tick_be_chunk<'a>(
+                    world: &Arc<World>,
+                    chunk: &'a [Arc<dyn BlockEntity>],
+                ) -> Vec<&'a Arc<dyn BlockEntity>> {
+                    let _mutation_batch = world.enter_block_mutation_batch();
+                    let _chunk_cache = world.enter_chunk_lookup_cache();
+                    let mut hoppers = Vec::new();
+                    for be in chunk {
+                        if be
+                            .as_any()
+                            .downcast_ref::<crate::block::entities::hopper::HopperBlockEntity>()
+                            .is_some_and(|hopper| hopper.has_journaled_content_endpoint(world))
+                        {
+                            hoppers.push(be);
+                        } else {
+                            be.tick(world);
                         }
-                        hoppers
-                    })
-                    .collect()
+                    }
+                    hoppers
+                }
+                let _watch_guard = self.enter_watched_sections_snapshot();
+                if block_entities.len() <= 128 {
+                    tick_be_chunk(self, &block_entities)
+                } else {
+                    block_entities
+                        .par_chunks(64)
+                        .flat_map_iter(|chunk| tick_be_chunk(self, chunk))
+                        .collect()
+                }
             };
             // A journaled hopper needs to checkpoint its own inventory. Run it
             // only after the parallel workers finish, still under the same fence.
@@ -14060,7 +14068,7 @@ fn spawn_persistent(world: &World) -> bool {
 }
 
 fn spawn_list_for_tick(
-    world: &World,
+    world: &Arc<World>,
     spawn_state: &SpawnState,
     spawn_mobs: bool,
     spawn_enemies: bool,

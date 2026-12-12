@@ -11,7 +11,7 @@ use crate::entity::mob::Mob;
 use crate::world::World;
 
 use activity::{ActivityData, ActivitySet, activity_slot};
-use behavior::{ActivityBehaviors, Status};
+use behavior::{ActivityBehaviors, BehaviorSlot, Status};
 use memory::{
     MemoryConditionMask, MemoryModuleId, MemoryModuleType, MemoryStatus, MemoryStore, MemoryValue,
     PackedMemories,
@@ -540,11 +540,17 @@ impl Brain {
                 .unwrap_or_else(|| {
                     activities.push(ActivityBehaviors {
                         activity,
+                        running_count: 0,
                         behaviors: Vec::new(),
                     });
                     activities.len() - 1
                 });
-            activities[group].behaviors.push(behavior);
+            let entry_mask = behavior.entry_condition_mask();
+            activities[group].behaviors.push(BehaviorSlot {
+                entry_mask,
+                running: false,
+                behavior,
+            });
             let count = activities.len();
             activities.sort_by_key(|group| activity_slot(group.activity, count));
         }
@@ -742,16 +748,19 @@ impl Brain {
                 continue;
             }
             let skip = first.saturating_sub(start);
-            for (index, behavior) in group.behaviors.iter_mut().enumerate().skip(skip) {
-                if behavior.status() != Status::Stopped {
+            for (index, slot) in group.behaviors.iter_mut().enumerate().skip(skip) {
+                if slot.running || !self.state.check_mask(slot.entry_mask) {
                     continue;
                 }
-                behavior.try_start(&mut BrainTick {
+                if slot.behavior.try_start(&mut BrainTick {
                     state: &mut self.state,
                     world,
                     mob,
                     time,
-                });
+                }) {
+                    slot.running = true;
+                    group.running_count += 1;
+                }
                 if !self.state.effects.is_empty() {
                     return self.take_effects_at(BrainCursor::Start(start + index + 1));
                 }
@@ -768,16 +777,19 @@ impl Brain {
                 if !newly.contains(group.activity) || !self.state.is_active(group.activity) {
                     continue;
                 }
-                for behavior in &mut group.behaviors {
-                    if behavior.status() != Status::Stopped {
+                for slot in &mut group.behaviors {
+                    if slot.running || !self.state.check_mask(slot.entry_mask) {
                         continue;
                     }
-                    behavior.try_start(&mut BrainTick {
+                    if slot.behavior.try_start(&mut BrainTick {
                         state: &mut self.state,
                         world,
                         mob,
                         time,
-                    });
+                    }) {
+                        slot.running = true;
+                        group.running_count += 1;
+                    }
                     if !self.state.effects.is_empty() {
                         return self.take_effects_at(BrainCursor::Tick(0));
                     }
@@ -796,35 +808,49 @@ impl Brain {
         first: usize,
         stop: bool,
     ) -> Vec<BrainEffect> {
-        let behaviors = self
+        let mut offset = 0usize;
+        for group in self
             .behaviors
             .iter_mut()
             .flat_map(|(_, groups)| groups.iter_mut())
-            .flat_map(|group| &mut group.behaviors);
-        for (index, behavior) in behaviors.enumerate().skip(first) {
-            if behavior.status() != Status::Running {
+        {
+            let start = offset;
+            offset += group.behaviors.len();
+            if offset <= first || group.running_count == 0 {
                 continue;
             }
-            let mut tick = BrainTick {
-                state: &mut self.state,
-                world,
-                mob,
-                time,
-            };
-            if stop {
-                behavior.do_stop(&mut tick);
-            } else {
-                behavior.tick_or_stop(&mut tick);
-            }
-            if !self.state.effects.is_empty() {
-                let next = index + 1;
-                return self.take_effects_at(if stop {
-                    BrainCursor::Stop(next)
+            let skip = first.saturating_sub(start);
+            for (rel, slot) in group.behaviors.iter_mut().enumerate().skip(skip) {
+                if !slot.running {
+                    continue;
+                }
+                let mut tick = BrainTick {
+                    state: &mut self.state,
+                    world,
+                    mob,
+                    time,
+                };
+                if stop {
+                    slot.behavior.do_stop(&mut tick);
+                    slot.running = false;
+                    group.running_count -= 1;
                 } else {
-                    BrainCursor::Tick(next)
-                });
+                    slot.behavior.tick_or_stop(&mut tick);
+                    if slot.behavior.status() != Status::Running {
+                        slot.running = false;
+                        group.running_count -= 1;
+                    }
+                }
+                if !self.state.effects.is_empty() {
+                    let next = start + rel + 1;
+                    return self.take_effects_at(if stop {
+                        BrainCursor::Stop(next)
+                    } else {
+                        BrainCursor::Tick(next)
+                    });
+                }
+                Self::apply_pending_memory_clear(&mut self.state, mob);
             }
-            Self::apply_pending_memory_clear(&mut self.state, mob);
         }
         Vec::new()
     }
@@ -873,8 +899,8 @@ impl Brain {
                 .iter()
                 .flat_map(|(_, groups)| groups.iter())
                 .flat_map(|group| &group.behaviors)
-                .filter(|behavior| behavior.status() == Status::Running)
-                .map(|behavior| behavior.debug_string())
+                .filter(|slot| slot.running)
+                .map(|slot| slot.behavior.debug_string())
                 .collect(),
             memories: self.state.memories.debug_lines(),
         }
