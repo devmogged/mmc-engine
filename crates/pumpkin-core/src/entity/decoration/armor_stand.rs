@@ -1,6 +1,10 @@
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 
-use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::entity::{
+    Entity, EntityBase, living::LivingEntity, mob::equipment::get_equipment_slot_for_item,
+    player::Player,
+};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
@@ -12,8 +16,10 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
     tag::{self, Taggable},
 };
+use pumpkin_inventory::entity_equipment::EntityEquipment;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_util::Hand;
 use pumpkin_util::math::{
     boundingbox::EntityDimensions, euler_angle::EulerAngle, vector3::Vector3,
 };
@@ -95,18 +101,29 @@ pub struct ArmorStandEntity {
     rotation: AtomicCell<PackedRotation>,
 }
 
+static DEFAULT_ARMS: AtomicBool = AtomicBool::new(false);
+
+/// Set the initial arm flag for new stands. Explicit saved flags win.
+pub fn enable_default_arms() {
+    DEFAULT_ARMS.store(true, Ordering::Relaxed);
+}
+
 impl ArmorStandEntity {
     pub fn new(entity: Entity) -> Self {
         let living_entity = LivingEntity::new(entity);
         let packed_rotation = PackedRotation::default();
 
-        Self {
+        let stand = Self {
             living_entity,
             armor_stand_flags: AtomicU8::new(0),
             last_hit_time: AtomicI64::new(0),
             disabled_slots: AtomicI32::new(0),
             rotation: AtomicCell::new(packed_rotation),
+        };
+        if DEFAULT_ARMS.load(Ordering::Relaxed) {
+            stand.set_show_arms(true);
         }
+        stand
     }
 
     pub fn set_small(&self, small: bool) {
@@ -148,7 +165,15 @@ impl ArmorStandEntity {
         } else {
             current & !(bit_field as u8)
         };
-        self.armor_stand_flags.store(new_value, Ordering::Relaxed);
+        self.set_flags(new_value);
+    }
+
+    fn set_flags(&self, flags: u8) {
+        self.armor_stand_flags.store(flags, Ordering::Relaxed);
+        self.get_entity().set_synced_data(
+            pumpkin_data::tracked_data::armor_stand::DATA_CLIENT_FLAGS,
+            flags.cast_signed(),
+        );
         self.update_dimensions();
     }
 
@@ -172,14 +197,14 @@ impl ArmorStandEntity {
 
     pub fn is_slot_disabled(&self, slot: &EquipmentSlot) -> bool {
         let disabled_slots = self.disabled_slots.load(Ordering::Relaxed);
-        let slot_bit = 1 << slot.get_offset_entity_slot_id(0);
+        let slot_bit = 1 << slot.get_slot_index();
 
         (disabled_slots & slot_bit) != 0
             || (slot.slot_type() == EquipmentType::Hand && !self.should_show_arms())
     }
 
     pub fn set_slot_disabled(&self, slot: &EquipmentSlot, disabled: bool) {
-        let slot_bit = 1 << slot.get_offset_entity_slot_id(0);
+        let slot_bit = 1 << slot.get_slot_index();
         let current = self.disabled_slots.load(Ordering::Relaxed);
 
         let new_val = if disabled {
@@ -203,6 +228,74 @@ impl ArmorStandEntity {
         self.rotation.store(packed.to_owned());
     }
 
+    fn clicked_slot(&self, hit_y: f64, equipment: &EntityEquipment) -> EquipmentSlot {
+        let small = self.is_small();
+        let scale = self.get_entity().scale.load() * if small { 0.5 } else { 1.0 };
+        let y = hit_y / f64::from(scale);
+        let occupied = |slot| !equipment.get(&slot).is_empty();
+        if y >= 0.1 && y < 0.1 + if small { 0.8 } else { 0.45 } && occupied(EquipmentSlot::FEET) {
+            EquipmentSlot::FEET
+        } else if y >= 0.9 + if small { 0.3 } else { 0.0 }
+            && y < 0.9 + if small { 1.0 } else { 0.7 }
+            && occupied(EquipmentSlot::CHEST)
+        {
+            EquipmentSlot::CHEST
+        } else if y >= 0.4
+            && y < 0.4 + if small { 1.0 } else { 0.8 }
+            && occupied(EquipmentSlot::LEGS)
+        {
+            EquipmentSlot::LEGS
+        } else if y >= 1.6 && occupied(EquipmentSlot::HEAD) {
+            EquipmentSlot::HEAD
+        } else if !occupied(EquipmentSlot::MAIN_HAND) && occupied(EquipmentSlot::OFF_HAND) {
+            EquipmentSlot::OFF_HAND
+        } else {
+            EquipmentSlot::MAIN_HAND
+        }
+    }
+
+    fn swap_item(&self, player: &Player, held: &mut ItemStack, hit_y: f64) -> bool {
+        let mut equipment = self
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = get_equipment_slot_for_item(held);
+        if held.is_empty() {
+            let clicked = self.clicked_slot(hit_y, &equipment);
+            if !self.is_slot_disabled(&clicked) {
+                slot = clicked;
+            }
+        } else if !self.can_use_slot(&slot) {
+            return false;
+        }
+
+        let empty = equipment.get(&slot).is_empty();
+        let offset = if empty { 16 } else { 8 };
+        if self.disabled_slots.load(Ordering::Relaxed) & (1 << (slot.get_slot_index() + offset))
+            != 0
+        {
+            return false;
+        }
+        if empty && held.is_empty() {
+            return false;
+        }
+        let next = if player.is_creative() && empty {
+            held.copy_with_count(1)
+        } else if !held.is_empty() && held.item_count > 1 {
+            if !empty {
+                return false;
+            }
+            held.split(1)
+        } else {
+            std::mem::replace(held, equipment.get(&slot))
+        };
+        equipment.put(&slot, next.clone());
+        drop(equipment);
+        self.living_entity.send_equipment_changes(&[(slot, next)]);
+        true
+    }
+
     fn break_and_drop_items(&self) {
         let entity = self.get_entity();
         //let name = entity.custom_name.unwrap_or(entity.get_name());
@@ -214,10 +307,11 @@ impl ArmorStandEntity {
             .load()
             .drop_stack(&entity.block_pos.load(), armor_stand_item);
 
-        Self::on_break(entity);
+        self.on_break();
     }
 
-    fn on_break(entity: &Entity) {
+    fn on_break(&self) {
+        let entity = self.get_entity();
         let world = entity.world.load();
         world.play_sound(
             Sound::EntityArmorStandBreak,
@@ -225,7 +319,17 @@ impl ArmorStandEntity {
             &entity.pos.load(),
         );
 
-        // TODO: Implement equipment slots and make them drop all of their stored items.
+        let equipment = std::mem::take(
+            &mut self
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .equipment,
+        );
+        for stack in equipment.into_values().filter(|stack| !stack.is_empty()) {
+            world.drop_stack(&entity.block_pos.load().up(), stack);
+        }
     }
 
     /// Spawns break particles at the armor stand's position.
@@ -247,6 +351,19 @@ impl ArmorStandEntity {
 }
 
 impl EntityBase for ArmorStandEntity {
+    fn interact_with_hand_at(
+        &self,
+        player: &Arc<Player>,
+        held: &mut ItemStack,
+        _hand: Hand,
+        hit: Option<Vector3<f64>>,
+    ) -> Option<bool> {
+        if self.is_marker() || held.item == &Item::NAME_TAG {
+            return None;
+        }
+        Some(player.is_spectator() || self.swap_item(player, held, hit.map_or(0.0, |pos| pos.y)))
+    }
+
     fn can_hit(&self) -> bool {
         !self.get_entity().is_removed() && !self.is_marker()
     }
@@ -287,8 +404,9 @@ impl EntityBase for ArmorStandEntity {
             flags |= ArmorStandFlags::Small as u8;
         }
 
-        if let Some(show_arms) = nbt.get_bool("ShowArms")
-            && show_arms
+        if nbt
+            .get_bool("ShowArms")
+            .unwrap_or_else(|| DEFAULT_ARMS.load(Ordering::Relaxed))
         {
             flags |= ArmorStandFlags::ShowArms as u8;
         }
@@ -311,8 +429,7 @@ impl EntityBase for ArmorStandEntity {
             flags |= ArmorStandFlags::Marker as u8;
         }
 
-        self.armor_stand_flags.store(flags, Ordering::Relaxed);
-        self.update_dimensions();
+        self.set_flags(flags);
 
         if let Some(pose_tag) = nbt.get("Pose") {
             let packed: PackedRotation = pose_tag.clone().into();
@@ -370,7 +487,7 @@ impl EntityBase for ArmorStandEntity {
         }
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
-            Self::on_break(entity);
+            self.on_break();
             entity.remove();
             return false;
         }
@@ -419,11 +536,6 @@ impl EntityBase for ArmorStandEntity {
             self.last_hit_time.store(time, Ordering::Relaxed);
         } else {
             Self::spawn_break_particles(entity);
-            world.play_sound(
-                Sound::EntityArmorStandBreak,
-                SoundCategory::Neutral,
-                &entity.block_pos.load().to_f64(),
-            );
             self.break_and_drop_items();
             entity.remove();
         }
