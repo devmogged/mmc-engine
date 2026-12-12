@@ -130,12 +130,8 @@ fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
             StructureKeys::from_name(&id.to_string()).map(|key| vec![key])
         }
         ResourceOrTag::Tag(id) => {
-            tag::get_tag_values(RegistryKey::WorldgenStructure, &id.to_string()).map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| StructureKeys::from_name(name))
-                    .collect()
-            })
+            tag::get_tag_values(RegistryKey::WorldgenStructure, &id.to_string())
+                .map(|names| names.iter().filter_map(StructureKeys::from_name).collect())
         }
     }
 }

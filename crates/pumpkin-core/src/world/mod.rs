@@ -11635,7 +11635,7 @@ impl World {
         let wanted: Vec<_> = structures
             .0
             .iter()
-            .filter_map(|name| pumpkin_data::structures::StructureKeys::from_name(name))
+            .filter_map(pumpkin_data::structures::StructureKeys::from_name)
             .collect();
         self.level.world_gen().has_structure_piece_at(pos, &wanted)
     }
