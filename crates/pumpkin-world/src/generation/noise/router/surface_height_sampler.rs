@@ -8,8 +8,10 @@ use super::{
     chunk_density_function::{Cache, ChunkSpecificNoiseFunctionComponent},
     chunk_noise_router::ChunkNoiseFunctionComponent,
     density_function::{NoiseFunctionComponentRange, PassThrough},
+    density_volume::DensityVolume,
     proto_noise_router::{
-        BEARDIFIER_ZERO_CONSTANT, ProtoNoiseFunctionComponent, ProtoSurfaceEstimator,
+        BEARDIFIER_ZERO_CONSTANT, DependentProtoNoiseFunctionComponent,
+        ProtoNoiseFunctionComponent, ProtoSurfaceEstimator,
     },
 };
 
@@ -59,17 +61,150 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
         estimate
     }
 
+    /// Estimates and caches the 4 chunk corners `(x, z)`, `(x+16, z)`, `(x, z+16)`, `(x+16, z+16)`
+    /// in one vectorized `sample_volume_from_stack` pass when any corner is missing from the cache.
+    pub fn estimate_chunk_corners(&mut self, block_x: i32, block_z: i32) -> [i32; 4] {
+        let bx = biome_coords::to_block(biome_coords::from_block(block_x));
+        let bz = biome_coords::to_block(biome_coords::from_block(block_z));
+        let keys = [
+            chunk_pos::packed(bx as u64, bz as u64),
+            chunk_pos::packed((bx + 16) as u64, bz as u64),
+            chunk_pos::packed(bx as u64, (bz + 16) as u64),
+            chunk_pos::packed((bx + 16) as u64, (bz + 16) as u64),
+        ];
+        if let (Some(&c0), Some(&c1), Some(&c2), Some(&c3)) = (
+            self.cache.get(&keys[0]),
+            self.cache.get(&keys[1]),
+            self.cache.get(&keys[2]),
+            self.cache.get(&keys[3]),
+        ) {
+            return [c0, c1, c2, c3];
+        }
+
+        let base = self.base;
+        let minimum_y = self.minimum_y;
+        let component_stack = self
+            .component_stack
+            .get_or_insert_with(|| Self::build_component_stack(base));
+        let can_batch = match component_stack.last() {
+            Some(ChunkNoiseFunctionComponent::Dependent(
+                DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
+            )) => fts.lower_bound() == minimum_y && fts.cell_height() > 0,
+            Some(_) => true,
+            None => false,
+        };
+        if can_batch {
+            let volume = DensityVolume::new(2, 1, 2, bx, 0, bz, 16, 1, 16);
+            let mut out = [0.0f32; 4];
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                component_stack,
+                &mut out,
+                &volume,
+            );
+            let results = out.map(|v| v.floor() as i32);
+            for (key, val) in keys.into_iter().zip(results) {
+                self.cache.insert(key, val);
+            }
+            return results;
+        }
+
+        [
+            self.estimate_height(bx, bz),
+            self.estimate_height(bx + 16, bz),
+            self.estimate_height(bx, bz + 16),
+            self.estimate_height(bx + 16, bz + 16),
+        ]
+    }
+
+    /// Estimates and caches all biome-aligned columns in `[min_x..=max_x] x [min_z..=max_z]`
+    /// (stepping by 4 blocks) in one vectorized `sample_volume_from_stack` pass, returning
+    /// the maximum surface height across the grid.
+    pub fn estimate_max_height_in_grid(
+        &mut self,
+        min_x: i32,
+        min_z: i32,
+        max_x: i32,
+        max_z: i32,
+    ) -> i32 {
+        if min_x > max_x || min_z > max_z {
+            return i32::MIN;
+        }
+        let min_bx = biome_coords::to_block(biome_coords::from_block(min_x));
+        let min_bz = biome_coords::to_block(biome_coords::from_block(min_z));
+        let size_x = ((max_x - min_x) / 4 + 1) as usize;
+        let size_z = ((max_z - min_z) / 4 + 1) as usize;
+        let cols = size_x * size_z;
+
+        let base = self.base;
+        let minimum_y = self.minimum_y;
+        let component_stack = self
+            .component_stack
+            .get_or_insert_with(|| Self::build_component_stack(base));
+        let can_batch = match component_stack.last() {
+            Some(ChunkNoiseFunctionComponent::Dependent(
+                DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
+            )) => fts.lower_bound() == minimum_y && fts.cell_height() > 0,
+            Some(_) => true,
+            None => false,
+        };
+        if can_batch && cols > 1 {
+            let volume = DensityVolume::new(size_x, 1, size_z, min_bx, 0, min_bz, 4, 1, 4);
+            let mut stack_buf = [0.0f32; 256];
+            let mut heap_buf = Vec::new();
+            let out: &mut [f32] = if cols <= stack_buf.len() {
+                &mut stack_buf[..cols]
+            } else {
+                heap_buf.resize(cols, 0.0);
+                &mut heap_buf
+            };
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(component_stack, out, &volume);
+
+            self.cache.reserve(cols);
+            let mut max_surface_level = i32::MIN;
+            let mut idx = 0;
+            for z_idx in 0..size_z {
+                let bz = min_bz + (z_idx as i32) * 4;
+                for x_idx in 0..size_x {
+                    let bx = min_bx + (x_idx as i32) * 4;
+                    let level = out[idx].floor() as i32;
+                    idx += 1;
+                    self.cache
+                        .insert(chunk_pos::packed(bx as u64, bz as u64), level);
+                    if level > max_surface_level {
+                        max_surface_level = level;
+                    }
+                }
+            }
+            return max_surface_level;
+        }
+
+        let mut max_surface_level = i32::MIN;
+        let mut z = min_z;
+        while z <= max_z {
+            let mut x = min_x;
+            while x <= max_x {
+                let level = self.estimate_height(x, z);
+                if level > max_surface_level {
+                    max_surface_level = level;
+                }
+                x += 4;
+            }
+            z += 4;
+        }
+        max_surface_level
+    }
+
     fn calculate_height_estimate(&mut self, aligned_x: i32, aligned_z: i32) -> i32 {
+        const BAND_STEPS: i32 = 8;
+
         let pos = Vector3::new(aligned_x, 0, aligned_z);
         let base = self.base;
         let component_stack = self
             .component_stack
             .get_or_insert_with(|| Self::build_component_stack(base));
 
-        // If the top-most component is FindTopSurface, we want to perform a precise search
-        // rather than the coarse cell-stepping search it does internally.
         if let Some(ChunkNoiseFunctionComponent::Dependent(
-            crate::generation::noise::router::proto_noise_router::DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
+            DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
         )) = component_stack.last()
         {
             let upper_bound_index = fts.upper_bound_index();
@@ -80,17 +215,48 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
                 &pos,
             );
 
-            // First find the coarse cell that contains the surface
-            let mut y = (upper / cell_height as f32).floor() as i32 * cell_height;
-            while y >= self.minimum_y {
-                let density = ChunkNoiseFunctionComponent::sample_from_stack(
-                    &mut component_stack[..=density_index],
-                    &Vector3::new(aligned_x, y, aligned_z),
-                );
-                if density > 0.0 {
-                    return y;
+            let mut top_y = (upper / cell_height as f32).floor() as i32 * cell_height;
+            if cell_height <= 0 {
+                while top_y >= self.minimum_y {
+                    let density = ChunkNoiseFunctionComponent::sample_from_stack(
+                        &mut component_stack[..=density_index],
+                        &Vector3::new(aligned_x, top_y, aligned_z),
+                    );
+                    if density > 0.0 {
+                        return top_y;
+                    }
+                    top_y -= cell_height;
                 }
-                y -= cell_height;
+                return self.minimum_y;
+            }
+
+            let mut band_buf = [0.0f32; BAND_STEPS as usize];
+            while top_y >= self.minimum_y {
+                let steps_available = ((top_y - self.minimum_y) / cell_height) + 1;
+                let count = steps_available.min(BAND_STEPS) as usize;
+                let band_min_y = top_y - (count as i32 - 1) * cell_height;
+                let band_volume = DensityVolume::new(
+                    1,
+                    count,
+                    1,
+                    aligned_x,
+                    band_min_y,
+                    aligned_z,
+                    1,
+                    cell_height,
+                    1,
+                );
+                ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                    &mut component_stack[..=density_index],
+                    &mut band_buf[..count],
+                    &band_volume,
+                );
+                for rev in (0..count).rev() {
+                    if band_buf[rev] > 0.0 {
+                        return band_min_y + (rev as i32) * cell_height;
+                    }
+                }
+                top_y = band_min_y - cell_height;
             }
 
             return self.minimum_y;

@@ -47,6 +47,11 @@ impl FindTopSurface {
     pub const fn cell_height(&self) -> i32 {
         self.data.cell_height
     }
+
+    #[must_use]
+    pub const fn lower_bound(&self) -> i32 {
+        self.data.lower_bound
+    }
 }
 
 impl NoiseFunctionComponentRange for FindTopSurface {

@@ -432,19 +432,12 @@ impl WorldAquiferSampler {
             return y;
         }
 
-        let mut max_surface_level = i32::MIN;
-        let mut z = surface_level_sample_min_z;
-        while z <= surface_level_sample_max_z {
-            let mut x = surface_level_sample_min_x;
-            while x <= surface_level_sample_max_x {
-                let level = height_estimator.estimate_height(x, z);
-                if level > max_surface_level {
-                    max_surface_level = level;
-                }
-                x += 4;
-            }
-            z += 4;
-        }
+        let max_surface_level = height_estimator.estimate_max_height_in_grid(
+            surface_level_sample_min_x,
+            surface_level_sample_min_z,
+            surface_level_sample_max_x,
+            surface_level_sample_max_z,
+        );
 
         let adjusted_surface_level = max_surface_level + 8;
         let skip_sampling_above_grid_y = local_y!(adjusted_surface_level + 12) + 1;

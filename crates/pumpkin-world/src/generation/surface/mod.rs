@@ -447,22 +447,11 @@ pub fn estimate_surface_height(
         let packed = chunk_pos::packed(x as u64, z as u64) as i64;
         if context.packed_chunk_pos != packed {
             context.packed_chunk_pos = packed;
-            context.estimated_surface_heights[0] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x),
-                section_coords::section_to_block(z),
-            );
-            context.estimated_surface_heights[1] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x + 1),
-                section_coords::section_to_block(z),
-            );
-            context.estimated_surface_heights[2] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x),
-                section_coords::section_to_block(z + 1),
-            );
-            context.estimated_surface_heights[3] = surface_height_estimate_sampler.estimate_height(
-                section_coords::section_to_block(x + 1),
-                section_coords::section_to_block(z + 1),
-            );
+            context.estimated_surface_heights = surface_height_estimate_sampler
+                .estimate_chunk_corners(
+                    section_coords::section_to_block(x),
+                    section_coords::section_to_block(z),
+                );
         }
         let surface = lerp2(
             ((context.block_pos_x & 15) as f32 / 16.0) as f64,
