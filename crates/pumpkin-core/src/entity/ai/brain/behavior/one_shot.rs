@@ -59,6 +59,9 @@ impl BehaviorControl for OneShot {
     fn required_memories_mask(&self) -> u128 {
         self.required_mask
     }
+    fn entry_condition_mask(&self) -> MemoryConditionMask {
+        self.entry_mask
+    }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {
         if !self.fire(tick) {

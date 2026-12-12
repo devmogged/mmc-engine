@@ -1,5 +1,5 @@
 use super::super::BrainTick;
-use super::super::memory::MemoryModuleType;
+use super::super::memory::{MemoryConditionMask, MemoryModuleType};
 use super::{BehaviorControl, Status};
 
 pub struct CountDownCooldownTicks {
@@ -24,6 +24,14 @@ impl BehaviorControl for CountDownCooldownTicks {
 
     fn required_memories_mask(&self) -> u128 {
         self.memory.id().bit()
+    }
+    fn entry_condition_mask(&self) -> MemoryConditionMask {
+        let bit = self.memory.id().bit();
+        MemoryConditionMask {
+            registered: bit,
+            present: bit,
+            absent: 0,
+        }
     }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {

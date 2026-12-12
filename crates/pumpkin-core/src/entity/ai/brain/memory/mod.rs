@@ -106,6 +106,12 @@ pub struct MemoryConditionMask {
 }
 
 impl MemoryConditionMask {
+    pub const EMPTY: Self = Self {
+        registered: 0,
+        present: 0,
+        absent: 0,
+    };
+
     #[must_use]
     pub const fn from_conditions(conditions: &[(MemoryModuleId, MemoryStatus)]) -> Self {
         let mut registered = 0u128;

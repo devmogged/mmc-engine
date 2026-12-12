@@ -82,6 +82,9 @@ impl<B: Behavior> BehaviorControl for Timed<B> {
     fn required_memories_mask(&self) -> u128 {
         self.entry_mask.required_mask()
     }
+    fn entry_condition_mask(&self) -> MemoryConditionMask {
+        self.entry_mask
+    }
 
     fn try_start(&mut self, tick: &mut BrainTick<'_>) -> bool {
         if !tick.state.check_mask(self.entry_mask) || !self.inner.check_extra_start_conditions(tick)
