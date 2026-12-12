@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::OnceLock};
 
 use pumpkin_data::{
     Block, BlockDirection, BlockId, BlockState,
@@ -11,6 +11,17 @@ use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
 use crate::generation::proto_chunk::GenerationCache;
 use crate::tick::{ScheduledTick, TickPriority};
 use crate::world::WorldPortalExt;
+
+/// Called for named and inline springs before any terrain reads or tick scheduling.
+pub type SpringFilter = fn(fluid: &'static Fluid, requires_block_below: bool) -> bool;
+
+static FILTER: OnceLock<SpringFilter> = OnceLock::new();
+
+pub fn install_spring_filter(filter: SpringFilter) -> Result<(), &'static str> {
+    FILTER
+        .set(filter)
+        .map_err(|_| "spring filter already installed")
+}
 
 pub struct SpringFeatureFeature {
     pub state: &'static BlockState,
@@ -111,6 +122,12 @@ impl SpringFeatureFeature {
         _random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
+        if let Some(allow) = FILTER.get()
+            && let Some(fluid) = Fluid::from_state_id(self.state.id)
+            && !allow(fluid, self.requires_block_below)
+        {
+            return false;
+        }
         let valid_blocks = &self.valid_blocks;
         let inline_ids = valid_blocks.resolve_inline_ids();
         let is_valid_block = |block: &Block| match &inline_ids {
