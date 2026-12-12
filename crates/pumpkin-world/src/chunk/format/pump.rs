@@ -67,8 +67,8 @@ const fn sector_count(byte_len: u32) -> u32 {
 /// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
 /// is updated at offset 0, so a crash at any point leaves every chunk readable in either its old
 /// or its new version.
-const V3_CACHE_MAX_GROUPS: usize = 4;
-const V3_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const V3_CACHE_MAX_GROUPS: usize = 2;
+const V3_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 struct V3GroupCache {

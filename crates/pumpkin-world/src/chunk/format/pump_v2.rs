@@ -1436,7 +1436,9 @@ fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "region blob exceeds u32"))?;
 
     // Use fast Zstd alone on hot writes (avoiding a redundant level-9 deflate pass).
-    let compressed_blob = zrip::compress(&blob, zrip::MAX_LEVEL).map_err(io::Error::other)?;
+    let mut compressed_blob = Vec::new();
+    crate::chunk::format::zstd::compress_append(&blob, &mut compressed_blob)
+        .map_err(io::Error::other)?;
 
     let mut body = Vec::with_capacity(8 + rc_bytes.len() + compressed_blob.len());
     body.put_u32(rc_bytes.len() as u32);
