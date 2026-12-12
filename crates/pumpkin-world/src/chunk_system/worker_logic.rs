@@ -156,7 +156,7 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
+                LoadedData::Missing(pos) => {
                     if send
                         .send((
                             pos,
@@ -165,6 +165,26 @@ pub async fn io_read_work(
                                 pos.y,
                                 &level.world_gen(),
                             )))),
+                        ))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                LoadedData::Error((pos, err)) => {
+                    tracing::error!(
+                        "Failed to load chunk ({}, {}) from disk; refusing to regenerate over saved bytes: {err}",
+                        pos.x,
+                        pos.y
+                    );
+                    if send
+                        .send((
+                            pos,
+                            RecvChunk::GenerationFailure {
+                                pos,
+                                stage: StagedChunkEnum::Empty,
+                                error: err.to_string(),
+                            },
                         ))
                         .is_err()
                     {
