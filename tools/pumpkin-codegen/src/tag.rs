@@ -432,7 +432,7 @@ pub(crate) fn build() -> TokenStream {
             }
 
             for (tag_name, values) in tag_map {
-                let ids: Vec<u16> = values
+                let mut ids: Vec<u16> = values
                     .iter()
                     .filter_map(|v| match key.as_str() {
                         "block" => block_id_map.get(v).copied(),
@@ -445,6 +445,8 @@ pub(crate) fn build() -> TokenStream {
                         _ => datapack_id_maps.get(&key).and_then(|m| m.get(v).copied()),
                     })
                     .collect();
+                ids.sort_unstable();
+                ids.dedup();
 
                 let tag_const_name = format_ident!(
                     "{}",
@@ -624,7 +626,7 @@ pub(crate) fn build() -> TokenStream {
                         .and_then(|stripped| get_tag_ids(Self::tag_key(), stripped))
                 });
                 match ids {
-                    Some(ids) => Some(added || (ids.contains(&id) && !crate::tag_overlay::is_removed(Self::tag_key(), id, &full))),
+                    Some(ids) => Some(added || (ids.binary_search(&id).is_ok() && !crate::tag_overlay::is_removed(Self::tag_key(), id, &full))),
                     None => added.then_some(true),
                 }
             }
@@ -632,7 +634,7 @@ pub(crate) fn build() -> TokenStream {
             #[must_use]
             fn has_tag(&self, tag: &'static Tag) -> bool {
                 let id = self.registry_id();
-                (tag.1.contains(&id) && !crate::tag_overlay::is_removed(Self::tag_key(), id, tag.2))
+                (tag.1.binary_search(&id).is_ok() && !crate::tag_overlay::is_removed(Self::tag_key(), id, tag.2))
                     || crate::tag_overlay::contains(Self::tag_key(), id, tag.2)
             }
 
