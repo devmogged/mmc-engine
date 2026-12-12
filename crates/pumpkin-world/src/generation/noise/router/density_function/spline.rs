@@ -1,4 +1,4 @@
-use pumpkin_data::noise_router::{SplinePoint, SplineRepr};
+use pumpkin_data::noise_router::{Axis, SplinePoint, SplineRepr};
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::generation::noise::router::{
@@ -203,7 +203,7 @@ fn locations_are_ordered(spline: &SplineRepr) -> bool {
     }
 }
 
-const fn proto_is_y_invariant(
+pub const fn proto_is_y_invariant(
     component_stack: &[ProtoNoiseFunctionComponent],
     index: usize,
 ) -> bool {
@@ -249,7 +249,32 @@ const fn proto_is_y_invariant(
             }
             DependentProtoNoiseFunctionComponent::Spline(s) => s.is_y_invariant(),
             DependentProtoNoiseFunctionComponent::FindTopSurface(_) => true,
-            _ => false,
+            DependentProtoNoiseFunctionComponent::Slice(slice) => {
+                matches!(slice.axis, Axis::Y)
+                    || proto_is_y_invariant(component_stack, slice.input_index)
+            }
+            DependentProtoNoiseFunctionComponent::Lerp(l) => {
+                proto_is_y_invariant(component_stack, l.alpha_index)
+                    && proto_is_y_invariant(component_stack, l.first_index)
+                    && proto_is_y_invariant(component_stack, l.second_index)
+            }
+            DependentProtoNoiseFunctionComponent::Rounding(r) => {
+                proto_is_y_invariant(component_stack, r.input_index)
+                    && proto_is_y_invariant(component_stack, r.multiple_index)
+            }
+            DependentProtoNoiseFunctionComponent::IntervalSelect(i) => {
+                if !proto_is_y_invariant(component_stack, i.input_index) {
+                    return false;
+                }
+                let mut idx = 0;
+                while idx < i.functions_indices.len() {
+                    if !proto_is_y_invariant(component_stack, i.functions_indices[idx]) {
+                        return false;
+                    }
+                    idx += 1;
+                }
+                true
+            }
         },
         ProtoNoiseFunctionComponent::Beardifier(_) => false,
     }
