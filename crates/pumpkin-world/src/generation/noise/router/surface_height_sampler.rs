@@ -162,10 +162,10 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
             self.cache.reserve(cols);
             let mut max_surface_level = i32::MIN;
             let mut idx = 0;
-            for iz in 0..size_z {
-                let bz = min_bz + (iz as i32) * 4;
-                for ix in 0..size_x {
-                    let bx = min_bx + (ix as i32) * 4;
+            for z_idx in 0..size_z {
+                let bz = min_bz + (z_idx as i32) * 4;
+                for x_idx in 0..size_x {
+                    let bx = min_bx + (x_idx as i32) * 4;
                     let level = out[idx].floor() as i32;
                     idx += 1;
                     self.cache
