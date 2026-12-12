@@ -609,11 +609,21 @@ fn merge_components(
     carrier: &Item,
     defaults: ItemComponents,
     removals: &[DataComponent],
-) -> ItemComponents {
+) -> (u16, ItemComponents) {
     if defaults.is_empty() && removals.is_empty() {
-        return carrier.components;
+        return (carrier.default_component_mask, carrier.components);
     }
-    Box::leak(
+    let mut mask = carrier.default_component_mask;
+    for kind in removals
+        .iter()
+        .copied()
+        .chain(defaults.iter().map(|(k, _)| *k))
+    {
+        if let Some(bit) = crate::item::default_component_bit(kind) {
+            mask &= !(1u16 << bit);
+        }
+    }
+    let merged = Box::leak(
         carrier
             .components
             .iter()
@@ -625,7 +635,8 @@ fn merge_components(
             .chain(defaults.iter().copied())
             .collect::<Vec<_>>()
             .into_boxed_slice(),
-    )
+    );
+    (mask, merged)
 }
 
 impl Registry {
@@ -919,11 +930,14 @@ impl Registry {
             registry.names.insert(name, block);
             if def.item_alias.is_none() {
                 let defaults = leak_components(&def.item_components);
+                let (default_component_mask, components) =
+                    merge_components(def.item_carrier, defaults, &[]);
                 let item = Box::leak(Box::new(Item {
                     id: item_id,
+                    default_component_mask,
                     registry_key: name,
                     crafting_remainder: None,
-                    components: merge_components(def.item_carrier, defaults, &[]),
+                    components,
                 }));
                 registry.equippable_block_items |= item
                     .components
@@ -1007,7 +1021,8 @@ impl Registry {
             }) {
                 return Err(invalid("invalid custom item component removal"));
             }
-            let components = merge_components(def.carrier, defaults, &def.removed_components);
+            let (default_component_mask, components) =
+                merge_components(def.carrier, defaults, &def.removed_components);
             let wire_defaults = if def.client_components.is_empty() {
                 defaults
             } else {
@@ -1032,6 +1047,7 @@ impl Registry {
             let name: &'static str = Box::leak(def.name.clone().into_boxed_str());
             let item = Box::leak(Box::new(Item {
                 id: item_id,
+                default_component_mask,
                 registry_key: name,
                 crafting_remainder: None,
                 components,

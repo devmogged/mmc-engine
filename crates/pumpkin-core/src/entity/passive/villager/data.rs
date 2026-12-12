@@ -11,10 +11,8 @@ pub fn get_food_points(item: &Item) -> i32 {
     use pumpkin_data::data_component::DataComponent;
     use pumpkin_data::data_component_impl::{VillagerFoodImpl, get};
 
-    for (id, component) in item.components {
-        if *id == DataComponent::VillagerFood {
-            return get::<VillagerFoodImpl>(*component).nutrition;
-        }
+    if let Some(component) = item.get_component(DataComponent::VillagerFood) {
+        return get::<VillagerFoodImpl>(component).nutrition;
     }
     0
 }

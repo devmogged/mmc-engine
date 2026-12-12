@@ -122,11 +122,7 @@ impl HostItemStack for PluginHostState {
         let stack = self.get(&res)?;
         let stack = stack.lock().await;
         // Search in components for MaxStackSize
-        if let Some((_, data)) = stack
-            .item
-            .components
-            .iter()
-            .find(|(id, _)| *id == DataComponent::MaxStackSize)
+        if let Some(data) = stack.item.get_component(DataComponent::MaxStackSize)
             && let Some(max_size) = data
                 .as_any()
                 .downcast_ref::<pumpkin_data::data_component_impl::MaxStackSizeImpl>()

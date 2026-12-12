@@ -70,14 +70,14 @@ impl CushionEntity {
 
     #[must_use]
     pub fn color_from_item(item: &Item) -> u8 {
-        for (id, comp) in item.components {
-            if *id == pumpkin_data::data_component::DataComponent::CushionColor {
-                return pumpkin_data::data_component_impl::get::<
-                    pumpkin_data::data_component_impl::CushionColorImpl,
-                >(*comp)
-                .color
-                .id();
-            }
+        if let Some(comp) =
+            item.get_component(pumpkin_data::data_component::DataComponent::CushionColor)
+        {
+            return pumpkin_data::data_component_impl::get::<
+                pumpkin_data::data_component_impl::CushionColorImpl,
+            >(comp)
+            .color
+            .id();
         }
         0
     }

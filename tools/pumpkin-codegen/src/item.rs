@@ -334,15 +334,113 @@ pub struct MobVisibilityComponent {
     pub visibility: f32,
 }
 
+impl ItemComponents {
+    const fn is_default_max_stack_size(&self) -> bool {
+        self.max_stack_size == 64
+    }
+
+    fn is_default_attribute_modifiers(&self) -> bool {
+        self.attribute_modifiers.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    fn is_default_break_sound(&self) -> bool {
+        self.break_sound.as_deref() == Some("minecraft:entity.item.break")
+    }
+
+    fn is_default_enchantments(&self) -> bool {
+        self.enchantments.as_ref().is_some_and(BTreeMap::is_empty)
+    }
+
+    fn is_default_interact_animation(&self) -> bool {
+        self.interact_animation
+            .as_ref()
+            .is_some_and(|a| !matches!(a.r#type.as_str(), "stab" | "none") && a.duration == 6)
+    }
+
+    const fn is_default_lore(&self) -> bool {
+        self.lore.is_some()
+    }
+
+    fn is_default_rarity(&self) -> bool {
+        self.rarity
+            .as_deref()
+            .is_some_and(|s| !matches!(s, "uncommon" | "rare" | "epic"))
+    }
+
+    const fn is_default_repair_cost(&self) -> bool {
+        matches!(self.repair_cost, Some(0))
+    }
+
+    fn is_default_attack_animation(&self) -> bool {
+        self.swing_animation
+            .as_ref()
+            .is_some_and(|a| !matches!(a.r#type.as_str(), "stab" | "none") && a.duration == 6)
+    }
+
+    fn is_default_tooltip_display(&self) -> bool {
+        self.tooltip_display
+            .as_ref()
+            .is_some_and(|td| !td.hide_tooltip && td.hidden_components.is_empty())
+    }
+
+    fn is_default_use_effects(&self) -> bool {
+        self.use_effects.as_ref().is_some_and(|u| {
+            !u.can_sprint
+                && u.interact_vibrations
+                && (u.speed_multiplier - 0.2).abs() < f32::EPSILON
+        })
+    }
+
+    fn default_component_mask(&self) -> u16 {
+        let mut mask = 0u16;
+        if self.is_default_max_stack_size() {
+            mask |= 1 << 0;
+        }
+        if self.is_default_attribute_modifiers() {
+            mask |= 1 << 1;
+        }
+        if self.is_default_break_sound() {
+            mask |= 1 << 2;
+        }
+        if self.is_default_enchantments() {
+            mask |= 1 << 3;
+        }
+        if self.is_default_interact_animation() {
+            mask |= 1 << 4;
+        }
+        if self.is_default_lore() {
+            mask |= 1 << 5;
+        }
+        if self.is_default_rarity() {
+            mask |= 1 << 6;
+        }
+        if self.is_default_repair_cost() {
+            mask |= 1 << 7;
+        }
+        if self.is_default_attack_animation() {
+            mask |= 1 << 8;
+        }
+        if self.is_default_tooltip_display() {
+            mask |= 1 << 9;
+        }
+        if self.is_default_use_effects() {
+            mask |= 1 << 10;
+        }
+        mask
+    }
+}
+
 impl ToTokens for ItemComponents {
     /// Emits a sequence of `(DataComponent, &impl DataComponentImpl)` tuple expressions for code generation.
     fn to_tokens(&self, tokens: &mut TokenStream) {
-        let max_stack_size = LitInt::new(&self.max_stack_size.to_string(), Span::call_site());
-        tokens.extend(quote! {
-            (MaxStackSize, &MaxStackSizeImpl {
-                size: #max_stack_size,
-            }),
-        });
+        if !self.is_default_max_stack_size() {
+            let max_stack_size = LitInt::new(&self.max_stack_size.to_string(), Span::call_site());
+            tokens.extend(quote! {
+                (MaxStackSize, &MaxStackSizeImpl {
+                    size: #max_stack_size,
+                }),
+            });
+        }
 
         if let Some(use_cooldown) = &self.use_cooldown {
             let seconds = LitFloat::new(&format!("{:.1}", use_cooldown.seconds), Span::call_site());
@@ -400,7 +498,9 @@ impl ToTokens for ItemComponents {
             });
         }
 
-        if let Some(modifiers) = &self.attribute_modifiers {
+        if !self.is_default_attribute_modifiers()
+            && let Some(modifiers) = &self.attribute_modifiers
+        {
             let modifier_code = modifiers.iter().map(|modifier| {
                 let r#type = format_ident!(
                     "{}",
@@ -792,7 +892,9 @@ impl ToTokens for ItemComponents {
                 }),
             });
         }
-        if let Some(break_sound) = &self.break_sound {
+        if !self.is_default_break_sound()
+            && let Some(break_sound) = &self.break_sound
+        {
             let variant = format_ident!(
                 "{}",
                 break_sound
@@ -906,7 +1008,9 @@ impl ToTokens for ItemComponents {
                 (EnchantmentGlintOverride, &EnchantmentGlintOverrideImpl { glint: #glint_lit }),
             });
         }
-        if let Some(enchantments) = &self.enchantments {
+        if !self.is_default_enchantments()
+            && let Some(enchantments) = &self.enchantments
+        {
             let entries: Vec<TokenStream> = enchantments
                 .iter()
                 .map(|(name, level)| {
@@ -960,7 +1064,9 @@ impl ToTokens for ItemComponents {
                 }),
             });
         }
-        if let Some(interact) = &self.interact_animation {
+        if !self.is_default_interact_animation()
+            && let Some(interact) = &self.interact_animation
+        {
             let anim_type = match interact.r#type.as_str() {
                 "whack" => quote! { SwingAnimationType::Whack },
                 "stab" => quote! { SwingAnimationType::Stab },
@@ -1014,7 +1120,7 @@ impl ToTokens for ItemComponents {
                 }),
             });
         }
-        if self.lore.is_some() {
+        if self.lore.is_some() && !self.is_default_lore() {
             tokens.extend(quote! { (Lore, &LoreImpl { lines: Vec::new() }), });
         }
         if self.map_decorations.is_some() {
@@ -1137,7 +1243,9 @@ impl ToTokens for ItemComponents {
                 }),
             });
         }
-        if let Some(rarity_str) = &self.rarity {
+        if !self.is_default_rarity()
+            && let Some(rarity_str) = &self.rarity
+        {
             let rarity_variant = match rarity_str.as_str() {
                 "uncommon" => quote! { crate::data_component_impl::Rarity::Uncommon },
                 "rare" => quote! { crate::data_component_impl::Rarity::Rare },
@@ -1160,7 +1268,9 @@ impl ToTokens for ItemComponents {
                 }),
             });
         }
-        if let Some(cost) = self.repair_cost {
+        if !self.is_default_repair_cost()
+            && let Some(cost) = self.repair_cost
+        {
             tokens.extend(quote! { (RepairCost, &RepairCostImpl { cost: #cost }), });
         }
         if let Some(repairable) = &self.repairable {
@@ -1220,7 +1330,9 @@ impl ToTokens for ItemComponents {
         if self.suspicious_stew_effects.is_some() {
             tokens.extend(quote! { (SuspiciousStewEffects, &SuspiciousStewEffectsImpl::EMPTY), });
         }
-        if let Some(swing) = &self.swing_animation {
+        if !self.is_default_attack_animation()
+            && let Some(swing) = &self.swing_animation
+        {
             let anim_type = match swing.r#type.as_str() {
                 "whack" => quote! { SwingAnimationType::Whack },
                 "stab" => quote! { SwingAnimationType::Stab },
@@ -1238,7 +1350,9 @@ impl ToTokens for ItemComponents {
                 ),
             });
         }
-        if let Some(td) = &self.tooltip_display {
+        if !self.is_default_tooltip_display()
+            && let Some(td) = &self.tooltip_display
+        {
             if !td.hide_tooltip && td.hidden_components.is_empty() {
                 tokens.extend(quote! { (TooltipDisplay, &TooltipDisplayImpl::DEFAULT), });
             } else {
@@ -1265,7 +1379,9 @@ impl ToTokens for ItemComponents {
                 });
             }
         }
-        if let Some(use_effects) = &self.use_effects {
+        if !self.is_default_use_effects()
+            && let Some(use_effects) = &self.use_effects
+        {
             let can_sprint = LitBool::new(use_effects.can_sprint, Span::call_site());
             let interact_vibrations =
                 LitBool::new(use_effects.interact_vibrations, Span::call_site());
@@ -2239,10 +2355,15 @@ pub fn build() -> TokenStream {
             .unwrap_or_else(|| quote! { None });
 
         let id_lit = LitInt::new(&item.id.to_string(), Span::call_site());
+        let default_mask_lit = LitInt::new(
+            &item.components.default_component_mask().to_string(),
+            Span::call_site(),
+        );
 
         constants.extend(quote! {
             pub const #const_ident: Self = Self {
                 id: #id_lit,
+                default_component_mask: #default_mask_lit,
                 registry_key: #name,
                 crafting_remainder: #crafting_remainder,
                 components: &[#components_tokens],
@@ -2398,9 +2519,82 @@ pub fn build() -> TokenStream {
 
         use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 
+        const DEFAULT_ITEM_COMPONENTS: [(DataComponent, &'static dyn DataComponentImpl); 11] = [
+            (MaxStackSize, &MaxStackSizeImpl { size: 64 }),
+            (
+                AttributeModifiers,
+                &AttributeModifiersImpl {
+                    attribute_modifiers: Cow::Borrowed(&[]),
+                },
+            ),
+            (
+                BreakSound,
+                &BreakSoundImpl {
+                    sound: IdOr::Id(Sound::EntityItemBreak),
+                },
+            ),
+            (
+                Enchantments,
+                &EnchantmentsImpl {
+                    enchantment: Cow::Borrowed(&[]),
+                },
+            ),
+            (
+                InteractAnimation,
+                &InteractAnimationImpl {
+                    animation_type: SwingAnimationType::Whack,
+                    duration: 6,
+                },
+            ),
+            (Lore, &LoreImpl { lines: Vec::new() }),
+            (
+                Rarity,
+                &RarityImpl {
+                    rarity: crate::data_component_impl::Rarity::Common,
+                },
+            ),
+            (RepairCost, &RepairCostImpl { cost: 0 }),
+            (
+                AttackAnimation,
+                &SwingAnimationImpl {
+                    animation_type: SwingAnimationType::Whack,
+                    duration: 6,
+                },
+            ),
+            (TooltipDisplay, &TooltipDisplayImpl::DEFAULT),
+            (
+                UseEffects,
+                &UseEffectsImpl {
+                    can_sprint: false,
+                    interact_vibrations: true,
+                    speed_multiplier: 0.2,
+                },
+            ),
+        ];
+
+        #[inline]
+        #[must_use]
+        pub const fn default_component_bit(id: DataComponent) -> Option<u8> {
+            match id {
+                MaxStackSize => Some(0),
+                AttributeModifiers => Some(1),
+                BreakSound => Some(2),
+                Enchantments => Some(3),
+                InteractAnimation => Some(4),
+                Lore => Some(5),
+                Rarity => Some(6),
+                RepairCost => Some(7),
+                AttackAnimation => Some(8),
+                TooltipDisplay => Some(9),
+                UseEffects => Some(10),
+                _ => None,
+            }
+        }
+
         #[derive(Clone)]
         pub struct Item {
             pub id: u16,
+            pub default_component_mask: u16,
             pub registry_key: &'static str,
             pub crafting_remainder: Option<&'static Item>,
             pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
@@ -2484,6 +2678,32 @@ pub fn build() -> TokenStream {
 
         impl Item {
             #constants
+
+            #[inline]
+            #[must_use]
+            pub fn get_component(&self, id: DataComponent) -> Option<&'static dyn DataComponentImpl> {
+                if let Some(bit) = default_component_bit(id)
+                    && (self.default_component_mask & (1u16 << bit)) != 0
+                {
+                    return Some(DEFAULT_ITEM_COMPONENTS[usize::from(bit)].1);
+                }
+                self.components
+                    .iter()
+                    .find_map(|(comp_id, component)| (*comp_id == id).then_some(*component))
+            }
+
+            #[inline]
+            pub fn iter_components(
+                &self,
+            ) -> impl Iterator<Item = (DataComponent, &'static dyn DataComponentImpl)> + '_ {
+                let mask = self.default_component_mask;
+                self.components.iter().copied().chain(
+                    DEFAULT_ITEM_COMPONENTS
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(i, &entry)| ((mask & (1u16 << i)) != 0).then_some(entry)),
+                )
+            }
 
             #[must_use]
             #[allow(deprecated)]

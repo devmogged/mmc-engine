@@ -175,10 +175,8 @@ pub fn get_dye_color_from_item(item: &pumpkin_data::item::Item) -> Option<u8> {
     use pumpkin_data::data_component::DataComponent;
     use pumpkin_data::data_component_impl::{DyeImpl, get};
 
-    for (id, component) in item.components {
-        if *id == DataComponent::Dye {
-            return Some(get::<DyeImpl>(*component).color.id());
-        }
+    if let Some(component) = item.get_component(DataComponent::Dye) {
+        return Some(get::<DyeImpl>(component).color.id());
     }
     None
 }
