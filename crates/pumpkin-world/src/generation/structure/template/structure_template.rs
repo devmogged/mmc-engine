@@ -282,12 +282,12 @@ impl PaletteEntry {
 
     /// Creates a palette entry from a pre-parsed static palette entry without heap allocation.
     #[must_use]
-    pub const fn from_static(
+    pub fn from_static(
         entry: &'static pumpkin_data::structure_template::StaticPaletteEntry,
     ) -> Self {
         Self {
             name: Cow::Borrowed(entry.name),
-            properties: Cow::Borrowed(entry.properties),
+            properties: Cow::Borrowed(entry.properties()),
             state_id: Some(entry.state_id),
         }
     }
@@ -1045,10 +1045,11 @@ impl StructureTemplate {
             static_template.size[1],
             static_template.size[2],
         );
-        let author = static_template.author.to_string();
+        let author = static_template.author().to_string();
 
-        let mut entity_info_list = Vec::with_capacity(static_template.entities.len());
-        for e in static_template.entities {
+        let entities = static_template.entities();
+        let mut entity_info_list = Vec::with_capacity(entities.len());
+        for e in entities {
             let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(e.nbt_idx));
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
@@ -1061,9 +1062,9 @@ impl StructureTemplate {
             ));
         }
 
-        let mut block_entities_map =
-            std::collections::HashMap::with_capacity(static_template.block_entities.len());
-        for be in static_template.block_entities {
+        let block_entities = static_template.block_entities();
+        let mut block_entities_map = std::collections::HashMap::with_capacity(block_entities.len());
+        for be in block_entities {
             let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(be.nbt_idx));
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
@@ -1074,7 +1075,7 @@ impl StructureTemplate {
 
         let block_count = static_template.block_count as usize;
         let mut raw_blocks = Vec::with_capacity(block_count * 4);
-        flate2::read::DeflateDecoder::new(static_template.packed_blocks_deflated)
+        flate2::read::DeflateDecoder::new(static_template.packed_blocks_deflated())
             .read_to_end(&mut raw_blocks)
             .map_err(|_| TemplateError::InvalidFieldType("packed_blocks"))?;
         if raw_blocks.len() != block_count * 4 {
@@ -1084,11 +1085,13 @@ impl StructureTemplate {
         let (ys, rest) = rest.split_at(block_count);
         let (zs, states) = rest.split_at(block_count);
 
-        let mut palettes = Vec::with_capacity(static_template.palettes.len());
+        let palette_count = static_template.palette_count();
+        let mut palettes = Vec::with_capacity(palette_count);
         let mut legacy_palette = Vec::new();
         let mut legacy_blocks = Vec::new();
 
-        for (palette_idx, static_palette) in static_template.palettes.iter().enumerate() {
+        for palette_idx in 0..palette_count {
+            let static_palette = static_template.palette(palette_idx);
             let palette_entries: Vec<PaletteEntry> = static_palette
                 .iter()
                 .map(|&idx| {
