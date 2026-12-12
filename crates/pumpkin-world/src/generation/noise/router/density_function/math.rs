@@ -229,48 +229,7 @@ impl StaticChunkNoiseFunctionComponentImpl for Binary {
                 buffer,
                 volume,
             );
-            match self.data.operation {
-                BinaryOperation::Add => {
-                    if c1 != 0.0 {
-                        for value in buffer.iter_mut() {
-                            *value += c1;
-                        }
-                    }
-                }
-                BinaryOperation::Sub => {
-                    for value in buffer.iter_mut() {
-                        *value = c1 - *value;
-                    }
-                }
-                BinaryOperation::Mul => {
-                    if c1 != 1.0 {
-                        for value in buffer.iter_mut() {
-                            *value *= c1;
-                        }
-                    }
-                }
-                BinaryOperation::Div => {
-                    for value in buffer.iter_mut() {
-                        *value = c1 / *value;
-                    }
-                }
-                BinaryOperation::Min => {
-                    for value in buffer.iter_mut() {
-                        *value = c1.min(*value);
-                    }
-                }
-                BinaryOperation::Max => {
-                    for value in buffer.iter_mut() {
-                        *value = c1.max(*value);
-                    }
-                }
-                BinaryOperation::Pow => {
-                    let c1_f64 = f64::from(c1);
-                    for value in buffer.iter_mut() {
-                        *value = c1_f64.powf(f64::from(*value)) as f32;
-                    }
-                }
-            }
+            apply_binary_const_lhs(self.data.operation, c1, buffer);
             return;
         }
 
@@ -281,56 +240,7 @@ impl StaticChunkNoiseFunctionComponentImpl for Binary {
         );
 
         if let Some(c2) = constant_input_value(component_stack, self.input2_index) {
-            match self.data.operation {
-                BinaryOperation::Add => {
-                    if c2 != 0.0 {
-                        for value in buffer.iter_mut() {
-                            *value += c2;
-                        }
-                    }
-                }
-                BinaryOperation::Sub => {
-                    if c2 != 0.0 {
-                        for value in buffer.iter_mut() {
-                            *value -= c2;
-                        }
-                    }
-                }
-                BinaryOperation::Mul => {
-                    if c2 == 0.0 {
-                        buffer.fill(0.0);
-                    } else if c2 != 1.0 {
-                        for value in buffer.iter_mut() {
-                            *value *= c2;
-                        }
-                    }
-                }
-                BinaryOperation::Div => {
-                    if c2 != 1.0 {
-                        for value in buffer.iter_mut() {
-                            *value /= c2;
-                        }
-                    }
-                }
-                BinaryOperation::Min => {
-                    for value in buffer.iter_mut() {
-                        *value = value.min(c2);
-                    }
-                }
-                BinaryOperation::Max => {
-                    for value in buffer.iter_mut() {
-                        *value = value.max(c2);
-                    }
-                }
-                BinaryOperation::Pow => {
-                    if c2 != 1.0 {
-                        let c2_f64 = f64::from(c2);
-                        for value in buffer.iter_mut() {
-                            *value = f64::from(*value).powf(c2_f64) as f32;
-                        }
-                    }
-                }
-            }
+            apply_binary_const_rhs(self.data.operation, buffer, c2);
             return;
         }
 
@@ -648,30 +558,12 @@ impl StaticChunkNoiseFunctionComponentImpl for Lerp {
             );
             return;
         }
-        let first_const = constant_input_value(component_stack, self.first_index);
-        let second_const = constant_input_value(component_stack, self.second_index);
-        let first = first_const.is_none().then(|| {
-            let mut buf = DensityBuffer::acquire(volume);
-            ChunkNoiseFunctionComponent::sample_volume_from_stack(
-                &mut component_stack[..=self.first_index],
-                &mut buf,
-                volume,
-            );
-            buf
-        });
-        let second = second_const.is_none().then(|| {
-            let mut buf = DensityBuffer::acquire(volume);
-            ChunkNoiseFunctionComponent::sample_volume_from_stack(
-                &mut component_stack[..=self.second_index],
-                &mut buf,
-                volume,
-            );
-            buf
-        });
+        let first = sample_lerp_operand(component_stack, self.first_index, volume);
+        let second = sample_lerp_operand(component_stack, self.second_index, volume);
         for (i, value) in buffer.iter_mut().enumerate() {
             let alpha = *value;
-            let f = first_const.unwrap_or_else(|| first.as_ref().unwrap()[i]);
-            let s = second_const.unwrap_or_else(|| second.as_ref().unwrap()[i]);
+            let f = first.get(i);
+            let s = second.get(i);
             *value = if alpha == 0.0 {
                 f
             } else if alpha == 1.0 {
@@ -802,6 +694,136 @@ fn constant_input_value(stack: &[ChunkNoiseFunctionComponent], mut idx: usize) -
             ) => return Some(c.min()),
             ChunkNoiseFunctionComponent::PassThrough(pt) => idx = pt.input_index(),
             _ => return None,
+        }
+    }
+}
+
+enum LerpOperand {
+    Const(f32),
+    Buf(DensityBuffer),
+}
+
+impl LerpOperand {
+    #[inline]
+    fn get(&self, index: usize) -> f32 {
+        match self {
+            Self::Const(c) => *c,
+            Self::Buf(buf) => buf[index],
+        }
+    }
+}
+
+fn sample_lerp_operand(
+    component_stack: &mut [ChunkNoiseFunctionComponent],
+    index: usize,
+    volume: &DensityVolume,
+) -> LerpOperand {
+    if let Some(c) = constant_input_value(component_stack, index) {
+        return LerpOperand::Const(c);
+    }
+    let mut buf = DensityBuffer::acquire(volume);
+    ChunkNoiseFunctionComponent::sample_volume_from_stack(
+        &mut component_stack[..=index],
+        &mut buf,
+        volume,
+    );
+    LerpOperand::Buf(buf)
+}
+
+fn apply_binary_const_lhs(op: BinaryOperation, c1: f32, buffer: &mut [f32]) {
+    match op {
+        BinaryOperation::Add => {
+            if c1 != 0.0 {
+                for value in buffer.iter_mut() {
+                    *value += c1;
+                }
+            }
+        }
+        BinaryOperation::Sub => {
+            for value in buffer.iter_mut() {
+                *value = c1 - *value;
+            }
+        }
+        BinaryOperation::Mul => {
+            if c1 != 1.0 {
+                for value in buffer.iter_mut() {
+                    *value *= c1;
+                }
+            }
+        }
+        BinaryOperation::Div => {
+            for value in buffer.iter_mut() {
+                *value = c1 / *value;
+            }
+        }
+        BinaryOperation::Min => {
+            for value in buffer.iter_mut() {
+                *value = c1.min(*value);
+            }
+        }
+        BinaryOperation::Max => {
+            for value in buffer.iter_mut() {
+                *value = c1.max(*value);
+            }
+        }
+        BinaryOperation::Pow => {
+            let c1_f64 = f64::from(c1);
+            for value in buffer.iter_mut() {
+                *value = c1_f64.powf(f64::from(*value)) as f32;
+            }
+        }
+    }
+}
+
+fn apply_binary_const_rhs(op: BinaryOperation, buffer: &mut [f32], c2: f32) {
+    match op {
+        BinaryOperation::Add => {
+            if c2 != 0.0 {
+                for value in buffer.iter_mut() {
+                    *value += c2;
+                }
+            }
+        }
+        BinaryOperation::Sub => {
+            if c2 != 0.0 {
+                for value in buffer.iter_mut() {
+                    *value -= c2;
+                }
+            }
+        }
+        BinaryOperation::Mul => {
+            if c2 == 0.0 {
+                buffer.fill(0.0);
+            } else if c2 != 1.0 {
+                for value in buffer.iter_mut() {
+                    *value *= c2;
+                }
+            }
+        }
+        BinaryOperation::Div => {
+            if c2 != 1.0 {
+                for value in buffer.iter_mut() {
+                    *value /= c2;
+                }
+            }
+        }
+        BinaryOperation::Min => {
+            for value in buffer.iter_mut() {
+                *value = value.min(c2);
+            }
+        }
+        BinaryOperation::Max => {
+            for value in buffer.iter_mut() {
+                *value = value.max(c2);
+            }
+        }
+        BinaryOperation::Pow => {
+            if c2 != 1.0 {
+                let c2_f64 = f64::from(c2);
+                for value in buffer.iter_mut() {
+                    *value = f64::from(*value).powf(c2_f64) as f32;
+                }
+            }
         }
     }
 }
