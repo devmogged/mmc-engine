@@ -335,16 +335,16 @@ fn check_condition(
         LootCondition::None => true,
         LootCondition::Never => false,
         LootCondition::LocationCheck(check) => {
-            predicates::matches_location(check.offset, check.predicate, params)
+            predicates::matches_location(check.offset, check.predicate.get(), params)
         }
-        LootCondition::MatchBlock(predicate) => predicates::matches_block(predicate, params),
-        LootCondition::MatchTool(predicate) => predicates::matches_tool(predicate, params),
+        LootCondition::MatchBlock(predicate) => predicates::matches_block(predicate.get(), params),
+        LootCondition::MatchTool(predicate) => predicates::matches_tool(predicate.get(), params),
         LootCondition::WeatherCheck {
             raining,
             thundering,
         } => weather_matches(params, raining, thundering),
         LootCondition::EntityProperties { target, predicate } => {
-            predicates::matches_entity(target, predicate, params)
+            predicates::matches_entity(target, predicate.get(), params)
         }
         LootCondition::DamageSourceTag(check) => params
             .damage_type
@@ -407,13 +407,13 @@ fn check_condition(
             direct_attacker_weapon_has_enchantment(params, tag)
         }
         LootCondition::DamageSourceProperties(predicate) => {
-            predicates::matches_damage_source(predicate, params)
+            predicates::matches_damage_source(predicate.get(), params)
         }
         LootCondition::TimeCheck(check) => {
-            predicates::matches_time(check.value, check.period, params)
+            predicates::matches_time(check.value.get(), check.period, params)
         }
         LootCondition::ValueCheck(check) => {
-            predicates::matches_value(check.value, check.range, params, rng)
+            predicates::matches_value(check.value, check.range.get(), params, rng)
         }
         LootCondition::Reference(name) => evaluate_predicate(name, params),
     }

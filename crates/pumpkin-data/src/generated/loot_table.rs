@@ -1,2241 +1,5 @@
 /* This file is generated. Do not edit manually. */
 pub use pumpkin_util::loot_table::*;
-static LOOT_PREDICATE_0: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:acacia_door\",\"state\":{\"half\":\"lower\"}}",
-    )
-});
-static LOOT_PREDICATE_1: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"items\":\"minecraft:shears\"}"));
-static LOOT_PREDICATE_2: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
-    )
-});
-static LOOT_PREDICATE_3: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:acacia_slab\",\"state\":{\"type\":\"double\"}}",
-    )
-});
-static LOOT_PREDICATE_4: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate("{\"items\":\"#minecraft:cluster_max_harvestables\"}")
-});
-static LOOT_PREDICATE_5: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:andesite_slab\",\"state\":{\"type\":\"double\"}}",
-    )
-});
-static LOOT_PREDICATE_6: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:bamboo_door\",\"state\":{\"half\":\"lower\"}}",
-    )
-});
-static LOOT_PREDICATE_7: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:bamboo_mosaic_slab\",\"state\":{\"type\":\"double\"}}",
-    )
-});
-static LOOT_PREDICATE_8: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:bamboo_slab\",\"state\":{\"type\":\"double\"}}",
-    )
-});
-static LOOT_PREDICATE_9: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
-    parse_static_predicate(
-        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:beetroots\",\"state\":{\"age\":\"3\"}}",
-    )
-});
-static LOOT_PREDICATE_10: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:birch_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_11: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:birch_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_12: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_13: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_14: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_15: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_16: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_17: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_18: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blackstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_19: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_20: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_21: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_22: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_23: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_24: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_25: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_26: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_27: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_28: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_29: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_30: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_31: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_32: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_33: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_34: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_35: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:carrots\",\"state\":{\"age\":\"7\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_36: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cave_vines\",\"state\":{\"berries\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_37: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cave_vines_plant\",\"state\":{\"berries\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_38: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cherry_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_39: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cherry_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_40: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{}"));
-static LOOT_PREDICATE_41: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cinnabar_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_42: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cinnabar_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_43: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cobbled_deepslate_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_44: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cobblestone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_45: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cocoa\",\"state\":{\"age\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_46: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:composter\",\"state\":{\"level\":\"8\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_47: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_48: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:crimson_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_49: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:crimson_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_50: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_51: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cut_red_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_52: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cut_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_53: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_54: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_55: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_56: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_57: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_58: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_59: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:dark_oak_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_60: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:dark_oak_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_61: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:dark_prismarine_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_62: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:decorated_pot\",\"state\":{\"cracked\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_63: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:deepslate_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_64: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:deepslate_tile_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_65: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:diorite_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_66: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:end_stone_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_67: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:exposed_copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_68: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:exposed_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_69: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"down\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_70: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"up\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_71: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"north\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_72: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"south\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_73: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"west\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_74: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"east\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_75: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:granite_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_76: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_77: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_78: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_79: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_80: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_81: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_82: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_83: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_84: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_85: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_86: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_87: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_88: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:iron_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_89: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:jungle_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_90: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:jungle_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_91: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_92: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"block\":{\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"upper\"}}}",
-        )
-    });
-static LOOT_PREDICATE_93: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"upper\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_94: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"block\":{\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"lower\"}}}",
-        )
-    });
-static LOOT_PREDICATE_95: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_96: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_97: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_98: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_99: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_100: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_101: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_102: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_103: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_104: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_105: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_106: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_107: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_108: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_109: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_110: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_111: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lilac\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_112: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_113: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_114: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_115: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_116: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_117: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_118: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_119: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_120: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_121: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_122: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_123: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_124: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mangrove_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_125: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mangrove_propagule\",\"state\":{\"age\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_126: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mangrove_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_127: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"0\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_128: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_129: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_130: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_131: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_132: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"5\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_133: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"6\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_134: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"7\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_135: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mossy_cobblestone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_136: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mossy_stone_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_137: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mud_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_138: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:nether_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_139: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:nether_wart\",\"state\":{\"age\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_140: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oak_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_141: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oak_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_142: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_143: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_144: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_145: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_146: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_147: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_148: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oxidized_copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_149: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oxidized_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_150: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pale_moss_carpet\",\"state\":{\"bottom\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_151: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pale_oak_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_152: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pale_oak_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_153: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:peony\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_154: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:petrified_oak_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_155: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_156: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_157: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_158: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_159: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_160: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_161: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_162: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_163: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_164: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_165: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"0\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_166: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_167: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_168: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_169: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_170: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_171: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_plant\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_172: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_andesite_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_173: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_blackstone_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_174: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_blackstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_175: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_cinnabar_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_176: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_deepslate_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_177: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_diorite_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_178: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_granite_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_179: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_sulfur_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_180: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_tuff_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_181: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:poplar_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_182: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:poplar_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_183: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:potatoes\",\"state\":{\"age\":\"7\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_184: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:prismarine_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_185: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:prismarine_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_186: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"0\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_187: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_188: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_189: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_190: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_191: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"5\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_192: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"6\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_193: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"7\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_194: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_195: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_196: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_197: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_198: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_199: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_200: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purpur_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_201: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:quartz_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_202: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_203: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_204: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_205: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_206: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_207: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_nether_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_208: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_209: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_210: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_211: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"down\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_212: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"up\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_213: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"north\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_214: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"south\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_215: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"west\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_216: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"east\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_217: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:rose_bush\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_218: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sandstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_219: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"down\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_220: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"up\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_221: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"north\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_222: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"south\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_223: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"west\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_224: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"east\":\"true\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_225: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sea_pickle\",\"state\":{\"pickles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_226: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sea_pickle\",\"state\":{\"pickles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_227: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sea_pickle\",\"state\":{\"pickles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_228: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:shelf_mushroom\",\"state\":{\"age\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_229: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_quartz_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_230: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_red_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_231: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_232: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_stone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_233: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_234: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_235: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_236: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_237: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"5\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_238: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"6\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_239: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"7\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_240: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"8\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_241: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:spruce_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_242: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:spruce_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_243: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:stone_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_244: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:stone_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_245: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:straw_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_246: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sulfur_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_247: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sulfur_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_248: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sunflower\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_249: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sweet_berry_bush\",\"state\":{\"age\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_250: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sweet_berry_bush\",\"state\":{\"age\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_251: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_252: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"block\":{\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"upper\"}}}",
-        )
-    });
-static LOOT_PREDICATE_253: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"upper\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_254: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"block\":{\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"lower\"}}}",
-        )
-    });
-static LOOT_PREDICATE_255: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tnt\",\"state\":{\"unstable\":\"false\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_256: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tuff_brick_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_257: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tuff_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_258: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:warped_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_259: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:warped_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_260: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_261: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_262: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_exposed_copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_263: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_exposed_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_264: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_oxidized_copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_265: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_oxidized_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_266: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_weathered_copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_267: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_weathered_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_268: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:weathered_copper_door\",\"state\":{\"half\":\"lower\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_269: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:weathered_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_270: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wheat\",\"state\":{\"age\":\"7\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_271: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_272: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_273: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_274: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_275: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_276: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_277: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"1\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_278: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_279: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_280: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_281: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_bed\",\"state\":{\"part\":\"head\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_282: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_candle\",\"state\":{\"candles\":\"2\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_283: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_candle\",\"state\":{\"candles\":\"3\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_284: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_candle\",\"state\":{\"candles\":\"4\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_285: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_concrete_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_286: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_wool_slab\",\"state\":{\"type\":\"double\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_287: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"minecraft:piglin\"}")
-    });
-static LOOT_PREDICATE_288: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"minecraft:creeper\"}")
-    });
-static LOOT_PREDICATE_289: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"minecraft:skeleton\"}")
-    });
-static LOOT_PREDICATE_290: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"minecraft:wither_skeleton\"}")
-    });
-static LOOT_PREDICATE_291: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"minecraft:zombie\"}")
-    });
-static LOOT_PREDICATE_292: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"biomes\":\"minecraft:bamboo_jungle\"}"));
-static LOOT_PREDICATE_293: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"biomes\":\"minecraft:cherry_grove\"}"));
-static LOOT_PREDICATE_294: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"biomes\":\"minecraft:birch_forest\"}"));
-static LOOT_PREDICATE_295: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"biomes\":\"minecraft:dappled_forest\"}")
-    });
-static LOOT_PREDICATE_296: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"biomes\":\"minecraft:flower_forest\"}"));
-static LOOT_PREDICATE_297: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"biomes\":\"minecraft:pale_garden\"}"));
-static LOOT_PREDICATE_298: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"biomes\":\"minecraft:swamp\"}"));
-static LOOT_PREDICATE_299: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"biomes\":\"minecraft:windswept_forest\"}")
-    });
-static LOOT_PREDICATE_300: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| parse_static_predicate("{\"biomes\":\"minecraft:sulfur_caves\"}"));
-static LOOT_PREDICATE_301: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"#minecraft:skeletons\"}")
-    });
-static LOOT_PREDICATE_302: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"minecraft:fireball\"}")
-    });
-static LOOT_PREDICATE_303: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:vehicle\":{\"minecraft:entity_type\":\"minecraft:camel_husk\"}}",
-        )
-    });
-static LOOT_PREDICATE_304: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:entity_type\":\"minecraft:frog\"}")
-    });
-static LOOT_PREDICATE_305: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:type_specific/cube_mob\":{\"size\":{\"min\":2}}}")
-    });
-static LOOT_PREDICATE_306: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:frog/variant\":\"minecraft:warm\"},\"minecraft:entity_type\":\"minecraft:frog\"}",
-        )
-    },
-);
-static LOOT_PREDICATE_307: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:frog/variant\":\"minecraft:cold\"},\"minecraft:entity_type\":\"minecraft:frog\"}",
-        )
-    },
-);
-static LOOT_PREDICATE_308: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:frog/variant\":\"minecraft:temperate\"},\"minecraft:entity_type\":\"minecraft:frog\"}",
-        )
-    },
-);
-static LOOT_PREDICATE_309: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:type_specific/raider\":{\"is_captain\":true}}")
-    });
-static LOOT_PREDICATE_310: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"white\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_311: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"orange\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_312: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"magenta\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_313: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"light_blue\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_314: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"yellow\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_315: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"lime\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_316: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"pink\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_317: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"gray\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_318: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"light_gray\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_319: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"cyan\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_320: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"purple\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_321: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"blue\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_322: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"brown\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_323: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"green\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_324: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"red\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_325: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"black\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
-        )
-    },
-);
-static LOOT_PREDICATE_326: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate("{\"minecraft:type_specific/cube_mob\":{\"size\":1}}")
-    });
-static LOOT_PREDICATE_327: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:vehicle\":{\"minecraft:entity_type\":\"minecraft:zombie_horse\"}}",
-        )
-    });
-static LOOT_PREDICATE_328: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"minecraft:flags\":{\"is_baby\":true},\"minecraft:vehicle\":{\"minecraft:entity_type\":\"minecraft:chicken\"}}",
-        )
-    },
-);
-static LOOT_PREDICATE_329: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:chicken/variant\":\"minecraft:temperate\"}}",
-        )
-    });
-static LOOT_PREDICATE_330: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:chicken/variant\":\"minecraft:warm\"}}",
-        )
-    });
-static LOOT_PREDICATE_331: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:chicken/variant\":\"minecraft:cold\"}}",
-        )
-    });
-static LOOT_PREDICATE_332: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:type_specific/fishing_hook\":{\"in_open_water\":true}}",
-        )
-    });
-static LOOT_PREDICATE_333: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"biomes\":[\"minecraft:jungle\",\"minecraft:sparse_jungle\",\"minecraft:bamboo_jungle\"]}",
-        )
-    },
-);
-static LOOT_PREDICATE_334: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:mooshroom/variant\":\"red\"}}",
-        )
-    });
-static LOOT_PREDICATE_335: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"minecraft:components\":{\"minecraft:mooshroom/variant\":\"brown\"}}",
-        )
-    });
 pub static ARCHAEOLOGY_DESERT_PYRAMID: LootTable = LootTable {
     pools: &[LootPool {
         entries: &[
@@ -3211,7 +975,9 @@ pub static BLOCKS_ACACIA_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:acacia_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_0),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:acacia_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -3279,8 +1045,12 @@ pub static BLOCKS_ACACIA_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -3339,8 +1109,10 @@ pub static BLOCKS_ACACIA_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -3457,7 +1229,9 @@ pub static BLOCKS_ACACIA_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_3),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:acacia_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -3577,7 +1351,9 @@ pub static BLOCKS_AMETHYST_CLUSTER: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:amethyst_cluster"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -3586,7 +1362,9 @@ pub static BLOCKS_AMETHYST_CLUSTER: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:amethyst_shard"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchTool(&LOOT_PREDICATE_4),
+                            condition: LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"#minecraft:cluster_max_harvestables\"}",
+                            )),
                             functions: &[
                                 LootFunction {
                                     kind: LootFunctionKind::SetCount {
@@ -3689,7 +1467,9 @@ pub static BLOCKS_ANDESITE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_5),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:andesite_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -3839,8 +1619,12 @@ pub static BLOCKS_AZALEA_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -3899,8 +1683,10 @@ pub static BLOCKS_AZALEA_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -3977,7 +1763,9 @@ pub static BLOCKS_BAMBOO_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:bamboo_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_6),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:bamboo_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -4065,7 +1853,9 @@ pub static BLOCKS_BAMBOO_MOSAIC_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_7),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:bamboo_mosaic_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -4191,7 +1981,9 @@ pub static BLOCKS_BAMBOO_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_8),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:bamboo_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -4298,7 +2090,9 @@ pub static BLOCKS_BEE_NEST: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -4311,7 +2105,9 @@ pub static BLOCKS_BEEHIVE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:beehive"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -4343,7 +2139,9 @@ pub static BLOCKS_BEETROOTS: LootTable = LootTable {
                         kind: LootEntryKind::Item("minecraft:beetroot"),
                         weight: 1i32,
                         quality: 0i32,
-                        condition: LootCondition::MatchBlock(&LOOT_PREDICATE_9),
+                        condition: LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:beetroots\",\"state\":{\"age\":\"3\"}}",
+                        )),
                         functions: &[],
                     },
                     LootEntry {
@@ -4381,7 +2179,9 @@ pub static BLOCKS_BEETROOTS: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_9),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:beetroots\",\"state\":{\"age\":\"3\"}}",
+            )),
             functions: &[],
         },
     ],
@@ -4461,7 +2261,9 @@ pub static BLOCKS_BIRCH_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:birch_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_10),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:birch_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -4529,8 +2331,12 @@ pub static BLOCKS_BIRCH_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -4589,8 +2395,10 @@ pub static BLOCKS_BIRCH_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -4707,7 +2515,9 @@ pub static BLOCKS_BIRCH_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_11),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:birch_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -4793,7 +2603,9 @@ pub static BLOCKS_BLACK_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:black_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_12),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -4817,7 +2629,9 @@ pub static BLOCKS_BLACK_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_13),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -4825,7 +2639,9 @@ pub static BLOCKS_BLACK_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_14),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -4833,7 +2649,9 @@ pub static BLOCKS_BLACK_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_15),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -4927,7 +2745,9 @@ pub static BLOCKS_BLACK_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_16),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5002,7 +2822,9 @@ pub static BLOCKS_BLACK_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -5018,7 +2840,9 @@ pub static BLOCKS_BLACK_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -5069,7 +2893,9 @@ pub static BLOCKS_BLACK_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_17),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:black_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5131,7 +2957,9 @@ pub static BLOCKS_BLACKSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_18),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blackstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5217,7 +3045,9 @@ pub static BLOCKS_BLUE_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:blue_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_19),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -5241,7 +3071,9 @@ pub static BLOCKS_BLUE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_20),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -5249,7 +3081,9 @@ pub static BLOCKS_BLUE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_21),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -5257,7 +3091,9 @@ pub static BLOCKS_BLUE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_22),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5351,7 +3187,9 @@ pub static BLOCKS_BLUE_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_23),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5410,7 +3248,9 @@ pub static BLOCKS_BLUE_ICE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -5458,7 +3298,9 @@ pub static BLOCKS_BLUE_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -5474,7 +3316,9 @@ pub static BLOCKS_BLUE_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -5525,7 +3369,9 @@ pub static BLOCKS_BLUE_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_24),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:blue_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5581,7 +3427,9 @@ pub static BLOCKS_BOOKSHELF: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:bookshelf"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -5629,7 +3477,9 @@ pub static BLOCKS_BRAIN_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -5642,7 +3492,9 @@ pub static BLOCKS_BRAIN_CORAL_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:brain_coral_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -5676,7 +3528,9 @@ pub static BLOCKS_BRAIN_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -5711,7 +3565,9 @@ pub static BLOCKS_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_25),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5797,7 +3653,9 @@ pub static BLOCKS_BROWN_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:brown_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_26),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -5821,7 +3679,9 @@ pub static BLOCKS_BROWN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_27),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -5829,7 +3689,9 @@ pub static BLOCKS_BROWN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_28),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -5837,7 +3699,9 @@ pub static BLOCKS_BROWN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_29),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -5931,7 +3795,9 @@ pub static BLOCKS_BROWN_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_30),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -6003,7 +3869,9 @@ pub static BLOCKS_BROWN_MUSHROOM_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:brown_mushroom_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -6078,7 +3946,9 @@ pub static BLOCKS_BROWN_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -6094,7 +3964,9 @@ pub static BLOCKS_BROWN_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -6145,7 +4017,9 @@ pub static BLOCKS_BROWN_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_31),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:brown_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -6188,7 +4062,9 @@ pub static BLOCKS_BUBBLE_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -6201,7 +4077,9 @@ pub static BLOCKS_BUBBLE_CORAL_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:bubble_coral_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -6235,7 +4113,9 @@ pub static BLOCKS_BUBBLE_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -6256,8 +4136,10 @@ pub static BLOCKS_BUSH: LootTable = LootTable {
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
         condition: LootCondition::AnyOf(&[
-            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+            LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+            LootCondition::MatchTool(StaticLootPredicate(
+                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+            )),
         ]),
         functions: &[],
     }],
@@ -6326,7 +4208,9 @@ pub static BLOCKS_CALIBRATED_SCULK_SENSOR: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -6339,7 +4223,9 @@ pub static BLOCKS_CAMPFIRE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:campfire"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -6383,7 +4269,9 @@ pub static BLOCKS_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_32),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -6391,7 +4279,9 @@ pub static BLOCKS_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_33),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -6399,7 +4289,9 @@ pub static BLOCKS_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_34),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -6463,7 +4355,9 @@ pub static BLOCKS_CARROTS: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_35),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:carrots\",\"state\":{\"age\":\"7\"}}",
+            )),
             functions: &[],
         },
     ],
@@ -6532,7 +4426,9 @@ pub static BLOCKS_CAVE_VINES: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchBlock(&LOOT_PREDICATE_36),
+        condition: LootCondition::MatchBlock(StaticLootPredicate(
+            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cave_vines\",\"state\":{\"berries\":\"true\"}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -6548,7 +4444,9 @@ pub static BLOCKS_CAVE_VINES_PLANT: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchBlock(&LOOT_PREDICATE_37),
+        condition: LootCondition::MatchBlock(StaticLootPredicate(
+            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cave_vines_plant\",\"state\":{\"berries\":\"true\"}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -6575,7 +4473,9 @@ pub static BLOCKS_CHERRY_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:cherry_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_38),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cherry_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -6643,8 +4543,12 @@ pub static BLOCKS_CHERRY_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -6703,8 +4607,10 @@ pub static BLOCKS_CHERRY_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -6821,7 +4727,9 @@ pub static BLOCKS_CHERRY_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_39),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cherry_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -6928,7 +4836,9 @@ pub static BLOCKS_CHISELED_BOOKSHELF: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -7151,7 +5061,7 @@ pub static BLOCKS_CHORUS_FLOWER: LootTable = LootTable {
                 LootCondition::SurvivesExplosion,
                 LootCondition::EntityProperties {
                     target: LootEntityTarget::This,
-                    predicate: &LOOT_PREDICATE_40,
+                    predicate: StaticLootPredicate("{}"),
                 },
             ]),
             functions: &[],
@@ -7226,7 +5136,9 @@ pub static BLOCKS_CINNABAR_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_41),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cinnabar_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -7304,7 +5216,9 @@ pub static BLOCKS_CINNABAR_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_42),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cinnabar_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -7360,7 +5274,9 @@ pub static BLOCKS_CLAY: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:clay"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -7437,7 +5353,9 @@ pub static BLOCKS_COAL_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:coal_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -7517,7 +5435,9 @@ pub static BLOCKS_COBBLED_DEEPSLATE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_43),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cobbled_deepslate_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -7595,7 +5515,9 @@ pub static BLOCKS_COBBLESTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_44),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cobblestone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -7652,8 +5574,12 @@ pub static BLOCKS_COBWEB: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AnyOf(&[
-                        LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                        LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                        )),
                     ]),
                     functions: &[],
                 },
@@ -7691,7 +5617,9 @@ pub static BLOCKS_COCOA: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_45),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cocoa\",\"state\":{\"age\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -7752,7 +5680,9 @@ pub static BLOCKS_COMPOSTER: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_46),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:composter\",\"state\":{\"level\":\"8\"}}",
+            )),
             functions: &[],
         },
     ],
@@ -7860,7 +5790,9 @@ pub static BLOCKS_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_47),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -7926,7 +5858,9 @@ pub static BLOCKS_COPPER_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:copper_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -8139,7 +6073,9 @@ pub static BLOCKS_CREAKING_HEART: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:creaking_heart"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -8232,7 +6168,9 @@ pub static BLOCKS_CRIMSON_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:crimson_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_48),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:crimson_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -8330,7 +6268,9 @@ pub static BLOCKS_CRIMSON_NYLIUM: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:crimson_nylium"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -8447,7 +6387,9 @@ pub static BLOCKS_CRIMSON_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_49),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:crimson_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -8557,7 +6499,9 @@ pub static BLOCKS_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_50),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -8619,7 +6563,9 @@ pub static BLOCKS_CUT_RED_SANDSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_51),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cut_red_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -8665,7 +6611,9 @@ pub static BLOCKS_CUT_SANDSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_52),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cut_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -8703,7 +6651,9 @@ pub static BLOCKS_CYAN_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:cyan_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_53),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -8727,7 +6677,9 @@ pub static BLOCKS_CYAN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_54),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -8735,7 +6687,9 @@ pub static BLOCKS_CYAN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_55),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -8743,7 +6697,9 @@ pub static BLOCKS_CYAN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_56),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -8837,7 +6793,9 @@ pub static BLOCKS_CYAN_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_57),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -8912,7 +6870,9 @@ pub static BLOCKS_CYAN_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -8928,7 +6888,9 @@ pub static BLOCKS_CYAN_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -8979,7 +6941,9 @@ pub static BLOCKS_CYAN_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_58),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:cyan_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -9065,7 +7029,9 @@ pub static BLOCKS_DARK_OAK_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:dark_oak_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_59),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:dark_oak_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -9133,8 +7099,12 @@ pub static BLOCKS_DARK_OAK_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -9193,8 +7163,10 @@ pub static BLOCKS_DARK_OAK_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -9221,8 +7193,10 @@ pub static BLOCKS_DARK_OAK_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -9339,7 +7313,9 @@ pub static BLOCKS_DARK_OAK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_60),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:dark_oak_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -9433,7 +7409,9 @@ pub static BLOCKS_DARK_PRISMARINE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_61),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:dark_prismarine_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -9492,7 +7470,9 @@ pub static BLOCKS_DEAD_BRAIN_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9524,7 +7504,9 @@ pub static BLOCKS_DEAD_BRAIN_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9540,7 +7522,9 @@ pub static BLOCKS_DEAD_BUBBLE_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9572,7 +7556,9 @@ pub static BLOCKS_DEAD_BUBBLE_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9585,7 +7571,9 @@ pub static BLOCKS_DEAD_BUSH: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:dead_bush"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"items\":\"minecraft:shears\"}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -9636,7 +7624,9 @@ pub static BLOCKS_DEAD_FIRE_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9668,7 +7658,9 @@ pub static BLOCKS_DEAD_FIRE_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9684,7 +7676,9 @@ pub static BLOCKS_DEAD_HORN_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9716,7 +7710,9 @@ pub static BLOCKS_DEAD_HORN_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9732,7 +7728,9 @@ pub static BLOCKS_DEAD_TUBE_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9764,7 +7762,9 @@ pub static BLOCKS_DEAD_TUBE_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -9777,7 +7777,9 @@ pub static BLOCKS_DECORATED_POT: LootTable = LootTable {
                     kind: LootEntryKind::Dynamic("minecraft:sherds"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_62),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:decorated_pot\",\"state\":{\"cracked\":\"true\"}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -9808,7 +7810,9 @@ pub static BLOCKS_DEEPSLATE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -9845,7 +7849,9 @@ pub static BLOCKS_DEEPSLATE_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_63),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:deepslate_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -9917,7 +7923,9 @@ pub static BLOCKS_DEEPSLATE_COAL_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_coal_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -9959,7 +7967,9 @@ pub static BLOCKS_DEEPSLATE_COPPER_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_copper_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10012,7 +8022,9 @@ pub static BLOCKS_DEEPSLATE_DIAMOND_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_diamond_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10054,7 +8066,9 @@ pub static BLOCKS_DEEPSLATE_EMERALD_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_emerald_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10096,7 +8110,9 @@ pub static BLOCKS_DEEPSLATE_GOLD_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_gold_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10138,7 +8154,9 @@ pub static BLOCKS_DEEPSLATE_IRON_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_iron_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10180,7 +8198,9 @@ pub static BLOCKS_DEEPSLATE_LAPIS_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_lapis_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10233,7 +8253,9 @@ pub static BLOCKS_DEEPSLATE_REDSTONE_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:deepslate_redstone_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10294,7 +8316,9 @@ pub static BLOCKS_DEEPSLATE_TILE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_64),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:deepslate_tile_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -10398,7 +8422,9 @@ pub static BLOCKS_DIAMOND_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:diamond_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10462,7 +8488,9 @@ pub static BLOCKS_DIORITE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_65),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:diorite_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -10678,7 +8706,9 @@ pub static BLOCKS_EMERALD_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:emerald_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10774,7 +8804,9 @@ pub static BLOCKS_END_STONE_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_66),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:end_stone_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -10846,7 +8878,9 @@ pub static BLOCKS_ENDER_CHEST: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:ender_chest"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -10985,7 +9019,9 @@ pub static BLOCKS_EXPOSED_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:exposed_copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_67),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:exposed_copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -11089,7 +9125,9 @@ pub static BLOCKS_EXPOSED_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_68),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:exposed_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -11161,7 +9199,9 @@ pub static BLOCKS_FERN: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:fern"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"items\":\"minecraft:shears\"}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -11212,7 +9252,9 @@ pub static BLOCKS_FIRE_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -11225,7 +9267,9 @@ pub static BLOCKS_FIRE_CORAL_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:fire_coral_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -11259,7 +9303,9 @@ pub static BLOCKS_FIRE_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -11338,8 +9384,12 @@ pub static BLOCKS_FLOWERING_AZALEA_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -11398,8 +9448,10 @@ pub static BLOCKS_FLOWERING_AZALEA_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -11438,7 +9490,9 @@ pub static BLOCKS_GILDED_BLACKSTONE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:gilded_blackstone"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -11500,7 +9554,9 @@ pub static BLOCKS_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -11516,7 +9572,9 @@ pub static BLOCKS_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -11527,7 +9585,9 @@ pub static BLOCKS_GLOW_LICHEN: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:glow_lichen"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+            condition: LootCondition::MatchTool(StaticLootPredicate(
+                "{\"items\":\"minecraft:shears\"}",
+            )),
             functions: &[
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11535,7 +9595,9 @@ pub static BLOCKS_GLOW_LICHEN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_69),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"down\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11543,7 +9605,9 @@ pub static BLOCKS_GLOW_LICHEN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_70),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"up\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11551,7 +9615,9 @@ pub static BLOCKS_GLOW_LICHEN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_71),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"north\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11559,7 +9625,9 @@ pub static BLOCKS_GLOW_LICHEN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_72),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"south\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11567,7 +9635,9 @@ pub static BLOCKS_GLOW_LICHEN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_73),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"west\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11575,7 +9645,9 @@ pub static BLOCKS_GLOW_LICHEN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_74),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:glow_lichen\",\"state\":{\"east\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11607,7 +9679,9 @@ pub static BLOCKS_GLOWSTONE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:glowstone"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -11686,7 +9760,9 @@ pub static BLOCKS_GOLD_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:gold_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -11766,7 +9842,9 @@ pub static BLOCKS_GRANITE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_75),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:granite_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -11822,7 +9900,9 @@ pub static BLOCKS_GRASS_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:grass_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -11853,7 +9933,9 @@ pub static BLOCKS_GRAVEL: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:gravel"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -11916,7 +9998,9 @@ pub static BLOCKS_GRAY_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:gray_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_76),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -11940,7 +10024,9 @@ pub static BLOCKS_GRAY_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_77),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11948,7 +10034,9 @@ pub static BLOCKS_GRAY_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_78),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -11956,7 +10044,9 @@ pub static BLOCKS_GRAY_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_79),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -12050,7 +10140,9 @@ pub static BLOCKS_GRAY_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_80),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -12125,7 +10217,9 @@ pub static BLOCKS_GRAY_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12141,7 +10235,9 @@ pub static BLOCKS_GRAY_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12192,7 +10288,9 @@ pub static BLOCKS_GRAY_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_81),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:gray_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -12246,7 +10344,9 @@ pub static BLOCKS_GREEN_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:green_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_82),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -12270,7 +10370,9 @@ pub static BLOCKS_GREEN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_83),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -12278,7 +10380,9 @@ pub static BLOCKS_GREEN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_84),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -12286,7 +10390,9 @@ pub static BLOCKS_GREEN_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_85),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -12380,7 +10486,9 @@ pub static BLOCKS_GREEN_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_86),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -12455,7 +10563,9 @@ pub static BLOCKS_GREEN_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12471,7 +10581,9 @@ pub static BLOCKS_GREEN_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12522,7 +10634,9 @@ pub static BLOCKS_GREEN_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_87),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:green_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -12581,7 +10695,9 @@ pub static BLOCKS_HANGING_ROOTS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"items\":\"minecraft:shears\"}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12693,7 +10809,9 @@ pub static BLOCKS_HORN_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12706,7 +10824,9 @@ pub static BLOCKS_HORN_CORAL_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:horn_coral_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -12740,7 +10860,9 @@ pub static BLOCKS_HORN_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12756,7 +10878,9 @@ pub static BLOCKS_ICE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12772,7 +10896,9 @@ pub static BLOCKS_INFESTED_CHISELED_STONE_BRICKS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12788,7 +10914,9 @@ pub static BLOCKS_INFESTED_COBBLESTONE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12804,7 +10932,9 @@ pub static BLOCKS_INFESTED_CRACKED_STONE_BRICKS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12820,7 +10950,9 @@ pub static BLOCKS_INFESTED_DEEPSLATE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12836,7 +10968,9 @@ pub static BLOCKS_INFESTED_MOSSY_STONE_BRICKS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12852,7 +10986,9 @@ pub static BLOCKS_INFESTED_STONE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12868,7 +11004,9 @@ pub static BLOCKS_INFESTED_STONE_BRICKS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -12927,7 +11065,9 @@ pub static BLOCKS_IRON_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:iron_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_88),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:iron_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -12945,7 +11085,9 @@ pub static BLOCKS_IRON_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:iron_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -13049,7 +11191,9 @@ pub static BLOCKS_JUNGLE_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:jungle_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_89),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:jungle_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -13117,8 +11261,12 @@ pub static BLOCKS_JUNGLE_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -13183,8 +11331,10 @@ pub static BLOCKS_JUNGLE_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -13301,7 +11451,9 @@ pub static BLOCKS_JUNGLE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_90),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:jungle_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -13453,7 +11605,9 @@ pub static BLOCKS_LAPIS_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:lapis_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -13509,7 +11663,9 @@ pub static BLOCKS_LARGE_AMETHYST_BUD: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -13523,7 +11679,9 @@ pub static BLOCKS_LARGE_FERN: LootTable = LootTable {
                         kind: LootEntryKind::Item("minecraft:fern"),
                         weight: 1i32,
                         quality: 0i32,
-                        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+                        condition: LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
                         functions: &[LootFunction {
                             kind: LootFunctionKind::SetCount {
                                 count: LootNumberProvider::Constant(2f64),
@@ -13552,10 +11710,14 @@ pub static BLOCKS_LARGE_FERN: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::AllOf(&[
-                LootCondition::MatchBlock(&LOOT_PREDICATE_91),
+                LootCondition::MatchBlock(StaticLootPredicate(
+                    "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"lower\"}}",
+                )),
                 LootCondition::LocationCheck(&LootLocationCheck {
                     offset: [0i32, 1i32, 0i32],
-                    predicate: &LOOT_PREDICATE_92,
+                    predicate: StaticLootPredicate(
+                        "{\"block\":{\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"upper\"}}}",
+                    ),
                 }),
             ]),
             functions: &[],
@@ -13567,7 +11729,9 @@ pub static BLOCKS_LARGE_FERN: LootTable = LootTable {
                         kind: LootEntryKind::Item("minecraft:fern"),
                         weight: 1i32,
                         quality: 0i32,
-                        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+                        condition: LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
                         functions: &[LootFunction {
                             kind: LootFunctionKind::SetCount {
                                 count: LootNumberProvider::Constant(2f64),
@@ -13596,10 +11760,14 @@ pub static BLOCKS_LARGE_FERN: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::AllOf(&[
-                LootCondition::MatchBlock(&LOOT_PREDICATE_93),
+                LootCondition::MatchBlock(StaticLootPredicate(
+                    "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"upper\"}}",
+                )),
                 LootCondition::LocationCheck(&LootLocationCheck {
                     offset: [0i32, -1i32, 0i32],
-                    predicate: &LOOT_PREDICATE_94,
+                    predicate: StaticLootPredicate(
+                        "{\"block\":{\"blocks\":\"minecraft:large_fern\",\"state\":{\"half\":\"lower\"}}}",
+                    ),
                 }),
             ]),
             functions: &[],
@@ -13637,7 +11805,9 @@ pub static BLOCKS_LEAF_LITTER: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_95),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"1\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -13645,7 +11815,9 @@ pub static BLOCKS_LEAF_LITTER: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_96),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -13653,7 +11825,9 @@ pub static BLOCKS_LEAF_LITTER: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_97),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -13661,7 +11835,9 @@ pub static BLOCKS_LEAF_LITTER: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_98),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:leaf_litter\",\"state\":{\"segment_amount\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -13731,7 +11907,9 @@ pub static BLOCKS_LIGHT_BLUE_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:light_blue_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_99),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -13755,7 +11933,9 @@ pub static BLOCKS_LIGHT_BLUE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_100),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -13763,7 +11943,9 @@ pub static BLOCKS_LIGHT_BLUE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_101),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -13771,7 +11953,9 @@ pub static BLOCKS_LIGHT_BLUE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_102),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -13865,7 +12049,9 @@ pub static BLOCKS_LIGHT_BLUE_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_103),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -13940,7 +12126,9 @@ pub static BLOCKS_LIGHT_BLUE_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -13956,7 +12144,9 @@ pub static BLOCKS_LIGHT_BLUE_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -14007,7 +12197,9 @@ pub static BLOCKS_LIGHT_BLUE_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_104),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_blue_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14061,7 +12253,9 @@ pub static BLOCKS_LIGHT_GRAY_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:light_gray_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_105),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -14085,7 +12279,9 @@ pub static BLOCKS_LIGHT_GRAY_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_106),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -14093,7 +12289,9 @@ pub static BLOCKS_LIGHT_GRAY_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_107),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -14101,7 +12299,9 @@ pub static BLOCKS_LIGHT_GRAY_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_108),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14195,7 +12395,9 @@ pub static BLOCKS_LIGHT_GRAY_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_109),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14270,7 +12472,9 @@ pub static BLOCKS_LIGHT_GRAY_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -14286,7 +12490,9 @@ pub static BLOCKS_LIGHT_GRAY_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -14337,7 +12543,9 @@ pub static BLOCKS_LIGHT_GRAY_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_110),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:light_gray_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14407,7 +12615,9 @@ pub static BLOCKS_LILAC: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:lilac"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_111),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lilac\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -14471,7 +12681,9 @@ pub static BLOCKS_LIME_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:lime_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_112),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -14495,7 +12707,9 @@ pub static BLOCKS_LIME_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_113),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -14503,7 +12717,9 @@ pub static BLOCKS_LIME_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_114),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -14511,7 +12727,9 @@ pub static BLOCKS_LIME_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_115),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14605,7 +12823,9 @@ pub static BLOCKS_LIME_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_116),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14680,7 +12900,9 @@ pub static BLOCKS_LIME_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -14696,7 +12918,9 @@ pub static BLOCKS_LIME_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -14747,7 +12971,9 @@ pub static BLOCKS_LIME_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_117),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lime_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14833,7 +13059,9 @@ pub static BLOCKS_MAGENTA_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:magenta_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_118),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -14857,7 +13085,9 @@ pub static BLOCKS_MAGENTA_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_119),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -14865,7 +13095,9 @@ pub static BLOCKS_MAGENTA_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_120),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -14873,7 +13105,9 @@ pub static BLOCKS_MAGENTA_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_121),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -14967,7 +13201,9 @@ pub static BLOCKS_MAGENTA_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_122),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -15042,7 +13278,9 @@ pub static BLOCKS_MAGENTA_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -15058,7 +13296,9 @@ pub static BLOCKS_MAGENTA_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -15109,7 +13349,9 @@ pub static BLOCKS_MAGENTA_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_123),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:magenta_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -15179,7 +13421,9 @@ pub static BLOCKS_MANGROVE_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:mangrove_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_124),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mangrove_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -15246,8 +13490,12 @@ pub static BLOCKS_MANGROVE_LEAVES: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AnyOf(&[
-                        LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                        LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                        )),
                     ]),
                     functions: &[],
                 },
@@ -15350,7 +13598,9 @@ pub static BLOCKS_MANGROVE_PROPAGULE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchBlock(&LOOT_PREDICATE_125),
+        condition: LootCondition::MatchBlock(StaticLootPredicate(
+            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mangrove_propagule\",\"state\":{\"age\":\"4\"}}",
+        )),
         functions: &[],
     }],
     functions: &[LootFunction {
@@ -15421,7 +13671,9 @@ pub static BLOCKS_MANGROVE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_126),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mangrove_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -15496,7 +13748,9 @@ pub static BLOCKS_MEDIUM_AMETHYST_BUD: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -15509,7 +13763,9 @@ pub static BLOCKS_MELON: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:melon"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -15581,7 +13837,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_127),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"0\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -15592,7 +13850,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_128),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"1\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -15603,7 +13863,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_129),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -15614,7 +13876,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_130),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -15625,7 +13889,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_131),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -15636,7 +13902,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_132),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"5\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -15647,7 +13915,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_133),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"6\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -15658,7 +13928,9 @@ pub static BLOCKS_MELON_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_134),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:melon_stem\",\"state\":{\"age\":\"7\"}}",
+                    )),
                 },
             ],
         }],
@@ -15735,7 +14007,9 @@ pub static BLOCKS_MOSSY_COBBLESTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_135),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mossy_cobblestone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -15797,7 +14071,9 @@ pub static BLOCKS_MOSSY_STONE_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_136),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mossy_stone_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -15891,7 +14167,9 @@ pub static BLOCKS_MUD_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_137),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:mud_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -15982,7 +14260,9 @@ pub static BLOCKS_MUSHROOM_STEM: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -15995,7 +14275,9 @@ pub static BLOCKS_MYCELIUM: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:mycelium"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -16048,7 +14330,9 @@ pub static BLOCKS_NETHER_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_138),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:nether_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -16120,7 +14404,9 @@ pub static BLOCKS_NETHER_GOLD_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:nether_gold_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -16177,7 +14463,9 @@ pub static BLOCKS_NETHER_QUARTZ_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:nether_quartz_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -16222,7 +14510,9 @@ pub static BLOCKS_NETHER_SPROUTS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"items\":\"minecraft:shears\"}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -16244,12 +14534,16 @@ pub static BLOCKS_NETHER_WART: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_139),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:nether_wart\",\"state\":{\"age\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ApplyBonus(LootBonusFormula::UniformBonusCount(1i32)),
                     enchantment: Some("minecraft:fortune"),
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_139),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:nether_wart\",\"state\":{\"age\":\"3\"}}",
+                    )),
                 },
             ],
         }],
@@ -16350,7 +14644,9 @@ pub static BLOCKS_OAK_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:oak_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_140),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oak_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -16418,8 +14714,12 @@ pub static BLOCKS_OAK_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -16478,8 +14778,10 @@ pub static BLOCKS_OAK_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -16506,8 +14808,10 @@ pub static BLOCKS_OAK_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -16624,7 +14928,9 @@ pub static BLOCKS_OAK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_141),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oak_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -16774,7 +15080,9 @@ pub static BLOCKS_ORANGE_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:orange_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_142),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -16798,7 +15106,9 @@ pub static BLOCKS_ORANGE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_143),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -16806,7 +15116,9 @@ pub static BLOCKS_ORANGE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_144),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -16814,7 +15126,9 @@ pub static BLOCKS_ORANGE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_145),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -16908,7 +15222,9 @@ pub static BLOCKS_ORANGE_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_146),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -16966,8 +15282,12 @@ pub static BLOCKS_ORANGE_POPLAR_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -17026,8 +15346,10 @@ pub static BLOCKS_ORANGE_POPLAR_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -17061,7 +15383,9 @@ pub static BLOCKS_ORANGE_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -17077,7 +15401,9 @@ pub static BLOCKS_ORANGE_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -17144,7 +15470,9 @@ pub static BLOCKS_ORANGE_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_147),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:orange_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -17294,7 +15622,9 @@ pub static BLOCKS_OXIDIZED_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:oxidized_copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_148),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oxidized_copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -17398,7 +15728,9 @@ pub static BLOCKS_OXIDIZED_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_149),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:oxidized_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -17457,7 +15789,9 @@ pub static BLOCKS_PACKED_ICE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -17490,8 +15824,10 @@ pub static BLOCKS_PALE_HANGING_MOSS: LootTable = LootTable {
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
         condition: LootCondition::AnyOf(&[
-            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+            LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+            LootCondition::MatchTool(StaticLootPredicate(
+                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+            )),
         ]),
         functions: &[],
     }],
@@ -17519,7 +15855,9 @@ pub static BLOCKS_PALE_MOSS_CARPET: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:pale_moss_carpet"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_150),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pale_moss_carpet\",\"state\":{\"bottom\":\"true\"}}",
+            )),
             functions: &[LootFunction {
                 kind: LootFunctionKind::ExplosionDecay,
                 enchantment: None,
@@ -17555,7 +15893,9 @@ pub static BLOCKS_PALE_OAK_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:pale_oak_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_151),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pale_oak_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -17623,8 +15963,12 @@ pub static BLOCKS_PALE_OAK_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -17683,8 +16027,10 @@ pub static BLOCKS_PALE_OAK_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -17801,7 +16147,9 @@ pub static BLOCKS_PALE_OAK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_152),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pale_oak_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -17887,7 +16235,9 @@ pub static BLOCKS_PEONY: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:peony"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_153),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:peony\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -17911,7 +16261,9 @@ pub static BLOCKS_PETRIFIED_OAK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_154),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:petrified_oak_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -17965,7 +16317,9 @@ pub static BLOCKS_PINK_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:pink_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_155),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -17989,7 +16343,9 @@ pub static BLOCKS_PINK_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_156),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -17997,7 +16353,9 @@ pub static BLOCKS_PINK_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_157),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -18005,7 +16363,9 @@ pub static BLOCKS_PINK_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_158),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18099,7 +16459,9 @@ pub static BLOCKS_PINK_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_159),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18161,7 +16523,9 @@ pub static BLOCKS_PINK_PETALS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_160),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"1\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -18169,7 +16533,9 @@ pub static BLOCKS_PINK_PETALS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_161),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -18177,7 +16543,9 @@ pub static BLOCKS_PINK_PETALS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_162),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -18185,7 +16553,9 @@ pub static BLOCKS_PINK_PETALS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_163),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_petals\",\"state\":{\"flower_amount\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18228,7 +16598,9 @@ pub static BLOCKS_PINK_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -18244,7 +16616,9 @@ pub static BLOCKS_PINK_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -18311,7 +16685,9 @@ pub static BLOCKS_PINK_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_164),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pink_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18368,8 +16744,12 @@ pub static BLOCKS_PITCHER_CROP: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AllOf(&[
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_165),
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_166),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"0\"}}",
+                        )),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"half\":\"lower\"}}",
+                        )),
                     ]),
                     functions: &[LootFunction {
                         kind: LootFunctionKind::SetCount {
@@ -18385,8 +16765,12 @@ pub static BLOCKS_PITCHER_CROP: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AllOf(&[
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_167),
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_166),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"1\"}}",
+                        )),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"half\":\"lower\"}}",
+                        )),
                     ]),
                     functions: &[LootFunction {
                         kind: LootFunctionKind::SetCount {
@@ -18402,8 +16786,12 @@ pub static BLOCKS_PITCHER_CROP: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AllOf(&[
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_168),
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_166),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"2\"}}",
+                        )),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"half\":\"lower\"}}",
+                        )),
                     ]),
                     functions: &[LootFunction {
                         kind: LootFunctionKind::SetCount {
@@ -18419,8 +16807,12 @@ pub static BLOCKS_PITCHER_CROP: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AllOf(&[
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_169),
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_166),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"3\"}}",
+                        )),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"half\":\"lower\"}}",
+                        )),
                     ]),
                     functions: &[LootFunction {
                         kind: LootFunctionKind::SetCount {
@@ -18436,8 +16828,12 @@ pub static BLOCKS_PITCHER_CROP: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AllOf(&[
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_170),
-                        LootCondition::MatchBlock(&LOOT_PREDICATE_166),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"age\":\"4\"}}",
+                        )),
+                        LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_crop\",\"state\":{\"half\":\"lower\"}}",
+                        )),
                     ]),
                     functions: &[LootFunction {
                         kind: LootFunctionKind::SetCount {
@@ -18471,7 +16867,9 @@ pub static BLOCKS_PITCHER_PLANT: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:pitcher_plant"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_171),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pitcher_plant\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -18509,7 +16907,9 @@ pub static BLOCKS_PODZOL: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:podzol"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -18578,7 +16978,9 @@ pub static BLOCKS_POLISHED_ANDESITE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_172),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_andesite_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18656,7 +17058,9 @@ pub static BLOCKS_POLISHED_BLACKSTONE_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_173),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_blackstone_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18766,7 +17170,9 @@ pub static BLOCKS_POLISHED_BLACKSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_174),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_blackstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18844,7 +17250,9 @@ pub static BLOCKS_POLISHED_CINNABAR_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_175),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_cinnabar_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -18922,7 +17330,9 @@ pub static BLOCKS_POLISHED_DEEPSLATE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_176),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_deepslate_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -19000,7 +17410,9 @@ pub static BLOCKS_POLISHED_DIORITE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_177),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_diorite_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -19062,7 +17474,9 @@ pub static BLOCKS_POLISHED_GRANITE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_178),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_granite_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -19124,7 +17538,9 @@ pub static BLOCKS_POLISHED_SULFUR_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_179),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_sulfur_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -19202,7 +17618,9 @@ pub static BLOCKS_POLISHED_TUFF_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_180),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:polished_tuff_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -19272,7 +17690,9 @@ pub static BLOCKS_POPLAR_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:poplar_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_181),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:poplar_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -19440,7 +17860,9 @@ pub static BLOCKS_POPLAR_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_182),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:poplar_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -19552,7 +17974,9 @@ pub static BLOCKS_POTATOES: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_183),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:potatoes\",\"state\":{\"age\":\"7\"}}",
+            )),
             functions: &[],
         },
         LootPool {
@@ -19565,7 +17989,9 @@ pub static BLOCKS_POTATOES: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_183),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:potatoes\",\"state\":{\"age\":\"7\"}}",
+            )),
             functions: &[],
         },
     ],
@@ -20866,7 +19292,9 @@ pub static BLOCKS_PRISMARINE_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_184),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:prismarine_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -20928,7 +19356,9 @@ pub static BLOCKS_PRISMARINE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_185),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:prismarine_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21009,7 +19439,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_186),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"0\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21020,7 +19452,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_187),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"1\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21031,7 +19465,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_188),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21042,7 +19478,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_189),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21053,7 +19491,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_190),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21064,7 +19504,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_191),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"5\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21075,7 +19517,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_192),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"6\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21086,7 +19530,9 @@ pub static BLOCKS_PUMPKIN_STEM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_193),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:pumpkin_stem\",\"state\":{\"age\":\"7\"}}",
+                    )),
                 },
             ],
         }],
@@ -21123,7 +19569,9 @@ pub static BLOCKS_PURPLE_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:purple_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_194),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -21147,7 +19595,9 @@ pub static BLOCKS_PURPLE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_195),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21155,7 +19605,9 @@ pub static BLOCKS_PURPLE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_196),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21163,7 +19615,9 @@ pub static BLOCKS_PURPLE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_197),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21257,7 +19711,9 @@ pub static BLOCKS_PURPLE_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_198),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21332,7 +19788,9 @@ pub static BLOCKS_PURPLE_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -21348,7 +19806,9 @@ pub static BLOCKS_PURPLE_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -21399,7 +19859,9 @@ pub static BLOCKS_PURPLE_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_199),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purple_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21477,7 +19939,9 @@ pub static BLOCKS_PURPUR_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_200),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:purpur_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21571,7 +20035,9 @@ pub static BLOCKS_QUARTZ_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_201),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:quartz_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21689,7 +20155,9 @@ pub static BLOCKS_RED_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:red_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_202),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -21713,7 +20181,9 @@ pub static BLOCKS_RED_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_203),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21721,7 +20191,9 @@ pub static BLOCKS_RED_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_204),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -21729,7 +20201,9 @@ pub static BLOCKS_RED_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_205),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21823,7 +20297,9 @@ pub static BLOCKS_RED_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_206),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -21895,7 +20371,9 @@ pub static BLOCKS_RED_MUSHROOM_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:red_mushroom_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -21957,7 +20435,9 @@ pub static BLOCKS_RED_NETHER_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_207),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_nether_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -22031,8 +20511,12 @@ pub static BLOCKS_RED_POPLAR_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -22091,8 +20575,10 @@ pub static BLOCKS_RED_POPLAR_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -22145,7 +20631,9 @@ pub static BLOCKS_RED_SANDSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_208),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -22236,7 +20724,9 @@ pub static BLOCKS_RED_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -22252,7 +20742,9 @@ pub static BLOCKS_RED_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -22319,7 +20811,9 @@ pub static BLOCKS_RED_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_209),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:red_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -22391,7 +20885,9 @@ pub static BLOCKS_REDSTONE_ORE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:redstone_ore"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -22520,7 +21016,9 @@ pub static BLOCKS_RESIN_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_210),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -22598,7 +21096,9 @@ pub static BLOCKS_RESIN_CLUMP: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_211),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"down\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22606,7 +21106,9 @@ pub static BLOCKS_RESIN_CLUMP: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_212),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"up\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22614,7 +21116,9 @@ pub static BLOCKS_RESIN_CLUMP: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_213),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"north\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22622,7 +21126,9 @@ pub static BLOCKS_RESIN_CLUMP: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_214),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"south\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22630,7 +21136,9 @@ pub static BLOCKS_RESIN_CLUMP: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_215),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"west\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22638,7 +21146,9 @@ pub static BLOCKS_RESIN_CLUMP: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_216),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:resin_clump\",\"state\":{\"east\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22700,7 +21210,9 @@ pub static BLOCKS_ROSE_BUSH: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:rose_bush"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_217),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:rose_bush\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -22756,7 +21268,9 @@ pub static BLOCKS_SANDSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_218),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sandstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -22831,7 +21345,9 @@ pub static BLOCKS_SCULK: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -22847,7 +21363,9 @@ pub static BLOCKS_SCULK_CATALYST: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -22863,7 +21381,9 @@ pub static BLOCKS_SCULK_SENSOR: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -22879,7 +21399,9 @@ pub static BLOCKS_SCULK_SHRIEKER: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -22890,7 +21412,9 @@ pub static BLOCKS_SCULK_VEIN: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:sculk_vein"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+            condition: LootCondition::MatchTool(StaticLootPredicate(
+                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+            )),
             functions: &[
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22898,7 +21422,9 @@ pub static BLOCKS_SCULK_VEIN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_219),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"down\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22906,7 +21432,9 @@ pub static BLOCKS_SCULK_VEIN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_220),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"up\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22914,7 +21442,9 @@ pub static BLOCKS_SCULK_VEIN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_221),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"north\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22922,7 +21452,9 @@ pub static BLOCKS_SCULK_VEIN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_222),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"south\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22930,7 +21462,9 @@ pub static BLOCKS_SCULK_VEIN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_223),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"west\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22938,7 +21472,9 @@ pub static BLOCKS_SCULK_VEIN: LootTable = LootTable {
                         add: true,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_224),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sculk_vein\",\"state\":{\"east\":\"true\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -22970,7 +21506,9 @@ pub static BLOCKS_SEA_LANTERN: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:sea_lantern"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -23039,7 +21577,9 @@ pub static BLOCKS_SEA_PICKLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_225),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sea_pickle\",\"state\":{\"pickles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -23047,7 +21587,9 @@ pub static BLOCKS_SEA_PICKLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_226),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sea_pickle\",\"state\":{\"pickles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -23055,7 +21597,9 @@ pub static BLOCKS_SEA_PICKLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_227),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sea_pickle\",\"state\":{\"pickles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -23082,7 +21626,9 @@ pub static BLOCKS_SEAGRASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"items\":\"minecraft:shears\"}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -23101,7 +21647,9 @@ pub static BLOCKS_SHELF_MUSHROOM: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_228),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:shelf_mushroom\",\"state\":{\"age\":\"1\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -23129,8 +21677,10 @@ pub static BLOCKS_SHORT_DRY_GRASS: LootTable = LootTable {
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
         condition: LootCondition::AnyOf(&[
-            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+            LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+            LootCondition::MatchTool(StaticLootPredicate(
+                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+            )),
         ]),
         functions: &[],
     }],
@@ -23144,7 +21694,9 @@ pub static BLOCKS_SHORT_GRASS: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:short_grass"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"items\":\"minecraft:shears\"}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -23255,7 +21807,9 @@ pub static BLOCKS_SMALL_AMETHYST_BUD: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -23271,7 +21825,9 @@ pub static BLOCKS_SMALL_DRIPLEAF: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"items\":\"minecraft:shears\"}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -23354,7 +21910,9 @@ pub static BLOCKS_SMOOTH_QUARTZ_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_229),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_quartz_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -23416,7 +21974,9 @@ pub static BLOCKS_SMOOTH_RED_SANDSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_230),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_red_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -23478,7 +22038,9 @@ pub static BLOCKS_SMOOTH_SANDSTONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_231),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_sandstone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -23540,7 +22102,9 @@ pub static BLOCKS_SMOOTH_STONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_232),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:smooth_stone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -23582,7 +22146,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_233),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"1\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(1f64),
@@ -23596,7 +22162,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_234),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"2\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(2f64),
@@ -23610,7 +22178,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_235),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"3\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(3f64),
@@ -23624,7 +22194,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_236),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"4\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(4f64),
@@ -23638,7 +22210,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_237),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"5\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(5f64),
@@ -23652,7 +22226,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_238),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"6\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(6f64),
@@ -23666,7 +22242,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_239),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"7\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(7f64),
@@ -23680,7 +22258,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snowball"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_240),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"8\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(8f64),
@@ -23694,7 +22274,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::Inverted(&LootCondition::MatchTool(
-                        &LOOT_PREDICATE_2,
+                        StaticLootPredicate(
+                            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                        ),
                     )),
                     functions: &[],
                 },
@@ -23704,7 +22286,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snow"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_233),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"1\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(1f64),
@@ -23718,7 +22302,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snow"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_234),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"2\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(2f64),
@@ -23732,7 +22318,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snow"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_235),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"3\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(3f64),
@@ -23746,7 +22334,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snow"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_236),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"4\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(4f64),
@@ -23760,7 +22350,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snow"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_237),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"5\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(5f64),
@@ -23774,7 +22366,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snow"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_238),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"6\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(6f64),
@@ -23788,7 +22382,9 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
                             kind: LootEntryKind::Item("minecraft:snow"),
                             weight: 1i32,
                             quality: 0i32,
-                            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_239),
+                            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:snow\",\"state\":{\"layers\":\"7\"}}",
+                            )),
                             functions: &[LootFunction {
                                 kind: LootFunctionKind::SetCount {
                                     count: LootNumberProvider::Constant(7f64),
@@ -23821,7 +22417,7 @@ pub static BLOCKS_SNOW: LootTable = LootTable {
         bonus_rolls: LootNumberProvider::Constant(0f64),
         condition: LootCondition::EntityProperties {
             target: LootEntityTarget::This,
-            predicate: &LOOT_PREDICATE_40,
+            predicate: StaticLootPredicate("{}"),
         },
         functions: &[],
     }],
@@ -23835,7 +22431,9 @@ pub static BLOCKS_SNOW_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:snow_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -23880,7 +22478,9 @@ pub static BLOCKS_SOUL_CAMPFIRE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:soul_campfire"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -24036,7 +22636,9 @@ pub static BLOCKS_SPRUCE_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:spruce_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_241),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:spruce_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -24104,8 +22706,12 @@ pub static BLOCKS_SPRUCE_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -24164,8 +22770,10 @@ pub static BLOCKS_SPRUCE_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -24282,7 +22890,9 @@ pub static BLOCKS_SPRUCE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_242),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:spruce_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -24370,7 +22980,9 @@ pub static BLOCKS_STONE: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:stone"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -24407,7 +23019,9 @@ pub static BLOCKS_STONE_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_243),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:stone_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -24517,7 +23131,9 @@ pub static BLOCKS_STONE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_244),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:stone_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -24571,7 +23187,9 @@ pub static BLOCKS_STRAW_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:straw_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_245),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:straw_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -25027,7 +23645,9 @@ pub static BLOCKS_SULFUR_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_246),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sulfur_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -25105,7 +23725,9 @@ pub static BLOCKS_SULFUR_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_247),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sulfur_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -25175,7 +23797,9 @@ pub static BLOCKS_SUNFLOWER: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:sunflower"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_248),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sunflower\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -25205,7 +23829,9 @@ pub static BLOCKS_SWEET_BERRY_BUSH: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_249),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sweet_berry_bush\",\"state\":{\"age\":\"3\"}}",
+            )),
             functions: &[
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -25235,7 +23861,9 @@ pub static BLOCKS_SWEET_BERRY_BUSH: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_250),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sweet_berry_bush\",\"state\":{\"age\":\"2\"}}",
+            )),
             functions: &[
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -25274,8 +23902,10 @@ pub static BLOCKS_TALL_DRY_GRASS: LootTable = LootTable {
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
         condition: LootCondition::AnyOf(&[
-            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+            LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+            LootCondition::MatchTool(StaticLootPredicate(
+                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+            )),
         ]),
         functions: &[],
     }],
@@ -25290,7 +23920,9 @@ pub static BLOCKS_TALL_GRASS: LootTable = LootTable {
                         kind: LootEntryKind::Item("minecraft:short_grass"),
                         weight: 1i32,
                         quality: 0i32,
-                        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+                        condition: LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
                         functions: &[LootFunction {
                             kind: LootFunctionKind::SetCount {
                                 count: LootNumberProvider::Constant(2f64),
@@ -25319,10 +23951,14 @@ pub static BLOCKS_TALL_GRASS: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::AllOf(&[
-                LootCondition::MatchBlock(&LOOT_PREDICATE_251),
+                LootCondition::MatchBlock(StaticLootPredicate(
+                    "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"lower\"}}",
+                )),
                 LootCondition::LocationCheck(&LootLocationCheck {
                     offset: [0i32, 1i32, 0i32],
-                    predicate: &LOOT_PREDICATE_252,
+                    predicate: StaticLootPredicate(
+                        "{\"block\":{\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"upper\"}}}",
+                    ),
                 }),
             ]),
             functions: &[],
@@ -25334,7 +23970,9 @@ pub static BLOCKS_TALL_GRASS: LootTable = LootTable {
                         kind: LootEntryKind::Item("minecraft:short_grass"),
                         weight: 1i32,
                         quality: 0i32,
-                        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+                        condition: LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
                         functions: &[LootFunction {
                             kind: LootFunctionKind::SetCount {
                                 count: LootNumberProvider::Constant(2f64),
@@ -25363,10 +24001,14 @@ pub static BLOCKS_TALL_GRASS: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::AllOf(&[
-                LootCondition::MatchBlock(&LOOT_PREDICATE_253),
+                LootCondition::MatchBlock(StaticLootPredicate(
+                    "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"upper\"}}",
+                )),
                 LootCondition::LocationCheck(&LootLocationCheck {
                     offset: [0i32, -1i32, 0i32],
-                    predicate: &LOOT_PREDICATE_254,
+                    predicate: StaticLootPredicate(
+                        "{\"block\":{\"blocks\":\"minecraft:tall_grass\",\"state\":{\"half\":\"lower\"}}}",
+                    ),
                 }),
             ]),
             functions: &[],
@@ -25392,7 +24034,9 @@ pub static BLOCKS_TALL_SEAGRASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"items\":\"minecraft:shears\"}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -25451,7 +24095,9 @@ pub static BLOCKS_TNT: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:tnt"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_255),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tnt\",\"state\":{\"unstable\":\"false\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -25576,7 +24222,9 @@ pub static BLOCKS_TUBE_CORAL: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -25589,7 +24237,9 @@ pub static BLOCKS_TUBE_CORAL_BLOCK: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:tube_coral_block"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -25623,7 +24273,9 @@ pub static BLOCKS_TUBE_CORAL_FAN: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -25658,7 +24310,9 @@ pub static BLOCKS_TUFF_BRICK_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_256),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tuff_brick_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -25736,7 +24390,9 @@ pub static BLOCKS_TUFF_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_257),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:tuff_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -25795,7 +24451,9 @@ pub static BLOCKS_TURTLE_EGG: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -25809,8 +24467,12 @@ pub static BLOCKS_TWISTING_VINES: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AnyOf(&[
-                        LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                        LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                        )),
                     ]),
                     functions: &[],
                 },
@@ -25846,8 +24508,12 @@ pub static BLOCKS_TWISTING_VINES_PLANT: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AnyOf(&[
-                        LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                        LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                        )),
                     ]),
                     functions: &[],
                 },
@@ -25905,7 +24571,9 @@ pub static BLOCKS_VINE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_1),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"items\":\"minecraft:shears\"}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -25932,7 +24600,9 @@ pub static BLOCKS_WARPED_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:warped_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_258),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:warped_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -26030,7 +24700,9 @@ pub static BLOCKS_WARPED_NYLIUM: LootTable = LootTable {
                     kind: LootEntryKind::Item("minecraft:warped_nylium"),
                     weight: 1i32,
                     quality: 0i32,
-                    condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                    condition: LootCondition::MatchTool(StaticLootPredicate(
+                        "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                    )),
                     functions: &[],
                 },
                 LootEntry {
@@ -26147,7 +24819,9 @@ pub static BLOCKS_WARPED_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_259),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:warped_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -26345,7 +25019,9 @@ pub static BLOCKS_WAXED_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:waxed_copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_260),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -26449,7 +25125,9 @@ pub static BLOCKS_WAXED_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_261),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -26583,7 +25261,9 @@ pub static BLOCKS_WAXED_EXPOSED_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:waxed_exposed_copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_262),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_exposed_copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -26687,7 +25367,9 @@ pub static BLOCKS_WAXED_EXPOSED_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_263),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_exposed_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -26853,7 +25535,9 @@ pub static BLOCKS_WAXED_OXIDIZED_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:waxed_oxidized_copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_264),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_oxidized_copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -26957,7 +25641,9 @@ pub static BLOCKS_WAXED_OXIDIZED_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_265),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_oxidized_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -27107,7 +25793,9 @@ pub static BLOCKS_WAXED_WEATHERED_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:waxed_weathered_copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_266),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_weathered_copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -27211,7 +25899,9 @@ pub static BLOCKS_WAXED_WEATHERED_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_267),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:waxed_weathered_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -27361,7 +26051,9 @@ pub static BLOCKS_WEATHERED_COPPER_DOOR: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:weathered_copper_door"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_268),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:weathered_copper_door\",\"state\":{\"half\":\"lower\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -27465,7 +26157,9 @@ pub static BLOCKS_WEATHERED_CUT_COPPER_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_269),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:weathered_cut_copper_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -27522,8 +26216,12 @@ pub static BLOCKS_WEEPING_VINES: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AnyOf(&[
-                        LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                        LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                        )),
                     ]),
                     functions: &[],
                 },
@@ -27559,8 +26257,12 @@ pub static BLOCKS_WEEPING_VINES_PLANT: LootTable = LootTable {
                     weight: 1i32,
                     quality: 0i32,
                     condition: LootCondition::AnyOf(&[
-                        LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                        LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"items\":\"minecraft:shears\"}",
+                        )),
+                        LootCondition::MatchTool(StaticLootPredicate(
+                            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                        )),
                     ]),
                     functions: &[],
                 },
@@ -27612,7 +26314,9 @@ pub static BLOCKS_WHEAT: LootTable = LootTable {
                         kind: LootEntryKind::Item("minecraft:wheat"),
                         weight: 1i32,
                         quality: 0i32,
-                        condition: LootCondition::MatchBlock(&LOOT_PREDICATE_270),
+                        condition: LootCondition::MatchBlock(StaticLootPredicate(
+                            "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wheat\",\"state\":{\"age\":\"7\"}}",
+                        )),
                         functions: &[],
                     },
                     LootEntry {
@@ -27650,7 +26354,9 @@ pub static BLOCKS_WHEAT: LootTable = LootTable {
             }],
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_270),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wheat\",\"state\":{\"age\":\"7\"}}",
+            )),
             functions: &[],
         },
     ],
@@ -27682,7 +26388,9 @@ pub static BLOCKS_WHITE_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:white_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_271),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -27706,7 +26414,9 @@ pub static BLOCKS_WHITE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_272),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -27714,7 +26424,9 @@ pub static BLOCKS_WHITE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_273),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -27722,7 +26434,9 @@ pub static BLOCKS_WHITE_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_274),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -27816,7 +26530,9 @@ pub static BLOCKS_WHITE_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_275),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -27891,7 +26607,9 @@ pub static BLOCKS_WHITE_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -27907,7 +26625,9 @@ pub static BLOCKS_WHITE_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -27974,7 +26694,9 @@ pub static BLOCKS_WHITE_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_276),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:white_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -28020,7 +26742,9 @@ pub static BLOCKS_WILDFLOWERS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_277),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"1\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -28028,7 +26752,9 @@ pub static BLOCKS_WILDFLOWERS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_278),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -28036,7 +26762,9 @@ pub static BLOCKS_WILDFLOWERS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_279),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -28044,7 +26772,9 @@ pub static BLOCKS_WILDFLOWERS: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_280),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:wildflowers\",\"state\":{\"flower_amount\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -28114,7 +26844,9 @@ pub static BLOCKS_YELLOW_BED: LootTable = LootTable {
             kind: LootEntryKind::Item("minecraft:yellow_bed"),
             weight: 1i32,
             quality: 0i32,
-            condition: LootCondition::MatchBlock(&LOOT_PREDICATE_281),
+            condition: LootCondition::MatchBlock(StaticLootPredicate(
+                "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_bed\",\"state\":{\"part\":\"head\"}}",
+            )),
             functions: &[],
         }],
         rolls: LootNumberProvider::Constant(1f64),
@@ -28138,7 +26870,9 @@ pub static BLOCKS_YELLOW_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_282),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_candle\",\"state\":{\"candles\":\"2\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -28146,7 +26880,9 @@ pub static BLOCKS_YELLOW_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_283),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_candle\",\"state\":{\"candles\":\"3\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -28154,7 +26890,9 @@ pub static BLOCKS_YELLOW_CANDLE: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_284),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_candle\",\"state\":{\"candles\":\"4\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -28248,7 +26986,9 @@ pub static BLOCKS_YELLOW_CONCRETE_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_285),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_concrete_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -28306,8 +27046,12 @@ pub static BLOCKS_YELLOW_POPLAR_LEAVES: LootTable = LootTable {
                         weight: 1i32,
                         quality: 0i32,
                         condition: LootCondition::AnyOf(&[
-                            LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                            LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"items\":\"minecraft:shears\"}",
+                            )),
+                            LootCondition::MatchTool(StaticLootPredicate(
+                                "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                            )),
                         ]),
                         functions: &[],
                     },
@@ -28366,8 +27110,10 @@ pub static BLOCKS_YELLOW_POPLAR_LEAVES: LootTable = LootTable {
             rolls: LootNumberProvider::Constant(1f64),
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::Inverted(&LootCondition::AnyOf(&[
-                LootCondition::MatchTool(&LOOT_PREDICATE_1),
-                LootCondition::MatchTool(&LOOT_PREDICATE_2),
+                LootCondition::MatchTool(StaticLootPredicate("{\"items\":\"minecraft:shears\"}")),
+                LootCondition::MatchTool(StaticLootPredicate(
+                    "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+                )),
             ])),
             functions: &[],
         },
@@ -28401,7 +27147,9 @@ pub static BLOCKS_YELLOW_STAINED_GLASS: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -28417,7 +27165,9 @@ pub static BLOCKS_YELLOW_STAINED_GLASS_PANE: LootTable = LootTable {
         }],
         rolls: LootNumberProvider::Constant(1f64),
         bonus_rolls: LootNumberProvider::Constant(0f64),
-        condition: LootCondition::MatchTool(&LOOT_PREDICATE_2),
+        condition: LootCondition::MatchTool(StaticLootPredicate(
+            "{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}",
+        )),
         functions: &[],
     }],
     functions: &[],
@@ -28468,7 +27218,9 @@ pub static BLOCKS_YELLOW_WOOL_SLAB: LootTable = LootTable {
                         add: false,
                     },
                     enchantment: None,
-                    condition: LootCondition::MatchBlock(&LOOT_PREDICATE_286),
+                    condition: LootCondition::MatchBlock(StaticLootPredicate(
+                        "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:yellow_wool_slab\",\"state\":{\"type\":\"double\"}}",
+                    )),
                 },
                 LootFunction {
                     kind: LootFunctionKind::ExplosionDecay,
@@ -28597,7 +27349,9 @@ pub static CHARGED_CREEPER_ROOT: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_287,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:piglin\"}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -28607,7 +27361,9 @@ pub static CHARGED_CREEPER_ROOT: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_288,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:creeper\"}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -28617,7 +27373,9 @@ pub static CHARGED_CREEPER_ROOT: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_289,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:skeleton\"}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -28627,7 +27385,9 @@ pub static CHARGED_CREEPER_ROOT: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_290,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:wither_skeleton\"}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -28637,7 +27397,9 @@ pub static CHARGED_CREEPER_ROOT: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_291,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:zombie\"}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -29120,7 +27882,9 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_292,
+                            predicate: StaticLootPredicate(
+                                "{\"biomes\":\"minecraft:bamboo_jungle\"}",
+                            ),
                         },
                     )),
                     functions: &[],
@@ -29132,7 +27896,9 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_293,
+                            predicate: StaticLootPredicate(
+                                "{\"biomes\":\"minecraft:cherry_grove\"}",
+                            ),
                         },
                     )),
                     functions: &[],
@@ -29144,7 +27910,9 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_294,
+                            predicate: StaticLootPredicate(
+                                "{\"biomes\":\"minecraft:birch_forest\"}",
+                            ),
                         },
                     )),
                     functions: &[],
@@ -29156,7 +27924,9 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_295,
+                            predicate: StaticLootPredicate(
+                                "{\"biomes\":\"minecraft:dappled_forest\"}",
+                            ),
                         },
                     )),
                     functions: &[],
@@ -29168,7 +27938,9 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_296,
+                            predicate: StaticLootPredicate(
+                                "{\"biomes\":\"minecraft:flower_forest\"}",
+                            ),
                         },
                     )),
                     functions: &[],
@@ -29180,7 +27952,9 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_297,
+                            predicate: StaticLootPredicate(
+                                "{\"biomes\":\"minecraft:pale_garden\"}",
+                            ),
                         },
                     )),
                     functions: &[],
@@ -29192,7 +27966,7 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_298,
+                            predicate: StaticLootPredicate("{\"biomes\":\"minecraft:swamp\"}"),
                         },
                     )),
                     functions: &[],
@@ -29204,7 +27978,9 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
                     condition: LootCondition::Inverted(&LootCondition::LocationCheck(
                         &LootLocationCheck {
                             offset: [0i32, 0i32, 0i32],
-                            predicate: &LOOT_PREDICATE_299,
+                            predicate: StaticLootPredicate(
+                                "{\"biomes\":\"minecraft:windswept_forest\"}",
+                            ),
                         },
                     )),
                     functions: &[],
@@ -29841,7 +28617,7 @@ pub static CHESTS_ABANDONED_MINESHAFT: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::LocationCheck(&LootLocationCheck {
                         offset: [0i32, 0i32, 0i32],
-                        predicate: &LOOT_PREDICATE_300,
+                        predicate: StaticLootPredicate("{\"biomes\":\"minecraft:sulfur_caves\"}"),
                     }),
                     functions: &[],
                 },
@@ -41810,7 +40586,9 @@ pub static ENTITIES_CREEPER: LootTable = LootTable {
             bonus_rolls: LootNumberProvider::Constant(0f64),
             condition: LootCondition::EntityProperties {
                 target: LootEntityTarget::Attacker,
-                predicate: &LOOT_PREDICATE_301,
+                predicate: StaticLootPredicate(
+                    "{\"minecraft:entity_type\":\"#minecraft:skeletons\"}",
+                ),
             },
             functions: &[],
         },
@@ -42327,7 +41105,9 @@ pub static ENTITIES_GHAST: LootTable = LootTable {
                 LootCondition::AllOf(&[
                     LootCondition::EntityProperties {
                         target: LootEntityTarget::DirectAttacker,
-                        predicate: &LOOT_PREDICATE_302,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:fireball\"}",
+                        ),
                     },
                     LootCondition::DamageSourceTag(&LootDamageSourceTag {
                         tag: "minecraft:is_projectile",
@@ -42698,7 +41478,9 @@ pub static ENTITIES_HUSK: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::EntityProperties {
                     target: LootEntityTarget::This,
-                    predicate: &LOOT_PREDICATE_303,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:vehicle\":{\"minecraft:entity_type\":\"minecraft:camel_husk\"}}",
+                    ),
                 },
                 functions: &[
                     LootFunction {
@@ -42881,11 +41663,15 @@ pub static ENTITIES_MAGMA_CUBE: LootTable = LootTable {
                 condition: LootCondition::AllOf(&[
                     LootCondition::Inverted(&LootCondition::EntityProperties {
                         target: LootEntityTarget::Attacker,
-                        predicate: &LOOT_PREDICATE_304,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:entity_type\":\"minecraft:frog\"}",
+                        ),
                     }),
                     LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_305,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:type_specific/cube_mob\":{\"size\":{\"min\":2}}}",
+                        ),
                     },
                 ]),
                 functions: &[
@@ -42919,7 +41705,9 @@ pub static ENTITIES_MAGMA_CUBE: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::EntityProperties {
                     target: LootEntityTarget::Attacker,
-                    predicate: &LOOT_PREDICATE_306,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:components\":{\"minecraft:frog/variant\":\"minecraft:warm\"},\"minecraft:entity_type\":\"minecraft:frog\"}",
+                    ),
                 },
                 functions: &[LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -42936,7 +41724,9 @@ pub static ENTITIES_MAGMA_CUBE: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::EntityProperties {
                     target: LootEntityTarget::Attacker,
-                    predicate: &LOOT_PREDICATE_307,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:components\":{\"minecraft:frog/variant\":\"minecraft:cold\"},\"minecraft:entity_type\":\"minecraft:frog\"}",
+                    ),
                 },
                 functions: &[LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -42953,7 +41743,9 @@ pub static ENTITIES_MAGMA_CUBE: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::EntityProperties {
                     target: LootEntityTarget::Attacker,
-                    predicate: &LOOT_PREDICATE_308,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:components\":{\"minecraft:frog/variant\":\"minecraft:temperate\"},\"minecraft:entity_type\":\"minecraft:frog\"}",
+                    ),
                 },
                 functions: &[LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -43417,7 +42209,9 @@ pub static ENTITIES_PILLAGER: LootTable = LootTable {
         bonus_rolls: LootNumberProvider::Constant(0f64),
         condition: LootCondition::EntityProperties {
             target: LootEntityTarget::This,
-            predicate: &LOOT_PREDICATE_309,
+            predicate: StaticLootPredicate(
+                "{\"minecraft:type_specific/raider\":{\"is_captain\":true}}",
+            ),
         },
         functions: &[],
     }],
@@ -43771,7 +42565,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_310,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"white\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43781,7 +42577,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_311,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"orange\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43791,7 +42589,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_312,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"magenta\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43801,7 +42601,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_313,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"light_blue\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43811,7 +42613,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_314,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"yellow\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43821,7 +42625,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_315,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"lime\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43831,7 +42637,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_316,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"pink\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43841,7 +42649,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_317,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"gray\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43851,7 +42661,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_318,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"light_gray\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43861,7 +42673,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_319,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"cyan\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43871,7 +42685,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_320,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"purple\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43881,7 +42697,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_321,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"blue\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43891,7 +42709,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_322,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"brown\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43901,7 +42721,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_323,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"green\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43911,7 +42733,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_324,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"red\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -43921,7 +42745,9 @@ pub static ENTITIES_SHEEP: LootTable = LootTable {
                         quality: 0i32,
                         condition: LootCondition::EntityProperties {
                             target: LootEntityTarget::This,
-                            predicate: &LOOT_PREDICATE_325,
+                            predicate: StaticLootPredicate(
+                                "{\"minecraft:components\":{\"minecraft:sheep/color\":\"black\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                            ),
                         },
                         functions: &[],
                     },
@@ -44345,7 +43171,9 @@ pub static ENTITIES_SLIME: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::Inverted(&LootCondition::EntityProperties {
                     target: LootEntityTarget::Attacker,
-                    predicate: &LOOT_PREDICATE_304,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:entity_type\":\"minecraft:frog\"}",
+                    ),
                 }),
                 functions: &[
                     LootFunction {
@@ -44378,7 +43206,9 @@ pub static ENTITIES_SLIME: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::EntityProperties {
                     target: LootEntityTarget::Attacker,
-                    predicate: &LOOT_PREDICATE_304,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:entity_type\":\"minecraft:frog\"}",
+                    ),
                 },
                 functions: &[LootFunction {
                     kind: LootFunctionKind::SetCount {
@@ -44394,7 +43224,7 @@ pub static ENTITIES_SLIME: LootTable = LootTable {
         bonus_rolls: LootNumberProvider::Constant(0f64),
         condition: LootCondition::EntityProperties {
             target: LootEntityTarget::This,
-            predicate: &LOOT_PREDICATE_326,
+            predicate: StaticLootPredicate("{\"minecraft:type_specific/cube_mob\":{\"size\":1}}"),
         },
         functions: &[],
     }],
@@ -45329,7 +44159,9 @@ pub static ENTITIES_ZOMBIE: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::EntityProperties {
                     target: LootEntityTarget::This,
-                    predicate: &LOOT_PREDICATE_327,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:vehicle\":{\"minecraft:entity_type\":\"minecraft:zombie_horse\"}}",
+                    ),
                 },
                 functions: &[
                     LootFunction {
@@ -45419,7 +44251,9 @@ pub static ENTITIES_ZOMBIE: LootTable = LootTable {
                 LootCondition::KilledByPlayer,
                 LootCondition::EntityProperties {
                     target: LootEntityTarget::This,
-                    predicate: &LOOT_PREDICATE_328,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:flags\":{\"is_baby\":true},\"minecraft:vehicle\":{\"minecraft:entity_type\":\"minecraft:chicken\"}}",
+                    ),
                 },
             ]),
             functions: &[],
@@ -45997,7 +44831,9 @@ pub static GAMEPLAY_CHICKEN_LAY: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_329,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:chicken/variant\":\"minecraft:temperate\"}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -46007,7 +44843,9 @@ pub static GAMEPLAY_CHICKEN_LAY: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_330,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:chicken/variant\":\"minecraft:warm\"}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -46017,7 +44855,9 @@ pub static GAMEPLAY_CHICKEN_LAY: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_331,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:chicken/variant\":\"minecraft:cold\"}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -46050,7 +44890,9 @@ pub static GAMEPLAY_FISHING: LootTable = LootTable {
                 quality: 2i32,
                 condition: LootCondition::EntityProperties {
                     target: LootEntityTarget::This,
-                    predicate: &LOOT_PREDICATE_332,
+                    predicate: StaticLootPredicate(
+                        "{\"minecraft:type_specific/fishing_hook\":{\"in_open_water\":true}}",
+                    ),
                 },
                 functions: &[],
             },
@@ -46208,7 +45050,9 @@ pub static GAMEPLAY_FISHING_JUNK: LootTable = LootTable {
                 quality: 0i32,
                 condition: LootCondition::LocationCheck(&LootLocationCheck {
                     offset: [0i32, 0i32, 0i32],
-                    predicate: &LOOT_PREDICATE_333,
+                    predicate: StaticLootPredicate(
+                        "{\"biomes\":[\"minecraft:jungle\",\"minecraft:sparse_jungle\",\"minecraft:bamboo_jungle\"]}",
+                    ),
                 }),
                 functions: &[],
             },
@@ -47378,7 +46222,9 @@ pub static HARVEST_SWEET_BERRY_BUSH: LootTable = LootTable {
                 kind: LootEntryKind::Item("minecraft:sweet_berries"),
                 weight: 1i32,
                 quality: 0i32,
-                condition: LootCondition::MatchBlock(&LOOT_PREDICATE_249),
+                condition: LootCondition::MatchBlock(StaticLootPredicate(
+                    "{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:sweet_berry_bush\",\"state\":{\"age\":\"3\"}}",
+                )),
                 functions: &[LootFunction {
                     kind: LootFunctionKind::SetCount {
                         count: LootNumberProvider::Constant(1f64),
@@ -47596,7 +46442,9 @@ pub static SHEARING_MOOSHROOM: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_334,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:mooshroom/variant\":\"red\"}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47606,7 +46454,9 @@ pub static SHEARING_MOOSHROOM: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_335,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:mooshroom/variant\":\"brown\"}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47665,7 +46515,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_310,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"white\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47675,7 +46527,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_311,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"orange\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47685,7 +46539,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_312,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"magenta\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47695,7 +46551,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_313,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"light_blue\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47705,7 +46563,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_314,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"yellow\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47715,7 +46575,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_315,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"lime\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47725,7 +46587,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_316,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"pink\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47735,7 +46599,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_317,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"gray\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47745,7 +46611,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_318,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"light_gray\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47755,7 +46623,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_319,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"cyan\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47765,7 +46635,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_320,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"purple\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47775,7 +46647,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_321,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"blue\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47785,7 +46659,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_322,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"brown\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47795,7 +46671,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_323,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"green\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47805,7 +46683,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_324,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"red\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -47815,7 +46695,9 @@ pub static SHEARING_SHEEP: LootTable = LootTable {
                     quality: 0i32,
                     condition: LootCondition::EntityProperties {
                         target: LootEntityTarget::This,
-                        predicate: &LOOT_PREDICATE_325,
+                        predicate: StaticLootPredicate(
+                            "{\"minecraft:components\":{\"minecraft:sheep/color\":\"black\"},\"minecraft:type_specific/sheep\":{\"sheared\":false}}",
+                        ),
                     },
                     functions: &[],
                 },
@@ -48579,26 +47461,6 @@ pub static TILL_ROOTED_DIRT: LootTable = LootTable {
     }],
     functions: &[],
 };
-static LOOT_NAMED_PREDICATE_0: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_block\",\"blocks\":[\"minecraft:smoker\",\"minecraft:blast_furnace\"]}",
-        )
-    },
-);
-static LOOT_NAMED_PREDICATE_1: std::sync::LazyLock<LootPredicateValue> =
-    std::sync::LazyLock::new(|| {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_tool\",\"predicate\":{\"items\":\"minecraft:shears\"}}",
-        )
-    });
-static LOOT_NAMED_PREDICATE_2: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(
-    || {
-        parse_static_predicate(
-            "{\"type\":\"minecraft:match_tool\",\"predicate\":{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}}",
-        )
-    },
-);
 static LOOT_TABLES_BY_KEY: [(&str, &LootTable); 1447usize] = [
     ("archaeology/desert_pyramid", &ARCHAEOLOGY_DESERT_PYRAMID),
     ("archaeology/desert_well", &ARCHAEOLOGY_DESERT_WELL),
@@ -51027,12 +49889,7 @@ pub fn get_loot_table(key: &str) -> Option<&'static LootTable> {
 }
 #[must_use]
 pub fn get_loot_predicate(key: &str) -> Option<&'static LootPredicateValue> {
-    match key {
-        "minecraft:block/fast_cooking" => Some(&LOOT_NAMED_PREDICATE_0),
-        "minecraft:tool/can_shear" => Some(&LOOT_NAMED_PREDICATE_1),
-        "minecraft:tool/can_silk_touch" => Some(&LOOT_NAMED_PREDICATE_2),
-        _ => None,
-    }
+    match key { "minecraft:block/fast_cooking" => Some (StaticLootPredicate ("{\"type\":\"minecraft:match_block\",\"blocks\":[\"minecraft:smoker\",\"minecraft:blast_furnace\"]}") . get ()) , "minecraft:tool/can_shear" => Some (StaticLootPredicate ("{\"type\":\"minecraft:match_tool\",\"predicate\":{\"items\":\"minecraft:shears\"}}") . get ()) , "minecraft:tool/can_silk_touch" => Some (StaticLootPredicate ("{\"type\":\"minecraft:match_tool\",\"predicate\":{\"predicates\":{\"minecraft:enchantments\":[{\"enchantments\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}}}") . get ()) , _ => None }
 }
 #[must_use]
 pub fn get_chest_loot_table(key: &str) -> Option<&'static LootTable> {

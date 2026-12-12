@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{fs, path::Path};
 
 use heck::ToShoutySnakeCase;
 use proc_macro2::TokenStream;
@@ -29,11 +29,7 @@ where
 }
 
 #[derive(Default)]
-pub(crate) struct Generator {
-    pub(crate) predicates: TokenStream,
-    predicate_by_json: BTreeMap<String, proc_macro2::Ident>,
-    predicate_count: usize,
-}
+pub(crate) struct Generator;
 
 fn number_tokens(provider: LootNumberProvider) -> TokenStream {
     match provider {
@@ -72,17 +68,7 @@ fn bonus_tokens(formula: LootBonusFormula) -> TokenStream {
 impl Generator {
     fn predicate(&mut self, predicate: &Value) -> TokenStream {
         let json = serde_json::to_string(predicate).unwrap();
-        if let Some(name) = self.predicate_by_json.get(&json) {
-            return quote! { &#name };
-        }
-        let name = format_ident!("LOOT_PREDICATE_{}", self.predicate_count);
-        self.predicate_count += 1;
-        self.predicates.extend(quote! {
-            static #name: std::sync::LazyLock<LootPredicateValue> =
-                std::sync::LazyLock::new(|| parse_static_predicate(#json));
-        });
-        self.predicate_by_json.insert(json, name.clone());
-        quote! { &#name }
+        quote! { StaticLootPredicate(#json) }
     }
 
     pub(crate) fn condition(&mut self, condition: &DynamicLootCondition) -> TokenStream {
@@ -380,14 +366,10 @@ pub fn build() -> TokenStream {
         let key = format!("minecraft:{key}");
         let value: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let json = serde_json::to_string(&value).unwrap();
-        let name = format_ident!("LOOT_NAMED_PREDICATE_{}", predicate_rows.len());
-        declarations.extend(quote! { static #name: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| parse_static_predicate(#json)); });
-        predicate_rows.push(quote! { #key => Some(&#name), });
+        predicate_rows.push(quote! { #key => Some(StaticLootPredicate(#json).get()), });
     }
-    let predicates = generator.predicates;
     quote! {
         pub use pumpkin_util::loot_table::*;
-        #predicates
         #declarations
         static LOOT_TABLES_BY_KEY: [(&str, &LootTable); #count] = [#(#rows),*];
         #[must_use]
