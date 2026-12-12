@@ -203,7 +203,7 @@ fn locations_are_ordered(spline: &SplineRepr) -> bool {
     }
 }
 
-pub(crate) const fn proto_is_y_invariant(
+pub const fn proto_is_y_invariant(
     component_stack: &[ProtoNoiseFunctionComponent],
     index: usize,
 ) -> bool {
