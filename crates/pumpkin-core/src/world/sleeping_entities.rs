@@ -206,26 +206,28 @@ impl SleepingEntityScheduler {
                 && !self.sleeping_indices.is_empty()
             {
                 let mut woke_any = false;
-                let mut kept = Vec::with_capacity(self.sleeping_indices.len());
-                for idx in self.sleeping_indices.drain(..) {
-                    if !self.is_sleeping[idx] {
-                        continue;
+                let is_sleeping = &mut self.is_sleeping;
+                let sleep_stripe = &self.sleep_stripe;
+                let sleep_block_gen = &self.sleep_block_gen;
+                let awake_indices = &mut self.awake_indices;
+                self.sleeping_indices.retain(|&idx| {
+                    if !is_sleeping[idx] {
+                        return false;
                     }
                     let base = entities[idx].get_entity();
                     let stripe_changed = block_changed
-                        && world
-                            .chunk_block_change_gen_by_stripe(usize::from(self.sleep_stripe[idx]))
-                            != self.sleep_block_gen[idx];
+                        && world.chunk_block_change_gen_by_stripe(usize::from(sleep_stripe[idx]))
+                            != sleep_block_gen[idx];
                     if stripe_changed || !base.is_sleeping() || base.is_removed() {
-                        self.is_sleeping[idx] = false;
+                        is_sleeping[idx] = false;
                         entities[idx].catch_up_sleep(current_tick);
-                        self.awake_indices.push(idx);
+                        awake_indices.push(idx);
                         woke_any = true;
+                        false
                     } else {
-                        kept.push(idx);
+                        true
                     }
-                }
-                self.sleeping_indices = kept;
+                });
                 if woke_any && !self.proximity_entries.is_empty() {
                     let is_sleeping = &self.is_sleeping;
                     self.proximity_entries.retain(|&(idx, _)| is_sleeping[idx]);
@@ -261,22 +263,23 @@ impl SleepingEntityScheduler {
                 });
                 if any_player_near_bounds {
                     let mut woke_any = false;
-                    let mut remaining = Vec::with_capacity(self.proximity_entries.len());
-                    for (idx, pos) in self.proximity_entries.drain(..) {
-                        if !self.is_sleeping[idx] {
+                    let is_sleeping = &mut self.is_sleeping;
+                    let awake_indices = &mut self.awake_indices;
+                    self.proximity_entries.retain(|&(idx, pos)| {
+                        if !is_sleeping[idx] {
                             woke_any = true;
-                            continue;
+                            return false;
                         }
                         if world.has_nearby_alive_player(pos, 8.5) {
-                            self.is_sleeping[idx] = false;
+                            is_sleeping[idx] = false;
                             entities[idx].catch_up_sleep(current_tick);
-                            self.awake_indices.push(idx);
+                            awake_indices.push(idx);
                             woke_any = true;
+                            false
                         } else {
-                            remaining.push((idx, pos));
+                            true
                         }
-                    }
-                    self.proximity_entries = remaining;
+                    });
                     if woke_any {
                         self.recompute_proximity_bounds();
                     }
@@ -286,9 +289,9 @@ impl SleepingEntityScheduler {
             // Try to put newly settled awake entities to sleep.
             // In steady state `awake_indices` is empty, so this does zero work.
             if !self.awake_indices.is_empty() {
-                let mut still_awake = Vec::with_capacity(self.awake_indices.len());
-                let prev_awake = std::mem::take(&mut self.awake_indices);
-                for idx in prev_awake {
+                let mut write = 0usize;
+                for read in 0..self.awake_indices.len() {
+                    let idx = self.awake_indices[read];
                     let entity = &entities[idx];
                     let base = entity.get_entity();
                     if base.is_removed() {
@@ -301,10 +304,11 @@ impl SleepingEntityScheduler {
                     if let Some(sched) = entity.try_sleep_schedule(world, current_tick) {
                         self.put_to_sleep(world, idx, entity, current_tick, sched);
                     } else {
-                        still_awake.push(idx);
+                        self.awake_indices[write] = idx;
+                        write += 1;
                     }
                 }
-                self.awake_indices = still_awake;
+                self.awake_indices.truncate(write);
             }
 
             self.last_wake_gen = world.entity_wake_gen.load(Ordering::Acquire);
