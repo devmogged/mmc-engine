@@ -7,7 +7,7 @@ use flate2::write::DeflateEncoder;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Literal, TokenStream};
-use quote::{format_ident, quote};
+use quote::quote;
 use rayon::prelude::*;
 use serde::Deserialize;
 
@@ -475,153 +475,199 @@ pub fn build() -> TokenStream {
     let mut palette_pool: Vec<(String, Vec<(String, String)>)> = Vec::new();
     let mut nbt_interner: BTreeMap<Vec<u8>, u16> = BTreeMap::new();
     let mut nbt_pool: Vec<Vec<u8>> = Vec::new();
+    let mut author_interner: BTreeMap<String, u16> = BTreeMap::new();
+    let mut author_pool: Vec<String> = Vec::new();
 
-    let mut definitions = Vec::with_capacity(parsed_templates.len());
-    let mut const_refs = Vec::with_capacity(parsed_templates.len());
-    let mut index: Vec<(&str, usize)> = Vec::with_capacity(parsed_templates.len() * 2);
+    let mut palette_indices_flat: Vec<u16> = Vec::new();
+    let mut palette_ranges_flat: Vec<(u32, u16)> = Vec::new();
+    let mut packed_blocks_flat: Vec<u8> = Vec::new();
+    let mut block_entities_flat: Vec<TokenStream> = Vec::new();
+    let mut entities_flat: Vec<TokenStream> = Vec::new();
+    let mut template_rows: Vec<TokenStream> = Vec::with_capacity(parsed_templates.len());
 
-    for (i, tmpl) in parsed_templates.iter().enumerate() {
-        let tmpl_ident = format_ident!("TEMPLATE_{}", i);
+    for tmpl in &parsed_templates {
         let [sx, sy, sz] = tmpl.size;
-        let author = &tmpl.author;
+        let author_idx = if let Some(&idx) = author_interner.get(&tmpl.author) {
+            idx
+        } else {
+            let idx = u16::try_from(author_pool.len()).expect("AUTHORS exceeded u16::MAX");
+            author_pool.push(tmpl.author.clone());
+            author_interner.insert(tmpl.author.clone(), idx);
+            idx
+        };
         let block_count = tmpl.block_count;
-        let packed_blocks_lit = Literal::byte_string(&tmpl.packed_blocks_deflated);
 
-        let palette_tokens: Vec<TokenStream> = tmpl
-            .palettes
-            .iter()
-            .map(|pal| {
-                let indices: Vec<u16> = pal
-                    .iter()
-                    .map(|entry| {
-                        let key = (entry.name.clone(), entry.properties.clone());
-                        if let Some(&idx) = palette_interner.get(&key) {
-                            idx
-                        } else {
-                            let idx = u16::try_from(palette_pool.len())
-                                .expect("STATIC_PALETTE_ENTRIES exceeded u16::MAX");
-                            palette_pool.push(key.clone());
-                            palette_interner.insert(key, idx);
-                            idx
-                        }
-                    })
-                    .collect();
-                quote! {
-                    &[#(#indices),*]
-                }
-            })
-            .collect();
-
-        let block_entities_tokens: Vec<TokenStream> = tmpl
-            .block_entities
-            .iter()
-            .map(|be| {
-                let [x, y, z] = be.pos;
-                let nbt_idx = if let Some(&idx) = nbt_interner.get(&be.nbt) {
+        let palettes_start =
+            u32::try_from(palette_ranges_flat.len()).expect("PALETTE_RANGES exceeded u32::MAX");
+        let palettes_len =
+            u16::try_from(tmpl.palettes.len()).expect("template palettes exceeded u16::MAX");
+        for pal in &tmpl.palettes {
+            let start = u32::try_from(palette_indices_flat.len())
+                .expect("PALETTE_INDICES exceeded u32::MAX");
+            let len = u16::try_from(pal.len()).expect("palette len exceeded u16::MAX");
+            for entry in pal {
+                let key = (entry.name.clone(), entry.properties.clone());
+                let idx = if let Some(&idx) = palette_interner.get(&key) {
                     idx
                 } else {
-                    let idx =
-                        u16::try_from(nbt_pool.len()).expect("STATIC_NBT_BLOBS exceeded u16::MAX");
-                    nbt_pool.push(be.nbt.clone());
-                    nbt_interner.insert(be.nbt.clone(), idx);
+                    let idx = u16::try_from(palette_pool.len())
+                        .expect("STATIC_PALETTE_ENTRIES exceeded u16::MAX");
+                    palette_pool.push(key.clone());
+                    palette_interner.insert(key, idx);
                     idx
                 };
-                quote! {
-                    StaticBlockEntity {
-                        pos: [#x, #y, #z],
-                        nbt_idx: #nbt_idx,
-                    }
-                }
-            })
-            .collect();
-
-        let entities_tokens: Vec<TokenStream> = tmpl
-            .entities
-            .iter()
-            .map(|e| {
-                let [x, y, z] = e.pos;
-                let [bx, by, bz] = e.block_pos;
-                let nbt_idx = if let Some(&idx) = nbt_interner.get(&e.nbt) {
-                    idx
-                } else {
-                    let idx =
-                        u16::try_from(nbt_pool.len()).expect("STATIC_NBT_BLOBS exceeded u16::MAX");
-                    nbt_pool.push(e.nbt.clone());
-                    nbt_interner.insert(e.nbt.clone(), idx);
-                    idx
-                };
-                quote! {
-                    StaticEntity {
-                        pos: [#x, #y, #z],
-                        block_pos: [#bx, #by, #bz],
-                        nbt_idx: #nbt_idx,
-                    }
-                }
-            })
-            .collect();
-
-        definitions.push(quote! {
-            static #tmpl_ident: StaticStructureTemplate = StaticStructureTemplate {
-                size: [#sx, #sy, #sz],
-                author: #author,
-                palettes: &[#(#palette_tokens),*],
-                block_count: #block_count,
-                packed_blocks_deflated: #packed_blocks_lit,
-                block_entities: &[#(#block_entities_tokens),*],
-                entities: &[#(#entities_tokens),*],
-            };
-        });
-
-        const_refs.push(quote! { &#tmpl_ident });
-
-        index.push((&tmpl.resource_id, i));
-        if tmpl.is_default {
-            index.push((&tmpl.bare_id, i));
+                palette_indices_flat.push(idx);
+            }
+            palette_ranges_flat.push((start, len));
         }
+
+        let blocks_start =
+            u32::try_from(packed_blocks_flat.len()).expect("PACKED_BLOCKS exceeded u32::MAX");
+        let blocks_len = u32::try_from(tmpl.packed_blocks_deflated.len())
+            .expect("packed_blocks_deflated exceeded u32::MAX");
+        packed_blocks_flat.extend_from_slice(&tmpl.packed_blocks_deflated);
+
+        let block_entities_start =
+            u32::try_from(block_entities_flat.len()).expect("BLOCK_ENTITIES exceeded u32::MAX");
+        let block_entities_len =
+            u16::try_from(tmpl.block_entities.len()).expect("block_entities exceeded u16::MAX");
+        for be in &tmpl.block_entities {
+            let [x, y, z] = be.pos;
+            let nbt_idx = if let Some(&idx) = nbt_interner.get(&be.nbt) {
+                idx
+            } else {
+                let idx =
+                    u16::try_from(nbt_pool.len()).expect("STATIC_NBT_BLOBS exceeded u16::MAX");
+                nbt_pool.push(be.nbt.clone());
+                nbt_interner.insert(be.nbt.clone(), idx);
+                idx
+            };
+            block_entities_flat.push(quote! {
+                StaticBlockEntity {
+                    pos: [#x, #y, #z],
+                    nbt_idx: #nbt_idx,
+                }
+            });
+        }
+
+        let entities_start =
+            u32::try_from(entities_flat.len()).expect("ENTITIES exceeded u32::MAX");
+        let entities_len = u16::try_from(tmpl.entities.len()).expect("entities exceeded u16::MAX");
+        for e in &tmpl.entities {
+            let [x, y, z] = e.pos;
+            let [bx, by, bz] = e.block_pos;
+            let nbt_idx = if let Some(&idx) = nbt_interner.get(&e.nbt) {
+                idx
+            } else {
+                let idx =
+                    u16::try_from(nbt_pool.len()).expect("STATIC_NBT_BLOBS exceeded u16::MAX");
+                nbt_pool.push(e.nbt.clone());
+                nbt_interner.insert(e.nbt.clone(), idx);
+                idx
+            };
+            entities_flat.push(quote! {
+                StaticEntity {
+                    pos: [#x, #y, #z],
+                    block_pos: [#bx, #by, #bz],
+                    nbt_idx: #nbt_idx,
+                }
+            });
+        }
+
+        template_rows.push(quote! {
+            StaticStructureTemplate {
+                size: [#sx, #sy, #sz],
+                block_count: #block_count,
+                blocks_start: #blocks_start,
+                blocks_len: #blocks_len,
+                palettes_start: #palettes_start,
+                block_entities_start: #block_entities_start,
+                entities_start: #entities_start,
+                author_idx: #author_idx,
+                palettes_len: #palettes_len,
+                block_entities_len: #block_entities_len,
+                entities_len: #entities_len,
+            }
+        });
     }
 
+    let mut palette_props_flat: Vec<TokenStream> = Vec::new();
     let palette_pool_tokens: Vec<TokenStream> = palette_pool
         .iter()
         .map(|(name, properties)| {
             let state_id = resolve_state_id(&block_map, &prop_map, name, properties);
-            let props: Vec<TokenStream> = properties
-                .iter()
-                .map(|(k, v)| crate::processor_list::prop_tokens(k, v))
-                .collect();
+            let props_start = u16::try_from(palette_props_flat.len())
+                .expect("PALETTE_PROPERTIES exceeded u16::MAX");
+            let props_len =
+                u8::try_from(properties.len()).expect("palette properties len exceeded u8::MAX");
+            for (k, v) in properties {
+                palette_props_flat.push(crate::processor_list::prop_tokens(k, v));
+            }
             quote! {
                 StaticPaletteEntry {
                     name: #name,
-                    properties: &[#(#props),*],
                     state_id: crate::BlockStateId::new_or_air(#state_id),
+                    props_start: #props_start,
+                    props_len: #props_len,
                 }
             }
         })
         .collect();
     let palette_pool_len = palette_pool_tokens.len();
+    let palette_props_len = palette_props_flat.len();
 
-    let nbt_pool_tokens: Vec<Literal> = nbt_pool
+    let mut nbt_blob_data = Vec::new();
+    let mut nbt_blob_offsets: Vec<u32> = Vec::with_capacity(nbt_pool.len() + 1);
+    nbt_blob_offsets.push(0);
+    for bytes in &nbt_pool {
+        nbt_blob_data.extend_from_slice(bytes);
+        nbt_blob_offsets.push(u32::try_from(nbt_blob_data.len()).expect("NBT_DATA exceeded u32"));
+    }
+    let nbt_blob_data_lit = Literal::byte_string(&nbt_blob_data);
+    let nbt_blob_offsets_len = nbt_blob_offsets.len();
+
+    let packed_blocks_lit = Literal::byte_string(&packed_blocks_flat);
+    let palette_indices_len = palette_indices_flat.len();
+    let palette_ranges_tokens: Vec<TokenStream> = palette_ranges_flat
         .iter()
-        .map(|bytes| Literal::byte_string(bytes))
+        .map(|&(start, len)| quote! { (#start, #len) })
         .collect();
-    let nbt_pool_len = nbt_pool_tokens.len();
-
-    index.sort_by_key(|&(key, _)| key);
-    let index_len = index.len();
+    let palette_ranges_len = palette_ranges_tokens.len();
+    let block_entities_len = block_entities_flat.len();
+    let entities_len = entities_flat.len();
+    let author_pool_len = author_pool.len();
     let data_len = parsed_templates.len();
-    let index_rows = index.iter().map(|(key, i)| quote! { (#key, #i) });
 
     let names: Vec<&str> = parsed_templates
         .iter()
         .map(|t| t.resource_id.as_str())
         .collect();
+    let mc_start = parsed_templates
+        .iter()
+        .position(|t| t.is_default)
+        .unwrap_or(data_len);
+    let mc_end = parsed_templates[mc_start..]
+        .iter()
+        .position(|t| !t.is_default)
+        .map_or(data_len, |offset| mc_start + offset);
     let pack_names: Vec<&str> = embedded_pack_names.iter().map(String::as_str).collect();
 
     quote! {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct StaticPaletteEntry {
             pub name: &'static str,
-            pub properties: &'static [crate::block_properties::Property],
             pub state_id: crate::BlockStateId,
+            props_start: u16,
+            props_len: u8,
+        }
+
+        impl StaticPaletteEntry {
+            #[must_use]
+            #[inline]
+            pub fn properties(&self) -> &'static [crate::block_properties::Property] {
+                let start = usize::from(self.props_start);
+                &PALETTE_PROPERTIES[start..start + usize::from(self.props_len)]
+            }
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,20 +686,87 @@ pub fn build() -> TokenStream {
         #[derive(Clone, Copy, Debug)]
         pub struct StaticStructureTemplate {
             pub size: [i32; 3],
-            pub author: &'static str,
-            pub palettes: &'static [&'static [u16]],
             pub block_count: u32,
-            pub packed_blocks_deflated: &'static [u8],
-            pub block_entities: &'static [StaticBlockEntity],
-            pub entities: &'static [StaticEntity],
+            blocks_start: u32,
+            blocks_len: u32,
+            palettes_start: u32,
+            block_entities_start: u32,
+            entities_start: u32,
+            author_idx: u16,
+            palettes_len: u16,
+            block_entities_len: u16,
+            entities_len: u16,
         }
+
+        impl StaticStructureTemplate {
+            #[must_use]
+            #[inline]
+            pub fn author(&self) -> &'static str {
+                AUTHORS[usize::from(self.author_idx)]
+            }
+
+            #[must_use]
+            #[inline]
+            pub const fn palette_count(&self) -> usize {
+                self.palettes_len as usize
+            }
+
+            #[must_use]
+            #[inline]
+            pub fn palette(&self, index: usize) -> &'static [u16] {
+                let (start, len) = PALETTE_RANGES[self.palettes_start as usize + index];
+                let start = start as usize;
+                &PALETTE_INDICES[start..start + usize::from(len)]
+            }
+
+            #[must_use]
+            #[inline]
+            pub fn packed_blocks_deflated(&self) -> &'static [u8] {
+                let start = self.blocks_start as usize;
+                &PACKED_BLOCKS[start..start + self.blocks_len as usize]
+            }
+
+            #[must_use]
+            #[inline]
+            pub fn block_entities(&self) -> &'static [StaticBlockEntity] {
+                let start = self.block_entities_start as usize;
+                &BLOCK_ENTITIES[start..start + usize::from(self.block_entities_len)]
+            }
+
+            #[must_use]
+            #[inline]
+            pub fn entities(&self) -> &'static [StaticEntity] {
+                let start = self.entities_start as usize;
+                &ENTITIES[start..start + usize::from(self.entities_len)]
+            }
+        }
+
+        static AUTHORS: [&str; #author_pool_len] = [#(#author_pool),*];
+
+        static PALETTE_PROPERTIES: [crate::block_properties::Property; #palette_props_len] = [
+            #(#palette_props_flat),*
+        ];
 
         static STATIC_PALETTE_ENTRIES: [StaticPaletteEntry; #palette_pool_len] = [
             #(#palette_pool_tokens),*
         ];
 
-        static STATIC_NBT_BLOBS: [&[u8]; #nbt_pool_len] = [
-            #(#nbt_pool_tokens),*
+        static NBT_BLOB_DATA: &[u8] = #nbt_blob_data_lit;
+
+        static NBT_BLOB_OFFSETS: [u32; #nbt_blob_offsets_len] = [#(#nbt_blob_offsets),*];
+
+        static PALETTE_INDICES: [u16; #palette_indices_len] = [#(#palette_indices_flat),*];
+
+        static PALETTE_RANGES: [(u32, u16); #palette_ranges_len] = [#(#palette_ranges_tokens),*];
+
+        static PACKED_BLOCKS: &[u8] = #packed_blocks_lit;
+
+        static BLOCK_ENTITIES: [StaticBlockEntity; #block_entities_len] = [
+            #(#block_entities_flat),*
+        ];
+
+        static ENTITIES: [StaticEntity; #entities_len] = [
+            #(#entities_flat),*
         ];
 
         #[must_use]
@@ -665,37 +778,41 @@ pub fn build() -> TokenStream {
         #[must_use]
         #[inline]
         pub fn nbt_blob(idx: u16) -> &'static [u8] {
-            STATIC_NBT_BLOBS[idx as usize]
+            let i = usize::from(idx);
+            let start = NBT_BLOB_OFFSETS[i] as usize;
+            let end = NBT_BLOB_OFFSETS[i + 1] as usize;
+            &NBT_BLOB_DATA[start..end]
         }
 
-        #(#definitions)*
-
-        static TEMPLATES: [&StaticStructureTemplate; #data_len] = [
-            #(#const_refs),*
+        static TEMPLATES: [StaticStructureTemplate; #data_len] = [
+            #(#template_rows),*
         ];
 
-        static TEMPLATE_INDEX: [(&str, usize); #index_len] = [
-            #(#index_rows),*
+        static TEMPLATE_NAMES: [&str; #data_len] = [
+            #( #names ),*
         ];
 
         #[must_use]
         pub fn get_structure_template(path: &str) -> Option<&'static StaticStructureTemplate> {
-            TEMPLATE_INDEX
-                .binary_search_by_key(&path, |&(key, _)| key)
-                .ok()
-                .map(|i| TEMPLATES[TEMPLATE_INDEX[i].1])
+            if path.contains(':') {
+                TEMPLATE_NAMES
+                    .binary_search(&path)
+                    .ok()
+                    .map(|i| &TEMPLATES[i])
+            } else {
+                TEMPLATE_NAMES[#mc_start..#mc_end]
+                    .binary_search_by_key(&path, |&name| &name["minecraft:".len()..])
+                    .ok()
+                    .map(|offset| &TEMPLATES[#mc_start + offset])
+            }
         }
 
         #[must_use]
-        #[allow(clippy::too_many_lines, clippy::large_stack_arrays)]
         pub const fn all_template_names() -> &'static [&'static str] {
-            &[
-                #( #names ),*
-            ]
+            &TEMPLATE_NAMES
         }
 
         #[must_use]
-        #[allow(clippy::too_many_lines, clippy::large_stack_arrays)]
         pub const fn all_embedded_datapack_names() -> &'static [&'static str] {
             &[
                 #( #pack_names ),*

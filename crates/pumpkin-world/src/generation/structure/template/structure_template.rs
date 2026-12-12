@@ -282,12 +282,12 @@ impl PaletteEntry {
 
     /// Creates a palette entry from a pre-parsed static palette entry without heap allocation.
     #[must_use]
-    pub const fn from_static(
+    pub fn from_static(
         entry: &'static pumpkin_data::structure_template::StaticPaletteEntry,
     ) -> Self {
         Self {
             name: Cow::Borrowed(entry.name),
-            properties: Cow::Borrowed(entry.properties),
+            properties: Cow::Borrowed(entry.properties()),
             state_id: Some(entry.state_id),
         }
     }
@@ -1034,47 +1034,42 @@ impl StructureTemplate {
         Ok(template)
     }
 
+    fn decode_static_nbt(idx: u16) -> NbtCompound {
+        let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(idx));
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+            .map(|n| n.root_tag)
+            .unwrap_or_default()
+    }
+
     /// Loads a structure template from a pre-parsed static template definition.
     pub fn from_static(
         static_template: &'static pumpkin_data::structure_template::StaticStructureTemplate,
     ) -> Result<Self, TemplateError> {
         use std::io::Read;
 
-        let size = Vector3::new(
-            static_template.size[0],
-            static_template.size[1],
-            static_template.size[2],
-        );
-        let author = static_template.author.to_string();
+        let [sx, sy, sz] = static_template.size;
+        let entity_info_list: Vec<_> = static_template
+            .entities()
+            .iter()
+            .map(|e| {
+                StructureEntityInfo::new(
+                    Vector3::new(e.pos[0], e.pos[1], e.pos[2]),
+                    Vector3::new(e.block_pos[0], e.block_pos[1], e.block_pos[2]),
+                    Self::decode_static_nbt(e.nbt_idx),
+                )
+            })
+            .collect();
 
-        let mut entity_info_list = Vec::with_capacity(static_template.entities.len());
-        for e in static_template.entities {
-            let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(e.nbt_idx));
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
-            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
-                .map(|n| n.root_tag)
-                .unwrap_or_default();
-            entity_info_list.push(StructureEntityInfo::new(
-                Vector3::new(e.pos[0], e.pos[1], e.pos[2]),
-                Vector3::new(e.block_pos[0], e.block_pos[1], e.block_pos[2]),
-                nbt,
-            ));
-        }
-
-        let mut block_entities_map =
-            std::collections::HashMap::with_capacity(static_template.block_entities.len());
-        for be in static_template.block_entities {
-            let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(be.nbt_idx));
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
-            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
-                .map(|n| n.root_tag)
-                .unwrap_or_default();
-            block_entities_map.insert(be.pos, Box::new(nbt));
-        }
+        let block_entities_map: std::collections::HashMap<_, _> = static_template
+            .block_entities()
+            .iter()
+            .map(|be| (be.pos, Box::new(Self::decode_static_nbt(be.nbt_idx))))
+            .collect();
 
         let block_count = static_template.block_count as usize;
         let mut raw_blocks = Vec::with_capacity(block_count * 4);
-        flate2::read::DeflateDecoder::new(static_template.packed_blocks_deflated)
+        flate2::read::DeflateDecoder::new(static_template.packed_blocks_deflated())
             .read_to_end(&mut raw_blocks)
             .map_err(|_| TemplateError::InvalidFieldType("packed_blocks"))?;
         if raw_blocks.len() != block_count * 4 {
@@ -1084,11 +1079,12 @@ impl StructureTemplate {
         let (ys, rest) = rest.split_at(block_count);
         let (zs, states) = rest.split_at(block_count);
 
-        let mut palettes = Vec::with_capacity(static_template.palettes.len());
+        let mut palettes = Vec::with_capacity(static_template.palette_count());
         let mut legacy_palette = Vec::new();
         let mut legacy_blocks = Vec::new();
 
-        for (palette_idx, static_palette) in static_template.palettes.iter().enumerate() {
+        for palette_idx in 0..static_template.palette_count() {
+            let static_palette = static_template.palette(palette_idx);
             let palette_entries: Vec<PaletteEntry> = static_palette
                 .iter()
                 .map(|&idx| {
@@ -1106,11 +1102,10 @@ impl StructureTemplate {
                 let bz = zs[i];
                 let pos = Vector3::new(i32::from(bx), i32::from(by), i32::from(bz));
                 let state_idx = states[i] as usize;
-                let state = if state_idx < palette_entries.len() {
-                    palette_entries[state_idx].clone()
-                } else {
-                    PaletteEntry::new("minecraft:air")
-                };
+                let state = palette_entries
+                    .get(state_idx)
+                    .cloned()
+                    .unwrap_or_else(|| PaletteEntry::new("minecraft:air"));
                 let nbt = block_entities_map.get(&[bx, by, bz]).cloned();
                 if palette_idx == 0 {
                     legacy_blocks.push(TemplateBlock {
@@ -1139,8 +1134,8 @@ impl StructureTemplate {
         Ok(Self {
             palettes,
             entity_info_list,
-            size,
-            author,
+            size: Vector3::new(sx, sy, sz),
+            author: static_template.author().to_string(),
             name: None,
             palette: legacy_palette,
             blocks: legacy_blocks,
