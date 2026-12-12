@@ -505,8 +505,8 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                 supported_items: vanilla
                     .supported_items
                     .0
-                    .first()
-                    .copied()
+                    .iter()
+                    .next()
                     .unwrap_or("")
                     .to_string(),
                 weight: vanilla.weight.max(1) as u32,
@@ -515,9 +515,9 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                     .iter()
                     .map(super::enchantment::to_wit_slot)
                     .collect(),
-                exclusive_set: vanilla.exclusive_set.map_or_else(Vec::new, |tag| {
-                    tag.0.iter().map(|s| (*s).to_string()).collect()
-                }),
+                exclusive_set: vanilla
+                    .exclusive_set
+                    .map_or_else(Vec::new, |tag| tag.0.iter().map(str::to_string).collect()),
             }));
         }
 
