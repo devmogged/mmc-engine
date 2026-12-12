@@ -1034,27 +1034,21 @@ impl StructureTemplate {
         Ok(template)
     }
 
+    fn decode_static_nbt(idx: u32) -> NbtCompound {
+        let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(idx));
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+            .map(|n| n.root_tag)
+            .unwrap_or_default()
+    }
+
     /// Loads a structure template from a pre-parsed static template definition.
     pub fn from_static(
         static_template: &'static pumpkin_data::structure_template::StaticStructureTemplate,
     ) -> Result<Self, TemplateError> {
         use std::io::Read;
 
-        let size = Vector3::new(
-            static_template.size[0],
-            static_template.size[1],
-            static_template.size[2],
-        );
-        let author = static_template.author().to_string();
-
-        let decode_nbt = |idx: u32| {
-            let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(idx));
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
-            pumpkin_nbt::Nbt::read_unnamed(&mut reader)
-                .map(|n| n.root_tag)
-                .unwrap_or_default()
-        };
-
+        let [sx, sy, sz] = static_template.size;
         let entity_info_list: Vec<_> = static_template
             .entities()
             .iter()
@@ -1062,7 +1056,7 @@ impl StructureTemplate {
                 StructureEntityInfo::new(
                     Vector3::new(e.pos[0], e.pos[1], e.pos[2]),
                     Vector3::new(e.block_pos[0], e.block_pos[1], e.block_pos[2]),
-                    decode_nbt(e.nbt_idx),
+                    Self::decode_static_nbt(e.nbt_idx),
                 )
             })
             .collect();
@@ -1070,7 +1064,7 @@ impl StructureTemplate {
         let block_entities_map: std::collections::HashMap<_, _> = static_template
             .block_entities()
             .iter()
-            .map(|be| (be.pos, Box::new(decode_nbt(be.nbt_idx))))
+            .map(|be| (be.pos, Box::new(Self::decode_static_nbt(be.nbt_idx))))
             .collect();
 
         let block_count = static_template.block_count as usize;
@@ -1140,8 +1134,8 @@ impl StructureTemplate {
         Ok(Self {
             palettes,
             entity_info_list,
-            size,
-            author,
+            size: Vector3::new(sx, sy, sz),
+            author: static_template.author().to_string(),
             name: None,
             palette: legacy_palette,
             blocks: legacy_blocks,
