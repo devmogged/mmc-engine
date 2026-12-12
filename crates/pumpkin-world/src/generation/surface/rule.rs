@@ -114,13 +114,17 @@ enum GradientRandom {
 }
 
 enum CompiledCondition {
+    BiomeMask(u128),
     Biome(&'static [&'static Biome]),
-    NoiseThreshold(&'static NoiseThresholdMaterialCondition),
+    NoiseThreshold {
+        cond: &'static NoiseThresholdMaterialCondition,
+        cached: std::cell::Cell<(i64, bool)>,
+    },
     NoiseThreshold3d(&'static NoiseThresholdMaterialCondition),
     VerticalGradient {
         true_at: i32,
         false_at: i32,
-        span: f64,
+        inv_span: f64,
         random: GradientRandom,
     },
     YAbove {
@@ -210,9 +214,20 @@ impl CompiledSurfaceRule {
                 {
                     return FoldedCond::Const(false);
                 }
-                CompiledCondition::Biome(biome.biome_is)
+                if biome.biome_is.iter().all(|b| b.id < 128) {
+                    let mut mask = 0u128;
+                    for b in biome.biome_is {
+                        mask |= 1u128 << b.id;
+                    }
+                    CompiledCondition::BiomeMask(mask)
+                } else {
+                    CompiledCondition::Biome(biome.biome_is)
+                }
             }
-            MaterialCondition::NoiseThreshold(nt) => CompiledCondition::NoiseThreshold(nt),
+            MaterialCondition::NoiseThreshold(nt) => CompiledCondition::NoiseThreshold {
+                cond: nt,
+                cached: std::cell::Cell::new((i64::MIN, false)),
+            },
             MaterialCondition::NoiseThreshold3d(nt) => CompiledCondition::NoiseThreshold3d(nt),
             MaterialCondition::VerticalGradient(vg) => {
                 let min_y = i32::from(context.min_y);
@@ -233,7 +248,11 @@ impl CompiledSurfaceRule {
                 if false_at <= min_y && true_at < min_y {
                     return FoldedCond::Const(false);
                 }
-                let span = f64::from(false_at - true_at);
+                let inv_span = if false_at > true_at {
+                    1.0 / f64::from(false_at - true_at)
+                } else {
+                    0.0
+                };
                 let random = if context.legacy_random_source {
                     let mut root = LegacyRand::from_seed(context.world_seed);
                     let root_seed = root.next_i64();
@@ -251,7 +270,7 @@ impl CompiledSurfaceRule {
                 CompiledCondition::VerticalGradient {
                     true_at,
                     false_at,
-                    span,
+                    inv_span,
                     random,
                 }
             }
@@ -436,17 +455,31 @@ impl CompiledSurfaceRule {
         surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
     ) -> bool {
         match &self.conditions[cond_idx as usize] {
+            CompiledCondition::BiomeMask(mask) => {
+                let id = context.get_biome(chunk).id;
+                id < 128 && (*mask & (1u128 << id)) != 0
+            }
             CompiledCondition::Biome(biome_is) => {
                 BiomeMaterialCondition::test(biome_is, chunk, context)
             }
-            CompiledCondition::NoiseThreshold(nt) => test_noise_threshold(nt, 0, context),
+            CompiledCondition::NoiseThreshold { cond, cached } => {
+                let key = context.unique_horizontal_pos_value;
+                let (cached_key, cached_val) = cached.get();
+                if cached_key == key {
+                    cached_val
+                } else {
+                    let result = test_noise_threshold(cond, 0, context);
+                    cached.set((key, result));
+                    result
+                }
+            }
             CompiledCondition::NoiseThreshold3d(nt) => {
                 test_noise_threshold(nt, context.block_pos_y, context)
             }
             CompiledCondition::VerticalGradient {
                 true_at,
                 false_at,
-                span,
+                inv_span,
                 random,
             } => {
                 let block_y = context.block_pos_y;
@@ -456,7 +489,7 @@ impl CompiledSurfaceRule {
                 if block_y >= *false_at {
                     return false;
                 }
-                let mapped = 1.0 - f64::from(block_y - *true_at) / *span;
+                let mapped = 1.0 - f64::from(block_y - *true_at) * *inv_span;
                 match random {
                     GradientRandom::Xoroshiro(splitter) => {
                         let mut rng =
