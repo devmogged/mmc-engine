@@ -5,7 +5,7 @@ use std::{
 };
 
 use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2, vector3::Vector3};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     entity::{EntityBase, player::Player},
@@ -37,10 +37,10 @@ pub struct SleepingEntityScheduler {
     last_active_loaded_len: usize,
     awake_indices: Vec<usize>,
     idle_indices: Vec<usize>,
-    sleeping_indices: Vec<usize>,
     is_sleeping: Vec<bool>,
-    sleep_stripe: Vec<u16>,
-    sleep_block_gen: Vec<u64>,
+    sleeping_count: usize,
+    stripe_buckets: FxHashMap<u16, (u64, Vec<usize>)>,
+    woken_scratch: Vec<u32>,
     wake_heap: BinaryHeap<Reverse<(u64, usize)>>,
     proximity_entries: Vec<(usize, Vector3<f64>)>,
     proximity_bounds: Option<BoundingBox>,
@@ -53,7 +53,7 @@ impl Default for SleepingEntityScheduler {
 }
 
 impl SleepingEntityScheduler {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             last_entities_ptr: 0,
             last_entities_len: 0,
@@ -63,10 +63,10 @@ impl SleepingEntityScheduler {
             last_active_loaded_len: usize::MAX,
             awake_indices: Vec::new(),
             idle_indices: Vec::new(),
-            sleeping_indices: Vec::new(),
             is_sleeping: Vec::new(),
-            sleep_stripe: Vec::new(),
-            sleep_block_gen: Vec::new(),
+            sleeping_count: 0,
+            stripe_buckets: FxHashMap::default(),
+            woken_scratch: Vec::new(),
             wake_heap: BinaryHeap::new(),
             proximity_entries: Vec::new(),
             proximity_bounds: None,
@@ -74,10 +74,9 @@ impl SleepingEntityScheduler {
     }
 
     fn clear_sleep_structures(&mut self) {
-        self.sleeping_indices.clear();
         self.is_sleeping.clear();
-        self.sleep_stripe.clear();
-        self.sleep_block_gen.clear();
+        self.sleeping_count = 0;
+        self.stripe_buckets.clear();
         self.wake_heap.clear();
         self.proximity_entries.clear();
         self.proximity_bounds = None;
@@ -130,12 +129,17 @@ impl SleepingEntityScheduler {
             .store(sched.wake_tick, Ordering::Relaxed);
         base.sleep_has_proximity
             .store(sched.player_proximity.is_some(), Ordering::Relaxed);
+        base.sleep_idx
+            .store(u32::try_from(idx).unwrap_or(u32::MAX), Ordering::Relaxed);
         base.sleep_start_tick.store(current_tick, Ordering::Release);
         base.sleeping.store(true, Ordering::Release);
         self.is_sleeping[idx] = true;
-        self.sleep_stripe[idx] = stripe as u16;
-        self.sleep_block_gen[idx] = world.chunk_block_change_gen_by_stripe(stripe);
-        self.sleeping_indices.push(idx);
+        self.sleeping_count += 1;
+        self.stripe_buckets
+            .entry(stripe as u16)
+            .or_insert_with(|| (world.chunk_block_change_gen_by_stripe(stripe), Vec::new()))
+            .1
+            .push(idx);
         if sched.wake_tick != u64::MAX {
             self.wake_heap.push(Reverse((sched.wake_tick, idx)));
         }
@@ -144,12 +148,24 @@ impl SleepingEntityScheduler {
         }
     }
 
-    fn wake_index(&mut self, idx: usize, entities: &[Arc<dyn EntityBase>], current_tick: u64) {
+    fn wake_index(
+        &mut self,
+        idx: usize,
+        entities: &[Arc<dyn EntityBase>],
+        current_tick: u64,
+    ) -> bool {
         if idx < self.is_sleeping.len() && self.is_sleeping[idx] {
             self.is_sleeping[idx] = false;
+            self.sleeping_count -= 1;
+            entities[idx]
+                .get_entity()
+                .sleep_idx
+                .store(u32::MAX, Ordering::Relaxed);
             entities[idx].catch_up_sleep(current_tick);
             self.awake_indices.push(idx);
+            return true;
         }
+        false
     }
 
     /// Prepares the `(awake_indices, idle_indices)` slices for the current tick.
@@ -175,9 +191,14 @@ impl SleepingEntityScheduler {
         let active_loaded_len = active_loaded_chunks.len();
 
         if !allow_sleeping {
-            if !self.sleeping_indices.is_empty() {
+            if let Ok(mut woken) = world.woken_sleep_indices.lock() {
+                woken.clear();
+            }
+            if self.sleeping_count > 0 {
                 for entity in entities {
-                    if entity.get_entity().has_pending_sleep() {
+                    let base = entity.get_entity();
+                    if base.has_pending_sleep() {
+                        base.sleep_idx.store(u32::MAX, Ordering::Relaxed);
                         entity.catch_up_sleep(current_tick);
                     }
                 }
@@ -187,7 +208,7 @@ impl SleepingEntityScheduler {
             self.last_entities_ptr = entities_ptr;
             self.last_entities_len = entities_len;
             self.last_block_gen = block_gen;
-            self.last_wake_gen = world.entity_wake_gen.load(Ordering::Acquire);
+            self.last_wake_gen = wake_gen;
             self.last_active_chunks_gen = active_chunks_gen;
             self.last_active_loaded_len = active_loaded_len;
             return (&self.awake_indices, &self.idle_indices);
@@ -200,39 +221,59 @@ impl SleepingEntityScheduler {
 
         if topology_same {
             let block_changed = block_gen != self.last_block_gen;
-            // If an external event or a block change occurred, sweep `sleeping_indices` and wake
-            // only entities whose chunk stripe's block_change_gen changed or that were explicitly woken.
-            if (wake_gen != self.last_wake_gen || block_changed)
-                && !self.sleeping_indices.is_empty()
-            {
-                let mut woke_any = false;
-                let is_sleeping = &mut self.is_sleeping;
-                let sleep_stripe = &self.sleep_stripe;
-                let sleep_block_gen = &self.sleep_block_gen;
-                let awake_indices = &mut self.awake_indices;
-                self.sleeping_indices.retain(|&idx| {
-                    if !is_sleeping[idx] {
-                        return false;
-                    }
-                    let base = entities[idx].get_entity();
-                    let stripe_changed = block_changed
-                        && world.chunk_block_change_gen_by_stripe(usize::from(sleep_stripe[idx]))
-                            != sleep_block_gen[idx];
-                    if stripe_changed || !base.is_sleeping() || base.is_removed() {
-                        is_sleeping[idx] = false;
-                        entities[idx].catch_up_sleep(current_tick);
-                        awake_indices.push(idx);
-                        woke_any = true;
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if woke_any && !self.proximity_entries.is_empty() {
-                    let is_sleeping = &self.is_sleeping;
-                    self.proximity_entries.retain(|&(idx, _)| is_sleeping[idx]);
-                    self.recompute_proximity_bounds();
+            let mut woke_any = false;
+
+            if wake_gen != self.last_wake_gen {
+                self.woken_scratch.clear();
+                if let Ok(mut woken) = world.woken_sleep_indices.lock()
+                    && !woken.is_empty()
+                {
+                    std::mem::swap(&mut *woken, &mut self.woken_scratch);
                 }
+                if self.sleeping_count > 0 {
+                    for i in 0..self.woken_scratch.len() {
+                        let idx = self.woken_scratch[i] as usize;
+                        if self.wake_index(idx, entities, current_tick) {
+                            woke_any = true;
+                        }
+                    }
+                }
+                self.woken_scratch.clear();
+            }
+
+            if block_changed && !self.stripe_buckets.is_empty() {
+                let is_sleeping = &mut self.is_sleeping;
+                let sleeping_count = &mut self.sleeping_count;
+                let awake_indices = &mut self.awake_indices;
+                self.stripe_buckets
+                    .retain(|&stripe, (recorded_gen, indices)| {
+                        if world.chunk_block_change_gen_by_stripe(usize::from(stripe))
+                            == *recorded_gen
+                        {
+                            true
+                        } else {
+                            for &idx in indices.iter() {
+                                if idx < is_sleeping.len() && is_sleeping[idx] {
+                                    is_sleeping[idx] = false;
+                                    *sleeping_count -= 1;
+                                    entities[idx]
+                                        .get_entity()
+                                        .sleep_idx
+                                        .store(u32::MAX, Ordering::Relaxed);
+                                    entities[idx].catch_up_sleep(current_tick);
+                                    awake_indices.push(idx);
+                                    woke_any = true;
+                                }
+                            }
+                            false
+                        }
+                    });
+            }
+
+            if woke_any && !self.proximity_entries.is_empty() {
+                let is_sleeping = &self.is_sleeping;
+                self.proximity_entries.retain(|&(idx, _)| is_sleeping[idx]);
+                self.recompute_proximity_bounds();
             }
             self.last_block_gen = block_gen;
 
@@ -262,25 +303,31 @@ impl SleepingEntityScheduler {
                         && pos.z <= expanded.max.z
                 });
                 if any_player_near_bounds {
-                    let mut woke_any = false;
+                    let mut prox_woke = false;
                     let is_sleeping = &mut self.is_sleeping;
+                    let sleeping_count = &mut self.sleeping_count;
                     let awake_indices = &mut self.awake_indices;
                     self.proximity_entries.retain(|&(idx, pos)| {
                         if !is_sleeping[idx] {
-                            woke_any = true;
+                            prox_woke = true;
                             return false;
                         }
                         if world.has_nearby_alive_player(pos, 8.5) {
                             is_sleeping[idx] = false;
+                            *sleeping_count -= 1;
+                            entities[idx]
+                                .get_entity()
+                                .sleep_idx
+                                .store(u32::MAX, Ordering::Relaxed);
                             entities[idx].catch_up_sleep(current_tick);
                             awake_indices.push(idx);
-                            woke_any = true;
+                            prox_woke = true;
                             false
                         } else {
                             true
                         }
                     });
-                    if woke_any {
+                    if prox_woke {
                         self.recompute_proximity_bounds();
                     }
                 }
@@ -311,7 +358,10 @@ impl SleepingEntityScheduler {
                 self.awake_indices.truncate(write);
             }
 
-            self.last_wake_gen = world.entity_wake_gen.load(Ordering::Acquire);
+            if self.sleeping_count == 0 && !self.stripe_buckets.is_empty() {
+                self.stripe_buckets.clear();
+            }
+            self.last_wake_gen = wake_gen;
             return (&self.awake_indices, &self.idle_indices);
         }
 
@@ -319,6 +369,9 @@ impl SleepingEntityScheduler {
         // When only the entity list changed (e.g. despawns/merges), preserve already-sleeping
         // entities in place without waking or re-running `try_sleep_schedule`, avoiding p99
         // spikes and preserving `EntityTracker` sleep state.
+        if let Ok(mut woken) = world.woken_sleep_indices.lock() {
+            woken.clear();
+        }
         let preserve_sleep = block_gen == self.last_block_gen
             && active_chunks_gen == self.last_active_chunks_gen
             && active_loaded_len == self.last_active_loaded_len;
@@ -326,8 +379,6 @@ impl SleepingEntityScheduler {
         self.idle_indices.clear();
         self.clear_sleep_structures();
         self.is_sleeping.resize(entities_len, false);
-        self.sleep_stripe.resize(entities_len, 0);
-        self.sleep_block_gen.resize(entities_len, 0);
 
         let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
         for (idx, entity) in entities.iter().enumerate() {
@@ -337,10 +388,17 @@ impl SleepingEntityScheduler {
                 if wake_tick > current_tick {
                     let chunk_pos = base.chunk_pos.load();
                     let stripe = World::chunk_block_gen_stripe(chunk_pos.x, chunk_pos.y);
+                    base.sleep_idx
+                        .store(u32::try_from(idx).unwrap_or(u32::MAX), Ordering::Relaxed);
                     self.is_sleeping[idx] = true;
-                    self.sleep_stripe[idx] = stripe as u16;
-                    self.sleep_block_gen[idx] = world.chunk_block_change_gen_by_stripe(stripe);
-                    self.sleeping_indices.push(idx);
+                    self.sleeping_count += 1;
+                    self.stripe_buckets
+                        .entry(stripe as u16)
+                        .or_insert_with(|| {
+                            (world.chunk_block_change_gen_by_stripe(stripe), Vec::new())
+                        })
+                        .1
+                        .push(idx);
                     if wake_tick != u64::MAX {
                         self.wake_heap.push(Reverse((wake_tick, idx)));
                     }
@@ -351,6 +409,7 @@ impl SleepingEntityScheduler {
                 }
             }
             if base.has_pending_sleep() {
+                base.sleep_idx.store(u32::MAX, Ordering::Relaxed);
                 entity.catch_up_sleep(current_tick);
             }
             let entity_chunk = base.chunk_pos.load();
