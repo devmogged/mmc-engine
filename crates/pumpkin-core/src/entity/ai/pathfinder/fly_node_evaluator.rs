@@ -444,15 +444,15 @@ impl NodeEvaluator for FlyNodeEvaluator {
         let block_types = self
             .walk
             .get_path_type_within_mob_bb(context, pos.x, pos.y, pos.z, mob_data);
-        if block_types.len() == 1 {
-            return block_types[0];
+        if let Some(only) = block_types.single() {
+            return only;
         }
 
-        if block_types.contains(&PathType::Fence) {
+        if block_types.contains(PathType::Fence) {
             return PathType::Fence;
         }
 
-        if block_types.contains(&PathType::UnpassableRail) {
+        if block_types.contains(PathType::UnpassableRail) {
             return PathType::UnpassableRail;
         }
 
@@ -460,7 +460,7 @@ impl NodeEvaluator for FlyNodeEvaluator {
         let mut highest_malus_within_bb =
             mob_data.get_pathfinding_malus(highest_malus_path_type_within_bb);
 
-        for &path_type in &block_types {
+        for path_type in block_types.iter() {
             let malus = mob_data.get_pathfinding_malus(path_type);
             if malus < 0.0 {
                 return path_type;
