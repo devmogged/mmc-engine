@@ -220,7 +220,7 @@ fn resolve_item_tag(tag: &str, version: JavaMinecraftVersion) -> Option<Vec<&'st
 
     let mut items: Vec<&'static Item> = item_names
         .iter()
-        .filter_map(|name| Item::from_registry_key(name))
+        .filter_map(Item::from_registry_key)
         .collect();
     // Mod and datapack tags exist only in the runtime overlay.
     for id in

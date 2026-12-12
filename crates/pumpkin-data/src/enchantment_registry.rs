@@ -121,7 +121,11 @@ fn holder_set(
     {
         let name: &'static str = Box::leak(canonical(tag).into_owned().into_boxed_str());
         let ids = get_tag_ids(category, name).unwrap_or_default();
-        return Some(Box::leak(Box::<Tag>::new((&[], ids, name))));
+        return Some(Box::leak(Box::<Tag>::new((
+            crate::tag::PackedStrSlice::EMPTY,
+            ids,
+            name,
+        ))));
     }
     let ids = match value {
         NbtTag::String(name) => vec![lookup(name)?],
@@ -131,7 +135,11 @@ fn holder_set(
             .collect::<Option<Vec<_>>>()?,
         _ => return None,
     };
-    Some(Box::leak(Box::<Tag>::new((&[], ids.leak(), ""))))
+    Some(Box::leak(Box::<Tag>::new((
+        crate::tag::PackedStrSlice::EMPTY,
+        ids.leak(),
+        "",
+    ))))
 }
 
 fn cost(definition: &NbtCompound, field: &str, max_level: i32) -> Option<Cost> {

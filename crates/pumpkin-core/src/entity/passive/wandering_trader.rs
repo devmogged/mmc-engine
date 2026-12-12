@@ -26,7 +26,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use rand::RngExt;
-use rand::seq::IndexedRandom;
+use rand::seq::IteratorRandom;
 
 use super::villager::{
     apply_potion, apply_random_dye, apply_stew_effect, trigger_trade_advancement,
@@ -167,8 +167,10 @@ fn add_offers_from_dynamic_trades(
         match &trade.modifier {
             DynamicTradeModifier::RandomDyes => apply_random_dye(rng, &mut output),
             DynamicTradeModifier::RandomPotion => {
-                if let Some(potion_name) =
-                    pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE.0.choose(rng)
+                if let Some(potion_name) = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE
+                    .0
+                    .iter()
+                    .choose(rng)
                 {
                     apply_potion(&mut output, potion_name);
                 }

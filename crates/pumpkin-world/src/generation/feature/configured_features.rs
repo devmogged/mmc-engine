@@ -96,7 +96,7 @@ pub static BONE_MEAL_FEATURES: LazyLock<
     )
     .into_iter()
     .flatten()
-    .filter_map(|name| pumpkin_data::configured_feature::ConfiguredFeature::from_name(name))
+    .filter_map(pumpkin_data::configured_feature::ConfiguredFeature::from_name)
     .collect()
 });
 

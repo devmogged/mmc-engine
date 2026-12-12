@@ -23,7 +23,8 @@ use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, BannerPattern, Taggable};
 use pumpkin_protocol::java::server::play::SlotActionType;
 
-pub const NO_ITEM_REQUIRED_PATTERNS: &[&str] = BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
+pub const NO_ITEM_REQUIRED_PATTERNS: tag::PackedStrSlice =
+    BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
 
 #[must_use]
 pub fn is_banner_item(item: &Item) -> bool {
