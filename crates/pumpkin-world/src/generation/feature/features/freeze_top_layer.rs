@@ -21,6 +21,7 @@ impl FreezeTopLayerFeature {
     ) -> bool {
         let origin_x = pos.0.x;
         let origin_z = pos.0.z;
+        let sea_level = chunk.get_sea_level();
 
         for dx in 0..16i32 {
             for dz in 0..16i32 {
@@ -28,34 +29,40 @@ impl FreezeTopLayerFeature {
                 let z = origin_z + dz;
 
                 let y = chunk.top_motion_blocking_block_height_exclusive(x, z);
-                let below_y = y - 1;
-
-                let top_vec = BlockPos::new(x, y, z).0;
-                let below_vec = BlockPos::new(x, below_y, z).0;
-                let below = GenerationCache::get_block_state(chunk, &below_vec);
-                let below_block = below.to_block_id();
-
                 let biome = chunk.get_biome_for_terrain_gen(x, y, z);
 
+                let can_freeze = biome.weather.base_temperature() <= 0.15;
+                let below_vec = BlockPos::new(x, y - 1, z).0;
                 // Freeze check
-                if biome.weather.base_temperature() <= 0.15 && below_block == BlockId::WATER {
+                let cached_below =
+                    can_freeze.then(|| GenerationCache::get_block_state(chunk, &below_vec));
+                if cached_below.is_some_and(|below| below.to_block_id() == BlockId::WATER) {
                     chunk.set_block_state(&below_vec, Block::ICE.default_state);
                     continue;
                 }
 
-                // Snow check
+                // Snow check: skip compute_temperature and block lookups when precipitation is disabled
+                if !biome.weather.has_precipitation() {
+                    continue;
+                }
                 let top_temp =
                     biome
                         .weather
-                        .compute_temperature(x as f64, y, z as f64, chunk.get_sea_level());
+                        .compute_temperature(f64::from(x), y, f64::from(z), sea_level);
 
-                if biome.weather.has_precipitation() && top_temp < 0.15 {
+                if top_temp < 0.15 {
+                    let top_vec = BlockPos::new(x, y, z).0;
                     let top_raw = GenerationCache::get_block_state(chunk, &top_vec);
+                    if !top_raw.to_state().is_air() {
+                        continue;
+                    }
+                    let below = cached_below
+                        .unwrap_or_else(|| GenerationCache::get_block_state(chunk, &below_vec));
+                    let below_block = below.to_block_id();
                     // topPos must be air; belowPos must not be air (something to stand on)
                     // with a full top face (unless overridden), in darkness (vanilla
                     // only forms snow where block light is below 10).
-                    if top_raw.to_state().is_air()
-                        && !below.to_state().is_air()
+                    if !below.to_state().is_air()
                         && !below_block.has_tag(tag::Block::MINECRAFT_CANNOT_SUPPORT_SNOW_LAYER)
                         && (below_block.has_tag(tag::Block::MINECRAFT_SUPPORT_OVERRIDE_SNOW_LAYER)
                             || is_top_face_full(below.to_state())
@@ -84,9 +91,12 @@ impl FreezeTopLayerFeature {
 // must fully cover the top face (per-shape checks miss multipart blocks
 // whose boxes only cover it together).
 fn is_top_face_full(state: &BlockState) -> bool {
+    if state.is_full_cube() {
+        return true;
+    }
     let mut boxes = Vec::new();
-    let mut xs = vec![0.0, 1.0];
-    let mut zs = vec![0.0, 1.0];
+    let mut xs = Vec::new();
+    let mut zs = Vec::new();
     for shape in state.get_block_collision_shapes() {
         if shape.max.y < 1.0 {
             continue;
@@ -94,6 +104,13 @@ fn is_top_face_full(state: &BlockState) -> bool {
         let (x0, x1) = (shape.min.x.max(0.0), shape.max.x.min(1.0));
         let (z0, z1) = (shape.min.z.max(0.0), shape.max.z.min(1.0));
         if x0 < x1 && z0 < z1 {
+            if x0 <= 0.0 && x1 >= 1.0 && z0 <= 0.0 && z1 >= 1.0 {
+                return true;
+            }
+            if xs.is_empty() {
+                xs.extend_from_slice(&[0.0, 1.0]);
+                zs.extend_from_slice(&[0.0, 1.0]);
+            }
             xs.push(x0);
             xs.push(x1);
             zs.push(z0);
