@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::cell::RefCell;
 
 use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
@@ -7,16 +7,19 @@ use crate::entity::ai::pathfinder::node::PathType;
 
 const CACHE_SIZE: usize = 4096;
 const CACHE_MASK: usize = CACHE_SIZE - 1;
-const MAX_POOLED_CACHES: usize = 32;
+const MAX_RETAINED_OVERFLOW_CAP: usize = 512;
 
 struct PooledBuffers {
     positions: Vec<i64>,
     stamps: Vec<u32>,
     path_types: Vec<PathType>,
+    overflow_cache: FxHashMap<Vector3<i32>, PathType>,
     generation: u32,
 }
 
-static CACHE_POOL: Mutex<Vec<PooledBuffers>> = Mutex::new(Vec::new());
+thread_local! {
+    static TLS_CACHE_POOL: RefCell<Option<PooledBuffers>> = const { RefCell::new(None) };
+}
 
 /// Direct-mapped path-type cache backed by a small generation-stamped buffer pool.
 /// Acquiring a cache reuses existing buffers with O(1) generation bump (zero heap alloc / memset).
@@ -32,22 +35,20 @@ pub struct PathTypeCache {
 impl PathTypeCache {
     #[must_use]
     pub fn new() -> Self {
-        let pooled = CACHE_POOL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop();
+        let pooled = TLS_CACHE_POOL.with(|cell| cell.borrow_mut().take());
         if let Some(mut buf) = pooled {
             buf.generation = buf.generation.wrapping_add(1);
             if buf.generation == 0 {
                 buf.stamps.fill(0);
                 buf.generation = 1;
             }
+            buf.overflow_cache.clear();
             Self {
                 positions: buf.positions,
                 stamps: buf.stamps,
                 path_types: buf.path_types,
                 generation: buf.generation,
-                overflow_cache: FxHashMap::default(),
+                overflow_cache: buf.overflow_cache,
             }
         } else {
             Self {
@@ -165,14 +166,24 @@ impl Drop for PathTypeCache {
         if self.positions.len() == CACHE_SIZE
             && self.stamps.len() == CACHE_SIZE
             && self.path_types.len() == CACHE_SIZE
-            && let Ok(mut pool) = CACHE_POOL.try_lock()
-            && pool.len() < MAX_POOLED_CACHES
         {
-            pool.push(PooledBuffers {
-                positions: std::mem::take(&mut self.positions),
-                stamps: std::mem::take(&mut self.stamps),
-                path_types: std::mem::take(&mut self.path_types),
-                generation: self.generation,
+            let _ = TLS_CACHE_POOL.try_with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.is_none() {
+                    let mut overflow = std::mem::take(&mut self.overflow_cache);
+                    if overflow.capacity() > MAX_RETAINED_OVERFLOW_CAP {
+                        overflow = FxHashMap::default();
+                    } else {
+                        overflow.clear();
+                    }
+                    *slot = Some(PooledBuffers {
+                        positions: std::mem::take(&mut self.positions),
+                        stamps: std::mem::take(&mut self.stamps),
+                        path_types: std::mem::take(&mut self.path_types),
+                        overflow_cache: overflow,
+                        generation: self.generation,
+                    });
+                }
             });
         }
     }
