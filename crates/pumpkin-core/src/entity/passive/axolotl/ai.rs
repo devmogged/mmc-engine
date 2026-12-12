@@ -10,8 +10,9 @@ use pumpkin_data::tag::Taggable;
 
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::{
-    Brain, BrainProvider, BrainTick,
+    Brain, BrainProvider, BrainTick, LazyActivityMeta,
     activity::ActivityData,
+    activity_memory_mask,
     behavior::{
         AnimalMakeLove, Behavior, CountDownCooldownTicks, FollowTemptation, GateBehavior,
         LookAtTargetSink, MoveToTargetSink, OneShot, OrderPolicy, RunningPolicy, Timed,
@@ -40,6 +41,43 @@ const PLAY_DEAD_BEHAVIOR_DURATION: i32 = 200;
 const PLAY_DEAD_REGENERATION_DURATION: i32 = 200;
 const HUNTING_COOLDOWN: i64 = 2400;
 
+const AXOLOTL_FIGHT_COND: &[(MemoryModuleId, MemoryStatus)] =
+    &[(types::ATTACK_TARGET.id(), MemoryStatus::ValuePresent)];
+const AXOLOTL_FIGHT_ERASE: &[MemoryModuleId] = &[types::ATTACK_TARGET.id()];
+const AXOLOTL_PLAY_DEAD_COND: &[(MemoryModuleId, MemoryStatus)] =
+    &[(types::PLAY_DEAD_TICKS.id(), MemoryStatus::ValuePresent)];
+const AXOLOTL_PLAY_DEAD_ERASE: &[MemoryModuleId] = &[types::PLAY_DEAD_TICKS.id()];
+
+const AXOLOTL_META: &[LazyActivityMeta<'static>] = &[
+    LazyActivityMeta::new(Activity::Core, &[], &[]),
+    LazyActivityMeta::new(Activity::Idle, &[], &[]),
+    LazyActivityMeta::new(Activity::Fight, AXOLOTL_FIGHT_COND, AXOLOTL_FIGHT_ERASE),
+    LazyActivityMeta::new(
+        Activity::PlayDead,
+        AXOLOTL_PLAY_DEAD_COND,
+        AXOLOTL_PLAY_DEAD_ERASE,
+    ),
+];
+
+fn build_axolotl_activity(activity: Activity) -> Option<ActivityData> {
+    match activity {
+        Activity::Core => Some(init_core_activity()),
+        Activity::Idle => Some(init_idle_activity()),
+        Activity::Fight => Some(init_fight_activity()),
+        Activity::PlayDead => Some(init_play_dead_activity()),
+        _ => None,
+    }
+}
+
+fn build_lazy_activity(_mob: &dyn Mob, activity: Activity) -> Option<ActivityData> {
+    build_axolotl_activity(activity)
+}
+
+fn axolotl_memory_mask() -> u128 {
+    static MASK: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| activity_memory_mask(AXOLOTL_META, build_axolotl_activity))
+}
+
 pub(super) fn make_brain(axolotl: &AxolotlEntity, packed: &PackedMemories) -> Brain {
     BrainProvider {
         memory_types: &[],
@@ -50,18 +88,15 @@ pub(super) fn make_brain(axolotl: &AxolotlEntity, packed: &PackedMemories) -> Br
             SensorType::AxolotlAttackables,
             SensorType::FoodTemptations,
         ],
-        activities,
+        activities: |_| Vec::new(),
     }
-    .make_brain(axolotl, packed)
-}
-
-fn activities(_mob: &dyn Mob) -> Vec<ActivityData> {
-    vec![
-        init_core_activity(),
-        init_idle_activity(),
-        init_fight_activity(),
-        init_play_dead_activity(),
-    ]
+    .make_lazy_brain(
+        axolotl,
+        packed,
+        axolotl_memory_mask(),
+        AXOLOTL_META,
+        build_lazy_activity,
+    )
 }
 
 fn init_play_dead_activity() -> ActivityData {
@@ -352,5 +387,16 @@ impl Behavior for PlayDead {
 
     fn debug_name(&self) -> &'static str {
         "PlayDead"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::brain::assert_lazy_meta_matches;
+
+    #[test]
+    fn axolotl_lazy_meta_matches_built_activities() {
+        assert_lazy_meta_matches(AXOLOTL_META, build_axolotl_activity);
     }
 }
