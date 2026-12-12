@@ -1376,7 +1376,7 @@ pub fn build() -> TokenStream {
 
     let mut constants_list = Vec::new();
     let mut block_id_constants = Vec::new();
-    let mut block_from_name_entries = Vec::new();
+    let mut block_from_name_entries: Vec<(String, syn::Ident)> = Vec::new();
     let mut block_from_item_id_arms = Vec::new();
     let mut block_state_to_bedrock = Vec::new();
     // Unmapped Java states fall back to Bedrock air.
@@ -1534,9 +1534,7 @@ pub fn build() -> TokenStream {
 
         type_from_raw_id_array.push((block.id.0, quote! { Block::#const_ident }));
 
-        block_from_name_entries.push(quote! {
-            #name_str => BlockId::#const_ident,
-        });
+        block_from_name_entries.push((name_str.clone(), const_ident.clone()));
 
         for (i, state) in block.states.iter().enumerate() {
             if state.has_random_ticks() {
@@ -1683,6 +1681,12 @@ pub fn build() -> TokenStream {
     let block_state_to_bedrock_t = quote! { #(#state_to_bedrock_tokens),* };
 
     let type_from_raw_id_vec = fill_array(type_from_raw_id_array);
+    block_from_name_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let block_from_name_tokens = block_from_name_entries
+        .iter()
+        .map(|(name_str, const_ident)| {
+            quote! { (#name_str, BlockId::#const_ident) }
+        });
     let max_type_id = type_from_raw_id_vec.len();
     let type_from_raw_id_items = quote! { #(#type_from_raw_id_vec),* };
 
@@ -1930,11 +1934,9 @@ pub fn build() -> TokenStream {
             use super::NoteblockInstrument;
             use crate::block_state::{PistonBehavior, ShapeSlice};
             use crate::{Block, BlockId, BlockState, BlockStateId};
-            use phf;
-
-            pub(super) static BLOCK_FROM_NAME_MAP: phf::Map<&'static str, BlockId> = phf::phf_map!{
-                #(#block_from_name_entries)*
-            };
+            pub(super) static BLOCK_FROM_NAME_MAP: &[(&str, BlockId)] = &[
+                #(#block_from_name_tokens),*
+            ];
 
             pub(super) static BLOCK_ID_FROM_STATE_ID: [BlockId; #max_state_id] = [
                 #raw_id_from_state_id
@@ -2010,7 +2012,10 @@ pub fn build() -> TokenStream {
                 if name.contains(':') {
                     return crate::content::block(name);
                 }
-                mappings::BLOCK_FROM_NAME_MAP.get(name).map(|id| Self::from_id(*id))
+                mappings::BLOCK_FROM_NAME_MAP
+                    .binary_search_by_key(&name, |&(k, _)| k)
+                    .ok()
+                    .map(|idx| Self::from_id(mappings::BLOCK_FROM_NAME_MAP[idx].1))
             }
 
             #[doc = r" Try to get a block from a namespace prefixed name."]

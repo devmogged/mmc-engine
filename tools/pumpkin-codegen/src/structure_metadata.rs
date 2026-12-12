@@ -267,7 +267,7 @@ pub fn build() -> TokenStream {
 
     let mut metadata_entries = Vec::with_capacity(parsed_templates.len());
     let mut all_jigsaws = Vec::new();
-    let mut by_id_entries = Vec::with_capacity(parsed_templates.len());
+    let mut by_id_entries: Vec<(String, u16)> = Vec::with_capacity(parsed_templates.len());
     let mut all_names = Vec::with_capacity(parsed_templates.len());
 
     for (tmpl_idx, tmpl) in parsed_templates.iter().enumerate() {
@@ -302,13 +302,15 @@ pub fn build() -> TokenStream {
             StaticStructureMetadata::new([#sx, #sy, #sz], #jigsaws_start, #jigsaws_len)
         });
 
-        by_id_entries.push(quote! {
-            #id_str => #tmpl_idx_u16,
-        });
+        by_id_entries.push((id_str.clone(), tmpl_idx_u16));
 
         all_names.push(full_id);
     }
 
+    by_id_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let by_id_tokens = by_id_entries
+        .iter()
+        .map(|(id_str, idx)| quote! { (#id_str, #idx) });
     let metadata_len = metadata_entries.len();
     let jigsaws_len = all_jigsaws.len();
     let strings_len = string_pool.len();
@@ -424,16 +426,18 @@ pub fn build() -> TokenStream {
             #(#metadata_entries),*
         ];
 
-        static STRUCTURE_METADATA_BY_ID: phf::Map<&'static str, u16> = phf::phf_map! {
-            #(#by_id_entries)*
-        };
+        static STRUCTURE_METADATA_BY_ID: &[(&str, u16)] = &[
+            #(#by_id_tokens),*
+        ];
 
         impl StaticStructureMetadataList {
             #[must_use]
             pub fn get(id: &str) -> Option<&'static StaticStructureMetadata> {
                 let key = id.strip_prefix("minecraft:").unwrap_or(id);
-                let &idx = STRUCTURE_METADATA_BY_ID.get(key)?;
-                Some(&METADATA_TABLE[idx as usize])
+                let pos = STRUCTURE_METADATA_BY_ID
+                    .binary_search_by_key(&key, |&(k, _)| k)
+                    .ok()?;
+                Some(&METADATA_TABLE[STRUCTURE_METADATA_BY_ID[pos].1 as usize])
             }
 
             #[must_use]
