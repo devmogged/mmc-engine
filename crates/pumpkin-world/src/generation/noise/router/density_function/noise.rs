@@ -34,6 +34,11 @@ impl Noise {
     pub const fn new(sampler: DoublePerlinNoiseSampler, data: &'static NoiseData) -> Self {
         Self { sampler, data }
     }
+
+    #[inline]
+    pub(crate) const fn is_y_invariant(&self) -> bool {
+        self.data.y_scale == 0.0
+    }
 }
 
 impl NoiseFunctionComponentRange for Noise {
@@ -215,6 +220,11 @@ pub struct ShiftedNoise {
 }
 
 impl ShiftedNoise {
+    #[inline]
+    pub(crate) const fn y_scale_is_zero(&self) -> bool {
+        self.data.y_scale == 0.0
+    }
+
     #[inline]
     pub fn sample_with_shifts(
         &self,

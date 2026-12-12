@@ -4,7 +4,10 @@ use pumpkin_util::math::vector3::Vector3;
 use crate::generation::noise::router::{
     chunk_noise_router::{ChunkNoiseFunctionComponent, StaticChunkNoiseFunctionComponentImpl},
     density_volume::{DensityBuffer, DensityVolume},
-    proto_noise_router::ProtoNoiseFunctionComponent,
+    proto_noise_router::{
+        DependentProtoNoiseFunctionComponent, IndependentProtoNoiseFunctionComponent,
+        ProtoNoiseFunctionComponent,
+    },
 };
 
 use super::NoiseFunctionComponentRange;
@@ -200,12 +203,83 @@ fn locations_are_ordered(spline: &SplineRepr) -> bool {
     }
 }
 
+const fn proto_is_y_invariant(
+    component_stack: &[ProtoNoiseFunctionComponent],
+    index: usize,
+) -> bool {
+    match &component_stack[index] {
+        ProtoNoiseFunctionComponent::Independent(ind) => match ind {
+            IndependentProtoNoiseFunctionComponent::Constant(_)
+            | IndependentProtoNoiseFunctionComponent::ShiftA(_)
+            | IndependentProtoNoiseFunctionComponent::ShiftB(_)
+            | IndependentProtoNoiseFunctionComponent::EndIsland(_) => true,
+            IndependentProtoNoiseFunctionComponent::Noise(n) => n.is_y_invariant(),
+            _ => false,
+        },
+        ProtoNoiseFunctionComponent::Wrapper(w) => {
+            proto_is_y_invariant(component_stack, w.input_index)
+        }
+        ProtoNoiseFunctionComponent::PassThrough(pt) => {
+            proto_is_y_invariant(component_stack, pt.input_index())
+        }
+        ProtoNoiseFunctionComponent::Dependent(dep) => match dep {
+            DependentProtoNoiseFunctionComponent::Linear(l) => {
+                proto_is_y_invariant(component_stack, l.input_index)
+            }
+            DependentProtoNoiseFunctionComponent::Unary(u) => {
+                proto_is_y_invariant(component_stack, u.input_index)
+            }
+            DependentProtoNoiseFunctionComponent::Clamp(c) => {
+                proto_is_y_invariant(component_stack, c.input_index)
+            }
+            DependentProtoNoiseFunctionComponent::Binary(b) => {
+                proto_is_y_invariant(component_stack, b.input1_index)
+                    && proto_is_y_invariant(component_stack, b.input2_index)
+            }
+            DependentProtoNoiseFunctionComponent::ShiftedNoise(s) => {
+                s.y_scale_is_zero()
+                    && proto_is_y_invariant(component_stack, s.input_x_index)
+                    && proto_is_y_invariant(component_stack, s.input_y_index)
+                    && proto_is_y_invariant(component_stack, s.input_z_index)
+            }
+            DependentProtoNoiseFunctionComponent::RangeChoice(r) => {
+                proto_is_y_invariant(component_stack, r.input_index)
+                    && proto_is_y_invariant(component_stack, r.when_in_index)
+                    && proto_is_y_invariant(component_stack, r.when_out_index)
+            }
+            DependentProtoNoiseFunctionComponent::Spline(s) => s.is_y_invariant(),
+            DependentProtoNoiseFunctionComponent::FindTopSurface(_) => true,
+            _ => false,
+        },
+        ProtoNoiseFunctionComponent::Beardifier(_) => false,
+    }
+}
+
+fn spline_is_y_invariant(
+    spline: &SplineRepr,
+    component_stack: &[ProtoNoiseFunctionComponent],
+) -> bool {
+    match spline {
+        SplineRepr::Fixed { .. } => true,
+        SplineRepr::Standard {
+            location_function_index,
+            points,
+        } => {
+            proto_is_y_invariant(component_stack, *location_function_index)
+                && points
+                    .iter()
+                    .all(|point| spline_is_y_invariant(point.value, component_stack))
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct SplineFunction {
     spline: &'static SplineRepr,
     min_value: f32,
     max_value: f32,
     ordered: bool,
+    y_invariant: bool,
 }
 
 impl SplineFunction {
@@ -219,7 +293,13 @@ impl SplineFunction {
             min_value,
             max_value,
             ordered: locations_are_ordered(spline),
+            y_invariant: spline_is_y_invariant(spline, component_stack),
         }
+    }
+
+    #[inline]
+    pub(crate) const fn is_y_invariant(&self) -> bool {
+        self.y_invariant
     }
 }
 
@@ -255,12 +335,58 @@ impl StaticChunkNoiseFunctionComponentImpl for SplineFunction {
 }
 
 impl SplineFunction {
+    fn sample_volume_2d_with<const ORDERED: bool>(
+        &self,
+        component_stack: &mut [ChunkNoiseFunctionComponent],
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+    ) {
+        let volume_2d = DensityVolume::new(
+            volume.size_x,
+            1,
+            volume.size_z,
+            volume.min_block_x,
+            volume.min_block_y,
+            volume.min_block_z,
+            volume.step_block_x,
+            volume.step_block_y,
+            volume.step_block_z,
+        );
+        let size_y = volume.size_y;
+        let columns = volume.size_x * volume.size_z;
+        let mut coordinates: Vec<(usize, DensityBuffer)> = Vec::with_capacity(4);
+        for col in 0..columns {
+            let value = sample_spline_with::<ORDERED>(self.spline, &mut |location_index| {
+                let position = coordinates
+                    .iter()
+                    .position(|(coordinate_index, _)| *coordinate_index == location_index)
+                    .unwrap_or_else(|| {
+                        let mut coordinate = DensityBuffer::acquire(&volume_2d);
+                        ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                            &mut component_stack[..=location_index],
+                            &mut coordinate,
+                            &volume_2d,
+                        );
+                        coordinates.push((location_index, coordinate));
+                        coordinates.len() - 1
+                    });
+                coordinates[position].1[col]
+            });
+            let start = col * size_y;
+            buffer[start..start + size_y].fill(value);
+        }
+    }
+
     fn sample_volume_with<const ORDERED: bool>(
         &self,
         component_stack: &mut [ChunkNoiseFunctionComponent],
         buffer: &mut [f32],
         volume: &DensityVolume,
     ) {
+        if self.y_invariant && volume.size_y > 1 {
+            self.sample_volume_2d_with::<ORDERED>(component_stack, buffer, volume);
+            return;
+        }
         let mut coordinates: Vec<(usize, DensityBuffer)> = Vec::with_capacity(4);
         let mut last_value = 0.0f32;
         for (index, value) in buffer.iter_mut().enumerate() {
