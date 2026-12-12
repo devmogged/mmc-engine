@@ -1036,6 +1036,8 @@ impl StructureTemplate {
     pub fn from_static(
         static_template: &'static pumpkin_data::structure_template::StaticStructureTemplate,
     ) -> Result<Self, TemplateError> {
+        use std::io::Read;
+
         let size = Vector3::new(
             static_template.size[0],
             static_template.size[1],
@@ -1045,7 +1047,7 @@ impl StructureTemplate {
 
         let mut entity_info_list = Vec::with_capacity(static_template.entities.len());
         for e in static_template.entities {
-            let mut cursor = Cursor::new(e.nbt);
+            let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(e.nbt_idx));
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map(|n| n.root_tag)
@@ -1060,7 +1062,7 @@ impl StructureTemplate {
         let mut block_entities_map =
             std::collections::HashMap::with_capacity(static_template.block_entities.len());
         for be in static_template.block_entities {
-            let mut cursor = Cursor::new(be.nbt);
+            let mut cursor = Cursor::new(pumpkin_data::structure_template::nbt_blob(be.nbt_idx));
             let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map(|n| n.root_tag)
@@ -1068,7 +1070,18 @@ impl StructureTemplate {
             block_entities_map.insert(be.pos, Box::new(nbt));
         }
 
-        let block_count = static_template.packed_blocks.len() / 4;
+        let block_count = static_template.block_count as usize;
+        let mut raw_blocks = Vec::with_capacity(block_count * 4);
+        flate2::read::DeflateDecoder::new(static_template.packed_blocks_deflated)
+            .read_to_end(&mut raw_blocks)
+            .map_err(|_| TemplateError::InvalidFieldType("packed_blocks"))?;
+        if raw_blocks.len() != block_count * 4 {
+            return Err(TemplateError::InvalidFieldType("packed_blocks"));
+        }
+        let (xs, rest) = raw_blocks.split_at(block_count);
+        let (ys, rest) = rest.split_at(block_count);
+        let (zs, states) = rest.split_at(block_count);
+
         let mut palettes = Vec::with_capacity(static_template.palettes.len());
         let mut legacy_palette = Vec::new();
         let mut legacy_blocks = Vec::new();
@@ -1076,22 +1089,27 @@ impl StructureTemplate {
         for (palette_idx, static_palette) in static_template.palettes.iter().enumerate() {
             let palette_entries: Vec<PaletteEntry> = static_palette
                 .iter()
-                .map(PaletteEntry::from_static)
+                .map(|&idx| {
+                    PaletteEntry::from_static(pumpkin_data::structure_template::palette_entry(idx))
+                })
                 .collect();
 
             let mut block_info_list = Vec::with_capacity(block_count);
             if palette_idx == 0 {
                 legacy_blocks.reserve_exact(block_count);
             }
-            for chunk in static_template.packed_blocks.as_chunks::<4>().0 {
-                let pos = Vector3::new(chunk[0] as i32, chunk[1] as i32, chunk[2] as i32);
-                let state_idx = chunk[3] as usize;
+            for i in 0..block_count {
+                let bx = xs[i];
+                let by = ys[i];
+                let bz = zs[i];
+                let pos = Vector3::new(i32::from(bx), i32::from(by), i32::from(bz));
+                let state_idx = states[i] as usize;
                 let state = if state_idx < palette_entries.len() {
                     palette_entries[state_idx].clone()
                 } else {
                     PaletteEntry::new("minecraft:air")
                 };
-                let nbt = block_entities_map.get(&[pos.x, pos.y, pos.z]).cloned();
+                let nbt = block_entities_map.get(&[bx, by, bz]).cloned();
                 if palette_idx == 0 {
                     legacy_blocks.push(TemplateBlock {
                         pos,
