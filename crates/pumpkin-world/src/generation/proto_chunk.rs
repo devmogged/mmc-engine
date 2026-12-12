@@ -191,13 +191,16 @@ pub(crate) struct GenerationBlockMap {
     sections: Vec<GenerationSection>,
 }
 
+struct Packed4Section {
+    palette: [BlockStateId; 16],
+    palette_len: u8,
+    nibbles: [u8; BlockPalette::VOLUME / 2],
+}
+
 enum GenerationSection {
     Air,
     Uniform(BlockStateId),
-    Packed4 {
-        palette: Box<[BlockStateId]>,
-        nibbles: Box<[u8; BlockPalette::VOLUME / 2]>,
-    },
+    Packed4(Box<Packed4Section>),
     Indexed8 {
         palette: Box<[BlockStateId]>,
         indices: Box<[u8; BlockPalette::VOLUME]>,
@@ -223,10 +226,12 @@ impl GenerationBlockMap {
         match self.sections.get(section_index) {
             None | Some(GenerationSection::Air) => false,
             Some(GenerationSection::Uniform(state)) => state.to_state().luminance > 0,
-            Some(
-                GenerationSection::Packed4 { palette, .. }
-                | GenerationSection::Indexed8 { palette, .. },
-            ) => palette.iter().any(|state| state.to_state().luminance > 0),
+            Some(GenerationSection::Packed4(p)) => p.palette[..usize::from(p.palette_len)]
+                .iter()
+                .any(|state| state.to_state().luminance > 0),
+            Some(GenerationSection::Indexed8 { palette, .. }) => {
+                palette.iter().any(|state| state.to_state().luminance > 0)
+            }
             Some(GenerationSection::Compact(_) | GenerationSection::Wide(_)) => true,
         }
     }
@@ -255,14 +260,9 @@ impl GenerationBlockMap {
         Some(match section {
             GenerationSection::Air => BlockStateId::AIR,
             GenerationSection::Uniform(state) => *state,
-            GenerationSection::Packed4 { palette, nibbles } => {
-                let byte = nibbles[local >> 1];
-                let idx = if local & 1 == 0 {
-                    byte & 0x0F
-                } else {
-                    byte >> 4
-                };
-                palette[usize::from(idx)]
+            GenerationSection::Packed4(p) => {
+                let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
+                p.palette[usize::from(idx)]
             }
             GenerationSection::Indexed8 { palette, indices } => {
                 palette[usize::from(indices[local])]
@@ -273,15 +273,39 @@ impl GenerationBlockMap {
     }
 
     #[inline]
-    #[allow(clippy::too_many_lines)]
-    fn set(&mut self, index: usize, state: BlockStateId) {
+    fn set_if_changed(&mut self, index: usize, state: BlockStateId) -> bool {
         let section = &mut self.sections[index / BlockPalette::VOLUME];
         let local = index % BlockPalette::VOLUME;
         match section {
-            GenerationSection::Air => {
-                if state == BlockStateId::AIR {
-                    return;
+            GenerationSection::Compact(cells) => {
+                if let Some(compact) = CompactBlockStateId::try_from_state(state) {
+                    if cells[local] == compact {
+                        return false;
+                    }
+                    cells[local] = compact;
+                    return true;
                 }
+            }
+            GenerationSection::Air if state == BlockStateId::AIR => return false,
+            GenerationSection::Uniform(fill) if *fill == state => return false,
+            GenerationSection::Wide(cells) => {
+                if cells[local] == state {
+                    return false;
+                }
+                cells[local] = state;
+                return true;
+            }
+            _ => {}
+        }
+        Self::set_slow(section, local, state)
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)]
+    fn set_slow(section: &mut GenerationSection, local: usize, state: BlockStateId) -> bool {
+        match section {
+            GenerationSection::Air => {
                 if let Some(compact) = CompactBlockStateId::try_from_state(state) {
                     let mut cells = Box::new([CompactBlockStateId::AIR; BlockPalette::VOLUME]);
                     cells[local] = compact;
@@ -294,9 +318,6 @@ impl GenerationBlockMap {
             }
             GenerationSection::Uniform(fill) => {
                 let fill = *fill;
-                if state == fill {
-                    return;
-                }
                 if let (Some(c_fill), Some(c_state)) = (
                     CompactBlockStateId::try_from_state(fill),
                     CompactBlockStateId::try_from_state(state),
@@ -310,35 +331,34 @@ impl GenerationBlockMap {
                     *section = GenerationSection::Wide(wide);
                 }
             }
-            GenerationSection::Packed4 { palette, nibbles } => {
-                let cur_byte = nibbles[local >> 1];
-                let cur_idx = if local & 1 == 0 {
-                    cur_byte & 0x0F
-                } else {
-                    cur_byte >> 4
-                };
-                if palette[usize::from(cur_idx)] == state {
-                    return;
+            GenerationSection::Packed4(p) => {
+                let byte = p.nibbles[local >> 1];
+                let shift = (local & 1) << 2;
+                let cur_idx = (byte >> shift) & 0x0F;
+                if p.palette[usize::from(cur_idx)] == state {
+                    return false;
                 }
-                if let Some(pos) = palette.iter().position(|&p| p == state) {
-                    let slot = &mut nibbles[local >> 1];
-                    if local & 1 == 0 {
-                        *slot = (*slot & 0xF0) | (pos as u8 & 0x0F);
-                    } else {
-                        *slot = (*slot & 0x0F) | ((pos as u8 & 0x0F) << 4);
-                    }
-                    return;
+                let plen = usize::from(p.palette_len);
+                if let Some(pos) = p.palette[..plen].iter().position(|&id| id == state) {
+                    p.nibbles[local >> 1] = (byte & !(0x0F << shift)) | ((pos as u8) << shift);
+                    return true;
                 }
+                if plen < 16 {
+                    p.palette[plen] = state;
+                    p.palette_len = (plen + 1) as u8;
+                    p.nibbles[local >> 1] = (byte & !(0x0F << shift)) | ((plen as u8) << shift);
+                    return true;
+                }
+                let pal_slice = &p.palette[..plen];
                 let can_compact = CompactBlockStateId::try_from_state(state).is_some()
-                    && palette
+                    && pal_slice
                         .iter()
-                        .all(|&p| CompactBlockStateId::try_from_state(p).is_some());
+                        .all(|&id| CompactBlockStateId::try_from_state(id).is_some());
                 if can_compact {
                     let mut cells = Box::new([CompactBlockStateId::AIR; BlockPalette::VOLUME]);
                     for (i, cell) in cells.iter_mut().enumerate() {
-                        let b = nibbles[i >> 1];
-                        let idx = if i & 1 == 0 { b & 0x0F } else { b >> 4 };
-                        *cell = CompactBlockStateId::try_from_state(palette[usize::from(idx)])
+                        let idx = (p.nibbles[i >> 1] >> ((i & 1) << 2)) & 0x0F;
+                        *cell = CompactBlockStateId::try_from_state(pal_slice[usize::from(idx)])
                             .unwrap_or(CompactBlockStateId::AIR);
                     }
                     cells[local] = CompactBlockStateId::try_from_state(state)
@@ -347,9 +367,8 @@ impl GenerationBlockMap {
                 } else {
                     let mut wide = Box::new([BlockStateId::AIR; BlockPalette::VOLUME]);
                     for (i, cell) in wide.iter_mut().enumerate() {
-                        let b = nibbles[i >> 1];
-                        let idx = if i & 1 == 0 { b & 0x0F } else { b >> 4 };
-                        *cell = palette[usize::from(idx)];
+                        let idx = (p.nibbles[i >> 1] >> ((i & 1) << 2)) & 0x0F;
+                        *cell = pal_slice[usize::from(idx)];
                     }
                     wide[local] = state;
                     *section = GenerationSection::Wide(wide);
@@ -357,11 +376,11 @@ impl GenerationBlockMap {
             }
             GenerationSection::Indexed8 { palette, indices } => {
                 if palette[usize::from(indices[local])] == state {
-                    return;
+                    return false;
                 }
                 if let Some(pos) = palette.iter().position(|&p| p == state) {
                     indices[local] = pos as u8;
-                    return;
+                    return true;
                 }
                 let can_compact = CompactBlockStateId::try_from_state(state).is_some()
                     && palette
@@ -386,123 +405,150 @@ impl GenerationBlockMap {
                 }
             }
             GenerationSection::Compact(cells) => {
-                if let Some(compact) = CompactBlockStateId::try_from_state(state) {
-                    cells[local] = compact;
-                } else {
-                    let mut wide = Box::new(std::array::from_fn(|index| cells[index].widen()));
-                    wide[local] = state;
-                    *section = GenerationSection::Wide(wide);
-                }
+                let mut wide = Box::new(std::array::from_fn(|index| cells[index].widen()));
+                wide[local] = state;
+                *section = GenerationSection::Wide(wide);
             }
-            GenerationSection::Wide(cells) => cells[local] = state,
+            GenerationSection::Wide(cells) => {
+                cells[local] = state;
+            }
         }
+        true
+    }
+
+    #[inline]
+    fn set(&mut self, index: usize, state: BlockStateId) {
+        self.set_if_changed(index, state);
     }
 
     /// Compacts flat `Compact`/`Wide` sections into 0-byte `Uniform` or 2 KiB `Packed4`
-    /// storage so idle border `ProtoChunk`s don't hold 8–16 KiB per section.
+    /// storage in a single run-length-cached pass so idle border `ProtoChunk`s don't hold
+    /// 8–16 KiB per section.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn compact(&mut self) {
+        let mut indices = [0u8; BlockPalette::VOLUME];
         for section in &mut self.sections {
             match section {
                 GenerationSection::Air
                 | GenerationSection::Uniform(_)
-                | GenerationSection::Packed4 { .. }
+                | GenerationSection::Packed4(_)
                 | GenerationSection::Indexed8 { .. } => {}
                 GenerationSection::Compact(cells) => {
+                    let mut pal = [CompactBlockStateId::AIR; 256];
                     let first = cells[0];
-                    if cells.iter().all(|&c| c == first) {
+                    pal[0] = first;
+                    let mut plen = 1usize;
+                    let mut last_c = first;
+                    let mut last_idx = 0u8;
+                    let mut fits = true;
+                    for (dst, &c) in indices.iter_mut().zip(cells.iter()) {
+                        if c == last_c {
+                            *dst = last_idx;
+                            continue;
+                        }
+                        if let Some(pos) = pal[..plen].iter().position(|&p| p == c) {
+                            last_c = c;
+                            last_idx = pos as u8;
+                            *dst = last_idx;
+                        } else if plen < 256 {
+                            let idx = plen as u8;
+                            pal[plen] = c;
+                            plen += 1;
+                            last_c = c;
+                            last_idx = idx;
+                            *dst = idx;
+                        } else {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if !fits {
+                        continue;
+                    }
+                    if plen == 1 {
                         let id = first.widen();
                         *section = if id == BlockStateId::AIR {
                             GenerationSection::Air
                         } else {
                             GenerationSection::Uniform(id)
                         };
-                        continue;
-                    }
-                    let mut pal = [CompactBlockStateId::AIR; 256];
-                    let mut plen = 0usize;
-                    let mut fits = true;
-                    for &c in cells.iter() {
-                        if !pal[..plen].contains(&c) {
-                            if plen == 256 {
-                                fits = false;
-                                break;
-                            }
-                            pal[plen] = c;
-                            plen += 1;
+                    } else if plen <= 16 {
+                        let mut packed = Box::new(Packed4Section {
+                            palette: [BlockStateId::AIR; 16],
+                            palette_len: plen as u8,
+                            nibbles: [0u8; BlockPalette::VOLUME / 2],
+                        });
+                        for (dst, &c) in packed.palette[..plen].iter_mut().zip(&pal[..plen]) {
+                            *dst = c.widen();
                         }
-                    }
-                    if fits && plen <= 16 {
-                        let mut nibbles = Box::new([0u8; BlockPalette::VOLUME / 2]);
-                        for i in 0..BlockPalette::VOLUME / 2 {
-                            let lo = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2])
-                                .unwrap_or(0) as u8;
-                            let hi = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2 + 1])
-                                .unwrap_or(0) as u8;
-                            nibbles[i] = lo | (hi << 4);
+                        for (i, byte) in packed.nibbles.iter_mut().enumerate() {
+                            *byte = indices[i * 2] | (indices[i * 2 + 1] << 4);
                         }
+                        *section = GenerationSection::Packed4(packed);
+                    } else {
                         let palette: Box<[BlockStateId]> =
                             pal[..plen].iter().map(|c| c.widen()).collect();
-                        *section = GenerationSection::Packed4 { palette, nibbles };
-                    } else if fits {
-                        let mut indices = Box::new([0u8; BlockPalette::VOLUME]);
-                        for (dst, &cell) in indices.iter_mut().zip(cells.iter()) {
-                            *dst = pal[..plen].iter().position(|&p| p == cell).unwrap_or(0) as u8;
-                        }
-                        let palette: Box<[BlockStateId]> =
-                            pal[..plen].iter().map(|c| c.widen()).collect();
-                        *section = GenerationSection::Indexed8 { palette, indices };
+                        *section = GenerationSection::Indexed8 {
+                            palette,
+                            indices: Box::new(indices),
+                        };
                     }
                 }
                 GenerationSection::Wide(cells) => {
+                    let mut pal = [BlockStateId::AIR; 256];
                     let first = cells[0];
-                    if cells.iter().all(|&c| c == first) {
+                    pal[0] = first;
+                    let mut plen = 1usize;
+                    let mut last_c = first;
+                    let mut last_idx = 0u8;
+                    let mut fits = true;
+                    for (dst, &c) in indices.iter_mut().zip(cells.iter()) {
+                        if c == last_c {
+                            *dst = last_idx;
+                            continue;
+                        }
+                        if let Some(pos) = pal[..plen].iter().position(|&p| p == c) {
+                            last_c = c;
+                            last_idx = pos as u8;
+                            *dst = last_idx;
+                        } else if plen < 256 {
+                            let idx = plen as u8;
+                            pal[plen] = c;
+                            plen += 1;
+                            last_c = c;
+                            last_idx = idx;
+                            *dst = idx;
+                        } else {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if !fits {
+                        continue;
+                    }
+                    if plen == 1 {
                         *section = if first == BlockStateId::AIR {
                             GenerationSection::Air
                         } else {
                             GenerationSection::Uniform(first)
                         };
-                        continue;
-                    }
-                    let mut pal = [BlockStateId::AIR; 256];
-                    let mut plen = 0usize;
-                    let mut fits = true;
-                    for &c in cells.iter() {
-                        if !pal[..plen].contains(&c) {
-                            if plen == 256 {
-                                fits = false;
-                                break;
-                            }
-                            pal[plen] = c;
-                            plen += 1;
+                    } else if plen <= 16 {
+                        let mut packed = Box::new(Packed4Section {
+                            palette: [BlockStateId::AIR; 16],
+                            palette_len: plen as u8,
+                            nibbles: [0u8; BlockPalette::VOLUME / 2],
+                        });
+                        packed.palette[..plen].copy_from_slice(&pal[..plen]);
+                        for (i, byte) in packed.nibbles.iter_mut().enumerate() {
+                            *byte = indices[i * 2] | (indices[i * 2 + 1] << 4);
                         }
-                    }
-                    if fits && plen <= 16 {
-                        let mut nibbles = Box::new([0u8; BlockPalette::VOLUME / 2]);
-                        for i in 0..BlockPalette::VOLUME / 2 {
-                            let lo = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2])
-                                .unwrap_or(0) as u8;
-                            let hi = pal[..plen]
-                                .iter()
-                                .position(|&p| p == cells[i * 2 + 1])
-                                .unwrap_or(0) as u8;
-                            nibbles[i] = lo | (hi << 4);
-                        }
+                        *section = GenerationSection::Packed4(packed);
+                    } else {
                         let palette: Box<[BlockStateId]> = pal[..plen].into();
-                        *section = GenerationSection::Packed4 { palette, nibbles };
-                    } else if fits {
-                        let mut indices = Box::new([0u8; BlockPalette::VOLUME]);
-                        for (dst, &cell) in indices.iter_mut().zip(cells.iter()) {
-                            *dst = pal[..plen].iter().position(|&p| p == cell).unwrap_or(0) as u8;
-                        }
-                        let palette: Box<[BlockStateId]> = pal[..plen].into();
-                        *section = GenerationSection::Indexed8 { palette, indices };
+                        *section = GenerationSection::Indexed8 {
+                            palette,
+                            indices: Box::new(indices),
+                        };
                     }
                 }
             }
@@ -526,11 +572,10 @@ impl GenerationBlockMap {
                 GenerationSection::Uniform(state) => {
                     blocks.extend(std::iter::repeat_n(state, BlockPalette::VOLUME));
                 }
-                GenerationSection::Packed4 { palette, nibbles } => {
+                GenerationSection::Packed4(p) => {
                     for i in 0..BlockPalette::VOLUME {
-                        let b = nibbles[i >> 1];
-                        let idx = if i & 1 == 0 { b & 0x0F } else { b >> 4 };
-                        blocks.push(palette[usize::from(idx)]);
+                        let idx = (p.nibbles[i >> 1] >> ((i & 1) << 2)) & 0x0F;
+                        blocks.push(p.palette[usize::from(idx)]);
                     }
                 }
                 GenerationSection::Indexed8 { palette, indices } => {
@@ -1353,10 +1398,10 @@ impl ProtoChunk {
                 return;
             }
             self.reserve_block_section(local_y);
-        } else if self.flat_block_map.get(index) == Some(block_state.id) {
+        }
+        if !self.flat_block_map.set_if_changed(index, block_state.id) {
             return;
         }
-        self.flat_block_map.set(index, block_state.id);
 
         let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
         self.update_height_map_column(hm_index, local_x, local_y, local_z, y as i16, block_state);
