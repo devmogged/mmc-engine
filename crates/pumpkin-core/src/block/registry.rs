@@ -816,9 +816,19 @@ impl BlockRegistry {
     /// The lifecycle gate pins the world's entity membership during this operation.
     pub fn with_unobstructed_placement<T>(
         world: &World,
-        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        entity_gate: &tokio::sync::MutexGuard<'_, ()>,
         position: BlockPos,
         state: BlockStateId,
+        place: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        Self::with_unobstructed_placements(world, entity_gate, &[(position, state)], place)
+    }
+
+    /// Hold one set of entity checkpoints for all cells of an admitted plan.
+    pub fn with_unobstructed_placements<T>(
+        world: &World,
+        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        cells: &[(BlockPos, BlockStateId)],
         place: impl FnOnce() -> Option<T>,
     ) -> Option<T> {
         let players = world.players.load();
@@ -828,11 +838,15 @@ impl BlockRegistry {
             .map(|player| player.as_ref() as &dyn EntityBase)
             .chain(entities.iter().map(AsRef::as_ref))
             .filter(|entity| Self::entity_type_blocks_placement(*entity));
-        let shapes: Vec<_> = state
-            .to_state()
-            .get_block_collision_shapes_at(&position)
-            .map(|shape| shape.at_pos(position))
-            .collect();
+        let mut shapes = Vec::new();
+        for &(position, state) in cells {
+            shapes.extend(
+                state
+                    .to_state()
+                    .get_block_collision_shapes_at(&position)
+                    .map(|shape| shape.at_pos(position)),
+            );
+        }
         let mut guards = Vec::new();
         for entity in candidates {
             let base = entity.get_entity();
