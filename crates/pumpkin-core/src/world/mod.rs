@@ -730,6 +730,8 @@ pub struct World {
     chunk_block_change_gens: Box<[std::sync::atomic::AtomicU64; 1024]>,
     pub(crate) sleep_tick: std::sync::atomic::AtomicU64,
     pub(crate) entity_wake_gen: std::sync::atomic::AtomicU64,
+    /// Indices into the current `entities` snapshot for sleeping entities woken via `wake_from_sleep`.
+    pub(crate) woken_sleep_indices: std::sync::Mutex<Vec<u32>>,
     pub(crate) active_chunks_gen: std::sync::atomic::AtomicU64,
     sleeping_scheduler: std::sync::Mutex<sleeping_entities::SleepingEntityScheduler>,
     /// Entities spawned by ticking entities, with their sequential order.
@@ -1288,6 +1290,7 @@ impl World {
             })),
             sleep_tick: std::sync::atomic::AtomicU64::new(0),
             entity_wake_gen: std::sync::atomic::AtomicU64::new(0),
+            woken_sleep_indices: std::sync::Mutex::new(Vec::new()),
             active_chunks_gen: std::sync::atomic::AtomicU64::new(0),
             sleeping_scheduler: std::sync::Mutex::new(
                 sleeping_entities::SleepingEntityScheduler::new(),
