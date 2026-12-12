@@ -9957,7 +9957,7 @@ impl World {
     }
 
     #[inline]
-    fn with_cached_chunk<R>(
+    pub(crate) fn with_cached_chunk<R>(
         &self,
         chunk_coordinate: &Vector2<i32>,
         f: impl FnOnce(&pumpkin_world::level::SyncChunk) -> R,

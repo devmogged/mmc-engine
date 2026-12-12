@@ -683,6 +683,7 @@ pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
     fluids: FxHashMap<u16, Arc<dyn FluidBehaviour>>,
+    raw_path_type_lut: std::sync::OnceLock<Box<[crate::entity::ai::pathfinder::node::PathType]>>,
 }
 
 impl Default for BlockRegistry {
@@ -691,6 +692,7 @@ impl Default for BlockRegistry {
             block_indices: [NO_BEHAVIOUR; pumpkin_data::BlockId::COUNT as usize],
             behaviours: Vec::new(),
             fluids: FxHashMap::default(),
+            raw_path_type_lut: std::sync::OnceLock::new(),
         }
     }
 }
@@ -1847,6 +1849,7 @@ impl BlockRegistry {
         for i in ids {
             self.block_indices[i.as_u16() as usize] = idx;
         }
+        self.raw_path_type_lut = std::sync::OnceLock::new();
     }
 
     pub fn register_fluid<T: FluidBehaviour + FluidMetadata + 'static>(&mut self, fluid: T) {
@@ -2597,5 +2600,38 @@ impl BlockRegistry {
             },
             |pumpkin_block| pumpkin_block.is_pathfindable(state, computation_type),
         )
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn raw_path_type_lut(&self) -> &[crate::entity::ai::pathfinder::node::PathType] {
+        self.raw_path_type_lut.get_or_init(|| {
+            let mut lut = Vec::with_capacity(usize::from(BlockStateId::COUNT));
+            for raw_id in 0..BlockStateId::COUNT {
+                lut.push(
+                    crate::entity::ai::pathfinder::pathfinding_context::compute_raw_path_type(
+                        self,
+                        BlockStateId::new_or_air(raw_id),
+                    ),
+                );
+            }
+            lut.into_boxed_slice()
+        })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn raw_path_type(
+        &self,
+        state_id: BlockStateId,
+    ) -> crate::entity::ai::pathfinder::node::PathType {
+        let lut = self.raw_path_type_lut();
+        lut.get(usize::from(state_id.as_u16()))
+            .copied()
+            .unwrap_or_else(|| {
+                crate::entity::ai::pathfinder::pathfinding_context::compute_raw_path_type(
+                    self, state_id,
+                )
+            })
     }
 }
