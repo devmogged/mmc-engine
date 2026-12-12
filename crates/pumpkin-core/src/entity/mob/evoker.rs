@@ -482,6 +482,9 @@ impl Goal for EvokerSummonSpellGoal {
                 );
 
                 let vex = from_type(&EntityType::VEX, spawn_pos, &world, Uuid::new_v4());
+                if let Some(summon) = vex.cast_any().downcast_ref::<super::vex::VexEntity>() {
+                    summon.set_owner(evoker_ent.entity_uuid);
+                }
                 world.spawn_entity(vex);
             }
         }
