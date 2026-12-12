@@ -347,26 +347,22 @@ pub fn build() -> TokenStream {
             }
         };
 
-        let spawn_costs: Vec<_> = biome
+        let mut spawn_costs: Vec<_> = biome
             .spawn_costs
             .iter()
             .map(|(name, cost)| {
                 let cost_token = cost.to_tokens();
                 let entity_type = name.strip_prefix("minecraft:").unwrap();
-                quote! {
-                    #entity_type => #cost_token
-                }
+                (entity_type, cost_token)
             })
             .collect();
+        spawn_costs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let spawn_costs_tokens = spawn_costs
+            .into_iter()
+            .map(|(entity_type, cost_token)| quote! { (#entity_type, #cost_token) });
 
-        let spawn_costs_expr = if spawn_costs.is_empty() {
-            quote! { SpawnCostsLookup::Vanilla(&EMPTY_SPAWN_COSTS) }
-        } else {
-            quote! {
-                SpawnCostsLookup::Vanilla(&phf::phf_map! {
-                    #(#spawn_costs),*
-                })
-            }
+        let spawn_costs_expr = quote! {
+            SpawnCostsLookup::Vanilla(&[#(#spawn_costs_tokens),*])
         };
 
         let temperature_modifier = match temperature_modifier {
@@ -509,14 +505,17 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Debug)]
         pub enum SpawnCostsLookup {
-            Vanilla(&'static phf::Map<&'static str, SpawnCosts>),
+            Vanilla(&'static [(&'static str, SpawnCosts)]),
             Runtime(BTreeMap<String, SpawnCosts>),
         }
 
         impl SpawnCostsLookup {
             pub fn get(&self, entity_id: &str) -> Option<&SpawnCosts> {
                 match self {
-                    Self::Vanilla(costs) => costs.get(entity_id),
+                    Self::Vanilla(costs) => costs
+                        .binary_search_by_key(&entity_id, |&(id, _)| id)
+                        .ok()
+                        .map(|idx| &costs[idx].1),
                     Self::Runtime(costs) => costs.get(entity_id),
                 }
             }
@@ -608,8 +607,6 @@ pub fn build() -> TokenStream {
                 }
             }
         }
-
-        const EMPTY_SPAWN_COSTS: phf::Map<&'static str, SpawnCosts> = phf::phf_map! {};
 
         const BIOME_BY_ID: [u8; #biome_count] = [#(#biome_by_id_tokens),*];
 

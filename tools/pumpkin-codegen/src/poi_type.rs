@@ -37,7 +37,7 @@ pub fn build() -> TokenStream {
     let mut from_name_match = TokenStream::new();
     let mut max_tickets_match = TokenStream::new();
     let mut valid_range_match = TokenStream::new();
-    let mut state_entries = TokenStream::new();
+    let mut state_entries: Vec<(u16, syn::Ident)> = Vec::new();
 
     for (name, definition) in &poi_types {
         let ident = format_ident!("{}", name.to_pascal_case());
@@ -51,10 +51,15 @@ pub fn build() -> TokenStream {
         from_name_match.extend(quote! { #name | #namespaced => Some(Self::#ident), });
         max_tickets_match.extend(quote! { Self::#ident => #max_tickets, });
         valid_range_match.extend(quote! { Self::#ident => #valid_range, });
-        for state_id in &definition.state_ids {
-            state_entries.extend(quote! { #state_id => PoiType::#ident, });
+        for &state_id in &definition.state_ids {
+            state_entries.push((state_id, ident.clone()));
         }
     }
+
+    state_entries.sort_unstable_by_key(|(state_id, _)| *state_id);
+    let state_entry_tokens = state_entries.into_iter().map(|(state_id, ident)| {
+        quote! { (#state_id, PoiType::#ident) }
+    });
 
     quote! {
         use crate::tag::{RegistryKey, Taggable};
@@ -65,9 +70,9 @@ pub fn build() -> TokenStream {
             #variants
         }
 
-        static POI_TYPE_BY_STATE: phf::Map<u16, PoiType> = phf::phf_map! {
-            #state_entries
-        };
+        static POI_TYPE_BY_STATE: &[(u16, PoiType)] = &[
+            #(#state_entry_tokens),*
+        ];
 
         impl PoiType {
             pub const ALL: &'static [Self] = &[#all];
@@ -108,7 +113,10 @@ pub fn build() -> TokenStream {
 
             #[must_use]
             pub fn from_state_id(state_id: u16) -> Option<Self> {
-                POI_TYPE_BY_STATE.get(&state_id).copied()
+                POI_TYPE_BY_STATE
+                    .binary_search_by_key(&state_id, |&(id, _)| id)
+                    .ok()
+                    .map(|idx| POI_TYPE_BY_STATE[idx].1)
             }
         }
 
