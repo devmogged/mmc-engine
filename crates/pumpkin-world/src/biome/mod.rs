@@ -75,9 +75,10 @@ unsafe fn flat_node_squared_distance_avx2(
     };
     // SAFETY: FlatBiomeNode is #[repr(C, align(32))] with 32 bytes total:
     // min starts at byte 0 (16 bytes readable: 0..14 = min[0..7], 14..16 = max[0], masked off by mask7).
-    // max starts at byte 14 (16 bytes readable: 14..28 = max[0..7], 28..30 = child_or_leaf, masked off by mask7).
     #[expect(clippy::cast_ptr_alignment)]
     let min128 = unsafe { _mm_loadu_si128(node.min.as_ptr().cast::<__m128i>()) };
+    // SAFETY: max starts at byte 14 of the 32-byte FlatBiomeNode (16 bytes readable: 14..28 = max[0..7],
+    // 28..30 = child_or_leaf, masked off by mask7).
     #[expect(clippy::cast_ptr_alignment)]
     let max128 = unsafe { _mm_loadu_si128(node.max.as_ptr().cast::<__m128i>()) };
     let minv = _mm256_cvtepi16_epi32(min128);
@@ -167,7 +168,7 @@ fn flat_tree_get(
         &mut best_idx,
     );
     let biome_id = (!tree.nodes[best_idx].child_or_leaf) as u8;
-    let biome = Biome::vanilla_from_id(biome_id).unwrap();
+    let biome = Biome::vanilla_from_id(biome_id).unwrap_or(&Biome::THE_VOID);
     *cache = Some(CachedFlatLeaf {
         kind,
         node_idx: best_idx,
