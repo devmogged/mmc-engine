@@ -17,8 +17,8 @@ use super::abstract_fish::{self, AbstractFish, FishData};
 use crate::entity::{
     Entity, EntityBase,
     ageable::{
-        AGE_LOCK_COOLDOWN_TICKS, can_use_golden_dandelion, get_speed_up_seconds_when_feeding,
-        set_age_locked,
+        AGE_LOCK_COOLDOWN_TICKS, JuvenileRetention, can_use_golden_dandelion,
+        get_speed_up_seconds_when_feeding, set_age_locked,
     },
     ai::{
         brain::{Brain, memory::PackedMemories},
@@ -50,6 +50,7 @@ pub struct TadpoleEntity {
     pub mob_entity: MobEntity,
     fish_data: FishData,
     age: AtomicI32,
+    pub(crate) retention: JuvenileRetention,
     age_locked: AtomicBool,
     age_lock_particle_timer: AtomicI32,
 }
@@ -78,6 +79,7 @@ impl TadpoleEntity {
             mob_entity,
             fish_data: FishData::default(),
             age: AtomicI32::new(0),
+            retention: JuvenileRetention::default(),
             age_locked: AtomicBool::new(false),
             age_lock_particle_timer: AtomicI32::new(0),
         });
@@ -175,6 +177,9 @@ impl Mob for TadpoleEntity {
         if !self.is_age_locked() {
             self.set_age(self.age.load(Relaxed) + 1);
         }
+        if self.retention.active() {
+            self.set_age(0);
+        }
         let timer = self.age_lock_particle_timer.load(Relaxed);
         if timer > 0 {
             self.age_lock_particle_timer.store(timer - 1, Relaxed);
@@ -183,12 +188,14 @@ impl Mob for TadpoleEntity {
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         self.fish_write_nbt(nbt);
+        self.retention.write(nbt);
         nbt.put_int("Age", self.age.load(Relaxed));
         nbt.put_bool("AgeLocked", self.is_age_locked());
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.fish_read_nbt(nbt);
+        self.retention.read(nbt);
         self.set_age(nbt.get_int("Age").unwrap_or(0));
         self.set_age_locked(nbt.get_bool("AgeLocked").unwrap_or(false));
     }

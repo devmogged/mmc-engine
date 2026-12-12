@@ -13,7 +13,55 @@ pub const STRIDER_BABY_SPAWN_CHANCE: f32 = 0.5;
 pub const FORCED_AGE_PARTICLE_TICKS: i32 = 40;
 pub const AGE_LOCK_COOLDOWN_TICKS: i32 = 40;
 
+static RETAIN_JUVENILES: AtomicBool = AtomicBool::new(false);
+
+/// Resume growth for marked entities when the registering module is absent.
+pub fn enable_juvenile_retention() {
+    RETAIN_JUVENILES.store(true, Relaxed);
+}
+
+#[derive(Default)]
+pub(crate) struct JuvenileRetention(AtomicBool);
+
+impl JuvenileRetention {
+    pub(crate) fn active(&self) -> bool {
+        self.0.load(Relaxed) && RETAIN_JUVENILES.load(Relaxed)
+    }
+
+    pub(crate) fn read(&self, nbt: &pumpkin_nbt::compound::NbtCompound) {
+        self.0
+            .store(nbt.get_bool("RetainJuvenile").unwrap_or(false), Relaxed);
+    }
+
+    pub(crate) fn write(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
+        if self.0.load(Relaxed) {
+            nbt.put_bool("RetainJuvenile", true);
+        }
+    }
+}
+
+/// Query or mark an unmarked baby ageable mob or tadpole. Only animals
+/// and tadpoles reset their growth after normal age processing.
+pub fn retain_juvenile(mob: &dyn Mob, apply: bool) -> bool {
+    let flag = if let Some(ageable) = mob.as_ageable().filter(|m| m.is_baby()) {
+        &ageable.get_ageable_data().retention
+    } else if let Some(tadpole) = mob
+        .cast_any()
+        .downcast_ref::<super::passive::tadpole::TadpoleEntity>()
+    {
+        &tadpole.retention
+    } else {
+        return false;
+    };
+    if apply {
+        !flag.0.swap(true, Relaxed)
+    } else {
+        !flag.0.load(Relaxed)
+    }
+}
+
 pub struct AgeableData {
+    retention: JuvenileRetention,
     pub forced_age: AtomicI32,
     pub forced_age_timer: AtomicI32,
     pub age_locked: AtomicBool,
@@ -23,6 +71,7 @@ pub struct AgeableData {
 impl Default for AgeableData {
     fn default() -> Self {
         Self {
+            retention: JuvenileRetention::default(),
             forced_age: AtomicI32::new(0),
             forced_age_timer: AtomicI32::new(0),
             age_locked: AtomicBool::new(false),
@@ -246,6 +295,7 @@ pub trait AgeableMob: Mob {
 
     fn write_ageable_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
         if self.can_be_a_baby() {
+            self.get_ageable_data().retention.write(nbt);
             nbt.put_int("Age", self.get_age());
             nbt.put_int(
                 "ForcedAge",
@@ -257,6 +307,7 @@ pub trait AgeableMob: Mob {
 
     fn read_ageable_nbt(&self, nbt: &pumpkin_nbt::compound::NbtCompound) {
         if self.can_be_a_baby() {
+            self.get_ageable_data().retention.read(nbt);
             self.set_age(nbt.get_int("Age").unwrap_or(0));
             self.get_ageable_data()
                 .forced_age
@@ -277,6 +328,12 @@ pub trait AgeableMob: Mob {
         } else if self.get_age() > 0 {
             let age = self.get_age() - 1;
             self.set_age(age);
+        }
+        if self.get_ageable_data().retention.active()
+            && self.as_animal().is_some()
+            && self.is_baby()
+        {
+            self.set_age(BABY_START_AGE);
         }
     }
 }
