@@ -1195,17 +1195,7 @@ impl<'a> Explosion<'a> {
 
                     let vec3d = Vector3::new(n + offset_x, o, p + offset_z);
 
-                    if pumpkin_world::clip::clip(
-                        blocks,
-                        &pumpkin_world::clip::ClipContext::new(
-                            vec3d,
-                            *explosion_pos,
-                            pumpkin_world::clip::ClipBlock::Collider,
-                            pumpkin_world::clip::ClipFluid::None,
-                        ),
-                    )
-                    .is_miss
-                    {
+                    if pumpkin_world::clip::is_unobstructed(blocks, vec3d, *explosion_pos) {
                         visible_points += 1;
                     }
 
