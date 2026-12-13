@@ -302,14 +302,24 @@ pub(crate) struct MobCold {
     pub(crate) cached_job_site: AtomicCell<Option<crate::entity::ai::brain::memory::GlobalPos>>,
 }
 
+pub(crate) const MOB_INTERNAL_HAS_ACTIVE_NAV: u16 = 1 << 0;
+pub(crate) const MOB_INTERNAL_HAS_TARGET: u16 = 1 << 1;
+pub(crate) const MOB_INTERNAL_HAS_POTENTIAL_JOB_SITE: u16 = 1 << 2;
+pub(crate) const MOB_INTERNAL_BRAIN_MEMORY_CLEAR: u16 = 1 << 3;
+pub(crate) const MOB_INTERNAL_BRAIN_REFRESH: u16 = 1 << 4;
+pub(crate) const MOB_INTERNAL_REMOVAL_CLEANUP_DONE: u16 = 1 << 5;
+pub(crate) const MOB_INTERNAL_WAS_LEASHED: u16 = 1 << 6;
+pub(crate) const MOB_INTERNAL_LOGICAL_BREEDING: u16 = 1 << 7;
+pub(crate) const MOB_INTERNAL_FORCED_CLIMBING: u16 = 1 << 8;
+pub(crate) const MOB_INTERNAL_FORCED_SLEEP: u16 = 1 << 9;
+
 pub struct MobEntity {
     pub living_entity: LivingEntity,
     pub goals_selector: GoalSelector,
     pub target_selector: GoalSelector,
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
-    has_active_nav: AtomicBool,
-    has_target: AtomicBool,
+    internal_flags: AtomicU16,
     // Opt-in species initialize their brain before exposing the mob.
     pub(in crate::entity) use_brain_attack_target: bool,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
@@ -318,18 +328,10 @@ pub struct MobEntity {
     pub jump_control: JumpControl,
     pub body_rotation_control: std::sync::Mutex<BodyRotationControl>,
     brain: std::sync::OnceLock<Box<std::sync::Mutex<Option<Brain>>>>,
-    /// Lock-free mirror of `POTENTIAL_JOB_SITE` presence for `YieldJobSite`.
-    pub(crate) has_potential_job_site: AtomicBool,
-    brain_memory_clear_requested: AtomicBool,
-    brain_refresh_requested: AtomicBool,
-    removal_cleanup_done: AtomicBool,
     pub position_target: AtomicCell<BlockPos>,
     pub position_target_range: AtomicI32,
-    /// Set while a leash holds the home, so dropping the leash clears it.
-    was_leashed: AtomicBool,
     pub love_ticks: AtomicI32,
     pub breeding_cooldown: AtomicI32,
-    logical_breeding: AtomicBool,
     logical_forced_age: AtomicI32,
     pub persistence_required: AtomicBool,
     pub(crate) spawn_category: std::sync::OnceLock<&'static pumpkin_data::entity::MobCategory>,
@@ -342,8 +344,6 @@ pub struct MobEntity {
     pending_spawn_reason: AtomicCell<Option<spawn::EntitySpawnReason>>,
     mob_flags: AtomicU8,
     carrier_overrides: AtomicU16,
-    forced_climbing: AtomicBool,
-    forced_sleep: AtomicBool,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
 const DEFAULT_ATTACK_REACH: f64 = 0.828_285_648_512_600_4;
@@ -556,8 +556,7 @@ impl MobEntity {
             goals_selector: GoalSelector::default(),
             target_selector: GoalSelector::default(),
             navigator: std::sync::Mutex::new(Navigator::default()),
-            has_active_nav: AtomicBool::new(false),
-            has_target: AtomicBool::new(false),
+            internal_flags: AtomicU16::new(0),
             use_brain_attack_target: false,
             look_control: std::sync::Mutex::new(Box::new(LookControl::default())),
             sensing: Sensing::default(),
@@ -565,16 +564,10 @@ impl MobEntity {
             jump_control: JumpControl::default(),
             body_rotation_control: std::sync::Mutex::new(BodyRotationControl::default()),
             brain: std::sync::OnceLock::new(),
-            has_potential_job_site: AtomicBool::new(false),
-            brain_memory_clear_requested: AtomicBool::new(false),
-            brain_refresh_requested: AtomicBool::new(false),
-            removal_cleanup_done: AtomicBool::new(false),
             position_target: AtomicCell::new(BlockPos::ZERO),
             position_target_range: AtomicI32::new(-1),
-            was_leashed: AtomicBool::new(false),
             love_ticks: AtomicI32::new(0),
             breeding_cooldown: AtomicI32::new(0),
-            logical_breeding: AtomicBool::new(false),
             logical_forced_age: AtomicI32::new(0),
             persistence_required: AtomicBool::new(false),
             spawn_category: std::sync::OnceLock::new(),
@@ -586,8 +579,6 @@ impl MobEntity {
             pending_spawn_reason: AtomicCell::new(None),
             mob_flags: AtomicU8::new(0),
             carrier_overrides: AtomicU16::new(0),
-            forced_climbing: AtomicBool::new(false),
-            forced_sleep: AtomicBool::new(false),
         }
     }
 
@@ -646,8 +637,32 @@ impl MobEntity {
         self.carrier_overrides.load(Relaxed) & flag != 0
     }
 
+    #[inline]
+    pub(crate) fn internal_flag(&self, bit: u16, ordering: Ordering) -> bool {
+        (self.internal_flags.load(ordering) & bit) != 0
+    }
+
+    #[inline]
+    pub(crate) fn set_internal_flag(&self, bit: u16, value: bool, ordering: Ordering) {
+        if value {
+            self.internal_flags.fetch_or(bit, ordering);
+        } else {
+            self.internal_flags.fetch_and(!bit, ordering);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_internal_flag(&self, bit: u16, ordering: Ordering) -> bool {
+        (self.internal_flags.fetch_and(!bit, ordering) & bit) != 0
+    }
+
+    #[inline]
+    fn test_and_set_internal_flag(&self, bit: u16, ordering: Ordering) -> bool {
+        (self.internal_flags.fetch_or(bit, ordering) & bit) != 0
+    }
+
     pub fn set_forced_climbing(&self, climbing: bool) {
-        self.forced_climbing.store(climbing, Relaxed);
+        self.set_internal_flag(MOB_INTERNAL_FORCED_CLIMBING, climbing, Relaxed);
     }
 
     pub fn set_home_to(&self, center: BlockPos, radius: i32) {
@@ -675,13 +690,13 @@ impl MobEntity {
                 self.close_range_leash_behaviour(mob, &*holder);
             }
         }
-        if !entity.is_leashed() && self.was_leashed.swap(false, Relaxed) {
+        if !entity.is_leashed() && self.clear_internal_flag(MOB_INTERNAL_WAS_LEASHED, Relaxed) {
             self.clear_home();
         }
     }
 
     fn when_leashed_to(&self, mob: &dyn Mob, holder: &dyn EntityBase) {
-        self.was_leashed.store(true, Relaxed);
+        self.set_internal_flag(MOB_INTERNAL_WAS_LEASHED, true, Relaxed);
         self.set_home_to(
             holder.get_entity().block_pos.load(),
             mob.mob_leash_elastic_distance() as i32 - 1,
@@ -857,13 +872,13 @@ impl MobEntity {
                     Some([middle.x, middle.y, middle.z, radius * radius])
                 });
             if bounds.is_some() {
-                self.has_active_nav.store(true, Relaxed);
+                self.set_internal_flag(MOB_INTERNAL_HAS_ACTIVE_NAV, true, Relaxed);
                 self.living_entity
                     .entity
                     .world
                     .load()
                     .sync_navigating_mob(self.living_entity.entity.entity_id, bounds);
-            } else if self.has_active_nav.swap(false, Relaxed) {
+            } else if self.clear_internal_flag(MOB_INTERNAL_HAS_ACTIVE_NAV, Relaxed) {
                 self.living_entity
                     .entity
                     .world
@@ -1074,7 +1089,7 @@ impl MobEntity {
     }
 
     pub(crate) fn finish_removal(&self, mob: &dyn Mob) {
-        if !self.removal_cleanup_done.swap(true, Ordering::AcqRel) {
+        if !self.test_and_set_internal_flag(MOB_INTERNAL_REMOVAL_CLEANUP_DONE, Ordering::AcqRel) {
             if self.is_bed_sleeping() {
                 self.stop_bed_sleep(mob);
             }
@@ -1084,8 +1099,7 @@ impl MobEntity {
     }
 
     pub(crate) fn clear_brain_memories(&self) {
-        self.brain_memory_clear_requested
-            .store(true, Ordering::Release);
+        self.set_internal_flag(MOB_INTERNAL_BRAIN_MEMORY_CLEAR, true, Ordering::Release);
         self.process_brain_memory_clear();
     }
 
@@ -1098,7 +1112,7 @@ impl MobEntity {
         let Some(brain_lock) = self.brain.get() else {
             return;
         };
-        while self.brain_memory_clear_requested.load(Ordering::Acquire) {
+        while self.internal_flag(MOB_INTERNAL_BRAIN_MEMORY_CLEAR, Ordering::Acquire) {
             let mut brain = match brain_lock.try_lock() {
                 Ok(brain) => brain,
                 Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
@@ -1141,17 +1155,16 @@ impl MobEntity {
                 world.add_job_site_claimant(new_pos);
             }
         }
-        self.has_potential_job_site.store(
+        self.set_internal_flag(
+            MOB_INTERNAL_HAS_POTENTIAL_JOB_SITE,
             brain.has_memory_value(types::POTENTIAL_JOB_SITE.id()),
             Ordering::Release,
         );
     }
 
     pub(crate) fn take_brain_memory_clear_request(&self) -> bool {
-        self.brain_memory_clear_requested.load(Ordering::Acquire)
-            && self
-                .brain_memory_clear_requested
-                .swap(false, Ordering::AcqRel)
+        self.internal_flag(MOB_INTERNAL_BRAIN_MEMORY_CLEAR, Ordering::Acquire)
+            && self.clear_internal_flag(MOB_INTERNAL_BRAIN_MEMORY_CLEAR, Ordering::AcqRel)
     }
 
     /// Accesses the species' brain, building it on first use.
@@ -1220,13 +1233,13 @@ impl MobEntity {
     }
 
     pub fn request_refresh_brain(&self) {
-        self.brain_refresh_requested.store(true, Ordering::Release);
+        self.set_internal_flag(MOB_INTERNAL_BRAIN_REFRESH, true, Ordering::Release);
     }
 
     pub fn tick_brain(&self, mob: &dyn Mob) {
         let world = self.living_entity.entity.world.load_full();
         if self.run_brain_callbacks(mob, &world, Brain::begin_tick) == BrainCallbackResult::Complete
-            && self.brain_refresh_requested.swap(false, Ordering::AcqRel)
+            && self.clear_internal_flag(MOB_INTERNAL_BRAIN_REFRESH, Ordering::AcqRel)
         {
             self.refresh_brain(mob);
         }
@@ -1428,7 +1441,7 @@ impl MobEntity {
     }
 
     fn replace_target(&self, target: Option<&Arc<dyn EntityBase>>) -> (Option<i32>, Option<i32>) {
-        if target.is_none() && !self.has_target.load(Ordering::Acquire) {
+        if target.is_none() && !self.internal_flag(MOB_INTERNAL_HAS_TARGET, Ordering::Acquire) {
             return (None, None);
         }
         let cold = if target.is_some() {
@@ -1436,7 +1449,7 @@ impl MobEntity {
         } else if let Some(cold) = self.mob_cold() {
             cold
         } else {
-            self.has_target.store(false, Ordering::Release);
+            self.set_internal_flag(MOB_INTERNAL_HAS_TARGET, false, Ordering::Release);
             return (None, None);
         };
         let mut t = cold
@@ -1446,7 +1459,7 @@ impl MobEntity {
         let previous = t.as_ref().map(|(id, _)| *id);
         let next = target.map(|entity| entity.get_entity().entity_id);
         *t = target.map(|entity| (entity.get_entity().entity_id, Arc::downgrade(entity)));
-        self.has_target.store(t.is_some(), Ordering::Release);
+        self.set_internal_flag(MOB_INTERNAL_HAS_TARGET, t.is_some(), Ordering::Release);
         (previous, next)
     }
 
@@ -1463,7 +1476,7 @@ impl MobEntity {
         if self.use_brain_attack_target {
             return self.stored_target().as_ref().map(Arc::downgrade);
         }
-        if !self.has_target.load(Ordering::Acquire) {
+        if !self.internal_flag(MOB_INTERNAL_HAS_TARGET, Ordering::Acquire) {
             return None;
         }
         self.mob_cold()?
@@ -1493,7 +1506,7 @@ impl MobEntity {
                 .as_ref()
                 .and_then(|brain| brain.get(types::ATTACK_TARGET).cloned())
         } else {
-            if !self.has_target.load(Ordering::Acquire) {
+            if !self.internal_flag(MOB_INTERNAL_HAS_TARGET, Ordering::Acquire) {
                 return None;
             }
             self.mob_cold()?
@@ -2192,7 +2205,8 @@ pub trait Mob: EntityBase + Send + Sync {
     /// flag) and for ghasts / horses / phantoms (never).
     fn on_climbable(&self) -> bool {
         let native = self.get_mob_entity();
-        native.forced_climbing.load(Relaxed) || native.living_entity.on_climbable()
+        native.internal_flag(MOB_INTERNAL_FORCED_CLIMBING, Relaxed)
+            || native.living_entity.on_climbable()
     }
 
     /// Vanilla `Mob.getAttackBoundingBox`.
@@ -3043,12 +3057,14 @@ pub trait Mob: EntityBase + Send + Sync {
             .as_ageable()
             .is_none_or(|ageable| !ageable.can_be_a_baby())
         {
-            self.get_mob_entity().logical_breeding.store(true, Relaxed);
+            self.get_mob_entity()
+                .set_internal_flag(MOB_INTERNAL_LOGICAL_BREEDING, true, Relaxed);
         }
     }
 
     fn has_logical_breeding(&self) -> bool {
-        self.get_mob_entity().logical_breeding.load(Relaxed)
+        self.get_mob_entity()
+            .internal_flag(MOB_INTERNAL_LOGICAL_BREEDING, Relaxed)
     }
 
     /// The caller has validated the logical species' food.

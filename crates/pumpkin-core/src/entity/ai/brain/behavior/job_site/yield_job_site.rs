@@ -111,11 +111,10 @@ pub fn create(speed_modifier: f32) -> OneShot {
 }
 
 fn nearby_wants_jobsite(poi_type: PoiType, nearby: &VillagerEntity, poi_pos: BlockPos) -> bool {
-    if nearby
-        .mob_entity
-        .has_potential_job_site
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
+    if nearby.mob_entity.internal_flag(
+        crate::entity::mob::MOB_INTERNAL_HAS_POTENTIAL_JOB_SITE,
+        std::sync::atomic::Ordering::Acquire,
+    ) {
         return false;
     }
     let job_site = nearby.mob_entity.cached_job_site();
