@@ -587,8 +587,8 @@ pub struct PathNavigation {
     /// Frogs never cut a corner onto a water border node.
     pub cuts_water_border_corners: bool,
     path_length_override: Option<f32>,
-    path_finder: Option<PathFinder>,
-    debug_until: Option<Instant>,
+    path_finder: Option<Box<PathFinder>>,
+    debug_until: Option<Box<Instant>>,
     update_pathfinder_max_visited_nodes: bool,
     pub is_idle: AtomicBool,
     /// Callbacks invoked during path preparation and completion. Vanilla calls `onPathfindingStart`
@@ -669,9 +669,12 @@ impl PathNavigation {
 
     fn debug_search(&mut self) -> Option<&PathSearchDebug> {
         let now = Instant::now();
-        let was_watched = self.debug_until.is_some_and(|until| until >= now);
+        let was_watched = self
+            .debug_until
+            .as_deref()
+            .is_some_and(|&until| until >= now);
         let until = now + Duration::from_secs(2);
-        self.debug_until = Some(until);
+        self.debug_until = Some(Box::new(until));
         let finder = self.path_finder.as_mut()?;
         finder.debug_until = Some(until);
         if !was_watched {
@@ -897,13 +900,13 @@ impl PathNavigation {
         let max_path_length = self.mob_max_follow_range(entity);
         // Vanilla sizes the search from the base follow range until the first update request.
         let finder = self.path_finder.get_or_insert_with(|| {
-            PathFinder::new(
+            Box::new(PathFinder::new(
                 (entity.get_attribute_base(&Attributes::FOLLOW_RANGE)
                     * f64::from(MAX_VISITED_NODES_MULTIPLIER))
                 .floor() as usize,
-            )
+            ))
         });
-        finder.debug_until = self.debug_until;
+        finder.debug_until = self.debug_until.as_deref().copied();
         if self.update_pathfinder_max_visited_nodes {
             finder.set_max_visited_nodes(
                 (max_path_length * MAX_VISITED_NODES_MULTIPLIER).floor() as usize

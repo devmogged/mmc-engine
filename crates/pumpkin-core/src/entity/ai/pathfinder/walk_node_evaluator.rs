@@ -10,7 +10,7 @@ use crate::entity::ai::pathfinder::{
 
 pub struct WalkNodeEvaluator {
     pub base: BaseNodeEvaluator,
-    path_types_cache: FxHashMap<Vector3<i32>, PathType>,
+    pub(crate) path_types_cache: FxHashMap<Vector3<i32>, PathType>,
     pub is_amphibious: bool,
 }
 
