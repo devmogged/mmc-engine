@@ -677,17 +677,11 @@ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemSta
 // TODO vanilla `LootTable.fill` shuffles empty slots with the loot-context RNG after `getRandomItems`,
 // not a fresh generator from the same seed.
 pub fn unpack_loot_into_slots<const N: usize>(
-    loot_table: &std::sync::Mutex<Option<String>>,
-    seed: i64,
+    loot_table: &crate::block::entities::loot_table::LootTableSlot,
     items: &std::sync::RwLock<[ItemStack; N]>,
     generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
 ) -> Option<String> {
-    let key = {
-        let mut loot = loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loot.take()?
-    };
+    let (key, seed) = loot_table.take()?;
     let generated = generate(key.clone(), seed);
     let mut slots = items
         .write()

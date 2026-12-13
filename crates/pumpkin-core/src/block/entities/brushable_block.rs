@@ -13,8 +13,7 @@ pub struct BrushableBlockBlockEntity {
     pub item: Mutex<Option<ItemStack>>,
     pub hits: Mutex<i32>,
     pub hit_direction: Mutex<Option<u8>>,
-    pub loot_table: Mutex<Option<String>>,
-    pub loot_table_seed: Mutex<i64>,
+    pub loot_table: super::loot_table::LootTableSlot,
     pub(crate) inventory_access: AtomicU8,
 }
 
@@ -39,30 +38,19 @@ impl BlockEntity for BrushableBlockBlockEntity {
             .get_byte("hit_direction")
             .or_else(|| nbt.get_byte("direction"))
             .map(|b| b as u8);
-        let loot_table = nbt.get_string("LootTable").map(ToString::to_string);
-        let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
         Self {
             position,
             item: Mutex::new(item),
             hits: Mutex::new(hits),
             hit_direction: Mutex::new(hit_direction),
-            loot_table: Mutex::new(loot_table),
-            loot_table_seed: Mutex::new(loot_table_seed),
+            loot_table: super::loot_table::LootTableSlot::from_nbt(nbt),
             inventory_access: AtomicU8::new(0),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(loot_table) = self.loot_table.lock()
-            && let Some(table) = loot_table.as_ref()
-        {
-            nbt.put_string("LootTable", table.clone());
-            if let Ok(seed) = self.loot_table_seed.lock()
-                && *seed != 0
-            {
-                nbt.put_long("LootTableSeed", *seed);
-            }
-        } else if let Ok(item) = self.item.lock()
+        if !self.loot_table.write_nbt(nbt)
+            && let Ok(item) = self.item.lock()
             && let Some(it) = item.as_ref()
             && let Some(it_nbt) = it.to_nbt()
         {
@@ -97,10 +85,7 @@ impl BlockEntity for BrushableBlockBlockEntity {
     }
 
     fn has_loot_table(&self) -> bool {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        self.loot_table.has_loot_table()
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -117,8 +102,7 @@ impl BrushableBlockBlockEntity {
             item: Mutex::new(None),
             hits: Mutex::new(0),
             hit_direction: Mutex::new(None),
-            loot_table: Mutex::new(None),
-            loot_table_seed: Mutex::new(0),
+            loot_table: super::loot_table::LootTableSlot::new(),
             inventory_access: AtomicU8::new(0),
         }
     }

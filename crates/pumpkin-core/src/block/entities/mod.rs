@@ -31,6 +31,7 @@ pub mod hopper;
 pub mod jigsaw_block;
 pub mod jukebox;
 pub mod lectern;
+pub mod loot_table;
 pub mod map;
 pub mod mob_spawner;
 pub mod piston;

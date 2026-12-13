@@ -44,9 +44,7 @@ fn get_archaeology_loot(
         {
             return item;
         }
-        if let Ok(mut table_guard) = brushable.loot_table.lock()
-            && let Some(loot_key) = table_guard.take()
-        {
+        if let Some((loot_key, seed)) = brushable.loot_table.take() {
             if let Some(p) = player {
                 p.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
@@ -54,7 +52,6 @@ fn get_archaeology_loot(
                     },
                 );
             }
-            let seed = brushable.loot_table_seed.lock().map_or(0, |g| *g);
             let actual_seed = if seed == 0 { rand::random() } else { seed };
             let stripped = loot_key.strip_prefix("minecraft:").unwrap_or(&loot_key);
             if let Some(table) = world

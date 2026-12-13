@@ -11,15 +11,14 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct DecoratedPotBlockEntity {
     pub position: BlockPos,
     pub decorations: Mutex<PotDecorationsImpl>,
     pub item: Mutex<Option<ItemStack>>,
-    pub loot_table: Mutex<Option<String>>,
-    pub loot_table_seed: AtomicI64,
+    pub loot_table: super::loot_table::LootTableSlot,
     pub(crate) inventory_access: AtomicU8,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
@@ -44,9 +43,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .get("sherds")
             .and_then(PotDecorationsImpl::read_data)
             .unwrap_or(PotDecorationsImpl::EMPTY);
-        let loot_table = nbt.get_string("LootTable").map(ToString::to_string);
-        let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
-        let item = if loot_table.is_some() {
+        let loot_table = super::loot_table::LootTableSlot::from_nbt(nbt);
+        let item = if loot_table.has_loot_table() {
             None
         } else {
             nbt.get_compound("item")
@@ -57,8 +55,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             position,
             decorations: Mutex::new(decorations),
             item: Mutex::new(item),
-            loot_table: Mutex::new(loot_table),
-            loot_table_seed: AtomicI64::new(loot_table_seed),
+            loot_table,
             inventory_access: AtomicU8::new(0),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -71,18 +68,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
         {
             nbt.put("sherds", decorations.write_data());
         }
-        let loot_key = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(key) = loot_key {
-            nbt.put_string("LootTable", key);
-            let seed = self.loot_table_seed.load(Ordering::Relaxed);
-            if seed != 0 {
-                nbt.put_long("LootTableSeed", seed);
-            }
-        } else if let Ok(item) = self.item.lock()
+        if !self.loot_table.write_nbt(nbt)
+            && let Ok(item) = self.item.lock()
             && let Some(it) = item.as_ref()
             && let Some(it_nbt) = it.to_nbt()
         {
@@ -97,10 +84,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         {
             nbt.put("sherds", decorations.write_data());
         }
-        let has_loot = self
-            .loot_table
-            .try_lock()
-            .map_or(true, |guard| guard.is_some());
+        let has_loot = self.loot_table.try_has_loot_table();
         if !has_loot
             && let Ok(item) = self.item.try_lock()
             && let Some(ref it) = *item
@@ -150,12 +134,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = decorations;
 
         if let Some(loot) = stack.get_data_component::<ContainerLootImpl>() {
-            let mut table = self
-                .loot_table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.loot_table_seed.store(loot.seed, Ordering::Relaxed);
-            *table = Some(loot.loot_table.clone());
+            self.loot_table.set(loot.loot_table.clone(), loot.seed);
         }
         if let Some(container) = stack.get_data_component::<ContainerImpl>()
             && let Some((_, it)) = container.items.first()
@@ -169,17 +148,11 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn loot_table_key(&self) -> Option<String> {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.loot_table.key()
     }
 
     fn has_loot_table(&self) -> bool {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        self.loot_table.has_loot_table()
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
@@ -226,8 +199,7 @@ impl DecoratedPotBlockEntity {
             position,
             decorations: Mutex::new(PotDecorationsImpl::EMPTY),
             item: Mutex::new(None),
-            loot_table: Mutex::new(None),
-            loot_table_seed: AtomicI64::new(0),
+            loot_table: super::loot_table::LootTableSlot::new(),
             inventory_access: AtomicU8::new(0),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -236,13 +208,7 @@ impl DecoratedPotBlockEntity {
 
     /// Takes the pending loot-table key and seed.
     fn take_loot_table(&self) -> Option<(String, i64)> {
-        let mut guard = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .take()
-            .map(|key| (key, self.loot_table_seed.swap(0, Ordering::Relaxed)))
+        self.loot_table.take()
     }
 
     pub fn unpack_loot_table(this: &Arc<Self>, world: &Arc<World>) -> bool {
