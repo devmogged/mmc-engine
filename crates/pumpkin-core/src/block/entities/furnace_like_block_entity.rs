@@ -597,6 +597,18 @@ macro_rules! impl_block_entity_for_cooking {
         }
 
         impl $crate::block::entities::BlockEntity for $struct_name {
+            fn needs_tick(&self) -> bool {
+                if self.is_burning()
+                    || self.get_cooking_time_spent() != 0
+                    || self.is_comparator_dirty()
+                {
+                    return true;
+                }
+                self.items
+                    .try_read()
+                    .map_or(true, |items| !items[0].is_empty() && !items[1].is_empty())
+            }
+
             #[expect(clippy::too_many_lines)]
             fn tick(
                 &self,

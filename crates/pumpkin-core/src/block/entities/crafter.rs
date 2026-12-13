@@ -120,6 +120,10 @@ impl BlockEntity for CrafterBlockEntity {
         crafter
     }
 
+    fn needs_tick(&self) -> bool {
+        self.crafting_ticks_remaining.load(Ordering::Relaxed) > 0 || self.is_comparator_dirty()
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let remaining = self.crafting_ticks_remaining.load(Ordering::Relaxed);
         if remaining > 0 {

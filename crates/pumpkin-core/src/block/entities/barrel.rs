@@ -144,6 +144,12 @@ impl BlockEntity for BarrelBlockEntity {
         self.metadata.get_custom_name()
     }
 
+    fn needs_tick(&self) -> bool {
+        self.is_comparator_dirty()
+            || self.viewers.current.load(Ordering::Relaxed)
+                != self.viewers.old.load(Ordering::Relaxed)
+    }
+
     fn tick(&self, world: &Arc<World>) {
         // Serialize viewer transitions with immediate inventory closes. A
         // tick must never finish its OPEN callback after a CLOSE callback.

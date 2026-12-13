@@ -86,7 +86,7 @@ pub trait BlockEntity: Any + Send + Sync {
     /// Returns `false` when this block entity neither overrides [`Self::tick`] nor
     /// [`Self::is_comparator_dirty`], allowing `World::tick` to skip cloning and scanning it.
     fn needs_tick(&self) -> bool {
-        true
+        self.is_comparator_dirty()
     }
     /// Returns `false` for transient block entities (such as moving pistons without a
     /// carried container) whose NBT does not need to be eagerly serialized into

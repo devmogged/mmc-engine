@@ -813,6 +813,18 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
     }
 
     #[allow(clippy::too_many_lines)]
+    fn needs_tick(&self) -> bool {
+        if self.world.get().is_none()
+            || self.brew_time.load(Ordering::Relaxed) > 0
+            || self.is_comparator_dirty()
+        {
+            return true;
+        }
+        self.items.try_read().map_or(true, |items| {
+            !items[3].is_empty() || (self.fuel.load(Ordering::Relaxed) <= 0 && !items[4].is_empty())
+        })
+    }
+
     fn tick(&self, world: &Arc<crate::world::World>) {
         let _ = self.world.set(Arc::downgrade(world));
         // Refill fuel counter from fuel item if needed

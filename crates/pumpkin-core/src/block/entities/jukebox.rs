@@ -100,6 +100,12 @@ impl BlockEntity for JukeboxBlockEntity {
         }
     }
 
+    fn needs_tick(&self) -> bool {
+        self.world.get().is_none()
+            || self.song_length_ticks.load(Ordering::Relaxed) > 0
+            || self.is_comparator_dirty()
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.world.get_or_init(|| Arc::downgrade(world));
         let song_length = self.song_length_ticks.load(Ordering::Relaxed);

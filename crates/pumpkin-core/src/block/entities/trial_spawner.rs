@@ -1626,6 +1626,10 @@ impl BlockEntity for TrialSpawnerBlockEntity {
         self.position
     }
 
+    fn needs_tick(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let block_id = world.get_block_state_id(&self.position);
         let block = world.get_block(&self.position);

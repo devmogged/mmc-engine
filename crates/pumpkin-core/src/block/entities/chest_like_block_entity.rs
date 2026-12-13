@@ -79,6 +79,15 @@ macro_rules! impl_block_entity_for_chest {
                 self.metadata.write_nbt(nbt);
             }
 
+            fn needs_tick(&self) -> bool {
+                self.is_comparator_dirty()
+                    || self
+                        .viewers
+                        .current
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        != self.viewers.old.load(std::sync::atomic::Ordering::Relaxed)
+            }
+
             fn tick(&self, world: &Arc<$crate::world::World>) {
                 $crate::block::viewer::ViewerCountTrackerExt::update_viewer_count::<$struct_name>(
                     &self.viewers,
