@@ -30,6 +30,26 @@ pub fn install_anvil_rules(rules: AnvilRules) {
     let _ = ANVIL_RULES.set(rules);
 }
 
+/// A two-input recipe consumes the left stack and part or all of the right stack.
+pub struct AnvilRecipe {
+    pub output: ItemStack,
+    pub levels: i32,
+    pub addition_count: u8,
+}
+
+pub struct AnvilRecipes {
+    /// May be called repeatedly as the inputs or name change. None uses vanilla.
+    pub preview: fn(&ItemStack, &ItemStack, Option<&str>) -> Option<AnvilRecipe>,
+    /// Observe a completed combination, including vanilla results, with both original inputs.
+    pub taken: fn(&dyn InventoryPlayer, &ItemStack, &ItemStack, &ItemStack),
+}
+
+static ANVIL_RECIPES: OnceLock<AnvilRecipes> = OnceLock::new();
+
+pub fn install_anvil_recipes(recipes: AnvilRecipes) {
+    let _ = ANVIL_RECIPES.set(recipes);
+}
+
 pub struct AnvilResultSlot {
     pub inventory: Arc<dyn Inventory>,
     pub index: usize,
@@ -81,8 +101,12 @@ impl Slot for AnvilResultSlot {
         (player.has_infinite_materials() || player.experience_level() >= cost) && cost > 0
     }
 
-    fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {
-        let mut addition = self.inventory.get_stack(1);
+    fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
+        let addition = self.inventory.get_stack(1);
+        let observer = ANVIL_RECIPES
+            .get()
+            .filter(|_| !addition.is_empty() && !self.only_renaming.load(Ordering::Relaxed))
+            .map(|recipes| (recipes, self.inventory.get_stack(0)));
         let damage_allowed = ANVIL_RULES
             .get()
             .is_none_or(|rules| !(rules.prevents_wear)(&addition));
@@ -94,8 +118,9 @@ impl Slot for AnvilResultSlot {
         let repair_item_count_cost = self.repair_item_count_cost.load(Ordering::Relaxed);
         if repair_item_count_cost > 0 {
             if !addition.is_empty() && addition.item_count > repair_item_count_cost as u8 {
-                addition.decrement(repair_item_count_cost as u8);
-                self.inventory.set_stack(1, addition);
+                let remaining = addition.item_count - repair_item_count_cost as u8;
+                self.inventory
+                    .set_stack(1, addition.copy_with_count(remaining));
             } else {
                 self.inventory.set_stack(1, ItemStack::EMPTY.clone());
             }
@@ -106,6 +131,9 @@ impl Slot for AnvilResultSlot {
         self.cost.store(0, Ordering::Relaxed);
         self.inventory.set_stack(0, ItemStack::EMPTY.clone());
         player.use_anvil(damage_allowed);
+        if let Some((recipes, input)) = observer {
+            (recipes.taken)(player, &input, &addition, stack);
+        }
         self.mark_dirty();
     }
 
@@ -294,17 +322,29 @@ impl AnvilScreenHandler {
     pub fn create_result(&mut self, has_infinite_materials: bool) {
         let input = self.inventory.get_stack(0);
         self.only_renaming.store(false, Ordering::Relaxed);
+        self.repair_item_count_cost.store(0, Ordering::Relaxed);
+        if input.is_empty() {
+            self.set_repair_cost(0);
+            self.inventory.set_stack(2, ItemStack::EMPTY.clone());
+            return;
+        }
+        let addition = self.inventory.get_stack(1);
+        if !addition.is_empty()
+            && let Some(recipes) = ANVIL_RECIPES.get()
+            && let Some(recipe) = (recipes.preview)(&input, &addition, self.item_name.as_deref())
+        {
+            self.apply_recipe(recipe, addition.item_count, has_infinite_materials);
+            return;
+        }
         self.set_repair_cost(1);
         let mut price: i32 = 0;
         let mut tax: i64 = 0;
         let mut naming_cost: i32 = 0;
 
-        if !input.is_empty() && can_store_enchantments(&input) {
+        if can_store_enchantments(&input) {
             let mut result = input.clone();
-            let addition = self.inventory.get_stack(1);
             let mut enchantments = get_enchantments_for_crafting(&result);
             tax += input.get_repair_cost() as i64 + addition.get_repair_cost() as i64;
-            self.repair_item_count_cost.store(0, Ordering::Relaxed);
 
             if !addition.is_empty() {
                 let using_book = addition.item == &Item::ENCHANTED_BOOK
@@ -483,6 +523,29 @@ impl AnvilScreenHandler {
             self.set_repair_cost(0);
         }
     }
+
+    fn apply_recipe(&mut self, recipe: AnvilRecipe, available: u8, creative: bool) {
+        // The result slot settles the entire recipe on any take, including a partial pickup.
+        if recipe.output.is_empty()
+            || recipe.output.item_count != 1
+            || recipe.levels <= 0
+            || !(1..=available).contains(&recipe.addition_count)
+        {
+            self.set_repair_cost(0);
+            self.inventory.set_stack(2, ItemStack::EMPTY.clone());
+        } else {
+            self.set_repair_cost(recipe.levels);
+            self.repair_item_count_cost
+                .store(i32::from(recipe.addition_count), Ordering::Relaxed);
+            let output = if recipe.levels >= 40 && !creative {
+                ItemStack::EMPTY.clone()
+            } else {
+                recipe.output
+            };
+            self.inventory.set_stack(2, output);
+        }
+        self.send_content_updates();
+    }
 }
 
 impl ScreenHandler for AnvilScreenHandler {
@@ -577,4 +640,32 @@ impl ScreenHandler for AnvilScreenHandler {
         self.create_result(player.has_infinite_materials());
         self.send_content_updates();
     }
+}
+
+#[test]
+fn recipe_respects_the_level_cap_and_clears_stale_previews() {
+    use crate::{SimpleInventory, entity_equipment::EntityEquipment};
+    use std::sync::Mutex;
+
+    let player = Arc::new(PlayerInventory::new(
+        Arc::new(Mutex::new(EntityEquipment::new())),
+        Arc::default(),
+    ));
+    let mut handler = AnvilScreenHandler::new(1, &player, Arc::new(SimpleInventory::new(3)));
+    let recipe = |levels| AnvilRecipe {
+        output: ItemStack::new(1, &Item::DIAMOND_PICKAXE),
+        levels,
+        addition_count: 2,
+    };
+    handler.apply_recipe(recipe(39), 2, false);
+    assert!(!handler.inventory.get_stack(2).is_empty());
+    assert_eq!(handler.repair_item_count_cost.load(Ordering::Relaxed), 2);
+    handler.apply_recipe(recipe(40), 2, false);
+    assert!(handler.inventory.get_stack(2).is_empty());
+    assert_eq!(handler.get_cost(), 40);
+    handler.apply_recipe(recipe(40), 2, true);
+    assert!(!handler.inventory.get_stack(2).is_empty());
+    handler.apply_recipe(recipe(1), 1, true);
+    assert!(handler.inventory.get_stack(2).is_empty());
+    assert_eq!(handler.get_cost(), 0);
 }
