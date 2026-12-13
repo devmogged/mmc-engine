@@ -124,10 +124,11 @@ impl BrushableBlockBlockEntity {
         }
     }
 
-    pub fn begin_vanilla_use(world: &Arc<World>, entity: &Arc<dyn BlockEntity>) -> bool {
-        !matches!(
-            container_conversion::begin_vanilla_use(world, entity),
-            Outcome::Converted
-        )
+    pub(crate) fn begin_vanilla_use(world: &World, entity: &Arc<dyn BlockEntity>) -> bool {
+        let Some(brushable) = entity.as_any().downcast_ref::<Self>() else {
+            return false;
+        };
+        container_conversion::live(world, entity, false) == Outcome::Pass
+            && container_conversion::claim_vanilla_inventory(&brushable.inventory_access)
     }
 }
