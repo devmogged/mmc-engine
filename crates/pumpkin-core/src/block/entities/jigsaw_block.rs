@@ -259,14 +259,13 @@ impl BlockEntity for JigsawBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        {
-            let data = self.data.try_lock().ok()?;
-            nbt.put_string(Self::NAME, data.name.clone());
-            nbt.put_string(Self::TARGET, data.target.clone());
-            nbt.put_string(Self::POOL, data.pool.clone());
-            nbt.put_string(Self::FINAL_STATE, data.final_state.clone());
-            nbt.put_string(Self::JOINT, data.joint.as_str().to_string());
-        }
+        let data = self.data.try_lock().ok()?;
+        nbt.put_string(Self::NAME, data.name.clone());
+        nbt.put_string(Self::TARGET, data.target.clone());
+        nbt.put_string(Self::POOL, data.pool.clone());
+        nbt.put_string(Self::FINAL_STATE, data.final_state.clone());
+        nbt.put_string(Self::JOINT, data.joint.as_str().to_string());
+        drop(data);
         nbt.put_int(
             Self::PLACEMENT_PRIORITY,
             self.placement_priority.load(Ordering::SeqCst),

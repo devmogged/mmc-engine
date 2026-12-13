@@ -22,17 +22,16 @@ impl JavaClient {
                 return;
             };
 
-            {
-                let mut data = jigsaw_block
-                    .data
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                data.name = jigsaw.name.to_string();
-                data.target = jigsaw.target.to_string();
-                data.pool = jigsaw.pool.to_string();
-                data.final_state = jigsaw.final_state.to_string();
-                data.joint = JigsawJointType::from_str(jigsaw.joint);
-            }
+            let mut data = jigsaw_block
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            data.name = jigsaw.name.to_string();
+            data.target = jigsaw.target.to_string();
+            data.pool = jigsaw.pool.to_string();
+            data.final_state = jigsaw.final_state.to_string();
+            data.joint = JigsawJointType::from_str(jigsaw.joint);
+            drop(data);
             jigsaw_block
                 .selection_priority
                 .store(jigsaw.selection_priority.0, Ordering::SeqCst);
