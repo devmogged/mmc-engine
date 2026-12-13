@@ -1857,6 +1857,33 @@ impl LightContainer {
 
     #[inline]
     #[must_use]
+    pub const fn get_nibble_raw(data: &[u8; Self::ARRAY_SIZE], idx: usize) -> u8 {
+        (data[idx >> 1] >> ((idx & 1) << 2)) & 0x0F
+    }
+
+    #[inline]
+    pub const fn set_nibble_raw(data: &mut [u8; Self::ARRAY_SIZE], idx: usize, value: u8) {
+        let shift = (idx & 1) << 2;
+        data[idx >> 1] = (data[idx >> 1] & !(0x0F << shift)) | ((value & 0x0F) << shift);
+    }
+
+    #[inline]
+    pub fn as_full_mut(&mut self) -> &mut [u8; Self::ARRAY_SIZE] {
+        match self {
+            Self::Full(data) => data,
+            Self::Empty(default) | Self::Uniform(default) => {
+                let boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
+                *self = Self::Full(boxed);
+                match self {
+                    Self::Full(data) => data,
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    #[inline]
+    #[must_use]
     pub fn get(&self, x: usize, y: usize, z: usize) -> u8 {
         match self {
             Self::Full(data) => {
