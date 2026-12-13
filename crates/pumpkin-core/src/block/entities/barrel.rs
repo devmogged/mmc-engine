@@ -28,8 +28,7 @@ pub struct BarrelBlockEntity {
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
     pub(crate) inventory_access: std::sync::atomic::AtomicU8,
-    pub loot_table: Mutex<Option<String>>,
-    pub loot_table_seed: i64,
+    pub loot_table: super::loot_table::LootTableSlot,
 
     // Viewer
     viewers: ViewerCountTracker,
@@ -59,8 +58,7 @@ impl BlockEntity for BarrelBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             inventory_access: std::sync::atomic::AtomicU8::new(0),
-            loot_table: Mutex::new(nbt.get_string("LootTable").map(str::to_owned)),
-            loot_table_seed: nbt.get_long("LootTableSeed").unwrap_or(0),
+            loot_table: super::loot_table::LootTableSlot::from_nbt(nbt),
             viewers: ViewerCountTracker::new(),
             viewer_world: Mutex::new(Weak::new()),
             viewer_update: Mutex::new(()),
@@ -79,36 +77,23 @@ impl BlockEntity for BarrelBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Some(key) = self.loot_table_key() {
-            nbt.put_string("LootTable", key);
-            if self.loot_table_seed != 0 {
-                nbt.put_long("LootTableSeed", self.loot_table_seed);
-            }
-        } else {
+        if !self.loot_table.write_nbt(nbt) {
             self.write_inventory_nbt(nbt, true);
         }
         self.metadata.write_nbt(nbt);
     }
 
     fn loot_table_key(&self) -> Option<String> {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.loot_table.key()
     }
 
     fn has_loot_table(&self) -> bool {
-        self.loot_table_key().is_some()
+        self.loot_table.has_loot_table()
     }
 
     fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
-        if crate::world::loot::unpack_loot_into_slots(
-            &self.loot_table,
-            self.loot_table_seed,
-            &self.items,
-            generate,
-        )
-        .is_some()
+        if crate::world::loot::unpack_loot_into_slots(&self.loot_table, &self.items, generate)
+            .is_some()
         {
             self.mark_dirty();
         }
@@ -251,8 +236,7 @@ impl BarrelBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             inventory_access: std::sync::atomic::AtomicU8::new(0),
-            loot_table: Mutex::new(None),
-            loot_table_seed: 0,
+            loot_table: super::loot_table::LootTableSlot::new(),
             viewers: ViewerCountTracker::new(),
             viewer_world: Mutex::new(Weak::new()),
             viewer_update: Mutex::new(()),

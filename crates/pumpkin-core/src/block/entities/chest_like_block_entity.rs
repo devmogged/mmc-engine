@@ -19,8 +19,8 @@ macro_rules! impl_block_entity_for_chest {
                 Self: Sized,
             {
                 // Read deferred loot-table fields first.
-                let loot_table_key = nbt.get_string("LootTable").map(|s| s.to_string());
-                let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
+                let loot_table = $crate::block::entities::loot_table::LootTableSlot::from_nbt(nbt);
+                let has_loot_table = loot_table.has_loot_table();
 
                 let mut chest = Self {
                     position,
@@ -31,17 +31,11 @@ macro_rules! impl_block_entity_for_chest {
                     comparator_dirty: std::sync::atomic::AtomicBool::new(false),
                     inventory_access: std::sync::atomic::AtomicU8::new(0),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
-                    loot_table: StdMutex::new(loot_table_key),
-                    loot_table_seed,
+                    loot_table,
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
 
                 // Only read saved items when there is no pending loot table.
-                let has_loot_table = chest
-                    .loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some();
                 if !has_loot_table {
                     pumpkin_inventory::sync_read_items_from_nbt(
                         nbt,
@@ -58,21 +52,7 @@ macro_rules! impl_block_entity_for_chest {
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
                 use pumpkin_inventory::Inventory;
 
-                let loot_table_key = {
-                    let guard = self
-                        .loot_table
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.clone()
-                };
-
-                if let Some(key) = loot_table_key {
-                    // Persist deferred loot: write the key and seed; skip items.
-                    nbt.put_string("LootTable", key);
-                    if self.loot_table_seed != 0 {
-                        nbt.put_long("LootTableSeed", self.loot_table_seed);
-                    }
-                } else {
+                if !self.loot_table.write_nbt(nbt) {
                     // Loot has already been generated, so persist the actual items.
                     self.write_inventory_nbt(nbt, true);
                 }
@@ -124,11 +104,7 @@ macro_rules! impl_block_entity_for_chest {
 
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-                let has_loot_table = self
-                    .loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some();
+                let has_loot_table = self.loot_table.has_loot_table();
                 if !has_loot_table {
                     if let Ok(items) = self.items.try_read() {
                         pumpkin_inventory::sync_write_items_to_nbt(&*items, &mut nbt);
@@ -158,7 +134,6 @@ macro_rules! impl_block_entity_for_chest {
             ) {
                 if $crate::world::loot::unpack_loot_into_slots(
                     &self.loot_table,
-                    self.loot_table_seed,
                     &self.items,
                     |key, seed| generate(key, seed),
                 )
@@ -169,17 +144,11 @@ macro_rules! impl_block_entity_for_chest {
             }
 
             fn loot_table_key(&self) -> Option<String> {
-                self.loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone()
+                self.loot_table.key()
             }
 
             fn has_loot_table(&self) -> bool {
-                self.loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some()
+                self.loot_table.has_loot_table()
             }
 
             fn apply_item_components(&self, stack: &ItemStack) {
@@ -187,11 +156,7 @@ macro_rules! impl_block_entity_for_chest {
                 if let Some(loot) = stack
                     .get_data_component::<pumpkin_data::data_component_impl::ContainerLootImpl>()
                 {
-                    *self
-                        .loot_table
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(loot.loot_table.clone());
+                    self.loot_table.set(loot.loot_table.clone(), loot.seed);
                 }
                 let mut items = self
                     .items
@@ -409,7 +374,6 @@ macro_rules! impl_chest_helper_methods {
             #[must_use]
             pub fn new(position: pumpkin_util::math::position::BlockPos) -> Self {
                 use std::array::from_fn;
-                use std::sync::Mutex as StdMutex;
                 use std::sync::RwLock;
                 use std::sync::atomic::AtomicBool;
 
@@ -420,8 +384,7 @@ macro_rules! impl_chest_helper_methods {
                     comparator_dirty: AtomicBool::new(false),
                     inventory_access: std::sync::atomic::AtomicU8::new(0),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
-                    loot_table: StdMutex::new(None),
-                    loot_table_seed: 0,
+                    loot_table: $crate::block::entities::loot_table::LootTableSlot::new(),
                     metadata: $crate::block::entities::ContainerMetadata::default(),
                 }
             }

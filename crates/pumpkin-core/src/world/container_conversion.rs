@@ -21,7 +21,7 @@ use std::{
     cell::Cell,
     sync::{
         Mutex, OnceLock, RwLock,
-        atomic::{AtomicI64, AtomicU8, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
 };
 
@@ -93,27 +93,8 @@ fn supported(state: BlockStateId, nbt: &NbtCompound) -> bool {
 
 struct NativeSource<'a> {
     items: NativeSlots<'a>,
-    loot: &'a Mutex<Option<String>>,
-    seed: NativeSeed<'a>,
+    loot: &'a crate::block::entities::loot_table::LootTableSlot,
     access: &'a AtomicU8,
-}
-
-enum NativeSeed<'a> {
-    Fixed(i64),
-    Atomic(&'a AtomicI64),
-    Locked(&'a Mutex<i64>),
-}
-
-impl NativeSeed<'_> {
-    fn get(&self) -> i64 {
-        match self {
-            Self::Fixed(seed) => *seed,
-            Self::Atomic(seed) => seed.load(Ordering::Acquire),
-            Self::Locked(seed) => *seed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        }
-    }
 }
 
 enum NativeSlots<'a> {
@@ -155,7 +136,6 @@ fn native_source(entity: &dyn BlockEntity) -> Option<NativeSource<'_>> {
                 return Some(NativeSource {
                     items: NativeSlots::Inventory(&entity.items),
                     loot: &entity.loot_table,
-                    seed: NativeSeed::Fixed(entity.loot_table_seed),
                     access: &entity.inventory_access,
                 });
             }
@@ -169,7 +149,6 @@ fn native_source(entity: &dyn BlockEntity) -> Option<NativeSource<'_>> {
         return Some(NativeSource {
             items: NativeSlots::Single(&pot.item),
             loot: &pot.loot_table,
-            seed: NativeSeed::Atomic(&pot.loot_table_seed),
             access: &pot.inventory_access,
         });
     }
@@ -177,7 +156,6 @@ fn native_source(entity: &dyn BlockEntity) -> Option<NativeSource<'_>> {
         return Some(NativeSource {
             items: NativeSlots::Single(&brushable.item),
             loot: &brushable.loot_table,
-            seed: NativeSeed::Locked(&brushable.loot_table_seed),
             access: &brushable.inventory_access,
         });
     }
@@ -625,13 +603,13 @@ fn replace(
                 if pending.get(&pos) != Some(source) {
                     return false;
                 }
-                let mut loot = container
-                    .loot
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loot.as_deref() != source.get_string("LootTable")
-                    || container.seed.get() != source.get_long("LootTableSeed").unwrap_or(0)
-                {
+                let Some(mut loot) = container.loot.lock_if_initialized() else {
+                    return false;
+                };
+                if loot.as_ref().is_none_or(|(key, seed)| {
+                    Some(key.as_str()) != source.get_string("LootTable")
+                        || *seed != source.get_long("LootTableSeed").unwrap_or(0)
+                }) {
                     return false;
                 }
                 if !container.items.commit_if_empty(|| {
