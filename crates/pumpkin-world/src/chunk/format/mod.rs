@@ -1228,7 +1228,7 @@ impl ChunkData {
                     ));
                 }
                 let mut hm = Box::new([0i64; ChunkHeightmaps::LONGS]);
-                for slot in hm.iter_mut() {
+                for slot in &mut *hm {
                     *slot = buf.get_i64();
                 }
                 Ok(Some(hm))

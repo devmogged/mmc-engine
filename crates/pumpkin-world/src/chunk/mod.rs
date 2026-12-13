@@ -251,8 +251,6 @@ pub struct ChunkEntityData {
 /// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
 /// There are currently 24 subchunks per chunk.
 ///
-/// A chunk can be:
-/// - Subchunks: 24 separate subchunks are stored.
 /// Inline bitset tracking which chunk sections contain random-ticking blocks or fluids.
 /// Sections `0..64` live inline in `lo` with zero heap allocations; worlds taller than
 /// 1,024 blocks spill into `overflow`.
@@ -265,16 +263,12 @@ impl RandomTickMask {
     #[must_use]
     pub fn new(section_count: usize) -> Self {
         let extra_words = section_count.saturating_sub(64).div_ceil(64);
-        let overflow = if extra_words > 0 {
-            Some(
-                (0..extra_words)
-                    .map(|_| AtomicU64::new(0))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            )
-        } else {
-            None
-        };
+        let overflow = (extra_words > 0).then(|| {
+            (0..extra_words)
+                .map(|_| AtomicU64::new(0))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
         Self {
             lo: AtomicU64::new(0),
             overflow,
