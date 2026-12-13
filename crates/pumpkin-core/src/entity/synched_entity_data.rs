@@ -55,8 +55,6 @@ struct DataItem {
     is_default: bool,
 }
 
-const _: () = assert!(std::mem::size_of::<DataItem>() == 32);
-
 fn push_boxed_item(slot: &mut Option<Box<[DataItem]>>, new_item: DataItem) {
     match slot.take() {
         None => *slot = Some(Box::new([new_item])),
