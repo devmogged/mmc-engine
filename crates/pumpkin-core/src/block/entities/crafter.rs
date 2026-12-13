@@ -576,12 +576,11 @@ impl Inventory for CrafterBlockEntity {
             .take(Self::INVENTORY_SIZE)
             .skip(slot + 1)
         {
-            if (disabled & (1u16 << other_slot)) == 0 {
-                if other.is_empty()
-                    || (other.item_count < count && other.are_items_and_components_equal(existing))
-                {
-                    return false;
-                }
+            if (disabled & (1u16 << other_slot)) == 0
+                && (other.is_empty()
+                    || (other.item_count < count && other.are_items_and_components_equal(existing)))
+            {
+                return false;
             }
         }
         true
@@ -612,12 +611,11 @@ impl Inventory for CrafterBlockEntity {
             .take(Self::INVENTORY_SIZE)
             .skip(slot + 1)
         {
-            if (disabled & (1u16 << other_slot)) == 0 {
-                if other.is_empty()
-                    || (other.item_count < count && other.are_items_and_components_equal(existing))
-                {
-                    return false;
-                }
+            if (disabled & (1u16 << other_slot)) == 0
+                && (other.is_empty()
+                    || (other.item_count < count && other.are_items_and_components_equal(existing)))
+            {
+                return false;
             }
         }
         true
