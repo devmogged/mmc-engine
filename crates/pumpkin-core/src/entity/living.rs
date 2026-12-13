@@ -596,12 +596,12 @@ impl LivingEntity {
                 cold.current_impulse_context_reset_grace_time.max(40);
             cold.current_impulse_impact_pos = Some(new_impulse_impact_pos);
             self.cold_active.fetch_or(Self::COLD_IMPULSE, Relaxed);
-        } else if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) != 0 {
-            if let Some(mut cold) = self.cold_lock() {
-                cold.current_impulse_context_reset_grace_time = 0;
-                if cold.current_impulse_impact_pos.is_none() {
-                    self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
-                }
+        } else if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) != 0
+            && let Some(mut cold) = self.cold_lock()
+        {
+            cold.current_impulse_context_reset_grace_time = 0;
+            if cold.current_impulse_impact_pos.is_none() {
+                self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
             }
         }
     }
@@ -949,13 +949,11 @@ impl LivingEntity {
             .load()
             .get_entity_by_id(id)
             .is_some_and(|target| target.get_living_entity().is_some_and(Self::is_alive))
+            && let Some(mut cold) = self.cold_lock()
+            && cold.last_hurt_mob == Some((id, timestamp))
         {
-            if let Some(mut cold) = self.cold_lock()
-                && cold.last_hurt_mob == Some((id, timestamp))
-            {
-                cold.last_hurt_mob = None;
-                self.cold_active.fetch_and(!Self::COLD_HURT_MOB, Relaxed);
-            }
+            cold.last_hurt_mob = None;
+            self.cold_active.fetch_and(!Self::COLD_HURT_MOB, Relaxed);
         }
     }
 
@@ -4651,40 +4649,38 @@ impl LivingEntity {
             == 0
         {
             nbt.put_int("current_impulse_context_reset_grace_time", 0);
-        } else {
-            if let Some(cold) = self.cold_lock() {
-                nbt.put_int(
-                    "current_impulse_context_reset_grace_time",
-                    cold.current_impulse_context_reset_grace_time,
+        } else if let Some(cold) = self.cold_lock() {
+            nbt.put_int(
+                "current_impulse_context_reset_grace_time",
+                cold.current_impulse_context_reset_grace_time,
+            );
+            if let Some(impact_pos) = cold.current_impulse_impact_pos {
+                nbt.put(
+                    "current_explosion_impact_pos",
+                    NbtTag::List(vec![
+                        impact_pos.x.into(),
+                        impact_pos.y.into(),
+                        impact_pos.z.into(),
+                    ]),
                 );
-                if let Some(impact_pos) = cold.current_impulse_impact_pos {
-                    nbt.put(
-                        "current_explosion_impact_pos",
-                        NbtTag::List(vec![
-                            impact_pos.x.into(),
-                            impact_pos.y.into(),
-                            impact_pos.z.into(),
-                        ]),
-                    );
-                }
-                if let Some(player) = cold.last_hurt_by_player {
-                    nbt.put_uuid("last_hurt_by_player", player);
-                    nbt.put_int(
-                        "last_hurt_by_player_memory_time",
-                        cold.last_hurt_by_player_memory_time,
-                    );
-                }
-                if let Some(reference) = cold.last_hurt_by_mob {
-                    nbt.put_uuid("last_hurt_by_mob", reference.uuid);
-                    nbt.put_long("last_hurt_by_mob_game_time", reference.game_time);
-                    nbt.put_int(
-                        "ticks_since_last_hurt_by_mob",
-                        self.entity.tick_count.load(Relaxed) - cold.last_hurt_by_mob_timestamp,
-                    );
-                }
-            } else {
-                nbt.put_int("current_impulse_context_reset_grace_time", 0);
             }
+            if let Some(player) = cold.last_hurt_by_player {
+                nbt.put_uuid("last_hurt_by_player", player);
+                nbt.put_int(
+                    "last_hurt_by_player_memory_time",
+                    cold.last_hurt_by_player_memory_time,
+                );
+            }
+            if let Some(reference) = cold.last_hurt_by_mob {
+                nbt.put_uuid("last_hurt_by_mob", reference.uuid);
+                nbt.put_long("last_hurt_by_mob_game_time", reference.game_time);
+                nbt.put_int(
+                    "ticks_since_last_hurt_by_mob",
+                    self.entity.tick_count.load(Relaxed) - cold.last_hurt_by_mob_timestamp,
+                );
+            }
+        } else {
+            nbt.put_int("current_impulse_context_reset_grace_time", 0);
         }
         let equipment = {
             let guard = self
