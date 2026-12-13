@@ -458,10 +458,15 @@ pub struct VillagerEntity {
     pub unhappy_counter: AtomicI32,
     pub trade_sound_cooldown: AtomicI32,
     pub increase_profession_level_on_update: AtomicBool,
-    pub last_traded_player: std::sync::Mutex<Option<Uuid>>,
-    pub trading_player: std::sync::Mutex<Option<(Uuid, u8)>>,
+    trading: std::sync::OnceLock<Box<std::sync::Mutex<VillagerTradingState>>>,
     pub is_trading: AtomicBool,
-    pub self_weak: std::sync::Mutex<Option<Weak<Self>>>,
+    pub self_weak: Weak<Self>,
+}
+
+#[derive(Default)]
+struct VillagerTradingState {
+    last_traded_player: Option<Uuid>,
+    trading_player: Option<(Uuid, u8)>,
 }
 
 impl VillagerEntity {
@@ -513,7 +518,7 @@ impl VillagerEntity {
         let villager_data = VillagerData::new(VillagerType::Plains, VillagerProfession::None, 1);
         let inventory = std::sync::Mutex::new(Vec::new());
 
-        let villager = Self {
+        let mob_arc = Arc::new_cyclic(|weak| Self {
             mob_entity,
             ageable_data: AgeableData::default(),
             villager_data_finalized: AtomicBool::new(false),
@@ -532,16 +537,10 @@ impl VillagerEntity {
             unhappy_counter: AtomicI32::new(0),
             trade_sound_cooldown: AtomicI32::new(0),
             increase_profession_level_on_update: AtomicBool::new(false),
-            last_traded_player: std::sync::Mutex::new(None),
-            trading_player: std::sync::Mutex::new(None),
+            trading: std::sync::OnceLock::new(),
             is_trading: AtomicBool::new(false),
-            self_weak: std::sync::Mutex::new(None),
-        };
-        let mob_arc = Arc::new(villager);
-        *mob_arc
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&mob_arc));
+            self_weak: weak.clone(),
+        });
         // Send initial metadata
         let bedrock_metadata = Self::bedrock_metadata(villager_data, 0);
         mob_arc
@@ -552,6 +551,57 @@ impl VillagerEntity {
             .send_bedrock_actor_data(&bedrock_metadata);
 
         mob_arc
+    }
+
+    #[inline]
+    fn trading_state(&self) -> &std::sync::Mutex<VillagerTradingState> {
+        self.trading
+            .get_or_init(|| Box::new(std::sync::Mutex::new(VillagerTradingState::default())))
+    }
+
+    #[inline]
+    fn current_trading_player(&self) -> Option<(Uuid, u8)> {
+        if !self.is_trading.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.trading
+            .get()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .trading_player
+    }
+
+    #[inline]
+    fn set_trading_player_slot(&self, slot: Option<(Uuid, u8)>) {
+        if let Some(slot) = slot {
+            self.trading_state()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .trading_player = Some(slot);
+        } else if let Some(state) = self.trading.get() {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .trading_player = None;
+        }
+    }
+
+    #[inline]
+    fn set_last_traded_player(&self, uuid: Uuid) {
+        self.trading_state()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_traded_player = Some(uuid);
+    }
+
+    #[inline]
+    fn take_last_traded_player(&self) -> Option<Uuid> {
+        self.trading
+            .get()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_traded_player
+            .take()
     }
 
     fn can_add_item(&self, stack: &ItemStack) -> bool {
@@ -936,11 +986,7 @@ impl VillagerEntity {
         if self.xp.load(Ordering::Relaxed) != 0 {
             return false;
         }
-        let Some((uuid, sync_id)) = *self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        else {
+        let Some((uuid, sync_id)) = self.current_trading_player() else {
             return false;
         };
         if uuid != player.get_entity().entity_uuid {
@@ -1047,11 +1093,8 @@ impl VillagerEntity {
         entity.is_alive()
             && self.mob_entity.living_entity.health.load() > 0.0
             && self
-                .trading_player
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .is_some_and(|(uuid, id)| *uuid == player_uuid && *id == sync_id)
+                .current_trading_player()
+                .is_some_and(|(uuid, id)| uuid == player_uuid && id == sync_id)
             && entity
                 .bounding_box
                 .load()
@@ -1083,10 +1126,7 @@ impl VillagerEntity {
             .set_synced_data(tracked_data::villager::VILLAGER_DATA, villager_data);
         self.get_entity().send_bedrock_actor_data(&bedrock_metadata);
 
-        *self
-            .last_traded_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(player_uuid);
+        self.set_last_traded_player(player_uuid);
 
         if can_level_up(villager_data.level.0)
             && current_xp >= get_max_xp_per_level(villager_data.level.0)
@@ -1110,11 +1150,7 @@ impl VillagerEntity {
     }
 
     fn resend_offers_to_player(&self, player: &Arc<Player>) {
-        let trading_player = *self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((player_uuid, sync_id)) = trading_player else {
+        let Some((player_uuid, sync_id)) = self.current_trading_player() else {
             return;
         };
         if player.get_entity().entity_uuid != player_uuid {
@@ -1133,11 +1169,7 @@ impl VillagerEntity {
     }
 
     fn resend_offers_to_trading_player(&self) {
-        let trading_player = *self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((player_uuid, sync_id)) = trading_player else {
+        let Some((player_uuid, sync_id)) = self.current_trading_player() else {
             return;
         };
         let world = self.get_entity().world.load();
@@ -1182,17 +1214,8 @@ impl VillagerEntity {
     }
 
     fn notify_trading_player_offers_updated(&self) {
-        if self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-            && let Some(villager) = self
-                .self_weak
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .and_then(Weak::upgrade)
+        if self.current_trading_player().is_some()
+            && let Some(villager) = self.self_weak.upgrade()
         {
             villager.resend_offers_to_trading_player();
         }
@@ -1572,11 +1595,7 @@ impl ScreenHandlerFactory for VillagerEntity {
         player_inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let self_weak = self
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()?;
+        let self_weak = self.self_weak.clone();
         let server_player = player.as_any().downcast_ref::<Player>();
         let player_uuid =
             server_player.map_or_else(uuid::Uuid::nil, |p| p.get_entity().entity_uuid);
@@ -1599,11 +1618,8 @@ impl ScreenHandlerFactory for VillagerEntity {
             offers,
         );
 
-        self.is_trading.store(true, Ordering::Relaxed);
-        *self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((player_uuid, sync_id));
+        self.set_trading_player_slot(Some((player_uuid, sync_id)));
+        self.is_trading.store(true, Ordering::Release);
         let validity_weak = self_weak.clone();
         handler.validity_check = Some(Box::new(move |inventory_player| {
             validity_weak.upgrade().is_some_and(|villager| {
@@ -1630,11 +1646,8 @@ impl ScreenHandlerFactory for VillagerEntity {
         let close_weak = self_weak.clone();
         handler.on_close = Some(Box::new(move || {
             if let Some(villager) = close_weak.upgrade() {
-                villager.is_trading.store(false, Ordering::Relaxed);
-                *villager
-                    .trading_player
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                villager.is_trading.store(false, Ordering::Release);
+                villager.set_trading_player_slot(None);
                 villager.reset_special_prices();
             }
         }));
@@ -1704,11 +1717,7 @@ impl VillagerEntity {
             });
         }
 
-        let last_traded_player = self
-            .last_traded_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let last_traded_player = self.take_last_traded_player();
         if let Some(player_uuid) = last_traded_player {
             self.on_reputation_event_from(ReputationEventType::Trade, player_uuid);
             world.send_entity_status(
@@ -2077,18 +2086,12 @@ impl Mob for VillagerEntity {
     }
 
     fn clear_trading_player(&self) {
-        *self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.is_trading.store(false, Ordering::Release);
+        self.set_trading_player_slot(None);
     }
 
     fn get_trading_player(&self) -> Option<Arc<Player>> {
-        let trading_player = *self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (player_uuid, _) = trading_player?;
+        let (player_uuid, _) = self.current_trading_player()?;
         self.get_entity()
             .world
             .load()
@@ -2268,12 +2271,7 @@ impl Mob for VillagerEntity {
             return true;
         }
 
-        let villager = self
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade);
+        let villager = self.self_weak.upgrade();
         if let Some(villager) = villager {
             villager.open_trading_screen(player);
         }
