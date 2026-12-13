@@ -303,9 +303,16 @@ impl PumpFile {
                         .get_group_cloned(gid);
                     match cached {
                         Some(c) => c,
-                        None => self
-                            .read_v3_group(&old, gid)
-                            .map_err(|e| std::io::Error::other(format!("{e:?}")))?,
+                        None => match self.read_v3_group(&old, gid) {
+                            Ok(group) => group,
+                            Err(e) => {
+                                tracing::warn!(
+                                    "dropping unreadable v3 group {gid} during flush of {}: {e:?}",
+                                    self.path.display()
+                                );
+                                FxHashMap::default()
+                            }
+                        },
                     }
                 } else {
                     FxHashMap::default()
@@ -345,15 +352,57 @@ impl PumpFile {
                     bodies[gid] = body;
                 }
             }
+        } else if self.v3_index.is_none() && self.v2_chunks.get().is_none() && self.file.is_none() {
+            // New region: stream one 4x4 group at a time so at most 16 chunks are decompressed
+            // concurrently instead of materializing the entire 1024-chunk region in RAM.
+            let mut staged_by_group: Vec<Vec<usize>> = vec![Vec::new(); gcount];
+            for &s in self.staged.keys() {
+                if s < CHUNK_COUNT {
+                    presence[s >> 3] |= 1u8 << (s & 7);
+                    staged_by_group[v3_group_id(s, gshift)].push(s);
+                }
+            }
+            for (gid, indices) in staged_by_group.into_iter().enumerate() {
+                if indices.is_empty() {
+                    continue;
+                }
+                let mut indices = indices;
+                indices.sort_unstable();
+                let mut ch = Vec::with_capacity(indices.len());
+                for s in indices {
+                    let enc = &self.staged[&s];
+                    let p = Self::decode_chunk(enc.clone())
+                        .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+                    ch.push(V2Chunk {
+                        index: s as u16,
+                        timestamp: ts,
+                        payload: p,
+                    });
+                }
+                let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
+                entries[gid] = V3GroupEntry {
+                    offset: 0,
+                    compressed_len: body.len() as u32,
+                    chunk_count: ch.len() as u16,
+                    codec,
+                    checksum: csum,
+                };
+                bodies[gid] = body;
+            }
         } else {
             let mut m: FxHashMap<usize, (u64, Bytes)> = if let Some(old) = self.v3_index.clone() {
                 let mut all = FxHashMap::default();
                 for gid in 0..old.groups.len() {
                     if old.groups[gid].chunk_count > 0 {
-                        all.extend(
-                            self.read_v3_group(&old, gid)
-                                .map_err(|e| std::io::Error::other(format!("{e:?}")))?,
-                        );
+                        match self.read_v3_group(&old, gid) {
+                            Ok(group) => all.extend(group),
+                            Err(e) => {
+                                tracing::warn!(
+                                    "dropping unreadable v3 group {gid} during migration of {}: {e:?}",
+                                    self.path.display()
+                                );
+                            }
+                        }
                     }
                 }
                 all
@@ -400,11 +449,10 @@ impl PumpFile {
                     });
                 }
             }
-            for gid in 0..gcount {
-                let ch = &mut buckets[gid];
+            for (gid, mut ch) in buckets.into_iter().enumerate() {
                 if !ch.is_empty() {
                     ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(ch)?;
+                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
                     entries[gid] = V3GroupEntry {
                         offset: 0,
                         compressed_len: body.len() as u32,
