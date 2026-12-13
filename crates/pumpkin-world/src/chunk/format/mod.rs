@@ -1752,9 +1752,8 @@ impl LightContainer {
         if let Some(level) = Self::uniform_level(&data) {
             return Self::Uniform(level);
         }
-        let Ok(boxed) = Box::<[u8; Self::ARRAY_SIZE]>::try_from(data) else {
-            panic!("Data length must be {}", Self::ARRAY_SIZE);
-        };
+        let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
+        boxed.copy_from_slice(&data);
         Self::Full(boxed)
     }
 
