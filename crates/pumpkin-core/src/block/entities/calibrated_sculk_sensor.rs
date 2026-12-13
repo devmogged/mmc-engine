@@ -1,11 +1,11 @@
 use super::BlockEntity;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 pub struct CalibratedSculkSensorBlockEntity {
     pub position: BlockPos,
-    pub last_vibration_frequency: Mutex<i32>,
+    pub last_vibration_frequency: AtomicI32,
 }
 
 impl BlockEntity for CalibratedSculkSensorBlockEntity {
@@ -24,21 +24,22 @@ impl BlockEntity for CalibratedSculkSensorBlockEntity {
         let last_vibration_frequency = nbt.get_int("last_vibration_frequency").unwrap_or(0);
         Self {
             position,
-            last_vibration_frequency: Mutex::new(last_vibration_frequency),
+            last_vibration_frequency: AtomicI32::new(last_vibration_frequency),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(freq) = self.last_vibration_frequency.lock() {
-            nbt.put_int("last_vibration_frequency", *freq);
-        }
+        nbt.put_int(
+            "last_vibration_frequency",
+            self.last_vibration_frequency.load(Ordering::Relaxed),
+        );
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
         nbt.put_int(
             "last_vibration_frequency",
-            *self.last_vibration_frequency.try_lock().ok()?,
+            self.last_vibration_frequency.load(Ordering::Relaxed),
         );
         Some(nbt)
     }
@@ -54,7 +55,7 @@ impl CalibratedSculkSensorBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            last_vibration_frequency: Mutex::new(0),
+            last_vibration_frequency: AtomicI32::new(0),
         }
     }
 }

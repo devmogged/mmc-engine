@@ -14,13 +14,16 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::chunk::io::Dirtiable;
 use rand::{RngExt, rng};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicI32, Ordering},
+};
 
 pub struct CampfireBlockEntity {
     pub position: BlockPos,
     pub items: [Arc<Mutex<ItemStack>>; Self::SLOT_COUNT],
-    pub cooking_times: [Mutex<i32>; Self::SLOT_COUNT],
-    pub cooking_total_times: [Mutex<i32>; Self::SLOT_COUNT],
+    pub cooking_times: [AtomicI32; Self::SLOT_COUNT],
+    pub cooking_total_times: [AtomicI32; Self::SLOT_COUNT],
 }
 
 impl BlockEntity for CampfireBlockEntity {
@@ -53,12 +56,12 @@ impl BlockEntity for CampfireBlockEntity {
 
         if let Some(arr) = nbt.get_int_array("CookingTimes") {
             for (slot, &value) in arr.iter().enumerate().take(Self::SLOT_COUNT) {
-                entity.cooking_times[slot] = Mutex::new(value);
+                entity.cooking_times[slot] = AtomicI32::new(value);
             }
         }
         if let Some(arr) = nbt.get_int_array("CookingTotalTimes") {
             for (slot, &value) in arr.iter().enumerate().take(Self::SLOT_COUNT) {
-                entity.cooking_total_times[slot] = Mutex::new(value);
+                entity.cooking_total_times[slot] = AtomicI32::new(value);
             }
         }
 
@@ -119,39 +122,31 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             };
 
-            let total = {
-                let mut total = self.cooking_total_times[slot]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *total <= 0 {
-                    let mut cooking_time = recipe.ticks;
-                    if let Some(server) = world.server.upgrade() {
-                        let mut event = crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
+            let mut total = self.cooking_total_times[slot].load(Ordering::Relaxed);
+            if total <= 0 {
+                let mut cooking_time = recipe.ticks;
+                if let Some(server) = world.server.upgrade() {
+                    let mut event =
+                        crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
                             self.position,
                             world.clone(),
                             stack.clone(),
                             slot as u8,
                             cooking_time,
                         );
-                        event = server.plugin_manager.fire_blocking(&server, event);
-                        if event.cancelled {
-                            continue;
-                        }
-                        cooking_time = event.cooking_time;
+                    event = server.plugin_manager.fire_blocking(&server, event);
+                    if event.cancelled {
+                        continue;
                     }
-                    *total = cooking_time;
+                    cooking_time = event.cooking_time;
                 }
-                *total
-            };
+                self.cooking_total_times[slot].store(cooking_time, Ordering::Relaxed);
+                total = cooking_time;
+            }
 
-            let finished = {
-                let mut progress = self.cooking_times[slot]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *progress += 1;
-                changed = true;
-                *progress >= total
-            };
+            let progress = self.cooking_times[slot].fetch_add(1, Ordering::Relaxed) + 1;
+            changed = true;
+            let finished = progress >= total;
 
             if !finished {
                 continue;
@@ -176,12 +171,8 @@ impl BlockEntity for CampfireBlockEntity {
             *self.items[slot]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::EMPTY.clone();
-            *self.cooking_times[slot]
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-            *self.cooking_total_times[slot]
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+            self.cooking_times[slot].store(0, Ordering::Relaxed);
+            self.cooking_total_times[slot].store(0, Ordering::Relaxed);
             completed = true;
         }
 
@@ -257,8 +248,8 @@ impl CampfireBlockEntity {
         Self {
             position,
             items: std::array::from_fn(|_| Arc::new(Mutex::new(ItemStack::EMPTY.clone()))),
-            cooking_times: std::array::from_fn(|_| Mutex::new(0)),
-            cooking_total_times: std::array::from_fn(|_| Mutex::new(0)),
+            cooking_times: std::array::from_fn(|_| AtomicI32::new(0)),
+            cooking_total_times: std::array::from_fn(|_| AtomicI32::new(0)),
         }
     }
 
@@ -278,22 +269,14 @@ impl CampfireBlockEntity {
         let cooking_times = self
             .cooking_times
             .iter()
-            .map(|time| {
-                *time
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            })
+            .map(|time| time.load(Ordering::Relaxed))
             .collect();
         nbt.put("CookingTimes", NbtTag::IntArray(cooking_times));
 
         let cooking_total_times = self
             .cooking_total_times
             .iter()
-            .map(|time| {
-                *time
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            })
+            .map(|time| time.load(Ordering::Relaxed))
             .collect();
         nbt.put("CookingTotalTimes", NbtTag::IntArray(cooking_total_times));
     }
@@ -301,12 +284,10 @@ impl CampfireBlockEntity {
     fn cool_down(&self) -> bool {
         let mut changed = false;
         for progress in &self.cooking_times {
-            let mut progress = progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cooled = (*progress - 2).max(0);
-            if cooled != *progress {
-                *progress = cooled;
+            let current = progress.load(Ordering::Relaxed);
+            let cooled = (current - 2).max(0);
+            if cooled != current {
+                progress.store(cooled, Ordering::Relaxed);
                 changed = true;
             }
         }

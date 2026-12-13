@@ -92,12 +92,9 @@ impl BlockBehaviour for CampfireBlock {
                 *stored = args
                     .item_stack
                     .split_unless_creative(args.player.gamemode.load(), 1);
-                *campfire.cooking_times[slot]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-                *campfire.cooking_total_times[slot]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = recipe.ticks;
+                campfire.cooking_times[slot].store(0, std::sync::atomic::Ordering::Relaxed);
+                campfire.cooking_total_times[slot]
+                    .store(recipe.ticks, std::sync::atomic::Ordering::Relaxed);
                 drop(stored);
 
                 args.player.increment_stat(
