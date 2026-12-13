@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex, OnceLock, PoisonError, TryLockError,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 use uuid::Uuid;
 
@@ -44,8 +44,8 @@ impl PlayerAction {
 
 pub struct InteractionEntity {
     pub entity: Entity,
-    pub width: Mutex<f32>,
-    pub height: Mutex<f32>,
+    width: AtomicU32,
+    height: AtomicU32,
     pub response: AtomicBool,
     pub attack: Mutex<Option<PlayerAction>>,
     pub interaction: Mutex<Option<PlayerAction>>,
@@ -143,8 +143,8 @@ impl InteractionEntity {
 
         Arc::new(Self {
             entity,
-            width: Mutex::new(width),
-            height: Mutex::new(height),
+            width: AtomicU32::new(width.to_bits()),
+            height: AtomicU32::new(height.to_bits()),
             response: AtomicBool::new(false),
             attack: Mutex::new(None),
             interaction: Mutex::new(None),
@@ -179,11 +179,8 @@ impl InteractionEntity {
             actor.pos.load(),
             &EntityType::INTERACTION,
         ));
-        *carrier.width.lock().unwrap_or_else(PoisonError::into_inner) = 0.0;
-        *carrier
-            .height
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = 0.0;
+        carrier.width.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        carrier.height.store(0.0_f32.to_bits(), Ordering::Relaxed);
         let mut nbt = NbtCompound::new();
         carrier.write_nbt(&mut nbt);
         let mut use_record = NbtCompound::new();
@@ -284,36 +281,24 @@ impl InteractionEntity {
     }
 
     pub fn get_width(&self) -> f32 {
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.width.load(Ordering::Relaxed))
     }
 
     pub fn set_width(&self, width: f32) {
         let _mutation = self.entity.checkpoint_mutation();
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = width;
+        self.width.store(width.to_bits(), Ordering::Relaxed);
         self.update_dimensions();
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::interaction::WIDTH, width);
     }
 
     pub fn get_height(&self) -> f32 {
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.height.load(Ordering::Relaxed))
     }
 
     pub fn set_height(&self, height: f32) {
         let _mutation = self.entity.checkpoint_mutation();
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = height;
+        self.height.store(height.to_bits(), Ordering::Relaxed);
         self.update_dimensions();
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::interaction::HEIGHT, height);
@@ -331,14 +316,8 @@ impl InteractionEntity {
     }
 
     pub fn update_dimensions(&self) {
-        let width = *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let height = *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = self.get_width();
+        let height = self.get_height();
         self.entity
             .set_default_dimensions(EntityDimensions::new(width, height, height * 0.85));
     }
@@ -387,20 +366,8 @@ impl EntityBase for InteractionEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_float(
-            "width",
-            *self
-                .width
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        nbt.put_float(
-            "height",
-            *self
-                .height
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        nbt.put_float("width", self.get_width());
+        nbt.put_float("height", self.get_height());
         nbt.put_bool("response", self.response.load(Ordering::Relaxed));
 
         let attack = *self
@@ -434,14 +401,8 @@ impl EntityBase for InteractionEntity {
         let height = nbt.get_float("height").unwrap_or(1.0);
         let response = nbt.get_bool("response").unwrap_or(false);
 
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = width;
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = height;
+        self.width.store(width.to_bits(), Ordering::Relaxed);
+        self.height.store(height.to_bits(), Ordering::Relaxed);
         self.response.store(response, Ordering::Relaxed);
         self.update_dimensions();
         if let Some(pending) = QueuedConsumption::read(nbt) {
@@ -499,14 +460,8 @@ impl EntityBase for InteractionEntity {
     }
 
     fn init_data_tracker(&self) {
-        let width = *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let height = *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = self.get_width();
+        let height = self.get_height();
         let response = self.response.load(Ordering::Relaxed);
 
         self.entity
