@@ -593,7 +593,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_bit + 1,
                                 ),
                             ];
-                            for (dir, nx, ny, nz, nlx, nly, nlz, bit_idx) in neighbors {
+                            for (dir, nx, ny, nz, n_lx, n_ly, n_lz, bit_idx) in neighbors {
                                 if skip == Some(dir) || self.visited.is_visited_idx(bit_idx) {
                                     continue;
                                 }
@@ -603,14 +603,14 @@ impl<P: LightProvider> LightPropagator<P> {
                                     } else {
                                         current_light - 1
                                     };
-                                let neighbor_light = light_sec.get(nlx, nly, nlz);
+                                let neighbor_light = light_sec.get(n_lx, n_ly, n_lz);
                                 if neighbor_light >= max_possible {
                                     continue;
                                 }
                                 let opacity = match block_sec {
                                     None | Some(GenerationSection::Air) => 0,
                                     Some(sec) => {
-                                        light_opacity(opacity_table, sec.get(nlx, nly, nlz))
+                                        light_opacity(opacity_table, sec.get(n_lx, n_ly, n_lz))
                                     }
                                 };
                                 if opacity >= 15 {
@@ -619,7 +619,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                 }
                                 let new_level = P::propagate_level(current_light, opacity, dir);
                                 if new_level > neighbor_light {
-                                    light_sec.set(nlx, nly, nlz, new_level);
+                                    light_sec.set(n_lx, n_ly, n_lz, new_level);
                                     if new_level > 1 && self.visited.set_idx(bit_idx) {
                                         self.queue.push_back(PropagationEntry {
                                             pos: BlockPos(Vector3::new(nx, ny, nz)),
