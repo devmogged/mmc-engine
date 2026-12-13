@@ -24,6 +24,15 @@ impl JavaClient {
             self.try_kick(&TextComponent::text("Invalid action type"));
             return;
         };
+        let hand = interact
+            .hand
+            .and_then(|hand| Hand::from_packet_id(hand.0).ok())
+            .unwrap_or(Hand::Right);
+        // The client can predict Pass on a carrier and try the other hand.
+        if action != ActionType::Attack && self.pre_use_gesture.handled() {
+            player.resync_predicted_hand(hand);
+            return;
+        }
 
         // Resolve the target entity for the event
         let world = player_entity.world.load_full();
@@ -51,13 +60,14 @@ impl JavaClient {
                     interact.target_position,
                     sneaking,
                 )
-                .with_hand(
-                    interact
-                        .hand
-                        .and_then(|hand| pumpkin_util::Hand::from_packet_id(hand.0).ok())
-                        .unwrap_or(pumpkin_util::Hand::Right),
-                );
+                .with_hand(hand);
 
+                'cancelled: {
+                    // A mod handles the interaction by cancelling the carrier's default.
+                    if action != ActionType::Attack {
+                        self.pre_use_gesture.finish_action();
+                    }
+                }
                 'after: {
                     match event.action {
                         ActionType::Attack => {
@@ -104,6 +114,7 @@ impl JavaClient {
                                 );
                                 at_event = server.plugin_manager.fire_blocking(server, at_event);
                                 if at_event.cancelled {
+                                    self.pre_use_gesture.finish_action();
                                     return;
                                 }
                             }
@@ -111,7 +122,9 @@ impl JavaClient {
                             let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
                                 return;
                             };
-                            Self::interact_entity_item(player, &event.target, hand, event.target_position, server);
+                            if Self::interact_entity_item(player, &event.target, hand, event.target_position, server) {
+                                self.pre_use_gesture.finish_action();
+                            }
                         }
                     }
                 }
