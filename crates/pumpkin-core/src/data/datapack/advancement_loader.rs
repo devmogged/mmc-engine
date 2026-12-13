@@ -23,6 +23,35 @@ pub struct DynamicAdvancementDefinition {
     pub criteria: HashMap<String, (String, Arc<CriterionConditions>)>,
 }
 
+/// Parses a single advancement JSON payload into a [`DynamicAdvancementDefinition`].
+#[must_use]
+pub(crate) fn parse_advancement_definition(
+    adv_id: String,
+    content: String,
+) -> Option<DynamicAdvancementDefinition> {
+    let val = serde_json::from_str::<Value>(&content).ok()?;
+    let mut criteria = HashMap::new();
+    if let Some(crit_obj) = val.get("criteria").and_then(Value::as_object) {
+        for (name, c_val) in crit_obj {
+            let trigger = c_val
+                .get("trigger")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let cond_str = c_val
+                .get("conditions")
+                .map_or_else(|| "{}".to_string(), ToString::to_string);
+            let parsed = Arc::new(CriterionConditions::parse(&trigger, &cond_str));
+            criteria.insert(name.clone(), (trigger, parsed));
+        }
+    }
+    Some(DynamicAdvancementDefinition {
+        id: adv_id,
+        json: content,
+        criteria,
+    })
+}
+
 /// Loads all advancement JSON files from a directory recursively into `registry`.
 pub fn load_advancements_from_dir<S: std::hash::BuildHasher>(
     namespace: &str,
@@ -63,31 +92,8 @@ fn load_advancements_recursive<S: std::hash::BuildHasher>(
             let adv_id = format!("{namespace}:{stem_path}");
 
             if let Ok(content) = super::read_json_file(&path) {
-                if let Ok(val) = serde_json::from_str::<Value>(&content) {
-                    let mut criteria = HashMap::new();
-                    if let Some(crit_obj) = val.get("criteria").and_then(Value::as_object) {
-                        for (name, c_val) in crit_obj {
-                            let trigger = c_val
-                                .get("trigger")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let cond_str = c_val
-                                .get("conditions")
-                                .map_or_else(|| "{}".to_string(), ToString::to_string);
-                            let parsed = Arc::new(CriterionConditions::parse(&trigger, &cond_str));
-                            criteria.insert(name.clone(), (trigger, parsed));
-                        }
-                    }
-
-                    registry.insert(
-                        adv_id.clone(),
-                        DynamicAdvancementDefinition {
-                            id: adv_id,
-                            json: content,
-                            criteria,
-                        },
-                    );
+                if let Some(def) = parse_advancement_definition(adv_id.clone(), content) {
+                    registry.insert(adv_id, def);
                 } else {
                     warn!("Failed to parse advancement JSON at {}", path.display());
                 }
