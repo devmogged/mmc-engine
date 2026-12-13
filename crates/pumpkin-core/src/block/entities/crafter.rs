@@ -518,12 +518,11 @@ impl Inventory for CrafterBlockEntity {
         }
         let disabled_mask = self.disabled_slots.load(Ordering::Relaxed);
         for (other_slot, other) in items.iter().enumerate().skip(slot + 1) {
-            if (disabled_mask & (1u16 << other_slot)) == 0 {
-                if other.is_empty()
-                    || (other.item_count < count && other.are_items_and_components_equal(existing))
-                {
-                    return false;
-                }
+            if (disabled_mask & (1u16 << other_slot)) == 0
+                && (other.is_empty()
+                    || (other.item_count < count && other.are_items_and_components_equal(existing)))
+            {
+                return false;
             }
         }
         true
