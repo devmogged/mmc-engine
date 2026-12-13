@@ -319,6 +319,9 @@ impl DatapackManager {
         let mut all_slot_sources: HashMap<String, serde_json::Value> = HashMap::new();
         let mut all_tags: HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>> =
             HashMap::new();
+        if let Some(items) = BUILTIN_ITEM_TAGS.get() {
+            all_tags.insert("item".to_owned(), items.clone());
+        }
 
         let mut acc = PackContentAccumulators {
             filters: Vec::new(),
@@ -2149,6 +2152,28 @@ fn bundled_datapacks_dirs() -> Vec<PathBuf> {
 }
 
 static BUILTIN_DATAPACKS: RwLock<Vec<(String, PathBuf)>> = RwLock::new(Vec::new());
+
+static BUILTIN_ITEM_TAGS: std::sync::OnceLock<HashMap<String, tag_loader::DynamicTagEntry>> =
+    std::sync::OnceLock::new();
+
+/// Install item tags derived from the completed item registry before the first
+/// world loads. Built-in and world datapacks may add, remove or replace members
+/// on each reload. Returns false if a registry was already installed.
+#[must_use]
+pub fn install_builtin_item_tags(tags: impl IntoIterator<Item = (String, Vec<String>)>) -> bool {
+    let entries = tags
+        .into_iter()
+        .map(|(id, values)| {
+            let entry = tag_loader::DynamicTagEntry {
+                id: id.clone(),
+                values,
+                ..Default::default()
+            };
+            (id, entry)
+        })
+        .collect();
+    BUILTIN_ITEM_TAGS.set(entries).is_ok()
+}
 
 /// Adds a datapack folder that loads with every world, before the world's own datapacks, the
 /// way a Fabric server loads each mod's `data/`. Call it before the server starts.
