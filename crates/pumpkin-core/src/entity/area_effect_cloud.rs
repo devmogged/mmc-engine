@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicI32, AtomicU32, Ordering},
+};
 
 use crate::{
     entity::{Entity, EntityBase, projectile::owner::EntityReference},
@@ -37,21 +40,21 @@ pub struct AreaEffectCloudEntity {
     pub item_stack: Mutex<ItemStack>,
     /// Active potion effects as tuples: (`StatusEffect`, `duration_ticks`, `amplifier`, `ambient`, `show_particles`, `show_icon`)
     pub effects: Mutex<Vec<EffectEntry>>,
-    pub radius: Mutex<f32>,
-    pub duration: Mutex<i32>,
-    pub age: Mutex<i32>,
+    radius: AtomicU32,
+    pub duration: AtomicI32,
+    pub age: AtomicI32,
     /// ticks between reapplications to the same entity
-    pub reapplication_delay: Mutex<i32>,
+    pub reapplication_delay: AtomicI32,
     /// map of `entity_id` -> ticks remaining until that entity can be affected again
     pub reapplication_map: Mutex<HashMap<i32, i32>>,
     /// linear radius change per tick
-    pub radius_on_tick: Mutex<f32>,
+    radius_on_tick: AtomicU32,
     /// radius change when an entity is affected
-    pub radius_on_use: Mutex<f32>,
+    radius_on_use: AtomicU32,
     /// duration change (ticks) when an entity is affected
-    pub duration_on_use: Mutex<i32>,
+    pub duration_on_use: AtomicI32,
     /// ticks to wait before the cloud becomes active and applies effects (grace period)
-    pub wait_time: Mutex<i32>,
+    pub wait_time: AtomicI32,
     pub owner: EntityReference,
 }
 
@@ -71,15 +74,15 @@ impl AreaEffectCloudEntity {
             entity,
             item_stack: Mutex::new(ItemStack::new(0, &pumpkin_data::item::Item::GLASS_BOTTLE)),
             effects: Mutex::new(Vec::new()),
-            radius: Mutex::new(3.0),
-            duration: Mutex::new(600), // default for lingering potions
-            age: Mutex::new(0),
-            reapplication_delay: Mutex::new(20),
+            radius: AtomicU32::new(3.0f32.to_bits()),
+            duration: AtomicI32::new(600), // default for lingering potions
+            age: AtomicI32::new(0),
+            reapplication_delay: AtomicI32::new(20),
             reapplication_map: Mutex::new(HashMap::new()),
-            radius_on_tick: Mutex::new(-3.0 / 600.0), // default for lingering potions
-            radius_on_use: Mutex::new(0.0),
-            duration_on_use: Mutex::new(0),
-            wait_time: Mutex::new(20),
+            radius_on_tick: AtomicU32::new((-3.0f32 / 600.0).to_bits()), // default for lingering potions
+            radius_on_use: AtomicU32::new(0.0f32.to_bits()),
+            duration_on_use: AtomicI32::new(0),
+            wait_time: AtomicI32::new(20),
             owner: EntityReference::none(),
         };
 
@@ -105,15 +108,15 @@ impl AreaEffectCloudEntity {
             entity,
             item_stack: Mutex::new(item_stack),
             effects: Mutex::new(effects_in),
-            radius: Mutex::new(radius_in),
-            duration: Mutex::new(duration_in),
-            age: Mutex::new(0),
-            reapplication_delay: Mutex::new(reapplication_delay_in),
+            radius: AtomicU32::new(radius_in.to_bits()),
+            duration: AtomicI32::new(duration_in),
+            age: AtomicI32::new(0),
+            reapplication_delay: AtomicI32::new(reapplication_delay_in),
             reapplication_map: Mutex::new(HashMap::new()),
-            radius_on_tick: Mutex::new(-radius_in / (duration_in as f32).max(1.0)),
-            radius_on_use: Mutex::new(radius_on_use_in),
-            duration_on_use: Mutex::new(duration_on_use_in),
-            wait_time: Mutex::new(wait_time_in),
+            radius_on_tick: AtomicU32::new((-radius_in / (duration_in as f32).max(1.0)).to_bits()),
+            radius_on_use: AtomicU32::new(radius_on_use_in.to_bits()),
+            duration_on_use: AtomicI32::new(duration_on_use_in),
+            wait_time: AtomicI32::new(wait_time_in),
             owner: EntityReference::none(),
         };
 
@@ -139,27 +142,44 @@ impl AreaEffectCloudEntity {
                 true,
                 true,
             )]),
-            radius: Mutex::new(Self::DRAGON_BREATH_RADIUS),
-            duration: Mutex::new(Self::DRAGON_BREATH_DURATION),
-            age: Mutex::new(0),
-            reapplication_delay: Mutex::new(20),
+            radius: AtomicU32::new(Self::DRAGON_BREATH_RADIUS.to_bits()),
+            duration: AtomicI32::new(Self::DRAGON_BREATH_DURATION),
+            age: AtomicI32::new(0),
+            reapplication_delay: AtomicI32::new(20),
             reapplication_map: Mutex::new(HashMap::new()),
-            radius_on_tick: Mutex::new(radius_per_tick),
-            radius_on_use: Mutex::new(0.0),
-            duration_on_use: Mutex::new(0),
-            wait_time: Mutex::new(20),
+            radius_on_tick: AtomicU32::new(radius_per_tick.to_bits()),
+            radius_on_use: AtomicU32::new(0.0f32.to_bits()),
+            duration_on_use: AtomicI32::new(0),
+            wait_time: AtomicI32::new(20),
             owner: EntityReference::new(owner),
         })
+    }
+
+    #[must_use]
+    pub fn get_radius(&self) -> f32 {
+        f32::from_bits(self.radius.load(Ordering::Relaxed))
+    }
+
+    pub fn set_radius(&self, radius: f32) {
+        self.radius.store(radius.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn adjust_radius(&self, delta: f32) -> f32 {
+        let mut new_radius = 0.0;
+        let _ = self
+            .radius
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                new_radius = f32::from_bits(bits) + delta;
+                Some(new_radius.to_bits())
+            });
+        new_radius
     }
 }
 
 impl EntityBase for AreaEffectCloudEntity {
     fn init_data_tracker(&self) {
         // Send initial radius and particle (color) so clients render correctly
-        let radius = *self
-            .radius
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let radius = self.get_radius();
 
         // Compute particle color
         let stack = self
@@ -243,10 +263,7 @@ impl EntityBase for AreaEffectCloudEntity {
         );
 
         // Initial waiting flag
-        let wait_time = *self
-            .wait_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let wait_time = self.wait_time.load(Ordering::Relaxed);
         let is_waiting = 0 < wait_time;
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::area_effect_cloud::WAITING,
@@ -258,32 +275,16 @@ impl EntityBase for AreaEffectCloudEntity {
     #[allow(clippy::semicolon_outside_block)]
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
         // Age & duration handling
-        {
-            let mut age = self
-                .age
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *age += 1;
-            let duration = *self
-                .duration
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *age > duration {
-                // Remove old entities
-                self.entity.remove();
-                return;
-            }
+        let age = self.age.fetch_add(1, Ordering::Relaxed) + 1;
+        let duration = self.duration.load(Ordering::Relaxed);
+        if age > duration {
+            // Remove old entities
+            self.entity.remove();
+            return;
         }
 
-        // Get current age and waiting period
-        let age = *self
-            .age
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let wait_time = *self
-            .wait_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Get waiting period
+        let wait_time = self.wait_time.load(Ordering::Relaxed);
 
         // When the waiting period ends, notify clients so they render full particles
         if age == wait_time && wait_time > 0 {
@@ -300,23 +301,15 @@ impl EntityBase for AreaEffectCloudEntity {
 
         // Update radius
         {
-            let mut radius = self
-                .radius
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let delta = *self
-                .radius_on_tick
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *radius = (*radius + delta).min(Self::MAX_RADIUS);
-            let current_radius = *radius;
+            let delta = f32::from_bits(self.radius_on_tick.load(Ordering::Relaxed));
+            let current_radius = (self.get_radius() + delta).min(Self::MAX_RADIUS);
+            self.set_radius(current_radius);
             if current_radius < Self::MINIMAL_RADIUS {
                 self.entity.remove();
                 return;
             }
 
             // Send new radius
-            drop(radius);
             self.entity.set_synced_data(
                 pumpkin_data::tracked_data::area_effect_cloud::RADIUS,
                 current_radius,
@@ -337,10 +330,7 @@ impl EntityBase for AreaEffectCloudEntity {
 
         // Apply effects to nearby entities if eligible
         let pos = self.entity.pos.load();
-        let r = *self
-            .radius
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) as f64;
+        let r = f64::from(self.get_radius());
         let min = Vector3::new(pos.x - r, pos.y - r, pos.z - r);
         let max = Vector3::new(pos.x + r, pos.y + r, pos.z + r);
         let aabb = BoundingBox::new(min, max);
@@ -382,11 +372,7 @@ impl EntityBase for AreaEffectCloudEntity {
                 }
             }
 
-            let radius_f = *self
-                .radius
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                as f64;
+            let radius_f = f64::from(self.get_radius());
             let pos_e = cand_clone.get_entity().pos.load();
             let dx = pos_e.x - pos.x;
             let dy = pos_e.y - pos.y;
@@ -448,33 +434,20 @@ impl EntityBase for AreaEffectCloudEntity {
             }
 
             // Set reapplication delay for this entity
-            let delay = *self
-                .reapplication_delay
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let delay = self.reapplication_delay.load(Ordering::Relaxed);
             self.reapplication_map
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(ent_id, delay);
 
             // Apply radius-on-use (shrink)
-            let radius_on_use = *self
-                .radius_on_use
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let radius_on_use = f32::from_bits(self.radius_on_use.load(Ordering::Relaxed));
             if radius_on_use != 0.0 {
-                let mut radius_lock = self
-                    .radius
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *radius_lock += radius_on_use;
-                let current_radius = *radius_lock;
+                let current_radius = self.adjust_radius(radius_on_use);
                 if current_radius < 0.5 {
-                    drop(radius_lock);
                     self.entity.remove();
                     return;
                 }
-                drop(radius_lock);
 
                 // Send updated radius to clients
                 self.entity.set_synced_data(
@@ -484,19 +457,13 @@ impl EntityBase for AreaEffectCloudEntity {
             }
 
             // Apply duration-on-use (shorten lifespan)
-            let duration_on_use = *self
-                .duration_on_use
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let duration_on_use = self.duration_on_use.load(Ordering::Relaxed);
             if duration_on_use != 0 {
-                let mut duration_lock = self
-                    .duration
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *duration_lock != -1 {
-                    *duration_lock += duration_on_use;
-                    if *duration_lock <= 0 {
-                        drop(duration_lock);
+                let current_duration = self.duration.load(Ordering::Relaxed);
+                if current_duration != -1 {
+                    let next_duration = current_duration + duration_on_use;
+                    self.duration.store(next_duration, Ordering::Relaxed);
+                    if next_duration <= 0 {
                         self.entity.remove();
                         return;
                     }
