@@ -42,26 +42,77 @@ pub fn cooking_machine(
 }
 
 #[derive(Default)]
+pub struct RecipesUsedSlot(
+    std::sync::OnceLock<Box<std::sync::Mutex<std::collections::HashMap<String, u32>>>>,
+);
+
+impl RecipesUsedSlot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    #[must_use]
+    pub fn from_map(map: std::collections::HashMap<String, u32>) -> Self {
+        let slot = Self::new();
+        if !map.is_empty() {
+            let _ = slot.0.set(Box::new(std::sync::Mutex::new(map)));
+        }
+        slot
+    }
+
+    pub fn lock_or_init(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, u32>> {
+        self.0
+            .get_or_init(|| Box::new(std::sync::Mutex::new(std::collections::HashMap::new())))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn get(&self) -> Option<&std::sync::Mutex<std::collections::HashMap<String, u32>>> {
+        self.0.get().map(std::ops::Deref::deref)
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct CookingPreference {
     pub(crate) revision: std::sync::atomic::AtomicU64,
-    pub(crate) recipe: std::sync::RwLock<Option<String>>,
+    recipe: std::sync::OnceLock<Box<std::sync::RwLock<Option<String>>>>,
 }
 
 impl CookingPreference {
     pub(crate) fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound) -> Self {
-        let recipe = nbt.get_string(PREFERRED_RECIPE).map(str::to_owned);
+        let recipe_lock = std::sync::OnceLock::new();
+        let has_recipe = nbt.get_string(PREFERRED_RECIPE).is_some_and(|recipe| {
+            let _ = recipe_lock.set(Box::new(std::sync::RwLock::new(Some(recipe.to_owned()))));
+            true
+        });
         Self {
-            revision: std::sync::atomic::AtomicU64::new(u64::from(recipe.is_some())),
-            recipe: std::sync::RwLock::new(recipe),
+            revision: std::sync::atomic::AtomicU64::new(u64::from(has_recipe)),
+            recipe: recipe_lock,
         }
     }
 
+    pub(crate) fn read(&self) -> Option<std::sync::RwLockReadGuard<'_, Option<String>>> {
+        self.recipe.get().map(|lock| {
+            lock.read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+
+    pub(crate) fn write(&self) -> std::sync::RwLockWriteGuard<'_, Option<String>> {
+        self.recipe
+            .get_or_init(|| Box::new(std::sync::RwLock::new(None)))
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-        let recipe = self
-            .recipe
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(recipe) = recipe.as_deref() {
+        if let Some(recipe) = self.read()
+            && let Some(recipe) = recipe.as_deref()
+        {
             nbt.put_string(PREFERRED_RECIPE, recipe.to_owned());
         }
     }
@@ -174,10 +225,7 @@ macro_rules! impl_cooking_block_entity_base {
             fn add_recipe_used(&self, recipe: &$crate::server::recipe::CookingRecipe) {
                 // Track recipe usage by recipe ID for XP calculation
                 let recipe_id = recipe.id.to_string();
-                let mut recipes = self
-                    .recipes_used
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut recipes = self.recipes_used.lock_or_init();
                 *recipes.entry(recipe_id).or_insert(0) += 1;
             }
 
@@ -186,8 +234,10 @@ macro_rules! impl_cooking_block_entity_base {
                 experience: &dyn Fn(&str) -> Option<f32>,
             ) -> i32 {
                 // Calculate total XP from tracked recipes and clear the map (vanilla behavior)
-                let mut recipes = self
-                    .recipes_used
+                let Some(lock) = self.recipes_used.get() else {
+                    return 0;
+                };
+                let mut recipes = lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut total_xp: f32 = 0.0;
@@ -261,14 +311,11 @@ macro_rules! impl_cooking_block_entity_base {
                 server: &$crate::server::Server,
             ) -> Option<String> {
                 let input = self.get_input_item();
-                let preferred = self
-                    .cooking_preference
-                    .recipe
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let preferred = self.cooking_preference.read();
                 let manager = &server.recipe_manager;
                 preferred
                     .as_deref()
+                    .and_then(Option::as_deref)
                     .and_then(|id| manager.preferred_cooking(input.item, &$recipe_kind, id))
                     .or_else(|| manager.cooking_choices(input.item, &$recipe_kind, 1).pop())
                     .map(|choice| choice.id.into_owned())
@@ -339,11 +386,7 @@ macro_rules! impl_cooking_block_entity_base {
 
         impl $struct_name {
             fn apply_cooking_choice(&self, choice: $crate::server::recipe::CookingRecipe, keep_progress: bool) {
-                let mut preference = self
-                    .cooking_preference
-                    .recipe
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut preference = self.cooking_preference.write();
                 if preference.as_deref() != Some(choice.id.as_ref()) {
                     *preference = Some(choice.id.into_owned());
                     if !keep_progress {
@@ -653,13 +696,15 @@ macro_rules! impl_block_entity_for_cooking {
             fn write_cooking_nbt(
                 &self,
                 nbt: &mut pumpkin_nbt::compound::NbtCompound,
-                recipes: &std::collections::HashMap<String, u32>,
+                recipes: Option<&std::collections::HashMap<String, u32>>,
             ) {
                 nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
                 nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
                 nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
                 nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
-                if !recipes.is_empty() {
+                if let Some(recipes) = recipes
+                    && !recipes.is_empty()
+                {
                     let mut used = pumpkin_nbt::compound::NbtCompound::new();
                     for (recipe_id, count) in recipes {
                         used.put_int(recipe_id.as_str(), *count as i32);
@@ -702,10 +747,11 @@ macro_rules! impl_block_entity_for_cooking {
                 let is_top_items_empty = top_item.is_empty();
 
                 let recipe_revision = self.cooking_preference.revision.load(Ordering::Acquire);
-                let preferred = (recipe_revision != 0).then(|| {
-                    self.cooking_preference.recipe.read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                });
+                let preferred = if recipe_revision != 0 {
+                    self.cooking_preference.read()
+                } else {
+                    None
+                };
                 let furnace_recipe = preferred.as_deref().and_then(Option::as_deref)
                     .and_then(|id| world.server.upgrade()?.recipe_manager.preferred_cooking(top_item.item, &$recipe_kind, id))
                     .or_else(|| $crate::server::recipe::cooking_recipe(world, top_item.item, $recipe_kind));
@@ -906,7 +952,7 @@ macro_rules! impl_block_entity_for_cooking {
                     cooking_time_spent,
                     lit_total_time,
                     lit_time_remaining,
-                    recipes_used: std::sync::Mutex::new(recipes_used_map),
+                    recipes_used: $crate::block::entities::furnace_like_block_entity::RecipesUsedSlot::from_map(recipes_used_map),
                     cooking_preference: $crate::block::entities::furnace_like_block_entity::CookingPreference::from_nbt(nbt),
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
@@ -916,12 +962,13 @@ macro_rules! impl_block_entity_for_cooking {
             }
 
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-                {
-                    let recipes = self
-                        .recipes_used
+                if let Some(lock) = self.recipes_used.get() {
+                    let recipes = lock
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    self.write_cooking_nbt(nbt, &recipes);
+                    self.write_cooking_nbt(nbt, Some(&recipes));
+                } else {
+                    self.write_cooking_nbt(nbt, None);
                 }
 
                 self.cooking_preference.write_nbt(nbt);
@@ -944,12 +991,17 @@ macro_rules! impl_block_entity_for_cooking {
                 if !edit(&*stacks, &mut next) {
                     return false;
                 }
-                let Ok(recipes) = self.recipes_used.try_lock() else {
-                    return false;
+                let recipes = if let Some(lock) = self.recipes_used.get() {
+                    let Ok(guard) = lock.try_lock() else {
+                        return false;
+                    };
+                    Some(guard)
+                } else {
+                    None
                 };
                 let mut before = pumpkin_nbt::compound::NbtCompound::new();
                 self.write_identity(&mut before);
-                self.write_cooking_nbt(&mut before, &recipes);
+                self.write_cooking_nbt(&mut before, recipes.as_deref());
                 self.cooking_preference.write_nbt(&mut before);
                 self.metadata.write_nbt(&mut before);
                 $crate::block::entities::write_checkpoint_items(&*stacks, &mut before);
@@ -1031,8 +1083,10 @@ macro_rules! impl_block_entity_for_cooking {
                 nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
                 nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
 
-                if let Ok(recipes) = self.recipes_used.lock() {
-                    if !recipes.is_empty() {
+                if let Some(lock) = self.recipes_used.get()
+                    && let Ok(recipes) = lock.lock()
+                    && !recipes.is_empty()
+                {
                         let mut recipes_compound = pumpkin_nbt::compound::NbtCompound::new();
                         for (recipe_id, count) in recipes.iter() {
                             recipes_compound.put(
@@ -1040,11 +1094,10 @@ macro_rules! impl_block_entity_for_cooking {
                                 pumpkin_nbt::tag::NbtTag::Int(*count as i32),
                             );
                         }
-                        nbt.put(
-                            "RecipesUsed",
-                            pumpkin_nbt::tag::NbtTag::Compound(recipes_compound),
-                        );
-                    }
+                    nbt.put(
+                        "RecipesUsed",
+                        pumpkin_nbt::tag::NbtTag::Compound(recipes_compound),
+                    );
                 }
 
                 self.cooking_preference.write_nbt(&mut nbt);
