@@ -296,10 +296,10 @@ impl ContainerMetadata {
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
+        use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl};
         let Some(inner) = self.inner.get() else {
             return;
         };
-        use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl};
         let guard = inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
