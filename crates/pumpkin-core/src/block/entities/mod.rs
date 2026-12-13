@@ -254,14 +254,25 @@ pub trait BlockEntity: Any + Send + Sync {
     }
 }
 
+#[derive(Default)]
+struct ContainerMetadataInner {
+    custom_name: Option<pumpkin_util::text::TextComponent>,
+    lock: Option<pumpkin_data::data_component_impl::LockImpl>,
+}
+
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
+/// Allocated lazily so unnamed, unlocked containers pay only a `OnceLock` pointer inline.
 #[derive(Default)]
 pub struct ContainerMetadata {
-    pub custom_name: std::sync::Mutex<Option<pumpkin_util::text::TextComponent>>,
-    pub lock: std::sync::Mutex<Option<pumpkin_data::data_component_impl::LockImpl>>,
+    inner: std::sync::OnceLock<Box<std::sync::Mutex<ContainerMetadataInner>>>,
 }
 
 impl ContainerMetadata {
+    fn inner_or_init(&self) -> &std::sync::Mutex<ContainerMetadataInner> {
+        self.inner
+            .get_or_init(|| Box::new(std::sync::Mutex::new(ContainerMetadataInner::default())))
+    }
+
     #[must_use]
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
         let custom_name = nbt
@@ -273,56 +284,59 @@ impl ContainerMetadata {
             .get("lock")
             .or_else(|| nbt.get("Lock"))
             .and_then(pumpkin_data::data_component_impl::LockImpl::read_data);
-        Self {
-            custom_name: std::sync::Mutex::new(custom_name),
-            lock: std::sync::Mutex::new(lock),
+        if custom_name.is_none() && lock.is_none() {
+            return Self::default();
         }
+        let inner = std::sync::OnceLock::new();
+        let _ = inner.set(Box::new(std::sync::Mutex::new(ContainerMetadataInner {
+            custom_name,
+            lock,
+        })));
+        Self { inner }
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl};
-        if let Some(name) = self
-            .custom_name
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
+        let guard = inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(name) = guard.custom_name.clone() {
             nbt.put("CustomName", CustomNameImpl { name }.write_data());
         }
-        if let Some(lock) = self
-            .lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
+        if let Some(lock) = guard.lock.clone() {
             nbt.put("lock", lock.write_data());
         }
     }
 
     pub fn apply_item_components(&self, stack: &ItemStack) {
-        if let Some(name) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-        {
-            *self
-                .custom_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.name.clone());
+        let name = stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>();
+        let lock = stack.get_data_component::<pumpkin_data::data_component_impl::LockImpl>();
+        if name.is_none() && lock.is_none() {
+            return;
         }
-        if let Some(lock) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::LockImpl>()
-        {
-            *self
-                .lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lock.clone());
+        let mut guard = self
+            .inner_or_init()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(name) = name {
+            guard.custom_name = Some(name.name.clone());
+        }
+        if let Some(lock) = lock {
+            guard.lock = Some(lock.clone());
         }
     }
 
     pub fn collect_name_only(&self, stack: &mut ItemStack) {
-        if let Some(name) = self
-            .custom_name
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
+        if let Some(name) = inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .custom_name
             .clone()
         {
             stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl { name });
@@ -330,30 +344,37 @@ impl ContainerMetadata {
     }
 
     pub fn collect_item_components(&self, stack: &mut ItemStack) {
-        self.collect_name_only(stack);
-        if let Some(lock) = self
-            .lock
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
+        let guard = inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(name) = guard.custom_name.clone() {
+            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl { name });
+        }
+        if let Some(lock) = guard.lock.clone() {
             stack.set_data_component(lock);
         }
     }
 
     #[must_use]
     pub fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
-        self.lock
+        let inner = self.inner.get()?;
+        inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock
             .clone()
     }
 
     #[must_use]
     pub fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
-        self.custom_name
+        let inner = self.inner.get()?;
+        inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .custom_name
             .clone()
     }
 }
