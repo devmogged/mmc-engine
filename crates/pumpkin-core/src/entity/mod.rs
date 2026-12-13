@@ -277,7 +277,7 @@ impl dyn EntityBase + '_ {
     pub fn passenger_riding_position(&self, passenger: &Entity) -> Option<Vector3<f64>> {
         let (index, rider) = self
             .get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
@@ -728,7 +728,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
         let passengers = self
             .get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         passengers.len() < self.max_passengers()
@@ -1673,7 +1673,7 @@ fn position_rider_with(
     let vehicle_entity = vehicle.get_entity();
     let passenger_entity = passenger.get_entity();
     let Some(index) = vehicle_entity
-        .passengers
+        .passengers()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
@@ -1716,7 +1716,7 @@ pub fn teleport_with_passengers(
 ) -> bool {
     let entity = vehicle.get_entity();
     let passengers = entity
-        .passengers
+        .passengers()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
@@ -1757,7 +1757,7 @@ fn sync_teleported_riders(
         }) {
             let riders = passenger
                 .get_entity()
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
@@ -1770,7 +1770,7 @@ fn sync_teleported_riders(
 pub fn position_riders(vehicle: &dyn EntityBase) {
     let passengers = vehicle
         .get_entity()
-        .passengers
+        .passengers()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
@@ -1801,7 +1801,7 @@ pub fn ride_tick(entity: &dyn EntityBase) {
 pub fn ride_tick_riders(vehicle: &dyn EntityBase) {
     let passengers = vehicle
         .get_entity()
-        .passengers
+        .passengers()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
@@ -2005,6 +2005,12 @@ struct EntityCold {
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
     push_impulse: AtomicCell<Vector3<f64>>,
     movement_multiplier: AtomicCell<Vector3<f64>>,
+    native_dimensions: AtomicCell<Option<EntityDimensions>>,
+    mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
+    multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
+    passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
+    vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    custom_data: std::sync::Mutex<NbtCompound>,
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
@@ -2091,13 +2097,7 @@ pub struct Entity {
     pub bounding_box: EntityBoundingBox,
     ///The size (width and height) of the bounding box
     pub entity_dimension: AtomicCell<EntityDimensions>,
-    /// Embedder collision overrides, restored from the registered type on load.
-    pub(crate) native_dimensions: AtomicCell<Option<EntityDimensions>>,
     pub(crate) native_dimensions_dirty: AtomicBool,
-    /// Embedder sound selection, restored from the registered mob type on load.
-    pub mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
-    /// Transient, world-axis-aligned attack regions relative to the entity origin.
-    pub multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
     pub(crate) has_multipart_regions: AtomicBool,
     cold: std::sync::OnceLock<Box<EntityCold>>,
     pub immovable: AtomicBool,
@@ -2122,11 +2122,7 @@ pub struct Entity {
     /// True if the entity was in powder snow during the previous tick.
     pub was_in_powder_snow: AtomicBool,
     pub removal_reason: AtomicCell<Option<RemovalReason>>,
-    // The passengers that entity has
-    pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pub(crate) has_passengers_flag: AtomicBool,
-    /// The vehicle that entity is in
-    pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     pub(crate) has_vehicle_flag: AtomicBool,
     /// Cooldown before entity can mount again after dismounting
     pub riding_cooldown: AtomicI32,
@@ -2192,8 +2188,6 @@ pub struct Entity {
     pub last_sent_head_yaw: AtomicU8,
     /// Velocity last put on the wire. Vanilla `ServerEntity.lastSentMovement`.
     pub last_sent_velocity: AtomicCell<Vector3<f64>>,
-    /// Persistent custom data container for plugins
-    pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Ordinary writers share this gate; a durable transfer takes it
     /// exclusively and must never wait for a participant while holding it.
     checkpoint_mutation: CheckpointGate,
@@ -2283,6 +2277,87 @@ impl Entity {
     #[inline]
     fn cold_or_init(&self) -> &EntityCold {
         self.cold.get_or_init(|| Box::new(EntityCold::default()))
+    }
+
+    /// Returns the entity's multipart attack regions lock, initializing cold storage if needed.
+    #[inline]
+    pub fn multipart_regions(&self) -> &std::sync::RwLock<Vec<(BoundingBox, f32)>> {
+        &self.cold_or_init().multipart_regions
+    }
+
+    /// Returns the entity's multipart attack regions lock if any have been allocated.
+    #[inline]
+    pub fn multipart_regions_if_present(
+        &self,
+    ) -> Option<&std::sync::RwLock<Vec<(BoundingBox, f32)>>> {
+        self.has_multipart_regions
+            .load(Ordering::Acquire)
+            .then(|| self.cold().map(|cold| &cold.multipart_regions))
+            .flatten()
+    }
+
+    /// Returns the entity's persistent custom data lock, initializing cold storage if needed.
+    #[inline]
+    pub fn custom_data(&self) -> &std::sync::Mutex<NbtCompound> {
+        &self.cold_or_init().custom_data
+    }
+
+    fn replace_custom_data(&self, persisted: NbtCompound) {
+        if !persisted.is_empty() {
+            *self
+                .custom_data()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = persisted;
+        } else if let Some(custom_data_lock) = self.custom_data_if_present() {
+            custom_data_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .child_tags
+                .clear();
+        }
+    }
+
+    /// Returns the entity's persistent custom data lock if cold storage was initialized.
+    #[inline]
+    pub fn custom_data_if_present(&self) -> Option<&std::sync::Mutex<NbtCompound>> {
+        self.cold().map(|cold| &cold.custom_data)
+    }
+
+    /// Returns embedder mob sound overrides if configured.
+    #[inline]
+    pub fn mob_sounds(&self) -> Option<&Arc<sound_overrides::MobSoundOverrides>> {
+        self.cold().and_then(|cold| cold.mob_sounds.get())
+    }
+
+    /// Sets embedder mob sound overrides once.
+    #[inline]
+    pub fn set_mob_sounds(&self, sounds: Arc<sound_overrides::MobSoundOverrides>) -> bool {
+        self.cold_or_init().mob_sounds.set(sounds).is_ok()
+    }
+
+    #[inline]
+    pub(crate) fn native_dimensions(&self) -> Option<EntityDimensions> {
+        self.cold().and_then(|cold| cold.native_dimensions.load())
+    }
+
+    /// Returns the entity's passengers lock, initializing cold storage if needed.
+    #[inline]
+    pub fn passengers(&self) -> &std::sync::Mutex<Vec<Arc<dyn EntityBase>>> {
+        &self.cold_or_init().passengers
+    }
+
+    /// Returns the entity's passengers lock if cold storage was initialized.
+    #[inline]
+    pub fn passengers_if_present(&self) -> Option<&std::sync::Mutex<Vec<Arc<dyn EntityBase>>>> {
+        self.cold().map(|cold| &cold.passengers)
+    }
+
+    /// Returns the entity's vehicle lock if cold storage was initialized.
+    #[inline]
+    pub(crate) fn vehicle_lock_if_present(
+        &self,
+    ) -> Option<&std::sync::Mutex<Option<Weak<dyn EntityBase>>>> {
+        self.cold().map(|cold| &cold.vehicle)
     }
 
     #[inline]
@@ -2449,10 +2524,7 @@ impl Entity {
             pose: AtomicCell::new(EntityPose::Standing),
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
-            native_dimensions: AtomicCell::new(None),
             native_dimensions_dirty: AtomicBool::new(false),
-            mob_sounds: std::sync::OnceLock::new(),
-            multipart_regions: std::sync::RwLock::new(Vec::new()),
             has_multipart_regions: AtomicBool::new(false),
             cold: std::sync::OnceLock::new(),
             immovable: AtomicBool::new(false),
@@ -2472,9 +2544,7 @@ impl Entity {
             is_in_powder_snow: AtomicBool::new(false),
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
-            passengers: std::sync::Mutex::new(Vec::new()),
             has_passengers_flag: AtomicBool::new(false),
-            vehicle: std::sync::Mutex::new(None),
             has_vehicle_flag: AtomicBool::new(false),
 
             riding_cooldown: AtomicI32::new(0),
@@ -2509,7 +2579,6 @@ impl Entity {
             last_sent_head_yaw: AtomicU8::new(0),
             last_sent_pos: AtomicCell::new(position),
             last_sent_velocity: AtomicCell::new(Vector3::default()),
-            custom_data: std::sync::Mutex::new(NbtCompound::new()),
             checkpoint_mutation: CheckpointGate::new(),
         }
     }
@@ -2674,7 +2743,10 @@ impl Entity {
 
     #[must_use]
     pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
-        let Ok(passengers) = self.passengers.try_lock() else {
+        let Some(passengers_lock) = self.passengers_if_present() else {
+            return Vec::new();
+        };
+        let Ok(passengers) = passengers_lock.try_lock() else {
             return Vec::new();
         };
         passengers
@@ -3042,7 +3114,7 @@ impl Entity {
     #[must_use]
     pub fn get_dimensions(&self, pose: EntityPose) -> EntityDimensions {
         let baby = self.age.load(Relaxed) < 0;
-        if let Some(dimensions) = self.native_dimensions.load() {
+        if let Some(dimensions) = self.native_dimensions() {
             return Self::native_age_dimensions(self.entity_type, dimensions, baby)
                 .scale(self.scale.load());
         }
@@ -3833,7 +3905,7 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut current = self
-            .multipart_regions
+            .multipart_regions()
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if current.is_empty() && regions.is_empty() && frame.is_none() {
@@ -3887,8 +3959,10 @@ impl Entity {
                 return visit(&frame.previous, Vector3::new(0.0, 0.0, 0.0));
             }
         }
-        let regions = self
-            .multipart_regions
+        let Some(regions_lock) = self.multipart_regions_if_present() else {
+            return visit(&[], self.last_pos.load());
+        };
+        let regions = regions_lock
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         visit(&regions, self.last_pos.load())
@@ -4478,8 +4552,7 @@ impl Entity {
         }
         if should_sound {
             let play_additional_step_sound = self
-                .mob_sounds
-                .get()
+                .mob_sounds()
                 .and_then(|sounds| sounds.select_step(self))
                 .map_or_else(
                     || {
@@ -4730,7 +4803,7 @@ impl Entity {
         dest_world: &Arc<World>,
     ) {
         let passengers = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -4744,7 +4817,7 @@ impl Entity {
 
             // Get nested passengers before teleporting
             let nested_passengers = passenger_entity
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
@@ -5672,7 +5745,11 @@ impl Entity {
 
     /// Install custom adult dimensions and synchronize them to tracking clients.
     pub fn set_native_dimensions(&self, dimensions: EntityDimensions) {
-        let first = self.native_dimensions.swap(Some(dimensions)).is_none();
+        let first = self
+            .cold_or_init()
+            .native_dimensions
+            .swap(Some(dimensions))
+            .is_none();
         self.refresh_dimensions();
         if first {
             self.native_dimensions_dirty.store(true, Ordering::Release);
@@ -5703,7 +5780,7 @@ impl Entity {
         let mutation = self.checkpoint_mutation();
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
-        if old != dimensions && self.native_dimensions.load().is_some() {
+        if old != dimensions && self.native_dimensions().is_some() {
             self.native_dimensions_dirty.store(true, Ordering::Release);
         }
         // Vanilla `reapplyPosition`: the box is rebuilt even at the same size
@@ -6433,7 +6510,7 @@ impl Entity {
             {
                 return false;
             }
-            let Ok(mut data) = self.custom_data.try_lock() else {
+            let Ok(mut data) = self.custom_data().try_lock() else {
                 return false;
             };
             if !commit(&mut data, holder) {
@@ -6966,7 +7043,7 @@ impl Entity {
     /// Vanilla `propagateFallToPassengers`.
     pub fn propagate_fall_to_passengers(&self, fall_distance: f64, damage_modifier: f32) {
         let passengers = self
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -7061,7 +7138,7 @@ impl Entity {
     pub fn configure_stable_seats(&self, count: usize) -> bool {
         let _mutation = self.checkpoint_mutation();
         let passengers = self
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut seats = self
@@ -7129,7 +7206,7 @@ impl Entity {
         index: usize,
     ) -> bool {
         let rider = self
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
@@ -7142,7 +7219,7 @@ impl Entity {
         {
             let _mutation = self.checkpoint_mutation();
             let passengers = self
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !passengers.iter().any(|entry| Arc::ptr_eq(entry, &rider)) {
@@ -7319,7 +7396,7 @@ impl Entity {
         if !self.has_passengers_flag.load(Ordering::Acquire) {
             return false;
         }
-        self.passengers
+        self.passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
@@ -7371,22 +7448,24 @@ impl Entity {
         if !self.has_vehicle_flag.load(Ordering::Acquire) {
             return false;
         }
-        self.vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|v| v.strong_count() > 0)
+        self.vehicle_lock_if_present().is_some_and(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|v| v.strong_count() > 0)
+        })
     }
 
     pub fn get_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
         if !self.has_vehicle_flag.load(Ordering::Acquire) {
             return None;
         }
-        self.vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade)
+        self.vehicle_lock_if_present().and_then(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(Weak::upgrade)
+        })
     }
 
     /// Whether the entity `entity_id` is this entity's vehicle, or that vehicle's, and so on.
@@ -7513,7 +7592,7 @@ impl Entity {
         if !self.passenger_seat_available(passenger.as_ref(), seat, allowed)
             || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
             || vehicle.forced_passenger_limit().is_some_and(|limit| {
-                self.passengers
+                self.passengers()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .len()
@@ -7565,7 +7644,7 @@ impl Entity {
         let vehicle_mutation = self.checkpoint_mutation();
         let rider_mutation = passenger_entity.checkpoint_mutation();
         let mut passengers = self
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -7584,6 +7663,7 @@ impl Entity {
         }
 
         *passenger_entity
+            .cold_or_init()
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
@@ -7718,13 +7798,14 @@ impl Entity {
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
         let mut passengers = self
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.reserve_passenger_seat(passenger.as_ref(), None, false, None) {
             return;
         }
         *passenger_entity
+            .cold_or_init()
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
@@ -7744,7 +7825,7 @@ impl Entity {
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {
         let passengers = self
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -7784,7 +7865,7 @@ impl Entity {
         passenger_id: i32,
     ) -> Option<(Arc<dyn EntityBase>, Vec<VarInt>)> {
         let mut passengers = self
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let index = passengers
@@ -7796,6 +7877,7 @@ impl Entity {
         let _ = self.release_passenger_seat(passenger_id);
         *passenger
             .get_entity()
+            .cold_or_init()
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -7876,7 +7958,7 @@ impl Entity {
         let (removed_passenger, passenger_ids, is_last_passenger, seat_dismount) = {
             let _mutation = self.checkpoint_mutation();
             let mut passengers = self
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut seat_dismount = None;
@@ -7894,6 +7976,7 @@ impl Entity {
                     seat_dismount = self.release_passenger_seat(passenger_id);
                     let vehicle = passenger
                         .get_entity()
+                        .cold_or_init()
                         .vehicle
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -8171,7 +8254,7 @@ impl Entity {
         let rider = passenger.get_entity();
         let passenger_ids: Vec<_> = {
             let mut passengers = self
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(index) = passengers
@@ -8181,6 +8264,7 @@ impl Entity {
                 return false;
             };
             let mut vehicle = rider
+                .cold_or_init()
                 .vehicle
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8331,7 +8415,7 @@ impl Entity {
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: NbtTag) {
         let _mutation = self.checkpoint_mutation();
         let mut custom_data = self
-            .custom_data
+            .custom_data()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -8352,7 +8436,7 @@ impl Entity {
 
     pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<NbtTag> {
         let custom_data = self
-            .custom_data
+            .custom_data_if_present()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         custom_data
@@ -8365,7 +8449,7 @@ impl Entity {
     pub fn remove_custom_data(&self, namespace: &str, key: &str) {
         let _mutation = self.checkpoint_mutation();
         let mut custom_data = self
-            .custom_data
+            .custom_data()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -8480,12 +8564,13 @@ impl Entity {
             }
         }
 
-        let custom_data = self
-            .custom_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !custom_data.is_empty() {
-            nbt.put_compound("data", custom_data.clone());
+        if let Some(custom_data_lock) = self.custom_data_if_present() {
+            let custom_data = custom_data_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !custom_data.is_empty() {
+                nbt.put_compound("data", custom_data.clone());
+            }
         }
     }
 
@@ -8620,10 +8705,7 @@ impl Entity {
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
 
-        *self
-            .custom_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Self::persisted_custom_data(nbt);
+        self.replace_custom_data(Self::persisted_custom_data(nbt));
 
         if let Some(tag_list) = nbt.get_list("Tags") {
             if tag_list.is_empty() {

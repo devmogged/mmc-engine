@@ -205,7 +205,7 @@ impl ProjectileOwner {
         predicate(entity)
             || entity
                 .get_entity()
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()

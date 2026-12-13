@@ -522,7 +522,7 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
     let base = vehicle.get_entity();
     let passengers = base
-        .passengers
+        .passengers()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
@@ -5560,7 +5560,7 @@ impl World {
     }
 
     pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
-        (if source.get_entity().native_dimensions.load().is_some() {
+        (if source.get_entity().native_dimensions().is_some() {
             !self.has_block_collision_for_entity(bounding_box, source)
         } else {
             self.is_space_empty(bounding_box)
@@ -8371,7 +8371,7 @@ impl World {
             let pos = base.pos.load();
             let relative = BoundingBox::new(area.min - pos, area.max - pos);
             let current_hit = base
-                .multipart_regions
+                .multipart_regions()
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
@@ -9828,7 +9828,7 @@ impl World {
                 .remove_passenger_on_disconnect(base_entity.entity_id);
         }
         let passengers = base_entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();

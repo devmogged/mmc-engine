@@ -303,7 +303,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
             let point = |e: &Arc<dyn EntityBase>, hit: &Vector3<f64>| {
                 let base = e.get_entity();
                 if base
-                    .multipart_regions
+                    .multipart_regions()
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .is_empty()

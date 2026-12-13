@@ -38,7 +38,7 @@ impl RideableMinecart {
     /// Vanilla `ejectPassengers`: last rider first.
     pub(super) fn eject_passengers(entity: &Entity) {
         let riders: Vec<i32> = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()

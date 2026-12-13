@@ -430,7 +430,7 @@ impl HostEntity for PluginHostState {
         let entity = self.get(&entity)?.clone();
         let passengers = entity
             .get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut result = Vec::new();
@@ -875,7 +875,7 @@ impl crate::pumpkin::plugin::world::HostEntityWithStore<PluginHostState>
             .pump_blocking(&mut host, move || {
                 let passenger_ids: Vec<i32> = entity
                     .get_entity()
-                    .passengers
+                    .passengers()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .iter()

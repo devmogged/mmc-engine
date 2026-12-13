@@ -1071,7 +1071,7 @@ fn execute_on_controller_modifier(
     if let Some(ref entity) = context.source.entity {
         if let Some(controller) = entity
             .get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .first()
@@ -1102,7 +1102,7 @@ fn execute_on_passengers_modifier(
     if let Some(ref entity) = context.source.entity {
         let passengers = entity
             .get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();

@@ -48,7 +48,7 @@ impl SculkShriekerBlock {
             return Some(player);
         }
         let passengers = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rider = passengers.first()?;

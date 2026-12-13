@@ -854,7 +854,7 @@ impl EntityPredicate {
             && !vehicle.as_ref().is_some_and(|vehicle| {
                 vehicle
                     .get_entity()
-                    .passengers
+                    .passengers()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .iter()

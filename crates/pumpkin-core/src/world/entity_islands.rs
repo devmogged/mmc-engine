@@ -504,7 +504,7 @@ pub fn links_of_simple(entity: &dyn EntityBase) -> Vec<i32> {
     let mut links: Vec<i32> = Vec::new();
     if base.has_passengers() {
         let passengers = base
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !passengers.is_empty() {
@@ -526,7 +526,7 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     let base = entity.get_entity();
     let mut links: Vec<i32> = if base.has_passengers() {
         let passengers = base
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if passengers.is_empty() {

@@ -242,7 +242,7 @@ impl AbstractMinecart {
         let passengers = self
             .vehicle
             .entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let intent = move_intent(passengers.first()?.get_player()?);

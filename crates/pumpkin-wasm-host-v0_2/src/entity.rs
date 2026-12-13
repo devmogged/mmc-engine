@@ -422,7 +422,7 @@ impl HostEntity for PluginHostState {
         entity: Resource<Entity>,
     ) -> wasmtime::Result<Vec<Resource<Entity>>> {
         let entity = self.get(&entity)?.clone();
-        let passengers = entity.get_entity().passengers.lock_ignore_poison();
+        let passengers = entity.get_entity().passengers().lock_ignore_poison();
         let mut result = Vec::new();
         for p in passengers.iter() {
             result.push(
@@ -943,7 +943,7 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         run_blocking(accessor, move || {
             let passenger_ids: Vec<i32> = entity
                 .get_entity()
-                .passengers
+                .passengers()
                 .lock_ignore_poison()
                 .iter()
                 .map(|passenger| passenger.get_entity().entity_id)

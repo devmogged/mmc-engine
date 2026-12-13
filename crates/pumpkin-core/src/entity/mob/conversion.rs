@@ -216,15 +216,18 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
     if let Some(custom_name) = &**from_entity.custom_name.load() {
         to_entity.set_custom_name(custom_name.clone());
     }
-    let custom_data = from_entity
-        .custom_data
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    *to_entity
-        .custom_data
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_data;
+    if let Some(from_lock) = from_entity.custom_data_if_present() {
+        let custom_data = from_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if !custom_data.is_empty() {
+            *to_entity
+                .custom_data()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_data;
+        }
+    }
 }
 
 const NOT_CONVERTING: i32 = -1;

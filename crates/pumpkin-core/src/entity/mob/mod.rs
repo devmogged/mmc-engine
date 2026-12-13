@@ -1011,7 +1011,7 @@ impl MobEntity {
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
         self.living_entity
             .entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .first()
@@ -2282,7 +2282,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn mob_can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
         let passengers = self
             .get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         passengers.len() < self.mob_max_passengers()
@@ -3137,7 +3137,7 @@ pub trait Mob: EntityBase + Send + Sync {
         {
             self.reset_ambient_sound_time();
             let living = &mob.living_entity;
-            if let Some((ambient, volume)) = living.entity.mob_sounds.get().and_then(|sounds| {
+            if let Some((ambient, volume)) = living.entity.mob_sounds().and_then(|sounds| {
                 let ambient = if let Some(alternate) = &sounds.alternate
                     && (alternate.name_matches(&living.entity)
                         || (alternate.ambient_frequency != 0

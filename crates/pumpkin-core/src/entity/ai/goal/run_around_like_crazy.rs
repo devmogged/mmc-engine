@@ -99,7 +99,7 @@ impl Goal for RunAroundLikeCrazyGoal {
         }
 
         let passengers: Vec<i32> = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
