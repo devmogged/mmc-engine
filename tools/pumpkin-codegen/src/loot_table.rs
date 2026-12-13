@@ -1,13 +1,12 @@
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
-use heck::ToShoutySnakeCase;
+use flate2::{Compression, write::GzEncoder};
 use proc_macro2::TokenStream;
 use pumpkin_util::loot_table::{
-    DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
-    DynamicLootPool, DynamicLootTable, LootBonusFormula, LootEnchantments, LootEntityTarget,
-    LootFunctionKind, LootNumberProvider, parser::parse_loot_table_with_predicates,
+    DynamicLootCondition, LootEntityTarget, LootNumberProvider,
+    parser::parse_loot_table_with_predicates,
 };
-use quote::{format_ident, quote};
+use quote::quote;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -39,28 +38,6 @@ fn number_tokens(provider: LootNumberProvider) -> TokenStream {
         }
         LootNumberProvider::Binomial { n, probability } => {
             quote! {LootNumberProvider::Binomial {n: #n, probability: #probability}}
-        }
-    }
-}
-
-fn optional_number_tokens(value: Option<LootNumberProvider>) -> TokenStream {
-    value.map_or_else(
-        || quote! {None},
-        |value| {
-            let value = number_tokens(value);
-            quote! {Some(#value)}
-        },
-    )
-}
-
-fn bonus_tokens(formula: LootBonusFormula) -> TokenStream {
-    match formula {
-        LootBonusFormula::OreDrops => quote! { LootBonusFormula::OreDrops },
-        LootBonusFormula::UniformBonusCount(multiplier) => {
-            quote! { LootBonusFormula::UniformBonusCount(#multiplier) }
-        }
-        LootBonusFormula::BinomialWithBonusCount { extra, probability } => {
-            quote! { LootBonusFormula::BinomialWithBonusCount { extra: #extra, probability: #probability } }
         }
     }
 }
@@ -189,98 +166,6 @@ impl Generator {
             }
         }
     }
-
-    fn functions(&mut self, functions: &[DynamicLootFunction]) -> TokenStream {
-        let functions: Vec<_> = functions
-            .iter()
-            .map(|function| {
-                let kind = match function.kind {
-                    LootFunctionKind::SetCount { count, add } => {
-                        let count = number_tokens(count);
-                        quote! { LootFunctionKind::SetCount { count: #count, add: #add } }
-                    }
-                    LootFunctionKind::EnchantedCountIncrease {count, limit} => {
-                        let count = number_tokens(count);
-                        quote! {LootFunctionKind::EnchantedCountIncrease {count: #count, limit: #limit}}
-                    }
-                    LootFunctionKind::LimitCount {min, max} => {
-                        let min = optional_number_tokens(min); let max = optional_number_tokens(max);
-                        quote! {LootFunctionKind::LimitCount {min: #min, max: #max}}
-                    }
-                    LootFunctionKind::ExplosionDecay => quote! {LootFunctionKind::ExplosionDecay},
-                    LootFunctionKind::ApplyBonus(formula) => {
-                        let formula = bonus_tokens(formula);
-                        quote! { LootFunctionKind::ApplyBonus(#formula) }
-                    }
-                    LootFunctionKind::FurnaceSmelt => quote! { LootFunctionKind::FurnaceSmelt },
-                    LootFunctionKind::EnchantWithLevels { levels, ref options } => {
-                        let levels = number_tokens(levels);
-                        let options = match options {
-                            LootEnchantments::All => quote! { LootEnchantments::All },
-                            LootEnchantments::Tag(tag) => {
-                                let tag = tag.as_ref();
-                                quote! { LootEnchantments::Tag(std::borrow::Cow::Borrowed(#tag)) }
-                            }
-                            LootEnchantments::Direct(ids) => {
-                                let ids = ids.iter().map(|id| id.as_ref());
-                                quote! { LootEnchantments::Direct(std::borrow::Cow::Borrowed(&[#(std::borrow::Cow::Borrowed(#ids)),*])) }
-                            }
-                        };
-                        quote! { LootFunctionKind::EnchantWithLevels { levels: #levels, options: #options } }
-                    }
-                    LootFunctionKind::SetStewEffect(ref effects) => {
-                        let effects = effects.iter().map(|effect| {
-                            let name = effect.effect.as_ref();
-                            let duration = number_tokens(effect.duration);
-                            quote! { LootStewEffect { effect: std::borrow::Cow::Borrowed(#name), duration: #duration } }
-                        });
-                        quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
-                    }
-                };
-                let condition = self.condition(&function.condition);
-                let enchantment = function.enchantment.as_ref().map_or_else(|| quote! {None}, |name| quote! {Some(#name)});
-                quote! { LootFunction { kind: #kind, enchantment: #enchantment, condition: #condition } }
-            })
-            .collect();
-        quote! { &[#(#functions),*] }
-    }
-
-    fn entries(&mut self, entries: &[DynamicLootEntry]) -> TokenStream {
-        let entries: Vec<_> = entries.iter().map(|entry| {
-            let kind = match &entry.kind {
-                DynamicLootEntryKind::Item(item) => quote! { LootEntryKind::Item(#item) },
-                DynamicLootEntryKind::Dynamic(name) => quote! { LootEntryKind::Dynamic(#name) },
-                DynamicLootEntryKind::Empty => quote! { LootEntryKind::Empty },
-                DynamicLootEntryKind::Tag { name, expand } => quote! { LootEntryKind::Tag { name: #name, expand: #expand } },
-                DynamicLootEntryKind::Table(key) => quote! { LootEntryKind::Table(#key) },
-                DynamicLootEntryKind::InlineTable(table) => { let table = self.table(table); quote! { LootEntryKind::InlineTable(&#table) } }
-                DynamicLootEntryKind::Group(children) => {let children = self.entries(children); quote! {LootEntryKind::Group(#children)}}
-                DynamicLootEntryKind::Sequence(children) => {let children = self.entries(children); quote! {LootEntryKind::Sequence(#children)}}
-                DynamicLootEntryKind::Alternatives(children) => { let children = self.entries(children); quote! { LootEntryKind::Alternatives(#children) } }
-            };
-            let weight = entry.weight;
-            let quality = entry.quality;
-            let condition = self.condition(&entry.condition);
-            let functions = self.functions(&entry.functions);
-            quote! { LootEntry { kind: #kind, weight: #weight, quality: #quality, condition: #condition, functions: #functions } }
-        }).collect();
-        quote! { &[#(#entries),*] }
-    }
-
-    fn pool(&mut self, pool: &DynamicLootPool) -> TokenStream {
-        let entries = self.entries(&pool.entries);
-        let rolls = number_tokens(pool.rolls);
-        let bonus_rolls = number_tokens(pool.bonus_rolls);
-        let condition = self.condition(&pool.condition);
-        let functions = self.functions(&pool.functions);
-        quote! { LootPool { entries: #entries, rolls: #rolls, bonus_rolls: #bonus_rolls, condition: #condition, functions: #functions } }
-    }
-
-    fn table(&mut self, table: &DynamicLootTable) -> TokenStream {
-        let pools: Vec<_> = table.pools.iter().map(|pool| self.pool(pool)).collect();
-        let functions = self.functions(&table.functions);
-        quote! { LootTable { pools: &[#(#pools),*], functions: #functions } }
-    }
 }
 
 fn collect_json_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
@@ -297,7 +182,7 @@ fn collect_json_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-fn collect_tables(base: &Path, dir: &Path, tables: &mut Vec<(String, DynamicLootTable)>) {
+fn collect_tables(base: &Path, dir: &Path, tables: &mut Vec<(String, String)>) {
     for entry in fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()))
         .flatten()
@@ -317,16 +202,20 @@ fn collect_tables(base: &Path, dir: &Path, tables: &mut Vec<(String, DynamicLoot
                 .map(|component| component.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("/");
-            let json = fs::read_to_string(&path)
+            let raw = fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-            let table = parse_loot_table_with_predicates(&json, &|name| {
+            // Validate against the runtime parser so malformed vanilla tables fail at codegen time.
+            parse_loot_table_with_predicates(&raw, &|name| {
                 let name = name.strip_prefix("minecraft:").unwrap_or(name);
                 let file = Path::new("../../assets/datapack/data/minecraft/predicate")
                     .join(format!("{name}.json"));
                 serde_json::from_str(&fs::read_to_string(file).ok()?).ok()
             })
             .unwrap_or_else(|| panic!("invalid loot table {}", path.display()));
-            tables.push((key, table));
+            let value: Value = serde_json::from_str(&raw)
+                .unwrap_or_else(|error| panic!("invalid JSON {}: {error}", path.display()));
+            let minified = serde_json::to_string(&value).unwrap();
+            tables.push((key, minified));
         }
     }
 }
@@ -336,21 +225,31 @@ pub fn build() -> TokenStream {
     let mut tables = Vec::new();
     collect_tables(base, base, &mut tables);
     tables.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut generator = Generator::default();
-    let mut declarations = TokenStream::new();
-    let mut lookup = Vec::new();
-    for (key, table) in &tables {
-        let name = format_ident!("{}", key.replace('/', "_").to_shouty_snake_case());
-        let table = generator.table(table);
-        declarations.extend(quote! { pub static #name: LootTable = #table; });
-        lookup.push((key.clone(), name));
+
+    // Pack all vanilla loot tables into a single gzip-compressed binary archive:
+    //   [u32 LE count]
+    //   repeat count:
+    //     [u16 LE key_len][u32 LE json_len][key bytes][json bytes]
+    let mut raw_bundle = Vec::with_capacity(650_000);
+    let count = u32::try_from(tables.len()).expect("loot table count fits u32");
+    raw_bundle.extend_from_slice(&count.to_le_bytes());
+    for (key, json) in &tables {
+        let key_len = u16::try_from(key.len()).expect("loot table key fits u16");
+        let json_len = u32::try_from(json.len()).expect("loot table json fits u32");
+        raw_bundle.extend_from_slice(&key_len.to_le_bytes());
+        raw_bundle.extend_from_slice(&json_len.to_le_bytes());
+        raw_bundle.extend_from_slice(key.as_bytes());
+        raw_bundle.extend_from_slice(json.as_bytes());
     }
-    lookup.sort_by(|a, b| a.0.cmp(&b.0));
-    let rows: Vec<_> = lookup
-        .iter()
-        .map(|(key, name)| quote! { (#key, &#name) })
-        .collect();
-    let count = rows.len();
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&raw_bundle).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let bundle_path = Path::new("../../crates/pumpkin-data/src/generated/loot_table_bundle.bin.gz");
+    fs::write(bundle_path, &compressed).unwrap_or_else(|error| {
+        panic!("failed to write {}: {error}", bundle_path.display());
+    });
+
     let predicate_base = Path::new("../../assets/datapack/data/minecraft/predicate");
     let mut predicate_rows = Vec::new();
     let mut predicate_files = Vec::new();
@@ -368,20 +267,103 @@ pub fn build() -> TokenStream {
         let json = serde_json::to_string(&value).unwrap();
         predicate_rows.push(quote! { #key => Some(StaticLootPredicate(#json).get()), });
     }
+
     quote! {
         pub use pumpkin_util::loot_table::*;
-        #declarations
-        static LOOT_TABLES_BY_KEY: [(&str, &LootTable); #count] = [#(#rows),*];
-        #[must_use]
-        pub fn get_loot_table(key: &str) -> Option<&'static LootTable> {
-            let key = key.strip_prefix("minecraft:").unwrap_or(key);
-            LOOT_TABLES_BY_KEY.binary_search_by_key(&key, |&(key, _)| key).ok().map(|index| LOOT_TABLES_BY_KEY[index].1)
+        use std::collections::HashMap;
+        use std::io::Read;
+        use std::sync::{Arc, OnceLock, RwLock};
+
+        static LOOT_TABLE_BUNDLE_GZ: &[u8] = include_bytes!("loot_table_bundle.bin.gz");
+
+        struct LootTableArchive {
+            data: Box<[u8]>,
+            /// Sorted by key: `(key_start, key_end, json_start, json_end)`.
+            entries: Box<[(u32, u32, u32, u32)]>,
         }
+
+        impl LootTableArchive {
+            #[allow(clippy::cast_possible_truncation)]
+            fn load() -> Self {
+                let mut decoder = flate2::read::GzDecoder::new(LOOT_TABLE_BUNDLE_GZ);
+                let mut data = Vec::new();
+                decoder
+                    .read_to_end(&mut data)
+                    .expect("bundled vanilla loot table archive is valid gzip");
+                let count = u32::from_le_bytes(data[0..4].try_into().unwrap()) as usize;
+                let mut entries = Vec::with_capacity(count);
+                let mut cursor = 4usize;
+                for _ in 0..count {
+                    let key_len = u16::from_le_bytes(data[cursor..cursor + 2].try_into().unwrap()) as usize;
+                    let json_len = u32::from_le_bytes(data[cursor + 2..cursor + 6].try_into().unwrap()) as usize;
+                    cursor += 6;
+                    let key_start = cursor as u32;
+                    let key_end = (cursor + key_len) as u32;
+                    cursor += key_len;
+                    let json_start = cursor as u32;
+                    let json_end = (cursor + json_len) as u32;
+                    cursor += json_len;
+                    entries.push((key_start, key_end, json_start, json_end));
+                }
+                Self {
+                    data: data.into_boxed_slice(),
+                    entries: entries.into_boxed_slice(),
+                }
+            }
+
+            #[inline]
+            fn json_at(&self, index: usize) -> &str {
+                let (_, _, start, end) = self.entries[index];
+                std::str::from_utf8(&self.data[start as usize..end as usize])
+                    .expect("bundled loot table json is valid UTF-8")
+            }
+        }
+
+        static ARCHIVE: OnceLock<LootTableArchive> = OnceLock::new();
+        static CACHE: OnceLock<RwLock<HashMap<usize, Arc<DynamicLootTable>>>> = OnceLock::new();
+
+        #[must_use]
+        #[allow(clippy::missing_panics_doc)]
+        pub fn get_loot_table(key: &str) -> Option<Arc<DynamicLootTable>> {
+            let key = key.strip_prefix("minecraft:").unwrap_or(key);
+            let archive = ARCHIVE.get_or_init(LootTableArchive::load);
+            let index = archive
+                .entries
+                .binary_search_by(|&(start, end, _, _)| {
+                    let entry_key = std::str::from_utf8(&archive.data[start as usize..end as usize])
+                        .expect("bundled loot table key is valid UTF-8");
+                    entry_key.cmp(key)
+                })
+                .ok()?;
+            let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+            if let Some(table) = cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&index)
+            {
+                return Some(Arc::clone(table));
+            }
+            let parsed = Arc::new(
+                pumpkin_util::loot_table::parser::parse_loot_table_with_predicates(
+                    archive.json_at(index),
+                    &|name| get_loot_predicate(name).cloned(),
+                )
+                .expect("bundled vanilla loot table parses cleanly"),
+            );
+            let mut guard = cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Some(Arc::clone(guard.entry(index).or_insert(parsed)))
+        }
+
         #[must_use]
         pub fn get_loot_predicate(key: &str) -> Option<&'static LootPredicateValue> {
             match key { #(#predicate_rows)* _ => None }
         }
+
         #[must_use]
-        pub fn get_chest_loot_table(key: &str) -> Option<&'static LootTable> { get_loot_table(key) }
+        pub fn get_chest_loot_table(key: &str) -> Option<Arc<DynamicLootTable>> {
+            get_loot_table(key)
+        }
     }
 }

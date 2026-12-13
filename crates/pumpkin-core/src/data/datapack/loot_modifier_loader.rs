@@ -136,7 +136,7 @@ impl LootRegistry {
             .get(key)
             .cloned()
             .map(LootTableHandle::Dynamic)
-            .or_else(|| pumpkin_data::loot_table::get_loot_table(key).map(LootTableHandle::Static))
+            .or_else(|| pumpkin_data::loot_table::get_loot_table(key).map(LootTableHandle::Dynamic))
     }
 
     pub fn get(&self, key: &str) -> Option<LootTableHandle> {

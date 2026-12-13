@@ -13921,7 +13921,9 @@ impl World {
                 };
                 pumpkin_data::loot_table::get_loot_table(key)
                     .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))
-                    .map(|table| crate::world::loot::LootTableHandle::Static(table).named(full_key))
+                    .map(|table| {
+                        crate::world::loot::LootTableHandle::Dynamic(table).named(full_key)
+                    })
             },
             |server| server.datapack_manager.get_loot_table(key),
         )
