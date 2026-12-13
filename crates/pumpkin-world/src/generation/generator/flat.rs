@@ -64,7 +64,7 @@ impl FlatGenerator {
         chunk.stage = StagedChunkEnum::Surface;
     }
 
-    pub const fn step_to_carvers(&self, chunk: &mut ProtoChunk) {
+    pub fn step_to_carvers(&self, chunk: &mut ProtoChunk) {
         chunk.snapshot_wg_heightmaps();
         chunk.stage = StagedChunkEnum::Carvers;
     }
