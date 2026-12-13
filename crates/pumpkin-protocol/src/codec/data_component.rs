@@ -2517,25 +2517,33 @@ impl DataComponentCodec<Self> for MapPostProcessingImpl {
     }
 }
 
+const MAX_CHARGED_PROJECTILES: usize = 1024;
+
 impl DataComponentCodec<Self> for ChargedProjectilesImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        if self.projectiles.len() > MAX_CHARGED_PROJECTILES {
+            return Err(WritingError::Message("Too many charged projectiles".into()));
+        }
         seq.write_var_int(&VarInt::from(self.projectiles.len() as i32))?;
-        for _ in &self.projectiles {
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
+        for projectile in &self.projectiles {
+            let stack = pumpkin_data::item_stack::ItemStack::read_item_stack(projectile)
+                .filter(|stack| !stack.is_empty())
+                .ok_or_else(|| WritingError::Message("Invalid charged projectile".into()))?;
+            serialize_item_stack_template(&stack, seq)?;
         }
         Ok(())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_PROJECTILES: usize = 1024;
-        let len = read_count(seq, MAX_PROJECTILES)?;
+        let len = read_count(seq, MAX_CHARGED_PROJECTILES)?;
         let mut projectiles = Vec::with_capacity(len);
         for _ in 0..len {
-            let _ = deserialize_item_stack_template(seq)?;
-            projectiles.push(pumpkin_nbt::compound::NbtCompound::new());
+            let stack = deserialize_item_stack_template(seq)?;
+            projectiles.push(
+                stack
+                    .to_nbt()
+                    .ok_or_else(|| ReadingError::Message("Invalid charged projectile".into()))?,
+            );
         }
         Ok(Self { projectiles })
     }
@@ -3717,5 +3725,86 @@ impl DataComponentCodec<Self> for WaxedImpl {
 
     fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         Ok(Self)
+    }
+}
+
+#[cfg(test)]
+mod charged_projectile_tests {
+    use super::{ChargedProjectilesImpl, CustomDataImpl, DataComponentCodec};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_nbt::compound::NbtCompound;
+
+    #[test]
+    fn charged_arrow_uses_the_nonempty_template_layout() {
+        let component = ChargedProjectilesImpl {
+            projectiles: vec![ItemStack::new(1, &Item::ARROW).to_nbt().unwrap()],
+        };
+        let mut bytes = Vec::new();
+        component.serialize(&mut bytes).unwrap();
+        // Java 26.3: list length, arrow registry ID 1009, count, additions, removals.
+        assert_eq!(bytes, [1, 0xf1, 0x07, 1, 0, 0]);
+        let mut input = bytes.as_slice();
+        assert_eq!(
+            ChargedProjectilesImpl::deserialize(&mut input).unwrap(),
+            component
+        );
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn charged_projectiles_preserve_order_and_patches() {
+        let mut payload = NbtCompound::new();
+        payload.put_int("test", 42);
+        let mut arrow = ItemStack::new(1, &Item::SPECTRAL_ARROW);
+        arrow.set_data_component(CustomDataImpl::new(payload));
+        let component = ChargedProjectilesImpl {
+            projectiles: vec![
+                arrow.to_nbt().unwrap(),
+                ItemStack::new(1, &Item::ARROW).to_nbt().unwrap(),
+            ],
+        };
+        let mut bytes = Vec::new();
+        component.serialize(&mut bytes).unwrap();
+        let mut input = bytes.as_slice();
+        assert_eq!(
+            ChargedProjectilesImpl::deserialize(&mut input).unwrap(),
+            component
+        );
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn charged_projectiles_reject_invalid_entries_and_lengths() {
+        for invalid in [NbtCompound::new(), {
+            let mut air = NbtCompound::new();
+            air.put_string("id", "minecraft:air".into());
+            air
+        }] {
+            let component = ChargedProjectilesImpl {
+                projectiles: vec![invalid],
+            };
+            assert!(component.serialize(&mut Vec::new()).is_err());
+        }
+        for mut invalid in [
+            &[1, 0, 0, 0, 0][..],
+            &[1, 0xf1, 0x07, 0, 0, 0],
+            &[0x81, 0x08],
+        ] {
+            assert!(ChargedProjectilesImpl::deserialize(&mut invalid).is_err());
+        }
+        let too_many = ChargedProjectilesImpl {
+            projectiles: vec![
+                ItemStack::new(1, &Item::ARROW).to_nbt().unwrap();
+                super::MAX_CHARGED_PROJECTILES + 1
+            ],
+        };
+        assert!(too_many.serialize(&mut Vec::new()).is_err());
+        let mut empty = &[0][..];
+        assert!(
+            ChargedProjectilesImpl::deserialize(&mut empty)
+                .unwrap()
+                .projectiles
+                .is_empty()
+        );
     }
 }
