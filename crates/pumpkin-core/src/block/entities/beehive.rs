@@ -4,6 +4,7 @@ use crate::entity::ageable::AgeableMob;
 use crate::entity::passive::bee::BeeEntity;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
+use crossbeam::atomic::AtomicCell;
 use pumpkin_data::block_properties::BeeNestLikeProperties;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -56,7 +57,7 @@ const IGNORED_BEE_TAGS: &[&str] = &[
 pub struct BeehiveBlockEntity {
     pub position: BlockPos,
     pub bees: Mutex<Option<Vec<NbtTag>>>,
-    pub flower_pos: Mutex<Option<BlockPos>>,
+    pub flower_pos: AtomicCell<Option<BlockPos>>,
     /// Set by fire next to the hive; the next tick empties it, the neighbour update has no `Arc<World>`.
     fire_release_pending: AtomicBool,
 }
@@ -95,7 +96,7 @@ impl BlockEntity for BeehiveBlockEntity {
         Self {
             position,
             bees: Mutex::new(bees),
-            flower_pos: Mutex::new(flower_pos),
+            flower_pos: AtomicCell::new(flower_pos),
             fire_release_pending: AtomicBool::new(false),
         }
     }
@@ -106,9 +107,7 @@ impl BlockEntity for BeehiveBlockEntity {
         {
             nbt.put_list("bees", b.clone());
         }
-        if let Ok(fp) = self.flower_pos.lock()
-            && let Some(fp) = fp.as_ref()
-        {
+        if let Some(fp) = self.flower_pos.load() {
             nbt.put(
                 "flower_pos",
                 pumpkin_nbt::tag::NbtTag::IntArray(vec![fp.0.x, fp.0.y, fp.0.z]),
@@ -123,9 +122,7 @@ impl BlockEntity for BeehiveBlockEntity {
         {
             nbt.put_list("bees", b.clone());
         }
-        if let Ok(flower_pos) = self.flower_pos.try_lock()
-            && let Some(ref fp) = *flower_pos
-        {
+        if let Some(fp) = self.flower_pos.load() {
             nbt.put(
                 "flower_pos",
                 pumpkin_nbt::tag::NbtTag::IntArray(vec![fp.0.x, fp.0.y, fp.0.z]),
@@ -203,7 +200,7 @@ impl BeehiveBlockEntity {
         Self {
             position,
             bees: Mutex::new(None),
-            flower_pos: Mutex::new(None),
+            flower_pos: AtomicCell::new(None),
             fire_release_pending: AtomicBool::new(false),
         }
     }
@@ -277,14 +274,10 @@ impl BeehiveBlockEntity {
         }
         bees.push(NbtTag::Compound(occupant));
         drop(stored);
-        if let Some(pos) = bee.saved_flower_pos() {
-            let mut flower = self
-                .flower_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if flower.is_none() || rand::random::<bool>() {
-                *flower = Some(pos);
-            }
+        if let Some(pos) = bee.saved_flower_pos()
+            && (self.flower_pos.load().is_none() || rand::random::<bool>())
+        {
+            self.flower_pos.store(Some(pos));
         }
         world.play_sound(
             Sound::BlockBeehiveEnter,
@@ -312,10 +305,7 @@ impl BeehiveBlockEntity {
         let Some(candidates) = self.take_ready_occupants(can_release, emergency) else {
             return false;
         };
-        let flower = *self
-            .flower_pos
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let flower = self.flower_pos.load();
         let mut failed = Vec::new();
         let honey_before = props.honey_level;
         let sedated = player.is_some() && CampfireBlock::is_smokey_pos(world, &self.position);
