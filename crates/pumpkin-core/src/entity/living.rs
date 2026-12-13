@@ -252,6 +252,8 @@ pub(super) struct ColdLivingState {
     /// Lock `cold` after `active_effects`.
     pub(super) hidden_effects: FxHashMap<&'static StatusEffect, Vec<Effect>>,
     auto_spin_attack_item_stack: Option<(ItemStack, Option<EquipmentSlot>)>,
+    /// Tracks combat entries, assisted falls, kill credit, and death messages.
+    combat_tracker: CombatTracker,
 }
 
 /// Represents a living entity within the game world.
@@ -320,9 +322,6 @@ pub struct LivingEntity {
     pub last_attacking_id: AtomicI32,
     /// The tick at which this entity last attacked something (entity age).
     pub last_attack_time: AtomicI32,
-
-    /// Tracks combat entries, assisted falls, kill credit, and death messages.
-    pub combat_tracker: std::sync::Mutex<CombatTracker>,
 
     pub last_hurt_by_player: AtomicCell<Option<Uuid>>,
     pub last_hurt_by_player_memory_time: AtomicI32,
@@ -719,7 +718,6 @@ impl LivingEntity {
             last_damage_stamp: std::sync::atomic::AtomicI64::new(0),
             last_attacking_id: AtomicI32::new(0),
             last_attack_time: AtomicI32::new(0),
-            combat_tracker: std::sync::Mutex::new(CombatTracker::new()),
             last_hurt_by_player: AtomicCell::new(None),
             last_hurt_by_player_memory_time: AtomicI32::new(0),
             no_action_time: AtomicI32::new(0),
@@ -3239,11 +3237,18 @@ impl LivingEntity {
         let kill_credit_name = kill_credit.as_deref().map(death_name);
 
         if let Some(living) = dyn_self.get_living_entity() {
-            let tracker = living
-                .combat_tracker
+            let cold = living
+                .cold
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            return tracker.get_death_message(death_name(dyn_self), kill_credit_name);
+            return match cold.as_deref() {
+                Some(cold) => cold
+                    .combat_tracker
+                    .get_death_message(death_name(dyn_self), kill_credit_name),
+                None => {
+                    CombatTracker::new().get_death_message(death_name(dyn_self), kill_credit_name)
+                }
+            };
         }
 
         if let Some(cause) = cause
@@ -5526,12 +5531,12 @@ impl LivingEntity {
             let fall_location = FallLocation::get_current_fall_location(self, &world);
             let fall_distance = self.entity.fall_distance.load();
 
-            {
-                let mut tracker = self
-                    .combat_tracker
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                tracker.record_damage(
+            self.cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(Box::default)
+                .combat_tracker
+                .record_damage(
                     current_tick,
                     self.health.load() > 0.0 && !self.dead.load(Relaxed),
                     fall_distance,
@@ -5541,7 +5546,6 @@ impl LivingEntity {
                     source,
                     cause,
                 );
-            }
         }
         (dmg_to_health, absorbed_damage)
     }
