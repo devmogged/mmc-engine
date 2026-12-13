@@ -27,34 +27,25 @@ fn apply_structure_block_settings(
     ));
     structure_block.set_mirror_value(mirror_from_packet_id(packet.mirror.0));
     structure_block.set_rotation_value(rotation_from_packet_id(packet.rotation.0));
-    *structure_block
-        .metadata
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = packet.metadata.to_string();
-    *structure_block
-        .ignore_entities
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = packet.ignore_entities();
-    *structure_block
+    structure_block.set_metadata(packet.metadata);
+    structure_block.ignore_entities.store(
+        packet.ignore_entities(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    structure_block
         .strict
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = packet.strict();
-    *structure_block
+        .store(packet.strict(), std::sync::atomic::Ordering::Relaxed);
+    structure_block
         .show_air
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = packet.show_air();
-    *structure_block
-        .show_bounding_box
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = packet.show_bounding_box();
-    *structure_block
-        .integrity
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = packet.integrity;
-    *structure_block
+        .store(packet.show_air(), std::sync::atomic::Ordering::Relaxed);
+    structure_block.show_bounding_box.store(
+        packet.show_bounding_box(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    structure_block.set_integrity(packet.integrity);
+    structure_block
         .seed
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = packet.seed.0;
+        .store(packet.seed.0, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl JavaClient {

@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -518,27 +518,31 @@ pub fn compute_detected_bounds(
     Some((offset, size))
 }
 
+pub struct StructureBlockText {
+    pub name: String,
+    pub author: String,
+    pub metadata: String,
+    pub rotation: String,
+    pub mirror: String,
+    pub mode: String,
+}
+
 pub struct StructureBlockBlockEntity {
     pub position: BlockPos,
-    pub name: Mutex<String>,
-    pub author: Mutex<String>,
-    pub metadata: Mutex<String>,
-    pub pos_x: Mutex<i32>,
-    pub pos_y: Mutex<i32>,
-    pub pos_z: Mutex<i32>,
-    pub size_x: Mutex<i32>,
-    pub size_y: Mutex<i32>,
-    pub size_z: Mutex<i32>,
-    pub rotation: Mutex<String>,
-    pub mirror: Mutex<String>,
-    pub mode: Mutex<String>,
-    pub ignore_entities: Mutex<bool>,
-    pub strict: Mutex<bool>,
-    pub powered: Mutex<bool>,
-    pub show_air: Mutex<bool>,
-    pub show_bounding_box: Mutex<bool>,
-    pub integrity: Mutex<f32>,
-    pub seed: Mutex<i64>,
+    pub text: Mutex<StructureBlockText>,
+    pub pos_x: AtomicI32,
+    pub pos_y: AtomicI32,
+    pub pos_z: AtomicI32,
+    pub size_x: AtomicI32,
+    pub size_y: AtomicI32,
+    pub size_z: AtomicI32,
+    pub ignore_entities: AtomicBool,
+    pub strict: AtomicBool,
+    pub powered: AtomicBool,
+    pub show_air: AtomicBool,
+    pub show_bounding_box: AtomicBool,
+    pub integrity_bits: AtomicU32,
+    pub seed: AtomicI64,
     pub dirty: AtomicBool,
 }
 
@@ -598,118 +602,98 @@ impl BlockEntity for StructureBlockBlockEntity {
 
         Self {
             position,
-            name: Mutex::new(canonical_name),
-            author: Mutex::new(nbt.get_string("author").unwrap_or("").to_string()),
-            metadata: Mutex::new(nbt.get_string("metadata").unwrap_or("").to_string()),
-            pos_x: Mutex::new(pos_x),
-            pos_y: Mutex::new(pos_y),
-            pos_z: Mutex::new(pos_z),
-            size_x: Mutex::new(size_x),
-            size_y: Mutex::new(size_y),
-            size_z: Mutex::new(size_z),
-            rotation: Mutex::new(rotation),
-            mirror: Mutex::new(mirror),
-            mode: Mutex::new(mode),
-            ignore_entities: Mutex::new(nbt.get_bool("ignoreEntities").unwrap_or(true)),
-            strict: Mutex::new(nbt.get_bool("strict").unwrap_or(false)),
-            powered: Mutex::new(nbt.get_bool("powered").unwrap_or(false)),
-            show_air: Mutex::new(
+            text: Mutex::new(StructureBlockText {
+                name: canonical_name,
+                author: nbt.get_string("author").unwrap_or("").to_string(),
+                metadata: nbt.get_string("metadata").unwrap_or("").to_string(),
+                rotation,
+                mirror,
+                mode,
+            }),
+            pos_x: AtomicI32::new(pos_x),
+            pos_y: AtomicI32::new(pos_y),
+            pos_z: AtomicI32::new(pos_z),
+            size_x: AtomicI32::new(size_x),
+            size_y: AtomicI32::new(size_y),
+            size_z: AtomicI32::new(size_z),
+            ignore_entities: AtomicBool::new(nbt.get_bool("ignoreEntities").unwrap_or(true)),
+            strict: AtomicBool::new(nbt.get_bool("strict").unwrap_or(false)),
+            powered: AtomicBool::new(nbt.get_bool("powered").unwrap_or(false)),
+            show_air: AtomicBool::new(
                 nbt.get_bool("showair")
                     .or_else(|| nbt.get_bool("showAir"))
                     .unwrap_or(false),
             ),
-            show_bounding_box: Mutex::new(
+            show_bounding_box: AtomicBool::new(
                 nbt.get_bool("showboundingbox")
                     .or_else(|| nbt.get_bool("showBoundingBox"))
                     .unwrap_or(true),
             ),
-            integrity: Mutex::new(nbt.get_float("integrity").unwrap_or(1.0)),
-            seed: Mutex::new(nbt.get_long("seed").unwrap_or(0)),
+            integrity_bits: AtomicU32::new(nbt.get_float("integrity").unwrap_or(1.0).to_bits()),
+            seed: AtomicI64::new(nbt.get_long("seed").unwrap_or(0)),
             dirty: AtomicBool::new(false),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(name) = self.name.lock() {
-            nbt.put_string("name", name.clone());
+        if let Ok(text) = self.text.lock() {
+            nbt.put_string("name", text.name.clone());
+            nbt.put_string("author", text.author.clone());
+            nbt.put_string("metadata", text.metadata.clone());
+            nbt.put_string("rotation", text.rotation.clone());
+            nbt.put_string("mirror", text.mirror.clone());
+            nbt.put_string("mode", text.mode.clone());
         }
-        if let Ok(author) = self.author.lock() {
-            nbt.put_string("author", author.clone());
-        }
-        if let Ok(metadata) = self.metadata.lock() {
-            nbt.put_string("metadata", metadata.clone());
-        }
-        if let Ok(pos_x) = self.pos_x.lock() {
-            nbt.put_int("posX", *pos_x);
-        }
-        if let Ok(pos_y) = self.pos_y.lock() {
-            nbt.put_int("posY", *pos_y);
-        }
-        if let Ok(pos_z) = self.pos_z.lock() {
-            nbt.put_int("posZ", *pos_z);
-        }
-        if let Ok(size_x) = self.size_x.lock() {
-            nbt.put_int("sizeX", *size_x);
-        }
-        if let Ok(size_y) = self.size_y.lock() {
-            nbt.put_int("sizeY", *size_y);
-        }
-        if let Ok(size_z) = self.size_z.lock() {
-            nbt.put_int("sizeZ", *size_z);
-        }
-        if let Ok(rotation) = self.rotation.lock() {
-            nbt.put_string("rotation", rotation.clone());
-        }
-        if let Ok(mirror) = self.mirror.lock() {
-            nbt.put_string("mirror", mirror.clone());
-        }
-        if let Ok(mode) = self.mode.lock() {
-            nbt.put_string("mode", mode.clone());
-        }
-        if let Ok(ignore_entities) = self.ignore_entities.lock() {
-            nbt.put_bool("ignoreEntities", *ignore_entities);
-        }
-        if let Ok(strict) = self.strict.lock() {
-            nbt.put_bool("strict", *strict);
-        }
-        if let Ok(powered) = self.powered.lock() {
-            nbt.put_bool("powered", *powered);
-        }
-        if let Ok(show_air) = self.show_air.lock() {
-            nbt.put_bool("showair", *show_air);
-        }
-        if let Ok(show_bounding_box) = self.show_bounding_box.lock() {
-            nbt.put_bool("showboundingbox", *show_bounding_box);
-        }
-        if let Ok(integrity) = self.integrity.lock() {
-            nbt.put_float("integrity", *integrity);
-        }
-        if let Ok(seed) = self.seed.lock() {
-            nbt.put_long("seed", *seed);
-        }
+        nbt.put_int("posX", self.pos_x.load(Ordering::Relaxed));
+        nbt.put_int("posY", self.pos_y.load(Ordering::Relaxed));
+        nbt.put_int("posZ", self.pos_z.load(Ordering::Relaxed));
+        nbt.put_int("sizeX", self.size_x.load(Ordering::Relaxed));
+        nbt.put_int("sizeY", self.size_y.load(Ordering::Relaxed));
+        nbt.put_int("sizeZ", self.size_z.load(Ordering::Relaxed));
+        nbt.put_bool(
+            "ignoreEntities",
+            self.ignore_entities.load(Ordering::Relaxed),
+        );
+        nbt.put_bool("strict", self.strict.load(Ordering::Relaxed));
+        nbt.put_bool("powered", self.powered.load(Ordering::Relaxed));
+        nbt.put_bool("showair", self.show_air.load(Ordering::Relaxed));
+        nbt.put_bool(
+            "showboundingbox",
+            self.show_bounding_box.load(Ordering::Relaxed),
+        );
+        nbt.put_float("integrity", self.integrity());
+        nbt.put_long("seed", self.seed.load(Ordering::Relaxed));
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_string("name", self.name.try_lock().ok()?.clone());
-        nbt.put_string("author", self.author.try_lock().ok()?.clone());
-        nbt.put_string("metadata", self.metadata.try_lock().ok()?.clone());
-        nbt.put_int("posX", *self.pos_x.try_lock().ok()?);
-        nbt.put_int("posY", *self.pos_y.try_lock().ok()?);
-        nbt.put_int("posZ", *self.pos_z.try_lock().ok()?);
-        nbt.put_int("sizeX", *self.size_x.try_lock().ok()?);
-        nbt.put_int("sizeY", *self.size_y.try_lock().ok()?);
-        nbt.put_int("sizeZ", *self.size_z.try_lock().ok()?);
-        nbt.put_string("rotation", self.rotation.try_lock().ok()?.clone());
-        nbt.put_string("mirror", self.mirror.try_lock().ok()?.clone());
-        nbt.put_string("mode", self.mode.try_lock().ok()?.clone());
-        nbt.put_bool("ignoreEntities", *self.ignore_entities.try_lock().ok()?);
-        nbt.put_bool("strict", *self.strict.try_lock().ok()?);
-        nbt.put_bool("powered", *self.powered.try_lock().ok()?);
-        nbt.put_bool("showair", *self.show_air.try_lock().ok()?);
-        nbt.put_bool("showboundingbox", *self.show_bounding_box.try_lock().ok()?);
-        nbt.put_float("integrity", *self.integrity.try_lock().ok()?);
-        nbt.put_long("seed", *self.seed.try_lock().ok()?);
+        let text = self.text.try_lock().ok()?;
+        nbt.put_string("name", text.name.clone());
+        nbt.put_string("author", text.author.clone());
+        nbt.put_string("metadata", text.metadata.clone());
+        nbt.put_string("rotation", text.rotation.clone());
+        nbt.put_string("mirror", text.mirror.clone());
+        nbt.put_string("mode", text.mode.clone());
+        drop(text);
+        nbt.put_int("posX", self.pos_x.load(Ordering::Relaxed));
+        nbt.put_int("posY", self.pos_y.load(Ordering::Relaxed));
+        nbt.put_int("posZ", self.pos_z.load(Ordering::Relaxed));
+        nbt.put_int("sizeX", self.size_x.load(Ordering::Relaxed));
+        nbt.put_int("sizeY", self.size_y.load(Ordering::Relaxed));
+        nbt.put_int("sizeZ", self.size_z.load(Ordering::Relaxed));
+        nbt.put_bool(
+            "ignoreEntities",
+            self.ignore_entities.load(Ordering::Relaxed),
+        );
+        nbt.put_bool("strict", self.strict.load(Ordering::Relaxed));
+        nbt.put_bool("powered", self.powered.load(Ordering::Relaxed));
+        nbt.put_bool("showair", self.show_air.load(Ordering::Relaxed));
+        nbt.put_bool(
+            "showboundingbox",
+            self.show_bounding_box.load(Ordering::Relaxed),
+        );
+        nbt.put_float("integrity", self.integrity());
+        nbt.put_long("seed", self.seed.load(Ordering::Relaxed));
         Some(nbt)
     }
 
@@ -742,25 +726,27 @@ impl StructureBlockBlockEntity {
     pub fn new_with_mode(position: BlockPos, mode: StructureblockMode) -> Self {
         Self {
             position,
-            name: Mutex::new(String::new()),
-            author: Mutex::new(String::new()),
-            metadata: Mutex::new(String::new()),
-            pos_x: Mutex::new(DEFAULT_POS_X),
-            pos_y: Mutex::new(DEFAULT_POS_Y),
-            pos_z: Mutex::new(DEFAULT_POS_Z),
-            size_x: Mutex::new(0),
-            size_y: Mutex::new(0),
-            size_z: Mutex::new(0),
-            rotation: Mutex::new("NONE".to_string()),
-            mirror: Mutex::new("NONE".to_string()),
-            mode: Mutex::new(mode_to_legacy_name(mode).to_string()),
-            ignore_entities: Mutex::new(true),
-            strict: Mutex::new(false),
-            powered: Mutex::new(false),
-            show_air: Mutex::new(false),
-            show_bounding_box: Mutex::new(true),
-            integrity: Mutex::new(1.0),
-            seed: Mutex::new(0),
+            text: Mutex::new(StructureBlockText {
+                name: String::new(),
+                author: String::new(),
+                metadata: String::new(),
+                rotation: "NONE".to_string(),
+                mirror: "NONE".to_string(),
+                mode: mode_to_legacy_name(mode).to_string(),
+            }),
+            pos_x: AtomicI32::new(DEFAULT_POS_X),
+            pos_y: AtomicI32::new(DEFAULT_POS_Y),
+            pos_z: AtomicI32::new(DEFAULT_POS_Z),
+            size_x: AtomicI32::new(0),
+            size_y: AtomicI32::new(0),
+            size_z: AtomicI32::new(0),
+            ignore_entities: AtomicBool::new(true),
+            strict: AtomicBool::new(false),
+            powered: AtomicBool::new(false),
+            show_air: AtomicBool::new(false),
+            show_bounding_box: AtomicBool::new(true),
+            integrity_bits: AtomicU32::new(1.0f32.to_bits()),
+            seed: AtomicI64::new(0),
             dirty: AtomicBool::new(false),
         }
     }
@@ -774,20 +760,53 @@ impl StructureBlockBlockEntity {
     }
 
     #[must_use]
+    pub fn integrity(&self) -> f32 {
+        f32::from_bits(self.integrity_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn set_integrity(&self, integrity: f32) {
+        self.integrity_bits
+            .store(integrity.to_bits(), Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn try_name(&self) -> String {
+        self.text
+            .try_lock()
+            .ok()
+            .map_or_else(String::new, |g| g.name.clone())
+    }
+
+    #[must_use]
+    pub fn try_author(&self) -> String {
+        self.text
+            .try_lock()
+            .ok()
+            .map_or_else(String::new, |g| g.author.clone())
+    }
+
+    #[must_use]
+    pub fn try_mode(&self) -> String {
+        self.text
+            .try_lock()
+            .ok()
+            .map_or_else(String::new, |g| g.mode.clone())
+    }
+
+    #[must_use]
     pub fn mode(&self) -> StructureblockMode {
-        let raw = self
-            .mode
+        let text = self
+            .text
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        mode_from_name(&raw).unwrap_or(StructureblockMode::Data)
+        mode_from_name(&text.mode).unwrap_or(StructureblockMode::Data)
     }
 
     pub fn set_mode(&self, world: &Arc<World>, mode: StructureblockMode) {
-        *self
-            .mode
+        self.text
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            mode_to_legacy_name(mode).to_string();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mode = mode_to_legacy_name(mode).to_string();
         self.mark_dirty();
         self.sync_block_state_mode(world);
     }
@@ -809,35 +828,48 @@ impl StructureBlockBlockEntity {
     }
 
     pub fn set_author(&self, author: impl Into<String>) {
-        *self
-            .author
+        self.text
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = author.into();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .author = author.into();
         self.mark_dirty();
+    }
+
+    pub fn set_metadata(&self, metadata: impl Into<String>) {
+        self.text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .metadata = metadata.into();
     }
 
     pub fn set_structure_name(&self, raw_name: &str) {
         let canonical = parse_structure_identifier(raw_name)
             .map(|(_, _, id)| id)
             .unwrap_or_default();
-        *self
-            .name
+        self.text
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = canonical;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .name = canonical;
         self.mark_dirty();
     }
 
     #[must_use]
     pub fn get_structure_name(&self) -> String {
-        self.name
+        self.text
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .name
             .clone()
     }
 
     #[must_use]
     pub fn has_structure_name(&self) -> bool {
-        !self.get_structure_name().is_empty()
+        !self
+            .text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .name
+            .is_empty()
     }
 
     pub fn mark_dirty(&self) {
@@ -846,119 +878,77 @@ impl StructureBlockBlockEntity {
 
     #[must_use]
     pub fn is_powered(&self) -> bool {
-        *self
-            .powered
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.powered.load(Ordering::Relaxed)
     }
 
     pub fn set_powered(&self, powered: bool) {
-        *self
-            .powered
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = powered;
+        self.powered.store(powered, Ordering::Relaxed);
         self.mark_dirty();
     }
 
     #[must_use]
     pub fn structure_pos(&self) -> Vector3<i32> {
-        let x = *self
-            .pos_x
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let y = *self
-            .pos_y
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let z = *self
-            .pos_z
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Vector3::new(x, y, z)
+        Vector3::new(
+            self.pos_x.load(Ordering::Relaxed),
+            self.pos_y.load(Ordering::Relaxed),
+            self.pos_z.load(Ordering::Relaxed),
+        )
     }
 
     pub fn set_structure_pos(&self, pos: Vector3<i32>) {
-        *self
-            .pos_x
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = pos.x;
-        *self
-            .pos_y
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = pos.y;
-        *self
-            .pos_z
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = pos.z;
+        self.pos_x.store(pos.x, Ordering::Relaxed);
+        self.pos_y.store(pos.y, Ordering::Relaxed);
+        self.pos_z.store(pos.z, Ordering::Relaxed);
         self.mark_dirty();
     }
 
     #[must_use]
     pub fn structure_size(&self) -> Vector3<i32> {
-        let x = *self
-            .size_x
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let y = *self
-            .size_y
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let z = *self
-            .size_z
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Vector3::new(x, y, z)
+        Vector3::new(
+            self.size_x.load(Ordering::Relaxed),
+            self.size_y.load(Ordering::Relaxed),
+            self.size_z.load(Ordering::Relaxed),
+        )
     }
 
     pub fn set_structure_size(&self, size: Vector3<i32>) {
-        *self
-            .size_x
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = size.x;
-        *self
-            .size_y
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = size.y;
-        *self
-            .size_z
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = size.z;
+        self.size_x.store(size.x, Ordering::Relaxed);
+        self.size_y.store(size.y, Ordering::Relaxed);
+        self.size_z.store(size.z, Ordering::Relaxed);
         self.mark_dirty();
     }
 
     #[must_use]
     pub fn mirror_value(&self) -> Mirror {
-        let raw = self
-            .mirror
+        let text = self
+            .text
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        mirror_from_name(&raw)
+        mirror_from_name(&text.mirror)
     }
 
     pub fn set_mirror_value(&self, mirror: Mirror) {
-        *self
-            .mirror
+        self.text
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            mirror_to_legacy_name(mirror).to_string();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mirror = mirror_to_legacy_name(mirror).to_string();
         self.mark_dirty();
     }
 
     #[must_use]
     pub fn rotation_value(&self) -> Rotation {
-        let raw = self
-            .rotation
+        let text = self
+            .text
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        rotation_from_name(&raw)
+        rotation_from_name(&text.rotation)
     }
 
     pub fn set_rotation_value(&self, rotation: Rotation) {
-        *self
-            .rotation
+        self.text
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            rotation_to_legacy_name(rotation).to_string();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rotation = rotation_to_legacy_name(rotation).to_string();
         self.mark_dirty();
     }
 
@@ -1074,9 +1064,10 @@ impl StructureBlockBlockEntity {
         );
         let size = self.structure_size();
         let author = self
-            .author
+            .text
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .author
             .clone();
 
         save_structure_from_world(
@@ -1148,18 +1139,9 @@ impl StructureBlockBlockEntity {
         );
         let mirror = self.mirror_value();
         let rotation = self.rotation_value();
-        let integrity = *self
-            .integrity
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let seed = *self
-            .seed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let strict = *self
-            .strict
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let integrity = self.integrity();
+        let seed = self.seed.load(Ordering::Relaxed);
+        let strict = self.strict.load(Ordering::Relaxed);
 
         place_structure_template_in_world(
             world,

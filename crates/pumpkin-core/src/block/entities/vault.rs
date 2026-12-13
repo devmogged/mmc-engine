@@ -2,15 +2,22 @@ use super::BlockEntity;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
+
+#[derive(Default)]
+pub struct VaultData {
+    pub config: Option<NbtCompound>,
+    pub server_data: Option<NbtCompound>,
+    pub shared_data: Option<NbtCompound>,
+    pub rewarded_players: FxHashSet<Uuid>,
+}
+
+type VaultDataSlot = OnceLock<Box<Mutex<VaultData>>>;
 
 pub struct VaultBlockEntity {
     pub position: BlockPos,
-    pub config: Mutex<Option<NbtCompound>>,
-    pub server_data: Mutex<Option<NbtCompound>>,
-    pub shared_data: Mutex<Option<NbtCompound>>,
-    pub rewarded_players: Mutex<FxHashSet<Uuid>>,
+    data: VaultDataSlot,
 }
 
 impl BlockEntity for VaultBlockEntity {
@@ -26,37 +33,43 @@ impl BlockEntity for VaultBlockEntity {
     where
         Self: Sized,
     {
-        Self {
-            position,
-            config: Mutex::new(nbt.get_compound("config").cloned()),
-            server_data: Mutex::new(nbt.get_compound("server_data").cloned()),
-            shared_data: Mutex::new(nbt.get_compound("shared_data").cloned()),
-            rewarded_players: Mutex::new(FxHashSet::default()),
+        let config = nbt.get_compound("config").cloned();
+        let server_data = nbt.get_compound("server_data").cloned();
+        let shared_data = nbt.get_compound("shared_data").cloned();
+        let data = OnceLock::new();
+        if config.is_some() || server_data.is_some() || shared_data.is_some() {
+            let _ = data.set(Box::new(Mutex::new(VaultData {
+                config,
+                server_data,
+                shared_data,
+                rewarded_players: FxHashSet::default(),
+            })));
         }
+        Self { position, data }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(cfg) = self.config.lock()
-            && let Some(cfg) = cfg.as_ref()
-        {
-            nbt.put_compound("config", cfg.clone());
-        }
-        if let Ok(data) = self.server_data.lock()
-            && let Some(data) = data.as_ref()
-        {
-            nbt.put_compound("server_data", data.clone());
-        }
-        if let Ok(shared) = self.shared_data.lock()
-            && let Some(shared) = shared.as_ref()
-        {
-            nbt.put_compound("shared_data", shared.clone());
+        let Some(lock) = self.data.get() else {
+            return;
+        };
+        if let Ok(data) = lock.lock() {
+            if let Some(cfg) = data.config.as_ref() {
+                nbt.put_compound("config", cfg.clone());
+            }
+            if let Some(server) = data.server_data.as_ref() {
+                nbt.put_compound("server_data", server.clone());
+            }
+            if let Some(shared) = data.shared_data.as_ref() {
+                nbt.put_compound("shared_data", shared.clone());
+            }
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(shared) = self.shared_data.try_lock()
-            && let Some(ref shared) = *shared
+        if let Some(lock) = self.data.get()
+            && let Ok(data) = lock.try_lock()
+            && let Some(ref shared) = data.shared_data
         {
             nbt.put_compound("shared_data", shared.clone());
         }
@@ -72,27 +85,40 @@ impl VaultBlockEntity {
     pub const ID: &'static str = "minecraft:vault";
 
     #[must_use]
-    pub fn new(position: BlockPos) -> Self {
+    pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            config: Mutex::new(None),
-            server_data: Mutex::new(None),
-            shared_data: Mutex::new(None),
-            rewarded_players: Mutex::new(FxHashSet::default()),
+            data: OnceLock::new(),
         }
     }
 
+    #[must_use]
     pub fn has_rewarded(&self, player_id: &Uuid) -> bool {
-        self.rewarded_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(player_id)
+        self.data.get().is_some_and(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .rewarded_players
+                .contains(player_id)
+        })
+    }
+
+    #[must_use]
+    pub fn custom_loot_table(&self) -> Option<String> {
+        self.data.get().and_then(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned))
+        })
     }
 
     pub fn mark_rewarded(&self, player_id: Uuid) {
-        self.rewarded_players
+        self.data
+            .get_or_init(|| Box::new(Mutex::new(VaultData::default())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rewarded_players
             .insert(player_id);
     }
 }
