@@ -460,16 +460,15 @@ impl LivingEntity {
         item_stack: ItemStack,
         slot: Option<EquipmentSlot>,
     ) {
-        {
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cold = guard.get_or_insert_with(Box::default);
-            cold.auto_spin_attack_ticks = activation_ticks;
-            cold.auto_spin_attack_dmg = dmg;
-            cold.auto_spin_attack_item_stack = Some((item_stack, slot));
-        }
+        let mut guard = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cold = guard.get_or_insert_with(Box::default);
+        cold.auto_spin_attack_ticks = activation_ticks;
+        cold.auto_spin_attack_dmg = dmg;
+        cold.auto_spin_attack_item_stack = Some((item_stack, slot));
+        drop(guard);
         if activation_ticks > 0 {
             self.cold_active.fetch_or(Self::COLD_AUTO_SPIN, Relaxed);
         } else {
@@ -965,36 +964,33 @@ impl LivingEntity {
 
     fn set_last_hurt_by_mob_at(&self, attacker: Option<(&dyn EntityBase, i64)>) {
         let tick = self.entity.tick_count.load(Relaxed);
-        match attacker {
-            Some((attacker, game_time)) => {
-                let entity = attacker.get_entity();
-                let mut guard = self
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let cold = guard.get_or_insert_with(Box::default);
-                cold.last_hurt_by_mob = Some(LastHurtByMob {
-                    uuid: entity.entity_uuid,
-                    entity_id: entity.entity_id,
-                    game_time,
-                });
-                cold.last_hurt_by_mob_timestamp = tick;
-                self.cold_active.fetch_or(Self::COLD_HURT_BY_MOB, Relaxed);
+        if let Some((attacker, game_time)) = attacker {
+            let entity = attacker.get_entity();
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cold = guard.get_or_insert_with(Box::default);
+            cold.last_hurt_by_mob = Some(LastHurtByMob {
+                uuid: entity.entity_uuid,
+                entity_id: entity.entity_id,
+                game_time,
+            });
+            cold.last_hurt_by_mob_timestamp = tick;
+            self.cold_active.fetch_or(Self::COLD_HURT_BY_MOB, Relaxed);
+        } else {
+            if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
+                return;
             }
-            None => {
-                if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
-                    return;
-                }
-                self.cold_active.fetch_and(!Self::COLD_HURT_BY_MOB, Relaxed);
-                if let Some(cold) = self
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_deref_mut()
-                {
-                    cold.last_hurt_by_mob = None;
-                    cold.last_hurt_by_mob_timestamp = tick;
-                }
+            self.cold_active.fetch_and(!Self::COLD_HURT_BY_MOB, Relaxed);
+            if let Some(cold) = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref_mut()
+            {
+                cold.last_hurt_by_mob = None;
+                cold.last_hurt_by_mob_timestamp = tick;
             }
         }
     }
@@ -5562,15 +5558,14 @@ impl LivingEntity {
             && let Some(living) = attacker.get_living_entity()
         {
             let game_time = self.game_time();
-            {
-                let mut guard = living
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.get_or_insert_with(Box::default).last_hurt_mob =
-                    Some((self.entity.entity_id, game_time));
-                living.cold_active.fetch_or(Self::COLD_HURT_MOB, Relaxed);
-            }
+            let mut guard = living
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.get_or_insert_with(Box::default).last_hurt_mob =
+                Some((self.entity.entity_id, game_time));
+            drop(guard);
+            living.cold_active.fetch_or(Self::COLD_HURT_MOB, Relaxed);
             living
                 .last_attacking_id
                 .store(self.entity.entity_id, Relaxed);
@@ -5814,17 +5809,15 @@ impl LivingEntity {
                     CustomStatistic::DamageDealt as i32,
                     (dmg_to_health * 10.0).round() as i32,
                 );
-                {
-                    let mut guard = self
-                        .cold
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let cold = guard.get_or_insert_with(Box::default);
-                    cold.last_hurt_by_player = Some(attacker_player.gameprofile.id);
-                    cold.last_hurt_by_player_memory_time = LAST_HURT_BY_PLAYER_MEMORY_TIME;
-                    self.cold_active
-                        .fetch_or(Self::COLD_HURT_BY_PLAYER, Relaxed);
-                }
+                let mut guard = self
+                    .cold
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let cold = guard.get_or_insert_with(Box::default);
+                cold.last_hurt_by_player = Some(attacker_player.gameprofile.id);
+                cold.last_hurt_by_player_memory_time = LAST_HURT_BY_PLAYER_MEMORY_TIME;
+                self.cold_active
+                    .fetch_or(Self::COLD_HURT_BY_PLAYER, Relaxed);
             }
         }
 
