@@ -118,6 +118,21 @@ fn get_redstone_power_no_dust_inner(
 }
 
 fn has_strong_power(world: &World, pos: &BlockPos, dust_power: bool) -> bool {
+    if let Some(ids) = world.get_cardinal_neighbor_state_ids(pos) {
+        for (i, side) in BlockDirection::all().iter().enumerate() {
+            let id = ids[i];
+            let state = id.to_state();
+            if state.is_air() {
+                continue;
+            }
+            let block = Block::from_state_id(id);
+            let side_pos = pos.offset(side.to_offset());
+            if get_strong_power(block, state, world, &side_pos, *side, dust_power) > 0 {
+                return true;
+            }
+        }
+        return false;
+    }
     for side in BlockDirection::all() {
         let side_pos = pos.offset(side.to_offset());
         let (block, state) = world.get_block_and_state(&side_pos);
@@ -139,6 +154,27 @@ fn get_max_strong_power_except(
     except: Option<BlockDirection>,
 ) -> u8 {
     let mut max_power = 0;
+    if let Some(ids) = world.get_cardinal_neighbor_state_ids(pos) {
+        for (i, side) in BlockDirection::all().iter().enumerate() {
+            if except == Some(*side) {
+                continue;
+            }
+            let id = ids[i];
+            let state = id.to_state();
+            if state.is_air() {
+                continue;
+            }
+            let block = Block::from_state_id(id);
+            let side_pos = pos.offset(side.to_offset());
+            max_power = max_power.max(get_strong_power(
+                block, state, world, &side_pos, *side, dust_power,
+            ));
+            if max_power >= SIGNAL_MAX {
+                return SIGNAL_MAX;
+            }
+        }
+        return max_power;
+    }
     for side in BlockDirection::all() {
         if except == Some(side) {
             continue;
@@ -157,6 +193,24 @@ fn get_max_strong_power_except(
 
 pub fn get_max_weak_power(world: &World, pos: &BlockPos, dust_power: bool) -> u8 {
     let mut max_power = 0;
+    if let Some(ids) = world.get_cardinal_neighbor_state_ids(pos) {
+        for (i, side) in BlockDirection::all().iter().enumerate() {
+            let id = ids[i];
+            let state = id.to_state();
+            if state.is_air() {
+                continue;
+            }
+            let block = Block::from_state_id(id);
+            let side_pos = pos.offset(side.to_offset());
+            max_power = max_power.max(get_weak_power(
+                block, state, world, &side_pos, *side, dust_power,
+            ));
+            if max_power >= SIGNAL_MAX {
+                return SIGNAL_MAX;
+            }
+        }
+        return max_power;
+    }
     for side in BlockDirection::all() {
         let side_pos = pos.offset(side.to_offset());
         let (block, state) = world.get_block_and_state(&side_pos);

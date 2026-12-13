@@ -10161,6 +10161,105 @@ impl World {
         })
     }
 
+    /// Reads the `BlockStateId`s of all 6 cardinal neighbors of `pos` (in `BlockDirection::all()`
+    /// order) under a single `block_sections.read()` lock when `pos` is strictly interior to its
+    /// chunk (`1..=14` in X and Z). Returns `None` on chunk boundaries or unloaded chunks.
+    #[inline]
+    pub(crate) fn get_cardinal_neighbor_state_ids(
+        &self,
+        pos: &BlockPos,
+    ) -> Option<[BlockStateId; 6]> {
+        let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
+        let lx = rel.x as usize;
+        let lz = rel.z as usize;
+        if !(1..=14).contains(&lx) || !(1..=14).contains(&lz) {
+            return None;
+        }
+        self.with_cached_chunk(&chunk_pos, |chunk| {
+            let min_y = chunk.section.min_y;
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let read_at = |x: usize, y: i32, z: usize| -> BlockStateId {
+                let y_off = y - min_y;
+                if y_off < 0 {
+                    return Block::AIR.default_state.id;
+                }
+                let sec = (y_off as usize) >> 4;
+                sections.get(sec).map_or(Block::AIR.default_state.id, |s| {
+                    s.get(x, (y_off as usize) & 15, z)
+                })
+            };
+            let mut out = [Block::AIR.default_state.id; 6];
+            for (i, dir) in BlockDirection::all().iter().enumerate() {
+                let off = dir.to_offset();
+                out[i] = read_at(
+                    (lx as i32 + off.x) as usize,
+                    rel.y + off.y,
+                    (lz as i32 + off.z) as usize,
+                );
+            }
+            out
+        })
+    }
+
+    /// Reads `(up, down, horiz[4], horiz_up[4], horiz_down[4])` around `pos` (in
+    /// `BlockDirection::horizontal()` order) under a single `block_sections.read()` lock when
+    /// `pos` is strictly interior (`1..=14` in X and Z).
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn get_wire_neighborhood_state_ids(
+        &self,
+        pos: &BlockPos,
+    ) -> Option<(
+        BlockStateId,
+        BlockStateId,
+        [BlockStateId; 4],
+        [BlockStateId; 4],
+        [BlockStateId; 4],
+    )> {
+        let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
+        let lx = rel.x as usize;
+        let lz = rel.z as usize;
+        if !(1..=14).contains(&lx) || !(1..=14).contains(&lz) {
+            return None;
+        }
+        self.with_cached_chunk(&chunk_pos, |chunk| {
+            let min_y = chunk.section.min_y;
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let read_at = |x: usize, y: i32, z: usize| -> BlockStateId {
+                let y_off = y - min_y;
+                if y_off < 0 {
+                    return Block::AIR.default_state.id;
+                }
+                let sec = (y_off as usize) >> 4;
+                sections.get(sec).map_or(Block::AIR.default_state.id, |s| {
+                    s.get(x, (y_off as usize) & 15, z)
+                })
+            };
+            let up = read_at(lx, rel.y + 1, lz);
+            let down = read_at(lx, rel.y - 1, lz);
+            let mut horiz = [Block::AIR.default_state.id; 4];
+            let mut horiz_up = [Block::AIR.default_state.id; 4];
+            let mut horiz_down = [Block::AIR.default_state.id; 4];
+            for (i, dir) in BlockDirection::horizontal().iter().enumerate() {
+                let off = dir.to_offset();
+                let nx = (lx as i32 + off.x) as usize;
+                let nz = (lz as i32 + off.z) as usize;
+                horiz[i] = read_at(nx, rel.y, nz);
+                horiz_up[i] = read_at(nx, rel.y + 1, nz);
+                horiz_down[i] = read_at(nx, rel.y - 1, nz);
+            }
+            (up, down, horiz, horiz_up, horiz_down)
+        })
+    }
+
     /// Writes the state into the loaded chunk
     fn write_block_state_if(
         &self,

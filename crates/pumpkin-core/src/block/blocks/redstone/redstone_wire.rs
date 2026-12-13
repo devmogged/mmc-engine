@@ -379,6 +379,45 @@ fn for_each_outgoing_wire_neighbor(
     src: &BlockPos,
     mut f: impl FnMut(BlockPos, RedstoneWireProperties),
 ) {
+    if let Some((up_id, down_id, horiz_ids, horiz_up_ids, horiz_down_ids)) =
+        world.get_wire_neighborhood_state_ids(src)
+    {
+        let is_up_solid = up_id.to_state().is_solid_block();
+        let is_down_solid = down_id.to_state().is_solid_block();
+        for (i, direction) in BlockDirection::horizontal().iter().enumerate() {
+            let neighbor_pos = src.offset(direction.to_offset());
+            let neighbor_id = horiz_ids[i];
+            let neighbor_block = Block::from_state_id(neighbor_id);
+            let neighbor_state = neighbor_id.to_state();
+
+            if neighbor_block == &Block::REDSTONE_WIRE {
+                f(
+                    neighbor_pos,
+                    RedstoneWireProperties::from_state_id(neighbor_id),
+                );
+            }
+            if !is_up_solid && !neighbor_state.is_air() && neighbor_block != &Block::REDSTONE_WIRE {
+                let up_id = horiz_up_ids[i];
+                if Block::from_state_id(up_id) == &Block::REDSTONE_WIRE {
+                    f(
+                        neighbor_pos.up(),
+                        RedstoneWireProperties::from_state_id(up_id),
+                    );
+                }
+            }
+            if is_down_solid && !neighbor_state.is_solid_block() {
+                let down_id = horiz_down_ids[i];
+                if Block::from_state_id(down_id) == &Block::REDSTONE_WIRE {
+                    f(
+                        neighbor_pos.down(),
+                        RedstoneWireProperties::from_state_id(down_id),
+                    );
+                }
+            }
+        }
+        return;
+    }
+
     let is_up_solid = world.get_block_state(&src.up()).is_solid_block();
     let is_down_solid = world.get_block_state(&src.down()).is_solid_block();
 
@@ -420,6 +459,10 @@ fn for_each_outgoing_wire_neighbor(
 
 /// Computes `max(block_signal, incoming_wire_signal)` in a single pass over `pos`'s neighbors,
 /// optionally excluding wires in `excluded` from incoming wire signal.
+#[expect(
+    clippy::too_many_lines,
+    reason = "interior single-lock fast path plus border fallback"
+)]
 fn get_combined_signal(
     world: &World,
     pos: &BlockPos,
@@ -427,6 +470,101 @@ fn get_combined_signal(
 ) -> u8 {
     if WIRE_POWER_HOOK.get().is_some_and(|hook| hook(world, pos)) {
         return 15;
+    }
+
+    if let Some((up_id, down_id, horiz_ids, horiz_up_ids, horiz_down_ids)) =
+        world.get_wire_neighborhood_state_ids(pos)
+    {
+        let up_pos = pos.up();
+        let up_block = Block::from_state_id(up_id);
+        let up_state = up_id.to_state();
+        let is_up_conductor = up_state.is_solid_block();
+        let mut max_block_signal = get_redstone_power_no_dust_from_wire(
+            up_block,
+            up_state,
+            world,
+            up_pos,
+            BlockDirection::Up,
+        );
+        if max_block_signal == 15 {
+            return 15;
+        }
+
+        let down_pos = pos.down();
+        let down_block = Block::from_state_id(down_id);
+        let down_state = down_id.to_state();
+        let down_signal = get_redstone_power_no_dust_from_wire(
+            down_block,
+            down_state,
+            world,
+            down_pos,
+            BlockDirection::Down,
+        );
+        if down_signal == 15 {
+            return 15;
+        }
+        max_block_signal = max_block_signal.max(down_signal);
+
+        let mut max_wire_signal = 0u8;
+        for (i, direction) in BlockDirection::horizontal().iter().enumerate() {
+            let neighbor_pos = pos.offset(direction.to_offset());
+            let neighbor_id = horiz_ids[i];
+            let neighbor_block = Block::from_state_id(neighbor_id);
+            let neighbor_state = neighbor_id.to_state();
+
+            if neighbor_block == &Block::REDSTONE_WIRE {
+                if !excluded.is_some_and(|map| map.contains_key(&neighbor_pos)) {
+                    let wire = RedstoneWireProperties::from_state_id(neighbor_id);
+                    max_wire_signal = max_wire_signal.max(wire.power);
+                }
+                if max_block_signal < 14 && max_wire_signal < 15 {
+                    let neighbor_down_pos = neighbor_pos.down();
+                    if !excluded.is_some_and(|map| map.contains_key(&neighbor_down_pos)) {
+                        let d_id = horiz_down_ids[i];
+                        if Block::from_state_id(d_id) == &Block::REDSTONE_WIRE {
+                            let wire = RedstoneWireProperties::from_state_id(d_id);
+                            max_wire_signal = max_wire_signal.max(wire.power);
+                        }
+                    }
+                }
+            } else {
+                let signal = get_redstone_power_no_dust_from_wire(
+                    neighbor_block,
+                    neighbor_state,
+                    world,
+                    neighbor_pos,
+                    direction.to_block_direction(),
+                );
+                if signal == 15 {
+                    return 15;
+                }
+                max_block_signal = max_block_signal.max(signal);
+
+                if max_block_signal < 14 && max_wire_signal < 15 {
+                    if !is_up_conductor && neighbor_state.is_solid_block() {
+                        let neighbor_up_pos = neighbor_pos.up();
+                        if !excluded.is_some_and(|map| map.contains_key(&neighbor_up_pos)) {
+                            let u_id = horiz_up_ids[i];
+                            if Block::from_state_id(u_id) == &Block::REDSTONE_WIRE {
+                                let wire = RedstoneWireProperties::from_state_id(u_id);
+                                max_wire_signal = max_wire_signal.max(wire.power);
+                            }
+                        }
+                    } else if !neighbor_state.is_solid_block() {
+                        let neighbor_down_pos = neighbor_pos.down();
+                        if !excluded.is_some_and(|map| map.contains_key(&neighbor_down_pos)) {
+                            let d_id = horiz_down_ids[i];
+                            if Block::from_state_id(d_id) == &Block::REDSTONE_WIRE {
+                                let wire = RedstoneWireProperties::from_state_id(d_id);
+                                max_wire_signal = max_wire_signal.max(wire.power);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return max_block_signal.max(max_wire_signal.saturating_sub(1));
     }
 
     let up_pos = pos.up();
