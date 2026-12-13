@@ -101,12 +101,7 @@ const fn to_wasm_dye_color(color: InternalDyeColor) -> DyeColor {
 
 fn to_wasm_sign_text(text: &InternalText) -> SignText {
     SignText {
-        messages: text
-            .messages
-            .lock_ignore_poison()
-            .clone()
-            .map(str::into_string)
-            .to_vec(),
+        messages: text.get_messages(false).map(str::into_string).to_vec(),
         color: to_wasm_dye_color(text.get_color()),
         has_glowing_text: text.has_glowing_text.load(Ordering::Relaxed),
     }
@@ -414,8 +409,8 @@ impl HostSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.front_text.set_color(new_text.get_color());
-        (*sign.front_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.front_text
+            .set_raw_and_filtered(new_text.get_messages(false));
         Ok(())
     }
 
@@ -435,8 +430,8 @@ impl HostSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.back_text.set_color(new_text.get_color());
-        (*sign.back_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.back_text
+            .set_raw_and_filtered(new_text.get_messages(false));
         Ok(())
     }
 
@@ -637,8 +632,8 @@ impl HostHangingSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.front_text.set_color(new_text.get_color());
-        (*sign.front_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.front_text
+            .set_raw_and_filtered(new_text.get_messages(false));
         Ok(())
     }
 
@@ -661,8 +656,8 @@ impl HostHangingSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.back_text.set_color(new_text.get_color());
-        (*sign.back_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.back_text
+            .set_raw_and_filtered(new_text.get_messages(false));
         Ok(())
     }
 
