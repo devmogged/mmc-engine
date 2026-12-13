@@ -1,7 +1,13 @@
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    io::Write,
+    path::Path,
+};
 
+use flate2::{Compression, write::GzEncoder};
 use proc_macro2::TokenStream;
-use quote::{ToTokens, quote};
+use quote::quote;
 use serde::Deserialize;
 
 /// Deserialized recipe entry from `recipes.json`, tagged by the `"type"` field.
@@ -191,24 +197,6 @@ pub struct SmithingTransformRecipeStruct {
     result: RecipeResultStruct,
 }
 
-impl ToTokens for SmithingTransformRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let template = self.template.to_token_stream();
-        let base = self.base.to_token_stream();
-        let addition = self.addition.to_token_stream();
-        let result = self.result.to_token_stream();
-
-        tokens.extend(quote! {
-            SmithingTransformRecipe {
-                template: #template,
-                base: #base,
-                addition: #addition,
-                result: #result,
-            }
-        });
-    }
-}
-
 /// Deserialized smithing table armor-trim recipe.
 #[derive(Deserialize)]
 pub struct SmithingTrimRecipeStruct {
@@ -216,24 +204,6 @@ pub struct SmithingTrimRecipeStruct {
     base: RecipeIngredientTypes,
     addition: RecipeIngredientTypes,
     pattern: String,
-}
-
-impl ToTokens for SmithingTrimRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let template = self.template.to_token_stream();
-        let base = self.base.to_token_stream();
-        let addition = self.addition.to_token_stream();
-        let pattern = &self.pattern;
-
-        tokens.extend(quote! {
-            SmithingTrimRecipe {
-                template: #template,
-                base: #base,
-                addition: #addition,
-                pattern: #pattern,
-            }
-        });
-    }
 }
 
 /// Deserialized stonecutter recipe.
@@ -245,27 +215,6 @@ pub struct StonecuttingRecipeStruct {
     ingredient: RecipeIngredientTypes,
     /// The item produced by this recipe.
     result: RecipeResultStruct,
-}
-
-impl StonecuttingRecipeStruct {
-    fn to_tokens_with_id(&self, id: &str) -> TokenStream {
-        let group = if let Some(group) = &self.group {
-            quote! { Some(#group) }
-        } else {
-            quote! { None }
-        };
-        let ingredient = self.ingredient.to_token_stream();
-        let result = self.result.to_token_stream();
-
-        quote! {
-            StonecutterRecipe {
-                recipe_id: #id,
-                group: #group,
-                ingredient: #ingredient,
-                result: #result,
-            }
-        }
-    }
 }
 
 /// Deserialized cooking recipe (furnace, blast furnace, smoker, or campfire).
@@ -283,101 +232,6 @@ pub struct CookingRecipeStruct {
     experience: f32,
     /// The item produced by this recipe.
     result: RecipeResultStruct,
-}
-
-impl CookingRecipeStruct {
-    /// Generate a recipe ID based on result, ingredient, and cooking type
-    /// Format: minecraft:{result}_from_{`cooking_type`}_{ingredient}
-    fn generate_recipe_id(&self, cooking_type: &str) -> String {
-        let result_id = self.result.id.as_deref().unwrap_or("air");
-        let result_name = result_id.strip_prefix("minecraft:").unwrap_or(result_id);
-        let ingredient_name = match &self.ingredient {
-            RecipeIngredientTypes::Simple(s) => {
-                if s.starts_with('#') {
-                    // Tagged ingredient - strip # and replace : with _
-                    s.strip_prefix('#').unwrap_or(s).replace(':', "_")
-                } else {
-                    s.strip_prefix("minecraft:").unwrap_or(s).to_string()
-                }
-            }
-            RecipeIngredientTypes::OneOf(items) => {
-                // Use first item for ID generation
-                items
-                    .first()
-                    .map_or("unknown", |s| s.strip_prefix("minecraft:").unwrap_or(s))
-                    .to_string()
-            }
-        };
-        format!("minecraft:{result_name}_from_{cooking_type}_{ingredient_name}")
-    }
-
-    /// Emits the cooking-recipe struct fields including the provided `recipe_id`.
-    ///
-    /// # Arguments
-    /// – `tokens` – the token stream to extend.
-    /// – `recipe_id` – the pre-generated vanilla-format recipe ID string.
-    fn to_tokens_with_id(
-        &self,
-        tokens: &mut TokenStream,
-        recipe_id: &str,
-        default_cookingtime: i32,
-    ) {
-        let category = match &self.category {
-            Some(category) => category.to_token_stream(),
-            None => RecipeCategoryTypes::Misc.to_token_stream(),
-        };
-        let group = if let Some(group) = &self.group {
-            quote! { Some(#group) }
-        } else {
-            quote! { None }
-        };
-        let ingredient = self.ingredient.to_token_stream();
-        let cookingtime = self
-            .cookingtime
-            .unwrap_or(default_cookingtime)
-            .to_token_stream();
-        let experience = self.experience.to_token_stream();
-        let result = self.result.to_token_stream();
-
-        tokens.extend(quote! {
-                recipe_id: #recipe_id,
-                category: #category,
-                group: #group,
-                ingredient: #ingredient,
-                cookingtime: #cookingtime,
-                experience: #experience,
-                result: #result,
-        });
-    }
-}
-
-impl ToTokens for CookingRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let category = match &self.category {
-            Some(category) => category.to_token_stream(),
-            None => RecipeCategoryTypes::Misc.to_token_stream(),
-        };
-        let group = if let Some(group) = &self.group {
-            quote! { Some(#group) }
-        } else {
-            quote! { None }
-        };
-        let ingredient = self.ingredient.to_token_stream();
-        let cookingtime = self.cookingtime.unwrap_or(200).to_token_stream();
-        let experience = self.experience.to_token_stream();
-        let result = self.result.to_token_stream();
-
-        tokens.extend(quote! {
-            //CookingRecipeType::Blasting,CampfireCooking,Smelting,Smoking{
-                category: #category,
-                group: #group,
-                ingredient: #ingredient,
-                cookingtime: #cookingtime,
-                experience: #experience,
-                result: #result,
-            //}
-        });
-    }
 }
 
 /// Vanilla `ShapedRecipePattern.shrink`.
@@ -424,42 +278,6 @@ pub struct CraftingShapedRecipeStruct {
     result: RecipeResultStruct,
 }
 
-impl ToTokens for CraftingShapedRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let category = match &self.category {
-            Some(category) => category.to_token_stream(),
-            None => RecipeCategoryTypes::Misc.to_token_stream(),
-        };
-        let group = if let Some(group) = &self.group {
-            quote! { Some(#group) }
-        } else {
-            quote! { None }
-        };
-        let show_notification = self.show_notification.unwrap_or(true);
-        let key = self
-            .key
-            .iter()
-            .map(|(key, ingredient)| {
-                let key = key.chars().next().unwrap();
-                quote! { (#key, #ingredient) }
-            })
-            .collect::<Vec<_>>();
-        let pattern = shrink(&self.pattern);
-        let result = self.result.to_token_stream();
-
-        tokens.extend(quote! {
-            CraftingRecipeTypes::CraftingShaped {
-                category: #category,
-                group: #group,
-                show_notification: #show_notification,
-                key: &[#(#key),*],
-                pattern: &[#(#pattern),*],
-                result: #result,
-            }
-        });
-    }
-}
-
 /// Deserialized shapeless crafting recipe.
 #[derive(Deserialize)]
 pub struct CraftingShapelessRecipeStruct {
@@ -471,35 +289,6 @@ pub struct CraftingShapelessRecipeStruct {
     ingredients: Vec<RecipeIngredientTypes>,
     /// The item produced by this recipe.
     result: RecipeResultStruct,
-}
-
-impl ToTokens for CraftingShapelessRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let category = match &self.category {
-            Some(category) => category.to_token_stream(),
-            None => RecipeCategoryTypes::Misc.to_token_stream(),
-        };
-        let group = if let Some(group) = &self.group {
-            quote! { Some(#group) }
-        } else {
-            quote! { None }
-        };
-        let ingredients = self
-            .ingredients
-            .iter()
-            .map(quote::ToTokens::to_token_stream)
-            .collect::<Vec<_>>();
-        let result = self.result.to_token_stream();
-
-        tokens.extend(quote! {
-            CraftingRecipeTypes::CraftingShapeless {
-                category: #category,
-                group: #group,
-                ingredients: &[#(#ingredients),*],
-                result: #result,
-            }
-        });
-    }
 }
 
 /// Deserialized transmute crafting recipe (copies components from input to result).
@@ -523,59 +312,11 @@ pub struct CraftingTransmuteRecipeStruct {
     result: RecipeResultStruct,
 }
 
-impl ToTokens for CraftingTransmuteRecipeStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let category = match &self.category {
-            Some(category) => category.to_token_stream(),
-            None => RecipeCategoryTypes::Misc.to_token_stream(),
-        };
-        let group = if let Some(group) = &self.group {
-            quote! { Some(#group) }
-        } else {
-            quote! { None }
-        };
-        let input = self.input.to_token_stream();
-        let material = self.material.to_token_stream();
-        let (min_mat, max_mat) = self
-            .material_count
-            .map_or((1u8, 1u8), |b| b.to_u8_range(1, 8));
-        let add_material_count_to_result = self.add_material_count_to_result;
-        let result = self.result.to_token_stream();
-
-        tokens.extend(quote! {
-            CraftingRecipeTypes::CraftingTransmute {
-                category: #category,
-                group: #group,
-                input: #input,
-                material: #material,
-                material_count: (#min_mat, #max_mat),
-                add_material_count_to_result: #add_material_count_to_result,
-                result: #result,
-            }
-        });
-    }
-}
-
 /// Deserialized decorated-pot crafting recipe.
 #[derive(Deserialize)]
 pub struct CraftingDecoratedPotStruct {
     /// UI category for this recipe.
     category: Option<RecipeCategoryTypes>,
-}
-
-impl ToTokens for CraftingDecoratedPotStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let category = match &self.category {
-            Some(category) => category.to_token_stream(),
-            None => RecipeCategoryTypes::Misc.to_token_stream(),
-        };
-
-        tokens.extend(quote! {
-            CraftingRecipeTypes::CraftingDecoratedPot {
-                category: #category,
-            }
-        });
-    }
 }
 
 /// Deserialized recipe result specifying the output item and count.
@@ -630,26 +371,6 @@ fn result_component_tokens(name: &str, value: &serde_json::Value) -> TokenStream
     }
 }
 
-impl ToTokens for RecipeResultStruct {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let id = self.id.as_deref().unwrap_or("minecraft:air");
-        let count = self.count.unwrap_or(1).to_token_stream();
-        let components = self
-            .components
-            .iter()
-            .flatten()
-            .map(|(name, value)| result_component_tokens(name, value));
-
-        tokens.extend(quote! {
-            RecipeResultStruct {
-                id: #id,
-                count: #count,
-                components: &[#(#components),*],
-            }
-        });
-    }
-}
-
 /// Deserialized recipe ingredient, which is either a single item/tag or a list of alternatives.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -660,31 +381,8 @@ pub enum RecipeIngredientTypes {
     OneOf(Vec<String>),
 }
 
-impl ToTokens for RecipeIngredientTypes {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let name = match self {
-            Self::Simple(ingredient) => {
-                if ingredient.starts_with('#') {
-                    quote! { RecipeIngredientTypes::Tagged(#ingredient) }
-                } else {
-                    quote! { RecipeIngredientTypes::Simple(#ingredient) }
-                }
-            }
-            Self::OneOf(ingredients) => {
-                let ingredients = ingredients
-                    .iter()
-                    .map(quote::ToTokens::to_token_stream)
-                    .collect::<Vec<_>>();
-                quote! { RecipeIngredientTypes::OneOf(&[#(#ingredients),*]) }
-            }
-        };
-
-        tokens.extend(name);
-    }
-}
-
 /// Deserialized recipe UI category used to group recipes in the recipe book.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy)]
 pub enum RecipeCategoryTypes {
     /// Equipment recipes (tools, weapons, armor).
     #[serde(rename = "equipment")]
@@ -706,34 +404,135 @@ pub enum RecipeCategoryTypes {
     Blocks,
 }
 
-impl ToTokens for RecipeCategoryTypes {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        let name = match self {
-            Self::Equipment => {
-                quote! { RecipeCategoryTypes::Equipment }
-            }
-            Self::Building => {
-                quote! { RecipeCategoryTypes::Building }
-            }
-            Self::Restone => {
-                quote! { RecipeCategoryTypes::Restone }
-            }
-            Self::Misc => {
-                quote! { RecipeCategoryTypes::Misc }
-            }
-            Self::Food => {
-                quote! { RecipeCategoryTypes::Food }
-            }
-            Self::Blocks => {
-                quote! { RecipeCategoryTypes::Blocks }
-            }
-        };
-
-        tokens.extend(name);
+impl RecipeCategoryTypes {
+    const fn to_u8(self) -> u8 {
+        match self {
+            Self::Equipment => 0,
+            Self::Building => 1,
+            Self::Restone => 2,
+            Self::Misc => 3,
+            Self::Food => 4,
+            Self::Blocks => 5,
+        }
     }
 }
 
-/// Reads recipe JSON files from the 26.2 datapack and emits the complete recipe constants and helpers `TokenStream`.
+struct StringPool {
+    strings: Vec<String>,
+    index: HashMap<String, u16>,
+}
+
+impl StringPool {
+    fn new() -> Self {
+        Self {
+            strings: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    fn intern(&mut self, s: &str) -> u16 {
+        if let Some(&id) = self.index.get(s) {
+            return id;
+        }
+        let id = u16::try_from(self.strings.len()).expect("recipe string pool overflow");
+        assert!(id != u16::MAX, "recipe string pool hit sentinel u16::MAX");
+        self.strings.push(s.to_owned());
+        self.index.insert(s.to_owned(), id);
+        id
+    }
+}
+
+fn push_u16(buf: &mut Vec<u8>, v: u16) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_i32(buf: &mut Vec<u8>, v: i32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_f32(buf: &mut Vec<u8>, v: f32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_opt_str(buf: &mut Vec<u8>, pool: &mut StringPool, s: Option<&str>) {
+    match s {
+        Some(val) => push_u16(buf, pool.intern(val)),
+        None => push_u16(buf, u16::MAX),
+    }
+}
+
+fn push_ingredient(buf: &mut Vec<u8>, pool: &mut StringPool, ing: &RecipeIngredientTypes) {
+    match ing {
+        RecipeIngredientTypes::Simple(s) => {
+            if s.starts_with('#') {
+                buf.push(1);
+            } else {
+                buf.push(0);
+            }
+            push_u16(buf, pool.intern(s));
+        }
+        RecipeIngredientTypes::OneOf(items) => {
+            buf.push(2);
+            let len = u16::try_from(items.len()).expect("OneOf ingredient list too long");
+            push_u16(buf, len);
+            for item in items {
+                push_u16(buf, pool.intern(item));
+            }
+        }
+    }
+}
+
+fn push_result(
+    buf: &mut Vec<u8>,
+    pool: &mut StringPool,
+    component_entries: &mut Vec<TokenStream>,
+    result: &RecipeResultStruct,
+) {
+    let id = result.id.as_deref().unwrap_or("minecraft:air");
+    let count = result.count.unwrap_or(1);
+    let comp_idx = match &result.components {
+        Some(map) if !map.is_empty() => {
+            let comps: Vec<TokenStream> = map
+                .iter()
+                .map(|(name, value)| result_component_tokens(name, value))
+                .collect();
+            let idx = u16::try_from(component_entries.len()).expect("too many recipe components");
+            component_entries.push(quote! { &[#(#comps),*] });
+            idx
+        }
+        _ => 0,
+    };
+    push_u16(buf, pool.intern(id));
+    buf.push(count);
+    push_u16(buf, comp_idx);
+}
+
+fn push_cooking(
+    buf: &mut Vec<u8>,
+    pool: &mut StringPool,
+    component_entries: &mut Vec<TokenStream>,
+    kind: u8,
+    recipe_id: &str,
+    recipe: &CookingRecipeStruct,
+    default_cookingtime: i32,
+) {
+    buf.push(kind);
+    push_u16(buf, pool.intern(recipe_id));
+    buf.push(recipe.category.unwrap_or(RecipeCategoryTypes::Misc).to_u8());
+    push_opt_str(buf, pool, recipe.group.as_deref());
+    push_ingredient(buf, pool, &recipe.ingredient);
+    push_i32(buf, recipe.cookingtime.unwrap_or(default_cookingtime));
+    push_f32(buf, recipe.experience);
+    push_result(buf, pool, component_entries, &recipe.result);
+}
+
+/// Reads recipe JSON files from the 26.2 datapack, writes a deduplicated gzipped binary archive,
+/// and emits the lazy-decoded recipe statics and helpers `TokenStream`.
+#[expect(clippy::too_many_lines)]
 pub fn build() -> TokenStream {
     let dir = crate::asset_path("datapack/data/minecraft/recipe");
     let mut recipes_assets: BTreeMap<String, RecipeTypes> = BTreeMap::new();
@@ -754,218 +553,400 @@ pub fn build() -> TokenStream {
         recipes_assets.insert(key, recipe);
     }
 
-    let mut crafting_recipes = Vec::new();
-    let mut crafting_recipe_ids = Vec::new();
-    let mut cooking_recipes = Vec::new();
-    let mut stonecutting_recipes = Vec::new();
-    let mut smithing_trim_recipes = Vec::new();
-    let mut smithing_transform_recipes = Vec::new();
+    let mut pool = StringPool::new();
+    // Index 0 is always empty `&[]`.
+    let mut component_entries: Vec<TokenStream> = vec![quote! { &[] }];
 
-    for (recipe_id, recipe) in recipes_assets {
-        let previous_crafting_count = crafting_recipes.len();
+    let mut crafting_buf = Vec::new();
+    let mut crafting_count: u32 = 0;
+    let mut crafting_ids_buf = Vec::new();
+    let mut cooking_buf = Vec::new();
+    let mut cooking_count: u32 = 0;
+    let mut stonecutting_buf = Vec::new();
+    let mut stonecutting_count: u32 = 0;
+    let mut smithing_trim_buf = Vec::new();
+    let mut smithing_trim_count: u32 = 0;
+    let mut smithing_transform_buf = Vec::new();
+    let mut smithing_transform_count: u32 = 0;
+
+    for (recipe_id, recipe) in &recipes_assets {
+        let prev_crafting = crafting_count;
         match recipe {
-            RecipeTypes::Blasting(recipe) => {
-                let mut common_cooking_token = TokenStream::new();
-                recipe.to_tokens_with_id(&mut common_cooking_token, &recipe_id, 100);
-                let blasting_token = quote! {
-                    CookingRecipeType::Blasting (CookingRecipe {
-                        #common_cooking_token
-                    })
-                };
-                cooking_recipes.push(blasting_token);
+            RecipeTypes::Blasting(r) => {
+                push_cooking(
+                    &mut cooking_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    0,
+                    recipe_id,
+                    r,
+                    100,
+                );
+                cooking_count += 1;
             }
-            RecipeTypes::CampfireCooking(recipe) => {
-                let mut common_cooking_token = TokenStream::new();
-                recipe.to_tokens_with_id(&mut common_cooking_token, &recipe_id, 100);
-                let campfire_token = quote! {
-                    CookingRecipeType::CampfireCooking (CookingRecipe {
-                        #common_cooking_token
-                    })
-                };
-                cooking_recipes.push(campfire_token);
+            RecipeTypes::Smelting(r) => {
+                push_cooking(
+                    &mut cooking_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    1,
+                    recipe_id,
+                    r,
+                    200,
+                );
+                cooking_count += 1;
             }
-            RecipeTypes::CraftingShaped(recipe) => {
-                crafting_recipes.push(recipe.to_token_stream());
+            RecipeTypes::Smoking(r) => {
+                push_cooking(
+                    &mut cooking_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    2,
+                    recipe_id,
+                    r,
+                    100,
+                );
+                cooking_count += 1;
             }
-            RecipeTypes::CraftingShapeless(recipe) => {
-                crafting_recipes.push(recipe.to_token_stream());
+            RecipeTypes::CampfireCooking(r) => {
+                push_cooking(
+                    &mut cooking_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    3,
+                    recipe_id,
+                    r,
+                    100,
+                );
+                cooking_count += 1;
             }
-            RecipeTypes::CraftingTransmute(recipe) => {
-                crafting_recipes.push(recipe.to_token_stream());
+            RecipeTypes::CraftingShaped(r) => {
+                crafting_buf.push(0);
+                crafting_buf.push(r.category.unwrap_or(RecipeCategoryTypes::Misc).to_u8());
+                push_opt_str(&mut crafting_buf, &mut pool, r.group.as_deref());
+                crafting_buf.push(u8::from(r.show_notification.unwrap_or(true)));
+                let key_len = u8::try_from(r.key.len()).expect("shaped key too large");
+                crafting_buf.push(key_len);
+                for (k, ing) in &r.key {
+                    let ch = k.chars().next().expect("empty recipe key");
+                    push_u32(&mut crafting_buf, ch as u32);
+                    push_ingredient(&mut crafting_buf, &mut pool, ing);
+                }
+                let pat = shrink(&r.pattern);
+                let pat_len = u8::try_from(pat.len()).expect("pattern too tall");
+                crafting_buf.push(pat_len);
+                for row in pat {
+                    push_u16(&mut crafting_buf, pool.intern(row));
+                }
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
-            RecipeTypes::CraftingDecoratedPot(recipe) => {
-                crafting_recipes.push(recipe.to_token_stream());
+            RecipeTypes::CraftingShapeless(r) => {
+                crafting_buf.push(1);
+                crafting_buf.push(r.category.unwrap_or(RecipeCategoryTypes::Misc).to_u8());
+                push_opt_str(&mut crafting_buf, &mut pool, r.group.as_deref());
+                let ing_len = u8::try_from(r.ingredients.len()).expect("too many ingredients");
+                crafting_buf.push(ing_len);
+                for ing in &r.ingredients {
+                    push_ingredient(&mut crafting_buf, &mut pool, ing);
+                }
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
-            RecipeTypes::Smelting(recipe) => {
-                let mut common_cooking_token = TokenStream::new();
-                recipe.to_tokens_with_id(&mut common_cooking_token, &recipe_id, 200);
-                let smelting_token = quote! {
-                    CookingRecipeType::Smelting(CookingRecipe {
-                        #common_cooking_token
-                    })
-                };
-                cooking_recipes.push(smelting_token);
+            RecipeTypes::CraftingTransmute(r) => {
+                crafting_buf.push(2);
+                crafting_buf.push(r.category.unwrap_or(RecipeCategoryTypes::Misc).to_u8());
+                push_opt_str(&mut crafting_buf, &mut pool, r.group.as_deref());
+                push_ingredient(&mut crafting_buf, &mut pool, &r.input);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.material);
+                let (min_mat, max_mat) =
+                    r.material_count.map_or((1u8, 1u8), |b| b.to_u8_range(1, 8));
+                crafting_buf.push(min_mat);
+                crafting_buf.push(max_mat);
+                crafting_buf.push(u8::from(r.add_material_count_to_result));
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
-            RecipeTypes::SmithingTransform(recipe) => {
-                smithing_transform_recipes.push(recipe.to_token_stream());
-            }
-            RecipeTypes::SmithingTrim(recipe) => {
-                smithing_trim_recipes.push(recipe.to_token_stream());
-            }
-            RecipeTypes::Smoking(recipe) => {
-                let mut common_cooking_token = TokenStream::new();
-                recipe.to_tokens_with_id(&mut common_cooking_token, &recipe_id, 100);
-                let smoking_token = quote! {
-                    CookingRecipeType::Smoking(CookingRecipe{
-                        #common_cooking_token
-                    })
-                };
-                cooking_recipes.push(smoking_token);
-            }
-            RecipeTypes::Stonecutting(recipe) => {
-                stonecutting_recipes.push(recipe.to_tokens_with_id(&recipe_id));
+            RecipeTypes::CraftingDecoratedPot(r) => {
+                crafting_buf.push(3);
+                crafting_buf.push(r.category.unwrap_or(RecipeCategoryTypes::Misc).to_u8());
+                crafting_count += 1;
             }
             RecipeTypes::CraftingDye(r) => {
-                let target = r.target.to_token_stream();
-                let dye = r.dye.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Dye {
-                        target: #target,
-                        dye: #dye,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(0);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.target);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.dye);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingImbue(r) => {
-                let source = r.source.to_token_stream();
-                let material = r.material.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::Imbue {
-                        source: #source,
-                        material: #material,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(1);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.source);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.material);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialShieldDecoration(r) => {
-                let banner = r.banner.to_token_stream();
-                let target = r.target.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::ShieldDecoration {
-                        banner: #banner,
-                        target: #target,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(2);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.banner);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.target);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialBannerDuplicate(r) => {
-                let banner = r.banner.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BannerDuplicate {
-                        banner: #banner,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(3);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.banner);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialBookCloning(r) => {
-                let source = r.source.to_token_stream();
-                let material = r.material.to_token_stream();
+                crafting_buf.push(4);
+                crafting_buf.push(4);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.source);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.material);
                 let (min_gen, max_gen) = r
                     .allowed_generations
                     .map_or((0i32, 1i32), |b| b.to_i32_range(0, 2));
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::BookCloning {
-                        source: #source,
-                        material: #material,
-                        allowed_generations: (#min_gen, #max_gen),
-                        result: #result,
-                    })
-                });
+                push_i32(&mut crafting_buf, min_gen);
+                push_i32(&mut crafting_buf, max_gen);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialFireworkStar(r) => {
-                let shapes: Vec<TokenStream> = r
-                    .shapes
-                    .iter()
-                    .map(|(shape, ing)| {
-                        let ing_tok = ing.to_token_stream();
-                        quote! { (#shape, #ing_tok) }
-                    })
-                    .collect();
-                let trail = r.trail.to_token_stream();
-                let twinkle = r.twinkle.to_token_stream();
-                let fuel = r.fuel.to_token_stream();
-                let dye = r.dye.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkStar {
-                        shapes: &[#(#shapes),*],
-                        trail: #trail,
-                        twinkle: #twinkle,
-                        fuel: #fuel,
-                        dye: #dye,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(5);
+                let shapes_len = u8::try_from(r.shapes.len()).expect("too many firework shapes");
+                crafting_buf.push(shapes_len);
+                for (shape, ing) in &r.shapes {
+                    push_u16(&mut crafting_buf, pool.intern(shape));
+                    push_ingredient(&mut crafting_buf, &mut pool, ing);
+                }
+                push_ingredient(&mut crafting_buf, &mut pool, &r.trail);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.twinkle);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.fuel);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.dye);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialFireworkStarFade(r) => {
-                let target = r.target.to_token_stream();
-                let dye = r.dye.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkStarFade {
-                        target: #target,
-                        dye: #dye,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(6);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.target);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.dye);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialFireworkRocket(r) => {
-                let shell = r.shell.to_token_stream();
-                let fuel = r.fuel.to_token_stream();
-                let star = r.star.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::FireworkRocket {
-                        shell: #shell,
-                        fuel: #fuel,
-                        star: #star,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(7);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.shell);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.fuel);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.star);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialMapExtending(r) => {
-                let map = r.map.to_token_stream();
-                let material = r.material.to_token_stream();
-                let result = r.result.to_token_stream();
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::MapExtending {
-                        map: #map,
-                        material: #material,
-                        result: #result,
-                    })
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(8);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.map);
+                push_ingredient(&mut crafting_buf, &mut pool, &r.material);
+                push_result(
+                    &mut crafting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecialRepairItem => {
-                crafting_recipes.push(quote! {
-                    CraftingRecipeTypes::CraftingSpecial(&SpecialCraftingRecipe::RepairItem)
-                });
+                crafting_buf.push(4);
+                crafting_buf.push(9);
+                crafting_count += 1;
             }
             RecipeTypes::CraftingSpecial => {}
+            RecipeTypes::Stonecutting(r) => {
+                push_u16(&mut stonecutting_buf, pool.intern(recipe_id));
+                push_opt_str(&mut stonecutting_buf, &mut pool, r.group.as_deref());
+                push_ingredient(&mut stonecutting_buf, &mut pool, &r.ingredient);
+                push_result(
+                    &mut stonecutting_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                stonecutting_count += 1;
+            }
+            RecipeTypes::SmithingTrim(r) => {
+                push_ingredient(&mut smithing_trim_buf, &mut pool, &r.template);
+                push_ingredient(&mut smithing_trim_buf, &mut pool, &r.base);
+                push_ingredient(&mut smithing_trim_buf, &mut pool, &r.addition);
+                push_u16(&mut smithing_trim_buf, pool.intern(&r.pattern));
+                smithing_trim_count += 1;
+            }
+            RecipeTypes::SmithingTransform(r) => {
+                push_ingredient(&mut smithing_transform_buf, &mut pool, &r.template);
+                push_ingredient(&mut smithing_transform_buf, &mut pool, &r.base);
+                push_ingredient(&mut smithing_transform_buf, &mut pool, &r.addition);
+                push_result(
+                    &mut smithing_transform_buf,
+                    &mut pool,
+                    &mut component_entries,
+                    &r.result,
+                );
+                smithing_transform_count += 1;
+            }
         }
-        if crafting_recipes.len() != previous_crafting_count {
-            crafting_recipe_ids.push(recipe_id);
+        if crafting_count != prev_crafting {
+            push_u16(&mut crafting_ids_buf, pool.intern(recipe_id));
         }
     }
 
+    let mut raw = Vec::new();
+    // 1. String table (single contiguous UTF-8 blob + lengths).
+    push_u32(
+        &mut raw,
+        u32::try_from(pool.strings.len()).expect("string count overflow"),
+    );
+    let total_str_bytes: usize = pool.strings.iter().map(String::len).sum();
+    push_u32(
+        &mut raw,
+        u32::try_from(total_str_bytes).expect("string blob overflow"),
+    );
+    for s in &pool.strings {
+        push_u16(&mut raw, u16::try_from(s.len()).expect("string too long"));
+    }
+    for s in &pool.strings {
+        raw.extend_from_slice(s.as_bytes());
+    }
+    // 2. Six recipe sections.
+    push_u32(&mut raw, crafting_count);
+    raw.extend_from_slice(&crafting_buf);
+    raw.extend_from_slice(&crafting_ids_buf);
+    push_u32(&mut raw, cooking_count);
+    raw.extend_from_slice(&cooking_buf);
+    push_u32(&mut raw, stonecutting_count);
+    raw.extend_from_slice(&stonecutting_buf);
+    push_u32(&mut raw, smithing_trim_count);
+    raw.extend_from_slice(&smithing_trim_buf);
+    push_u32(&mut raw, smithing_transform_count);
+    raw.extend_from_slice(&smithing_transform_buf);
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&raw).expect("gzip recipes failed");
+    let compressed = encoder.finish().expect("gzip recipes finish failed");
+
+    let archive_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/pumpkin-data/src/generated/recipes.bin.gz");
+    fs::write(&archive_path, &compressed).unwrap_or_else(|e| {
+        panic!("failed to write {}: {e}", archive_path.display());
+    });
+
     quote! {
-        use crate::tag::Taggable;
         use crate::item::Item;
-        use serde::{Serialize, Deserialize};
+        use crate::tag::Taggable;
+        use serde::Serialize;
+        use std::io::Read;
+        use std::sync::LazyLock;
+
+        /// Zero-cost `Copy` view over a lazily decoded `&'static [T]` slice.
+        pub struct LazySlice<T: 'static>(fn() -> &'static [T]);
+
+        impl<T: 'static> Clone for LazySlice<T> {
+            #[inline]
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
+
+        impl<T: 'static> Copy for LazySlice<T> {}
+
+        impl<T: 'static> std::ops::Deref for LazySlice<T> {
+            type Target = [T];
+
+            #[inline]
+            fn deref(&self) -> &[T] {
+                (self.0)()
+            }
+        }
+
+        impl<T: 'static> IntoIterator for LazySlice<T> {
+            type Item = &'static T;
+            type IntoIter = std::slice::Iter<'static, T>;
+
+            #[inline]
+            fn into_iter(self) -> Self::IntoIter {
+                (self.0)().iter()
+            }
+        }
+
+        impl<T: 'static> IntoIterator for &LazySlice<T> {
+            type Item = &'static T;
+            type IntoIter = std::slice::Iter<'static, T>;
+
+            #[inline]
+            fn into_iter(self) -> Self::IntoIter {
+                (self.0)().iter()
+            }
+        }
 
         #[derive(Clone, Debug, Serialize)]
         pub enum SpecialCraftingRecipe {
@@ -1072,6 +1053,7 @@ pub fn build() -> TokenStream {
             Smoking(CookingRecipe),
             CampfireCooking(CookingRecipe),
         }
+
         #[derive(Clone, Debug, Serialize)]
         pub enum CookingRecipeKind {
             Blasting,
@@ -1127,7 +1109,10 @@ pub fn build() -> TokenStream {
             pub id: &'static str,
             pub count: u8,
             #[serde(skip)]
-            pub components: &'static [(crate::data_component::DataComponent, &'static dyn crate::data_component_impl::DataComponentImpl)],
+            pub components: &'static [(
+                crate::data_component::DataComponent,
+                &'static dyn crate::data_component_impl::DataComponentImpl,
+            )],
         }
 
         impl std::fmt::Debug for RecipeResultStruct {
@@ -1169,25 +1154,6 @@ pub fn build() -> TokenStream {
             Blocks,
         }
 
-        pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
-            #(#crafting_recipes),*
-        ];
-        pub static CRAFTING_RECIPE_IDS: &[&str] = &[
-            #(#crafting_recipe_ids),*
-        ];
-        pub static RECIPES_COOKING: &[CookingRecipeType] = &[
-            #(#cooking_recipes ),*
-        ];
-        pub static RECIPES_STONECUTTING: &[StonecutterRecipe] = &[
-            #(#stonecutting_recipes),*
-        ];
-        pub static RECIPES_SMITHING_TRIM: &[SmithingTrimRecipe] = &[
-            #(#smithing_trim_recipes),*
-        ];
-        pub static RECIPES_SMITHING_TRANSFORM: &[SmithingTransformRecipe] = &[
-            #(#smithing_transform_recipes),*
-        ];
-
         #[derive(Clone, Debug, Serialize)]
         pub struct SmithingTrimRecipe {
             pub template: RecipeIngredientTypes,
@@ -1205,17 +1171,6 @@ pub fn build() -> TokenStream {
             }
         }
 
-        #[must_use]
-        pub fn get_smithing_trim_recipe(
-            template: &Item,
-            base: &Item,
-            addition: &Item,
-        ) -> Option<&'static SmithingTrimRecipe> {
-            RECIPES_SMITHING_TRIM
-                .iter()
-                .find(|recipe| recipe.matches(template, base, addition))
-        }
-
         #[derive(Clone, Debug, Serialize)]
         pub struct SmithingTransformRecipe {
             pub template: RecipeIngredientTypes,
@@ -1231,6 +1186,393 @@ pub fn build() -> TokenStream {
                     && self.base.match_item(base)
                     && self.addition.match_item(addition)
             }
+        }
+
+        type ResultComponents = &'static [(
+            crate::data_component::DataComponent,
+            &'static dyn crate::data_component_impl::DataComponentImpl,
+        )];
+
+        static RESULT_COMPONENTS: &[ResultComponents] = &[
+            #(#component_entries),*
+        ];
+
+        static RECIPES_BIN_GZ: &[u8] = include_bytes!("recipes.bin.gz");
+
+        struct DecodedRecipes {
+            crafting: &'static [CraftingRecipeTypes],
+            crafting_ids: &'static [&'static str],
+            cooking: &'static [CookingRecipeType],
+            stonecutting: &'static [StonecutterRecipe],
+            smithing_trim: &'static [SmithingTrimRecipe],
+            smithing_transform: &'static [SmithingTransformRecipe],
+        }
+
+        struct RecipeCursor<'a> {
+            buf: &'a [u8],
+            pos: usize,
+        }
+
+        impl<'a> RecipeCursor<'a> {
+            const fn new(buf: &'a [u8]) -> Self {
+                Self { buf, pos: 0 }
+            }
+
+            fn read_u8(&mut self) -> u8 {
+                let v = self.buf[self.pos];
+                self.pos += 1;
+                v
+            }
+
+            fn read_u16(&mut self) -> u16 {
+                let v = u16::from_le_bytes([self.buf[self.pos], self.buf[self.pos + 1]]);
+                self.pos += 2;
+                v
+            }
+
+            fn read_u32(&mut self) -> u32 {
+                let v = u32::from_le_bytes([
+                    self.buf[self.pos],
+                    self.buf[self.pos + 1],
+                    self.buf[self.pos + 2],
+                    self.buf[self.pos + 3],
+                ]);
+                self.pos += 4;
+                v
+            }
+
+            fn read_i32(&mut self) -> i32 {
+                let v = i32::from_le_bytes([
+                    self.buf[self.pos],
+                    self.buf[self.pos + 1],
+                    self.buf[self.pos + 2],
+                    self.buf[self.pos + 3],
+                ]);
+                self.pos += 4;
+                v
+            }
+
+            fn read_f32(&mut self) -> f32 {
+                let v = f32::from_le_bytes([
+                    self.buf[self.pos],
+                    self.buf[self.pos + 1],
+                    self.buf[self.pos + 2],
+                    self.buf[self.pos + 3],
+                ]);
+                self.pos += 4;
+                v
+            }
+
+            fn read_bytes(&mut self, len: usize) -> &'a [u8] {
+                let out = &self.buf[self.pos..self.pos + len];
+                self.pos += len;
+                out
+            }
+
+            fn read_category(&mut self) -> RecipeCategoryTypes {
+                match self.read_u8() {
+                    0 => RecipeCategoryTypes::Equipment,
+                    1 => RecipeCategoryTypes::Building,
+                    2 => RecipeCategoryTypes::Restone,
+                    4 => RecipeCategoryTypes::Food,
+                    5 => RecipeCategoryTypes::Blocks,
+                    _ => RecipeCategoryTypes::Misc,
+                }
+            }
+
+            fn read_str(&mut self, strings: &[&'static str]) -> &'static str {
+                strings[usize::from(self.read_u16())]
+            }
+
+            fn read_opt_str(&mut self, strings: &[&'static str]) -> Option<&'static str> {
+                let idx = self.read_u16();
+                if idx == u16::MAX {
+                    None
+                } else {
+                    Some(strings[usize::from(idx)])
+                }
+            }
+
+            fn read_ingredient(&mut self, strings: &[&'static str]) -> RecipeIngredientTypes {
+                match self.read_u8() {
+                    0 => RecipeIngredientTypes::Simple(self.read_str(strings)),
+                    1 => RecipeIngredientTypes::Tagged(self.read_str(strings)),
+                    _ => {
+                        let len = usize::from(self.read_u16());
+                        let mut items = Vec::with_capacity(len);
+                        for _ in 0..len {
+                            items.push(self.read_str(strings));
+                        }
+                        RecipeIngredientTypes::OneOf(Box::leak(items.into_boxed_slice()))
+                    }
+                }
+            }
+
+            fn read_result(&mut self, strings: &[&'static str]) -> RecipeResultStruct {
+                let id = self.read_str(strings);
+                let count = self.read_u8();
+                let comp_idx = usize::from(self.read_u16());
+                RecipeResultStruct {
+                    id,
+                    count,
+                    components: RESULT_COMPONENTS[comp_idx],
+                }
+            }
+
+            fn read_special(&mut self, strings: &[&'static str]) -> &'static SpecialCraftingRecipe {
+                let special = match self.read_u8() {
+                    0 => SpecialCraftingRecipe::Dye {
+                        target: self.read_ingredient(strings),
+                        dye: self.read_ingredient(strings),
+                        result: self.read_result(strings),
+                    },
+                    1 => SpecialCraftingRecipe::Imbue {
+                        source: self.read_ingredient(strings),
+                        material: self.read_ingredient(strings),
+                        result: self.read_result(strings),
+                    },
+                    2 => SpecialCraftingRecipe::ShieldDecoration {
+                        banner: self.read_ingredient(strings),
+                        target: self.read_ingredient(strings),
+                        result: self.read_result(strings),
+                    },
+                    3 => SpecialCraftingRecipe::BannerDuplicate {
+                        banner: self.read_ingredient(strings),
+                        result: self.read_result(strings),
+                    },
+                    4 => SpecialCraftingRecipe::BookCloning {
+                        source: self.read_ingredient(strings),
+                        material: self.read_ingredient(strings),
+                        allowed_generations: (self.read_i32(), self.read_i32()),
+                        result: self.read_result(strings),
+                    },
+                    5 => {
+                        let len = usize::from(self.read_u8());
+                        let mut shapes = Vec::with_capacity(len);
+                        for _ in 0..len {
+                            let shape = self.read_str(strings);
+                            let ing = self.read_ingredient(strings);
+                            shapes.push((shape, ing));
+                        }
+                        SpecialCraftingRecipe::FireworkStar {
+                            shapes: Box::leak(shapes.into_boxed_slice()),
+                            trail: self.read_ingredient(strings),
+                            twinkle: self.read_ingredient(strings),
+                            fuel: self.read_ingredient(strings),
+                            dye: self.read_ingredient(strings),
+                            result: self.read_result(strings),
+                        }
+                    }
+                    6 => SpecialCraftingRecipe::FireworkStarFade {
+                        target: self.read_ingredient(strings),
+                        dye: self.read_ingredient(strings),
+                        result: self.read_result(strings),
+                    },
+                    7 => SpecialCraftingRecipe::FireworkRocket {
+                        shell: self.read_ingredient(strings),
+                        fuel: self.read_ingredient(strings),
+                        star: self.read_ingredient(strings),
+                        result: self.read_result(strings),
+                    },
+                    8 => SpecialCraftingRecipe::MapExtending {
+                        map: self.read_ingredient(strings),
+                        material: self.read_ingredient(strings),
+                        result: self.read_result(strings),
+                    },
+                    _ => SpecialCraftingRecipe::RepairItem,
+                };
+                Box::leak(Box::new(special))
+            }
+        }
+
+        static DECODED_RECIPES: LazyLock<DecodedRecipes> = LazyLock::new(|| {
+            let mut decoder = flate2::read::GzDecoder::new(RECIPES_BIN_GZ);
+            let mut raw = Vec::new();
+            decoder
+                .read_to_end(&mut raw)
+                .expect("corrupt embedded recipes.bin.gz");
+
+            let mut cur = RecipeCursor::new(&raw);
+            let str_count = cur.read_u32() as usize;
+            let blob_len = cur.read_u32() as usize;
+            let mut str_lens = Vec::with_capacity(str_count);
+            for _ in 0..str_count {
+                str_lens.push(usize::from(cur.read_u16()));
+            }
+            let blob_str = std::str::from_utf8(cur.read_bytes(blob_len))
+                .expect("invalid UTF-8 in recipes.bin.gz");
+            let leaked_blob: &'static str = Box::leak(blob_str.to_owned().into_boxed_str());
+            let mut strings = Vec::with_capacity(str_count);
+            let mut offset = 0usize;
+            for len in str_lens {
+                strings.push(&leaked_blob[offset..offset + len]);
+                offset += len;
+            }
+
+            let crafting_count = cur.read_u32() as usize;
+            let mut crafting = Vec::with_capacity(crafting_count);
+            for _ in 0..crafting_count {
+                let entry = match cur.read_u8() {
+                    0 => {
+                        let category = cur.read_category();
+                        let group = cur.read_opt_str(&strings);
+                        let show_notification = cur.read_u8() != 0;
+                        let key_len = usize::from(cur.read_u8());
+                        let mut key = Vec::with_capacity(key_len);
+                        for _ in 0..key_len {
+                            let ch = char::from_u32(cur.read_u32()).expect("invalid key char");
+                            let ing = cur.read_ingredient(&strings);
+                            key.push((ch, ing));
+                        }
+                        let pat_len = usize::from(cur.read_u8());
+                        let mut pattern = Vec::with_capacity(pat_len);
+                        for _ in 0..pat_len {
+                            pattern.push(cur.read_str(&strings));
+                        }
+                        let result = cur.read_result(&strings);
+                        CraftingRecipeTypes::CraftingShaped {
+                            category,
+                            group,
+                            show_notification,
+                            key: Box::leak(key.into_boxed_slice()),
+                            pattern: Box::leak(pattern.into_boxed_slice()),
+                            result,
+                        }
+                    }
+                    1 => {
+                        let category = cur.read_category();
+                        let group = cur.read_opt_str(&strings);
+                        let ing_len = usize::from(cur.read_u8());
+                        let mut ingredients = Vec::with_capacity(ing_len);
+                        for _ in 0..ing_len {
+                            ingredients.push(cur.read_ingredient(&strings));
+                        }
+                        let result = cur.read_result(&strings);
+                        CraftingRecipeTypes::CraftingShapeless {
+                            category,
+                            group,
+                            ingredients: Box::leak(ingredients.into_boxed_slice()),
+                            result,
+                        }
+                    }
+                    2 => {
+                        let category = cur.read_category();
+                        let group = cur.read_opt_str(&strings);
+                        let input = cur.read_ingredient(&strings);
+                        let material = cur.read_ingredient(&strings);
+                        let min_mat = cur.read_u8();
+                        let max_mat = cur.read_u8();
+                        let add_material_count_to_result = cur.read_u8() != 0;
+                        let result = cur.read_result(&strings);
+                        CraftingRecipeTypes::CraftingTransmute {
+                            category,
+                            group,
+                            input,
+                            material,
+                            material_count: (min_mat, max_mat),
+                            add_material_count_to_result,
+                            result,
+                        }
+                    }
+                    3 => CraftingRecipeTypes::CraftingDecoratedPot {
+                        category: cur.read_category(),
+                    },
+                    _ => CraftingRecipeTypes::CraftingSpecial(cur.read_special(&strings)),
+                };
+                crafting.push(entry);
+            }
+
+            let mut crafting_ids = Vec::with_capacity(crafting_count);
+            for _ in 0..crafting_count {
+                crafting_ids.push(cur.read_str(&strings));
+            }
+
+            let cooking_count = cur.read_u32() as usize;
+            let mut cooking = Vec::with_capacity(cooking_count);
+            for _ in 0..cooking_count {
+                let kind = cur.read_u8();
+                let recipe = CookingRecipe {
+                    recipe_id: cur.read_str(&strings),
+                    category: cur.read_category(),
+                    group: cur.read_opt_str(&strings),
+                    ingredient: cur.read_ingredient(&strings),
+                    cookingtime: cur.read_i32(),
+                    experience: cur.read_f32(),
+                    result: cur.read_result(&strings),
+                };
+                cooking.push(match kind {
+                    0 => CookingRecipeType::Blasting(recipe),
+                    1 => CookingRecipeType::Smelting(recipe),
+                    2 => CookingRecipeType::Smoking(recipe),
+                    _ => CookingRecipeType::CampfireCooking(recipe),
+                });
+            }
+
+            let stonecutting_count = cur.read_u32() as usize;
+            let mut stonecutting = Vec::with_capacity(stonecutting_count);
+            for _ in 0..stonecutting_count {
+                stonecutting.push(StonecutterRecipe {
+                    recipe_id: cur.read_str(&strings),
+                    group: cur.read_opt_str(&strings),
+                    ingredient: cur.read_ingredient(&strings),
+                    result: cur.read_result(&strings),
+                });
+            }
+
+            let smithing_trim_count = cur.read_u32() as usize;
+            let mut smithing_trim = Vec::with_capacity(smithing_trim_count);
+            for _ in 0..smithing_trim_count {
+                smithing_trim.push(SmithingTrimRecipe {
+                    template: cur.read_ingredient(&strings),
+                    base: cur.read_ingredient(&strings),
+                    addition: cur.read_ingredient(&strings),
+                    pattern: cur.read_str(&strings),
+                });
+            }
+
+            let smithing_transform_count = cur.read_u32() as usize;
+            let mut smithing_transform = Vec::with_capacity(smithing_transform_count);
+            for _ in 0..smithing_transform_count {
+                smithing_transform.push(SmithingTransformRecipe {
+                    template: cur.read_ingredient(&strings),
+                    base: cur.read_ingredient(&strings),
+                    addition: cur.read_ingredient(&strings),
+                    result: cur.read_result(&strings),
+                });
+            }
+
+            DecodedRecipes {
+                crafting: Box::leak(crafting.into_boxed_slice()),
+                crafting_ids: Box::leak(crafting_ids.into_boxed_slice()),
+                cooking: Box::leak(cooking.into_boxed_slice()),
+                stonecutting: Box::leak(stonecutting.into_boxed_slice()),
+                smithing_trim: Box::leak(smithing_trim.into_boxed_slice()),
+                smithing_transform: Box::leak(smithing_transform.into_boxed_slice()),
+            }
+        });
+
+        pub static RECIPES_CRAFTING: LazySlice<CraftingRecipeTypes> =
+            LazySlice(|| DECODED_RECIPES.crafting);
+        pub static CRAFTING_RECIPE_IDS: LazySlice<&'static str> =
+            LazySlice(|| DECODED_RECIPES.crafting_ids);
+        pub static RECIPES_COOKING: LazySlice<CookingRecipeType> =
+            LazySlice(|| DECODED_RECIPES.cooking);
+        pub static RECIPES_STONECUTTING: LazySlice<StonecutterRecipe> =
+            LazySlice(|| DECODED_RECIPES.stonecutting);
+        pub static RECIPES_SMITHING_TRIM: LazySlice<SmithingTrimRecipe> =
+            LazySlice(|| DECODED_RECIPES.smithing_trim);
+        pub static RECIPES_SMITHING_TRANSFORM: LazySlice<SmithingTransformRecipe> =
+            LazySlice(|| DECODED_RECIPES.smithing_transform);
+
+        #[must_use]
+        pub fn get_smithing_trim_recipe(
+            template: &Item,
+            base: &Item,
+            addition: &Item,
+        ) -> Option<&'static SmithingTrimRecipe> {
+            RECIPES_SMITHING_TRIM
+                .iter()
+                .find(|recipe| recipe.matches(template, base, addition))
         }
 
         #[must_use]
@@ -1264,7 +1606,10 @@ pub fn build() -> TokenStream {
         }
 
         #[must_use]
-        pub fn get_cooking_recipe_with_ingredient(ingredient: &Item, recipe_type: CookingRecipeKind) -> Option<&'static CookingRecipe> {
+        pub fn get_cooking_recipe_with_ingredient(
+            ingredient: &Item,
+            recipe_type: CookingRecipeKind,
+        ) -> Option<&'static CookingRecipe> {
             RECIPES_COOKING
                 .iter()
                 .find_map(|recipe| match (recipe, &recipe_type) {
@@ -1274,9 +1619,10 @@ pub fn build() -> TokenStream {
                     | (
                         CookingRecipeType::CampfireCooking(cooking_recipe),
                         CookingRecipeKind::CampfireCooking,
-                    ) => {
-                        cooking_recipe.ingredient.match_item(ingredient).then_some(cooking_recipe)
-                    }
+                    ) => cooking_recipe
+                        .ingredient
+                        .match_item(ingredient)
+                        .then_some(cooking_recipe),
                     _ => None,
                 })
         }
