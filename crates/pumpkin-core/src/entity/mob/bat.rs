@@ -1,6 +1,8 @@
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicI8, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
@@ -26,7 +28,8 @@ const CLOSE_PLAYER_DISTANCE: f64 = 4.0;
 
 pub struct BatEntity {
     pub mob_entity: MobEntity,
-    hanging_position: Mutex<Option<BlockPos>>,
+    has_hanging_position: AtomicBool,
+    hanging_position: AtomicI64,
     flags: AtomicI8,
 }
 
@@ -35,7 +38,8 @@ impl BatEntity {
         let mob_entity = MobEntity::new(entity);
         let bat = Self {
             mob_entity,
-            hanging_position: Mutex::new(None),
+            has_hanging_position: AtomicBool::new(false),
+            hanging_position: AtomicI64::new(0),
             flags: AtomicI8::new(ROOSTING_FLAG),
         };
         Arc::new(bat)
@@ -121,15 +125,19 @@ impl BatEntity {
 
     fn tick_flying(&self, world: &World, above_pos: &BlockPos, pos: &Vector3<f64>) {
         let entity = &self.mob_entity.living_entity.entity;
-        let mut hanging_pos = self
-            .hanging_position
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut hanging_pos = self.has_hanging_position.load(Acquire).then(|| {
+            let val = self.hanging_position.load(Relaxed);
+            BlockPos::new(
+                (val >> 38) as i32,
+                (val << 52 >> 52) as i32,
+                (val << 26 >> 38) as i32,
+            )
+        });
 
-        if let Some(target) = *hanging_pos
+        if let Some(target) = hanging_pos
             && (!world.get_block_state(&target).is_air() || target.0.y <= world.dimension.min_y)
         {
-            *hanging_pos = None;
+            hanging_pos = None;
         }
 
         let mut rng = rand::rng();
@@ -144,7 +152,7 @@ impl BatEntity {
             });
 
         if should_pick_new {
-            *hanging_pos = Some(BlockPos::new(
+            hanging_pos = Some(BlockPos::new(
                 (pos.x + f64::from(rng.random_range(0i32..7))
                     - f64::from(rng.random_range(0i32..7)))
                 .floor() as i32,
@@ -155,10 +163,12 @@ impl BatEntity {
             ));
         }
 
-        let Some(target) = *hanging_pos else {
+        let Some(target) = hanging_pos else {
+            self.has_hanging_position.store(false, Release);
             return;
         };
-        drop(hanging_pos);
+        self.hanging_position.store(target.as_long(), Relaxed);
+        self.has_hanging_position.store(true, Release);
 
         let dx = f64::from(target.0.x) + 0.5 - pos.x;
         let dy = f64::from(target.0.y) + 0.1 - pos.y;

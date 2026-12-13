@@ -1,5 +1,4 @@
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::world::{Explosion, ExplosionInteraction};
@@ -11,7 +10,8 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 pub struct EndCrystalEntity {
     entity: Entity,
-    beam_target: Mutex<Option<BlockPos>>,
+    has_beam_target: AtomicBool,
+    beam_target: AtomicI64,
     show_bottom: AtomicBool,
     invulnerable: AtomicBool,
 }
@@ -22,7 +22,8 @@ impl EndCrystalEntity {
         entity.blocks_building = true;
         Self {
             entity,
-            beam_target: Mutex::new(None),
+            has_beam_target: AtomicBool::new(false),
+            beam_target: AtomicI64::new(0),
             show_bottom: AtomicBool::new(false),
             invulnerable: AtomicBool::new(false),
         }
@@ -41,10 +42,12 @@ impl EndCrystalEntity {
     }
 
     pub fn set_beam_target(&self, beam_target: Option<BlockPos>) {
-        *self
-            .beam_target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = beam_target;
+        if let Some(pos) = beam_target {
+            self.beam_target.store(pos.as_long(), Ordering::Relaxed);
+            self.has_beam_target.store(true, Ordering::Release);
+        } else {
+            self.has_beam_target.store(false, Ordering::Release);
+        }
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::end_crystal::BEAM_TARGET,
             beam_target,
@@ -52,10 +55,14 @@ impl EndCrystalEntity {
     }
 
     pub fn beam_target(&self) -> Option<BlockPos> {
-        *self
-            .beam_target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.has_beam_target.load(Ordering::Acquire).then(|| {
+            let val = self.beam_target.load(Ordering::Relaxed);
+            BlockPos::new(
+                (val >> 38) as i32,
+                (val << 52 >> 52) as i32,
+                (val << 26 >> 38) as i32,
+            )
+        })
     }
 
     pub fn set_invulnerable(&self, invulnerable: bool) {
