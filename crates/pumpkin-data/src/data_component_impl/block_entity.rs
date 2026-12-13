@@ -110,8 +110,24 @@ pub struct ContainerImpl {
     pub items: Vec<(u8, crate::item_stack::ItemStack)>,
 }
 impl PartialEq for ContainerImpl {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        if self.items.len() != other.items.len() {
+            return false;
+        }
+        let mut pairs = self.items.iter().zip(&other.items);
+        if pairs.clone().all(|((a, _), (b, _))| a == b) {
+            return pairs.all(|((_, a), (_, b))| a.are_equal(b));
+        }
+
+        // ItemContainerContents.fromSlots indexes sparse entries by slot. Their
+        // order in saved data does not affect the contents seen by a menu.
+        let mut left: Vec<_> = self.items.iter().collect();
+        let mut right: Vec<_> = other.items.iter().collect();
+        left.sort_by_key(|(slot, _)| *slot);
+        right.sort_by_key(|(slot, _)| *slot);
+        left.into_iter()
+            .zip(right)
+            .all(|((i, a), (j, b))| i == j && a.are_equal(b))
     }
 }
 impl Eq for ContainerImpl {}
@@ -441,4 +457,36 @@ impl DataComponentImpl for SignTextBackImpl {
         )
     }
     default_impl!(SignTextBack);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContainerImpl;
+    use crate::{data_component_impl::DamageImpl, item::Item, item_stack::ItemStack};
+
+    #[test]
+    fn container_equality_compares_occupied_slots_and_nested_stacks() {
+        let mut tool = ItemStack::new(1, &Item::IRON_PICKAXE);
+        tool.set_data_component(DamageImpl { damage: 9 });
+        let contents = ContainerImpl {
+            items: vec![(2, tool), (26, ItemStack::new(5, &Item::DIAMOND))],
+        };
+        let mut carrier = ItemStack::new(1, &Item::BLUE_SHULKER_BOX);
+        carrier.set_data_component(contents.clone());
+        assert!(carrier.are_equal(&carrier.clone()));
+
+        let mut changed = contents.clone();
+        changed.items.reverse();
+        assert_eq!(contents, changed);
+        changed.items[0].1.item_count = 4;
+        assert_ne!(contents, changed);
+        changed.items[0].1.item_count = 5;
+        changed.items[0].0 = 25;
+        assert_ne!(contents, changed);
+        changed.items[0].0 = 26;
+        changed.items[1]
+            .1
+            .set_data_component(DamageImpl { damage: 10 });
+        assert_ne!(contents, changed);
+    }
 }
