@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{Arc, Mutex, OnceLock, atomic::Ordering};
 
 use crate::{
     entity::{Entity, EntityBase, living::LivingEntity},
@@ -11,7 +11,7 @@ use pumpkin_util::math::vector3::Vector3;
 
 pub struct MarkerEntity {
     pub entity: Entity,
-    pub data: Mutex<NbtCompound>,
+    pub data: OnceLock<Box<Mutex<NbtCompound>>>,
 }
 
 impl MarkerEntity {
@@ -19,26 +19,36 @@ impl MarkerEntity {
         entity.no_physics.store(true, Ordering::Relaxed);
         Arc::new(Self {
             entity,
-            data: Mutex::new(NbtCompound::new()),
+            data: OnceLock::new(),
         })
     }
 }
 
 impl EntityBase for MarkerEntity {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        let data = self
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !data.is_empty() {
-            nbt.put("data", NbtTag::Compound(data.clone()));
+        if let Some(data_lock) = self.data.get() {
+            let data = data_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !data.is_empty() {
+                nbt.put("data", NbtTag::Compound(data.clone()));
+            }
         }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         if let Some(data) = nbt.get_compound("data") {
+            if data.is_empty() {
+                if let Some(data_lock) = self.data.get() {
+                    *data_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = NbtCompound::new();
+                }
+                return;
+            }
             *self
                 .data
+                .get_or_init(|| Box::new(Mutex::new(NbtCompound::new())))
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = data.clone();
         }
