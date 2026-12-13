@@ -7,66 +7,23 @@ thread_local! {
 }
 
 use bytes::BufMut;
-use pumpkin_data::meta_data_type::MetaDataType;
-use pumpkin_data::tracked_data::{TrackedData, TrackedId};
+use pumpkin_data::tracked_data::TrackedData;
 use pumpkin_protocol::java::client::play::{Metadata, MetadataSerializer};
-use pumpkin_protocol::ser::WritingError;
 use pumpkin_util::version::JavaMinecraftVersion;
 
-pub trait ErasedSerializer: Send + Sync {
-    fn write(
-        &self,
-        index: TrackedId,
-        r#type: MetaDataType,
-        writer: &mut dyn std::io::Write,
-        version: &JavaMinecraftVersion,
-    ) -> Result<(), WritingError>;
+/// Fits inline inside the 24-byte `CanonicalBytes` enum (1 byte tag + 1 byte len + 22 bytes buf),
+/// covering primitives, vectors, quaternions, and simple item stacks with zero heap allocation.
+const INLINE_CANONICAL_CAP: usize = 22;
 
-    fn write_canonical(&self, index: TrackedId, r#type: MetaDataType) -> Box<[u8]>;
-
-    fn write_canonical_into(&self, index: TrackedId, r#type: MetaDataType, buf: &mut Vec<u8>);
-}
-
-struct SerializerHolder<T> {
-    value: T,
-}
-
-impl<T: MetadataSerializer + Clone + Send + Sync + 'static> ErasedSerializer
-    for SerializerHolder<T>
-{
-    fn write(
-        &self,
-        index: TrackedId,
-        r#type: MetaDataType,
-        writer: &mut dyn std::io::Write,
-        version: &JavaMinecraftVersion,
-    ) -> Result<(), WritingError> {
-        let meta = Metadata::new_raw(index, r#type, &self.value);
-        meta.write(writer, version)
-    }
-
-    fn write_canonical(&self, index: TrackedId, r#type: MetaDataType) -> Box<[u8]> {
-        let mut buf = Vec::new();
-        self.write_canonical_into(index, r#type, &mut buf);
-        buf.into_boxed_slice()
-    }
-
-    fn write_canonical_into(&self, index: TrackedId, r#type: MetaDataType, buf: &mut Vec<u8>) {
-        buf.clear();
-        let meta = Metadata::new_raw(index, r#type, &self.value);
-        let _ = meta.write(buf, &JavaMinecraftVersion::V_26_3);
-    }
-}
-
-const INLINE_CANONICAL_CAP: usize = 15;
-
-pub enum CanonicalBytes {
+enum CanonicalBytes {
     Inline {
         len: u8,
         buf: [u8; INLINE_CANONICAL_CAP],
     },
     Heap(Box<[u8]>),
 }
+
+const _: () = assert!(std::mem::size_of::<CanonicalBytes>() == 24);
 
 impl CanonicalBytes {
     #[inline]
@@ -91,13 +48,14 @@ impl CanonicalBytes {
     }
 }
 
-pub struct DataItem {
-    pub tracked: TrackedData,
-    pub serializer: Option<Box<dyn ErasedSerializer>>,
-    pub canonical_bytes: CanonicalBytes,
-    pub dirty: bool,
-    pub is_default: bool,
+struct DataItem {
+    canonical_bytes: CanonicalBytes,
+    tracked: TrackedData,
+    dirty: bool,
+    is_default: bool,
 }
+
+const _: () = assert!(std::mem::size_of::<DataItem>() == 32);
 
 fn push_boxed_item(slot: &mut Option<Box<[DataItem]>>, new_item: DataItem) {
     match slot.take() {
@@ -109,6 +67,13 @@ fn push_boxed_item(slot: &mut Option<Box<[DataItem]>>, new_item: DataItem) {
             *slot = Some(vec.into_boxed_slice());
         }
     }
+}
+
+#[inline]
+fn write_canonical_into<T: MetadataSerializer>(tracked: TrackedData, value: &T, buf: &mut Vec<u8>) {
+    buf.clear();
+    let meta = Metadata::new_raw(tracked.id, tracked.r#type, value);
+    let _ = meta.write(buf, &JavaMinecraftVersion::V_26_3);
 }
 
 pub struct SynchedEntityData {
@@ -139,10 +104,9 @@ impl SynchedEntityData {
         tracked: TrackedData,
         value: T,
     ) {
-        let holder = SerializerHolder { value };
         let canonical_bytes = CANONICAL_SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            holder.write_canonical_into(tracked.id, tracked.r#type, &mut scratch);
+            write_canonical_into(tracked, &value, &mut scratch);
             CanonicalBytes::from_slice(&scratch)
         });
         let mut items = self
@@ -150,9 +114,8 @@ impl SynchedEntityData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let new_item = DataItem {
-            tracked,
-            serializer: None,
             canonical_bytes,
+            tracked,
             dirty: false,
             is_default: true,
         };
@@ -173,7 +136,7 @@ impl SynchedEntityData {
         tracked: TrackedData,
         value: T,
     ) -> bool {
-        self.set_inner(tracked, value, false)
+        self.set_inner(tracked, &value, false)
     }
 
     /// Queues a metadata update even when its serialized value is unchanged.
@@ -183,19 +146,18 @@ impl SynchedEntityData {
         tracked: TrackedData,
         value: T,
     ) {
-        self.set_inner(tracked, value, true);
+        self.set_inner(tracked, &value, true);
     }
 
-    fn set_inner<T: MetadataSerializer + Clone + Send + Sync + 'static>(
+    fn set_inner<T: MetadataSerializer>(
         &self,
         tracked: TrackedData,
-        value: T,
+        value: &T,
         force: bool,
     ) -> bool {
-        let holder = SerializerHolder { value };
         CANONICAL_SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            holder.write_canonical_into(tracked.id, tracked.r#type, &mut scratch);
+            write_canonical_into(tracked, value, &mut scratch);
 
             let mut items = self
                 .items
@@ -207,25 +169,20 @@ impl SynchedEntityData {
             {
                 if item.canonical_bytes.as_slice() == scratch.as_slice() {
                     if force {
-                        if item.serializer.is_none() {
-                            item.serializer = Some(Box::new(holder));
-                        }
                         item.dirty = true;
                         self.is_dirty.store(true, Ordering::Release);
                     }
                     return false;
                 }
                 item.canonical_bytes = CanonicalBytes::from_slice(&scratch);
-                item.serializer = Some(Box::new(holder));
                 item.dirty = true;
                 item.is_default = false;
             } else {
                 push_boxed_item(
                     &mut items,
                     DataItem {
-                        tracked,
-                        serializer: Some(Box::new(holder)),
                         canonical_bytes: CanonicalBytes::from_slice(&scratch),
+                        tracked,
                         dirty: true,
                         is_default: false,
                     },
@@ -244,7 +201,7 @@ impl SynchedEntityData {
 
     /// Serializes the values that changed since the last [`Self::clear_dirty`], or
     /// `None` when nothing changed.
-    pub fn pack_dirty_for_version(&self, version: &JavaMinecraftVersion) -> Option<Box<[u8]>> {
+    pub fn pack_dirty_for_version(&self, _version: &JavaMinecraftVersion) -> Option<Box<[u8]>> {
         if !self.is_dirty.load(Ordering::Acquire) {
             return None;
         }
@@ -257,24 +214,12 @@ impl SynchedEntityData {
         let mut buf = Vec::new();
         let mut has_any = false;
 
-        let is_canonical = *version == JavaMinecraftVersion::V_26_3;
         for item in items {
             if item.dirty {
-                if is_canonical {
-                    let bytes = item.canonical_bytes.as_slice();
-                    if !bytes.is_empty() {
-                        buf.extend_from_slice(bytes);
-                        has_any = true;
-                    }
-                } else if let Some(serializer) = item.serializer.as_ref() {
-                    let before_len = buf.len();
-                    if serializer
-                        .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
-                        .is_ok()
-                        && buf.len() > before_len
-                    {
-                        has_any = true;
-                    }
+                let bytes = item.canonical_bytes.as_slice();
+                if !bytes.is_empty() {
+                    buf.extend_from_slice(bytes);
+                    has_any = true;
                 }
             }
         }
@@ -326,7 +271,7 @@ impl SynchedEntityData {
     /// `None` when they are all still at their default.
     pub fn get_non_default_values_for_version(
         &self,
-        version: &JavaMinecraftVersion,
+        _version: &JavaMinecraftVersion,
     ) -> Option<Box<[u8]>> {
         let items = self
             .items
@@ -336,24 +281,12 @@ impl SynchedEntityData {
         let mut buf = Vec::new();
         let mut has_any = false;
 
-        let is_canonical = *version == JavaMinecraftVersion::V_26_3;
         for item in items {
             if !item.is_default {
-                if is_canonical {
-                    let bytes = item.canonical_bytes.as_slice();
-                    if !bytes.is_empty() {
-                        buf.extend_from_slice(bytes);
-                        has_any = true;
-                    }
-                } else if let Some(serializer) = item.serializer.as_ref() {
-                    let before_len = buf.len();
-                    if serializer
-                        .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
-                        .is_ok()
-                        && buf.len() > before_len
-                    {
-                        has_any = true;
-                    }
+                let bytes = item.canonical_bytes.as_slice();
+                if !bytes.is_empty() {
+                    buf.extend_from_slice(bytes);
+                    has_any = true;
                 }
             }
         }
