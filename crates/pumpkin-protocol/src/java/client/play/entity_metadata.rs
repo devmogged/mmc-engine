@@ -72,6 +72,40 @@ impl ClientPacket for CSetEntityMetadata {
     }
 }
 
+/// Borrowed-slice variant of [`CSetEntityMetadata`] for zero-allocation hot-path
+/// broadcasts from a reusable scratch buffer.
+#[java_packet(SET_ENTITY_DATA)]
+pub struct CSetEntityMetadataRef<'a> {
+    pub entity_id: VarInt,
+    pub metadata: &'a [u8],
+}
+
+impl<'a> CSetEntityMetadataRef<'a> {
+    #[must_use]
+    pub const fn new(entity_id: VarInt, metadata: &'a [u8]) -> Self {
+        Self {
+            entity_id,
+            metadata,
+        }
+    }
+}
+
+impl ClientPacket for CSetEntityMetadataRef<'_> {
+    fn write_packet_data(
+        &self,
+        mut write: impl Write,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        if *version < JavaMinecraftVersion::V_1_8 {
+            write.write_i32_be(self.entity_id.0)?;
+        } else {
+            write.write_var_int(&self.entity_id)?;
+        }
+
+        write.write_slice(self.metadata)
+    }
+}
+
 impl<'a> crate::ServerPacket<'a> for CSetEntityMetadata {
     fn read(
         bytebuf: &mut &'a [u8],

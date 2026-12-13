@@ -211,7 +211,7 @@ pub struct Brain {
     identity: Option<Arc<()>>,
     state: BrainState,
     sensors: Vec<SensorEntry>,
-    behaviors: Vec<(i32, Vec<ActivityBehaviors>)>,
+    behaviors: Vec<ActivityBehaviors>,
     lazy_activity_builder: Option<LazyActivityBuilder>,
     materialized_activities: ActivitySet,
     next_callback: Option<(BrainCursor, Arc<()>)>,
@@ -526,33 +526,40 @@ impl Brain {
             self.state
                 .memories
                 .register_mask(behavior.required_memories_mask());
-            let pos = match self.behaviors.binary_search_by_key(&priority, |(p, _)| *p) {
-                Ok(pos) => pos,
-                Err(pos) => {
-                    self.behaviors.insert(pos, (priority, Vec::new()));
-                    pos
-                }
-            };
-            let activities = &mut self.behaviors[pos].1;
-            let group = activities
+            let range_start = self.behaviors.partition_point(|g| g.priority < priority);
+            let mut range_end = range_start;
+            while range_end < self.behaviors.len() && self.behaviors[range_end].priority == priority
+            {
+                range_end += 1;
+            }
+            let group_idx = if let Some(rel) = self.behaviors[range_start..range_end]
                 .iter()
                 .position(|group| group.activity == activity)
-                .unwrap_or_else(|| {
-                    activities.push(ActivityBehaviors {
+            {
+                range_start + rel
+            } else {
+                self.behaviors.insert(
+                    range_end,
+                    ActivityBehaviors {
+                        priority,
                         activity,
                         running_count: 0,
                         behaviors: Vec::new(),
-                    });
-                    activities.len() - 1
-                });
+                    },
+                );
+                let idx = range_end;
+                range_end += 1;
+                idx
+            };
             let entry_mask = behavior.entry_condition_mask();
-            activities[group].behaviors.push(BehaviorSlot {
+            self.behaviors[group_idx].behaviors.push(BehaviorSlot {
                 entry_mask,
                 running: false,
                 behavior,
             });
-            let count = activities.len();
-            activities.sort_by_key(|group| activity_slot(group.activity, count));
+            let slice = &mut self.behaviors[range_start..range_end];
+            let count = slice.len();
+            slice.sort_by_key(|group| activity_slot(group.activity, count));
         }
     }
 
@@ -737,11 +744,7 @@ impl Brain {
             self.materialize_active_activities(mob);
         }
         let mut offset = 0;
-        for group in self
-            .behaviors
-            .iter_mut()
-            .flat_map(|(_, groups)| groups.iter_mut())
-        {
+        for group in &mut self.behaviors {
             let start = offset;
             offset += group.behaviors.len();
             if offset <= first || (first <= start && !self.state.is_active(group.activity)) {
@@ -769,11 +772,7 @@ impl Brain {
         }
         let newly = self.materialize_active_activities(mob);
         if !newly.is_empty() {
-            for group in self
-                .behaviors
-                .iter_mut()
-                .flat_map(|(_, groups)| groups.iter_mut())
-            {
+            for group in &mut self.behaviors {
                 if !newly.contains(group.activity) || !self.state.is_active(group.activity) {
                     continue;
                 }
@@ -809,11 +808,7 @@ impl Brain {
         stop: bool,
     ) -> Vec<BrainEffect> {
         let mut offset = 0usize;
-        for group in self
-            .behaviors
-            .iter_mut()
-            .flat_map(|(_, groups)| groups.iter_mut())
-        {
+        for group in &mut self.behaviors {
             let start = offset;
             offset += group.behaviors.len();
             if offset <= first || group.running_count == 0 {
@@ -858,11 +853,8 @@ impl Brain {
     fn compact(&mut self) {
         self.sensors.shrink_to_fit();
         self.behaviors.shrink_to_fit();
-        for (_, groups) in &mut self.behaviors {
-            groups.shrink_to_fit();
-            for group in groups {
-                group.behaviors.shrink_to_fit();
-            }
+        for group in &mut self.behaviors {
+            group.behaviors.shrink_to_fit();
         }
         self.state.activity_requirements.shrink_to_fit();
         self.state.activity_memories_to_erase.shrink_to_fit();
@@ -897,7 +889,6 @@ impl Brain {
             behaviors: self
                 .behaviors
                 .iter()
-                .flat_map(|(_, groups)| groups.iter())
                 .flat_map(|group| &group.behaviors)
                 .filter(|slot| slot.running)
                 .map(|slot| slot.behavior.debug_string())

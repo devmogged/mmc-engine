@@ -5652,7 +5652,11 @@ impl Entity {
         }
     }
 
-    fn send_java_metadata_packet(&self, world: &World, packet: &CSetEntityMetadata) {
+    fn send_java_metadata_packet<P: pumpkin_protocol::ClientPacket + Sync>(
+        &self,
+        world: &World,
+        packet: &P,
+    ) {
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id) {
             tracked.send_to_tracking_players(packet, world);
             if let Some(player) = tracked.entity.get_player() {
@@ -5710,24 +5714,25 @@ impl Entity {
         }
 
         let world = self.world.load();
-
-        // Unwatched, skip the player scan.
-        if self.entity_type != &EntityType::PLAYER
-            && world
-                .entity_tracker
-                .get_tracked_entity(self.entity_id)
-                .is_some_and(|tracked| !tracked.has_viewers())
-        {
-            self.synched_data.clear_dirty();
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id) {
+            tracked.send_dirty_entity_data(self, &world);
             return;
         }
 
-        let version = CURRENT_MC_VERSION;
-        if let Some(buf) = self.synched_data.pack_dirty_for_version(&version) {
-            let packet = CSetEntityMetadata::new(self.entity_id.into(), buf);
-            self.send_java_metadata_packet(&world, &packet);
+        std::thread_local! {
+            static DIRTY_META_SCRATCH: std::cell::RefCell<Vec<u8>> =
+                const { std::cell::RefCell::new(Vec::new()) };
         }
-        self.synched_data.clear_dirty();
+        DIRTY_META_SCRATCH.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            if self.synched_data.pack_dirty_and_clear_into(&mut buf) {
+                let packet = pumpkin_protocol::java::client::play::CSetEntityMetadataRef::new(
+                    self.entity_id.into(),
+                    &buf,
+                );
+                self.send_java_metadata_packet(&world, &packet);
+            }
+        });
     }
 
     /// Resends every non-default synced value of this entity to its viewers, the entity

@@ -230,6 +230,37 @@ impl SynchedEntityData {
         Some(buf.into_boxed_slice())
     }
 
+    /// Serializes dirty values into `out` and marks every value as sent under a single lock.
+    /// Returns `true` if at least one dirty entry was written (including the 0xFF terminator).
+    pub fn pack_dirty_and_clear_into(&self, out: &mut Vec<u8>) -> bool {
+        if !self.is_dirty.load(Ordering::Acquire) {
+            return false;
+        }
+        out.clear();
+        let mut items = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut has_any = false;
+        if let Some(items) = items.as_deref_mut() {
+            for item in items {
+                if item.dirty {
+                    item.dirty = false;
+                    let bytes = item.canonical_bytes.as_slice();
+                    if !bytes.is_empty() {
+                        out.extend_from_slice(bytes);
+                        has_any = true;
+                    }
+                }
+            }
+        }
+        self.is_dirty.store(false, Ordering::Release);
+        if has_any {
+            out.put_u8(255);
+        }
+        has_any
+    }
+
     /// Marks every value as sent.
     pub fn clear_dirty(&self) {
         let mut items = self
