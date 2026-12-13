@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::{
-    Arc, Mutex as StdMutex, RwLock,
+    Arc, RwLock,
     atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering},
 };
 
@@ -32,7 +32,7 @@ pub struct BrewingStandBlockEntity {
     pub total_fuel: AtomicI32,
     pub speed_multiplier_bits: AtomicU32,
     pub last_potion_mask: AtomicU8,
-    pub ingredient_item: StdMutex<Option<&'static pumpkin_data::item::Item>>,
+    ingredient_item_id: AtomicU32,
     pub metadata: super::ContainerMetadata,
 }
 
@@ -41,6 +41,7 @@ impl BrewingStandBlockEntity {
     pub const ID: &'static str = "minecraft:brewing_stand";
     const DEFAULT_BREW_TICKS: f32 = 400.0;
     const DEFAULT_FUEL_USES: i32 = 20;
+    const NO_INGREDIENT: u32 = u32::MAX;
 
     #[inline]
     const fn encode_potion_mask(slots: [bool; 3]) -> u8 {
@@ -62,7 +63,7 @@ impl BrewingStandBlockEntity {
             total_fuel: AtomicI32::new(0),
             speed_multiplier_bits: AtomicU32::new(1.0f32.to_bits()),
             last_potion_mask: AtomicU8::new(0),
-            ingredient_item: StdMutex::new(None),
+            ingredient_item_id: AtomicU32::new(Self::NO_INGREDIENT),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -110,10 +111,10 @@ impl BrewingStandBlockEntity {
 
     /// Check if the current ingredient matches the stored ingredient
     fn ingredient_matches(&self, ingredient: &ItemStack) -> bool {
-        self.ingredient_item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some_and(|stored| !ingredient.is_empty() && ingredient.get_item().id == stored.id)
+        let stored = self.ingredient_item_id.load(Ordering::Relaxed);
+        stored != Self::NO_INGREDIENT
+            && !ingredient.is_empty()
+            && u32::from(ingredient.get_item().id) == stored
     }
 
     /// Check if any potion slot has a valid recipe with the ingredient
@@ -343,17 +344,13 @@ impl BrewingStandBlockEntity {
         // Check if remaining ingredient matches or clear it
         if let Ok(items) = self.items.read() {
             let remaining = &items[3];
+            let stored = self.ingredient_item_id.load(Ordering::Relaxed);
             if remaining.is_empty()
-                || !self
-                    .ingredient_item
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some_and(|stored| remaining.get_item().id == stored.id)
+                || stored == Self::NO_INGREDIENT
+                || u32::from(remaining.get_item().id) != stored
             {
-                *self
-                    .ingredient_item
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                self.ingredient_item_id
+                    .store(Self::NO_INGREDIENT, Ordering::Relaxed);
             }
         }
 
@@ -366,11 +363,8 @@ impl BrewingStandBlockEntity {
                 self.fuel.fetch_sub(1, Ordering::Relaxed);
                 self.brew_time.store(next_ticks, Ordering::Relaxed);
                 self.total_brew_time.store(next_ticks, Ordering::Relaxed);
-                *self
-                    .ingredient_item
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(ingredient.get_item());
+                self.ingredient_item_id
+                    .store(u32::from(ingredient.get_item().id), Ordering::Relaxed);
             } else {
                 self.brew_time.store(0, Ordering::Relaxed);
             }
@@ -697,10 +691,9 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         }
 
         if let Some(item) = ingredient_item {
-            *entity
-                .ingredient_item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(item);
+            entity
+                .ingredient_item_id
+                .store(u32::from(item.id), Ordering::Relaxed);
         }
 
         entity
@@ -882,10 +875,8 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
             self.fuel.fetch_sub(1, Ordering::Relaxed);
             self.brew_time.store(brew_time, Ordering::Relaxed);
             self.total_brew_time.store(brew_time, Ordering::Relaxed);
-            *self
-                .ingredient_item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ingredient.get_item());
+            self.ingredient_item_id
+                .store(u32::from(ingredient.get_item().id), Ordering::Relaxed);
             self.mark_timer_dirty();
         } else if fuel_refilled {
             // Mark dirty if fuel was refilled to update fuel indicator
