@@ -26,9 +26,9 @@ impl MetadataSerializer for Vector3fSerializer {
         writer: &mut impl std::io::Write,
         _version: &pumpkin_util::version::JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        writer.writef32(self.0)?;
-        writer.writef32(self.1)?;
-        writer.writef32(self.2)
+        writer.write_f32(self.0)?;
+        writer.write_f32(self.1)?;
+        writer.write_f32(self.2)
     }
 }
 
@@ -41,10 +41,10 @@ impl MetadataSerializer for QuaternionfSerializer {
         writer: &mut impl std::io::Write,
         _version: &pumpkin_util::version::JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        writer.writef32(self.0)?;
-        writer.writef32(self.1)?;
-        writer.writef32(self.2)?;
-        writer.writef32(self.3)
+        writer.write_f32(self.0)?;
+        writer.write_f32(self.1)?;
+        writer.write_f32(self.2)?;
+        writer.write_f32(self.3)
     }
 }
 
