@@ -166,20 +166,19 @@ impl DisplayEntity {
     }
 
     pub fn set_translation(&self, translation: Vector3<f32>) {
+        let mut transform = self
+            .transform
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = transform.translation;
+        if prev.x.to_bits() == translation.x.to_bits()
+            && prev.y.to_bits() == translation.y.to_bits()
+            && prev.z.to_bits() == translation.z.to_bits()
         {
-            let mut transform = self
-                .transform
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let prev = transform.translation;
-            if prev.x.to_bits() == translation.x.to_bits()
-                && prev.y.to_bits() == translation.y.to_bits()
-                && prev.z.to_bits() == translation.z.to_bits()
-            {
-                return;
-            }
-            transform.translation = translation;
+            return;
         }
+        transform.translation = translation;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::TRANSLATION,
             Vector3fSerializer(translation.x, translation.y, translation.z),
@@ -194,20 +193,19 @@ impl DisplayEntity {
     }
 
     pub fn set_scale(&self, scale: Vector3<f32>) {
+        let mut transform = self
+            .transform
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = transform.scale;
+        if prev.x.to_bits() == scale.x.to_bits()
+            && prev.y.to_bits() == scale.y.to_bits()
+            && prev.z.to_bits() == scale.z.to_bits()
         {
-            let mut transform = self
-                .transform
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let prev = transform.scale;
-            if prev.x.to_bits() == scale.x.to_bits()
-                && prev.y.to_bits() == scale.y.to_bits()
-                && prev.z.to_bits() == scale.z.to_bits()
-            {
-                return;
-            }
-            transform.scale = scale;
+            return;
         }
+        transform.scale = scale;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::SCALE,
             Vector3fSerializer(scale.x, scale.y, scale.z),
@@ -222,16 +220,15 @@ impl DisplayEntity {
     }
 
     pub fn set_left_rotation(&self, left_rotation: [f32; 4]) {
-        {
-            let mut transform = self
-                .transform
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if transform.left_rotation.map(f32::to_bits) == left_rotation.map(f32::to_bits) {
-                return;
-            }
-            transform.left_rotation = left_rotation;
+        let mut transform = self
+            .transform
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if transform.left_rotation.map(f32::to_bits) == left_rotation.map(f32::to_bits) {
+            return;
         }
+        transform.left_rotation = left_rotation;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::LEFT_ROTATION,
             QuaternionfSerializer(
@@ -251,16 +248,15 @@ impl DisplayEntity {
     }
 
     pub fn set_right_rotation(&self, right_rotation: [f32; 4]) {
-        {
-            let mut transform = self
-                .transform
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if transform.right_rotation.map(f32::to_bits) == right_rotation.map(f32::to_bits) {
-                return;
-            }
-            transform.right_rotation = right_rotation;
+        let mut transform = self
+            .transform
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if transform.right_rotation.map(f32::to_bits) == right_rotation.map(f32::to_bits) {
+            return;
         }
+        transform.right_rotation = right_rotation;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::RIGHT_ROTATION,
             QuaternionfSerializer(
