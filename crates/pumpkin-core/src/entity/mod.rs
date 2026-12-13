@@ -71,7 +71,7 @@ use std::collections::BTreeMap;
 use std::sync::{
     Arc, OnceLock, Weak,
     atomic::{
-        AtomicBool, AtomicI32, AtomicU8, AtomicU32,
+        AtomicBool, AtomicI32, AtomicU8, AtomicU16, AtomicU32,
         Ordering::{self, Relaxed},
     },
 };
@@ -2014,6 +2014,17 @@ struct EntityCold {
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
+pub(crate) const INTERNAL_FLAG_SLEEPING: u16 = 1 << 0;
+pub(crate) const INTERNAL_FLAG_SLEEP_HAS_PROXIMITY: u16 = 1 << 1;
+pub(crate) const INTERNAL_FLAG_NATIVE_DIMENSIONS_DIRTY: u16 = 1 << 2;
+pub(crate) const INTERNAL_FLAG_HAS_MULTIPART_REGIONS: u16 = 1 << 3;
+pub(crate) const INTERNAL_FLAG_CONTROLLED_PROJECTILE_RESUME: u16 = 1 << 4;
+pub(crate) const INTERNAL_FLAG_HAS_PASSENGERS: u16 = 1 << 5;
+pub(crate) const INTERNAL_FLAG_HAS_VEHICLE: u16 = 1 << 6;
+pub(crate) const INTERNAL_FLAG_HAS_PORTAL_MANAGER: u16 = 1 << 7;
+pub(crate) const INTERNAL_FLAG_HAS_SCOREBOARD_TAGS: u16 = 1 << 8;
+pub(crate) const INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER: u16 = 1 << 9;
+
 pub struct Entity {
     /// A unique identifier for the entity
     pub entity_id: i32,
@@ -2039,13 +2050,12 @@ pub struct Entity {
     /// Packed chunk section coordinates `(sx: 22b, sz: 22b, sy: 20b)` for lock-free tracker checks.
     pub(crate) packed_section_pos: std::sync::atomic::AtomicI64,
     /// True while `SleepingEntityScheduler` is skipping this entity in O(1).
-    pub(crate) sleeping: AtomicBool,
+    pub(crate) internal_flags: AtomicU16,
     /// World `sleep_tick` when this entity entered sleep, or `u64::MAX` when no catch-up is pending.
     pub(crate) sleep_start_tick: std::sync::atomic::AtomicU64,
     /// Scheduled `sleep_tick` wake target while sleeping (`u64::MAX` = no timer).
     pub(crate) sleep_wake_tick: std::sync::atomic::AtomicU64,
     /// Whether this sleeping entity also requires player proximity checks (XP orbs).
-    pub(crate) sleep_has_proximity: AtomicBool,
     /// Index in `World`'s current `entities` snapshot while sleeping, or `u32::MAX`.
     pub(crate) sleep_idx: std::sync::atomic::AtomicU32,
     /// Indicates whether the entity is sneaking
@@ -2097,8 +2107,6 @@ pub struct Entity {
     pub bounding_box: EntityBoundingBox,
     ///The size (width and height) of the bounding box
     pub entity_dimension: AtomicCell<EntityDimensions>,
-    pub(crate) native_dimensions_dirty: AtomicBool,
-    pub(crate) has_multipart_regions: AtomicBool,
     cold: std::sync::OnceLock<Box<EntityCold>>,
     pub immovable: AtomicBool,
     pub pass_through_block: AtomicCell<Option<u16>>,
@@ -2116,14 +2124,11 @@ pub struct Entity {
     pub frozen_ticks: AtomicI32,
     /// Nonnegative while a host controls this projectile's motion; -1 is vanilla.
     pub controlled_projectile_lease: AtomicI32,
-    pub(crate) controlled_projectile_resume: AtomicBool,
     /// Set during block-collision processing when the entity is touching powder snow.
     pub is_in_powder_snow: AtomicBool,
     /// True if the entity was in powder snow during the previous tick.
     pub was_in_powder_snow: AtomicBool,
     pub removal_reason: AtomicCell<Option<RemovalReason>>,
-    pub(crate) has_passengers_flag: AtomicBool,
-    pub(crate) has_vehicle_flag: AtomicBool,
     /// Cooldown before entity can mount again after dismounting
     pub riding_cooldown: AtomicI32,
     /// Vanilla `fallDistance`.
@@ -2142,7 +2147,6 @@ pub struct Entity {
 
     pub portal_cooldown: AtomicU32,
 
-    pub(crate) has_portal_manager: AtomicBool,
     /// Custom name for the entity
     pub custom_name: ArcSwap<Option<TextComponent>>,
     /// Indicates whether the entity's custom name is visible
@@ -2152,7 +2156,6 @@ pub struct Entity {
     pub air_supply: AtomicI32,
     pub has_no_gravity: AtomicBool,
     /// Fast-path flag indicating whether `scoreboard_tags` is non-empty.
-    has_scoreboard_tags: AtomicBool,
     /// Dedicated lazy container so tagging an entity never materializes `EntityCold`.
     scoreboard_tags: std::sync::OnceLock<Box<std::sync::Mutex<Vec<Arc<str>>>>>,
     /// The data send in the Entity Spawn packet
@@ -2169,7 +2172,6 @@ pub struct Entity {
     pub first_tick: AtomicBool,
     pub synched_data: synched_entity_data::SynchedEntityData,
     /// Fast-path flag indicating a non-zero `EntityCold::movement_multiplier` is pending.
-    has_movement_multiplier: AtomicBool,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
     /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
@@ -2279,8 +2281,7 @@ impl Entity {
     pub fn multipart_regions_if_present(
         &self,
     ) -> Option<&std::sync::RwLock<Vec<(BoundingBox, f32)>>> {
-        self.has_multipart_regions
-            .load(Ordering::Acquire)
+        self.internal_flag(INTERNAL_FLAG_HAS_MULTIPART_REGIONS, Ordering::Acquire)
             .then(|| self.cold().map(|cold| &cold.multipart_regions))
             .flatten()
     }
@@ -2489,10 +2490,9 @@ impl Entity {
                 get_section_cord(floor_y),
                 get_section_cord(floor_z),
             )),
-            sleeping: AtomicBool::new(false),
+            internal_flags: AtomicU16::new(0),
             sleep_start_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_wake_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
-            sleep_has_proximity: AtomicBool::new(false),
             sleep_idx: std::sync::atomic::AtomicU32::new(u32::MAX),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
@@ -2512,8 +2512,6 @@ impl Entity {
             pose: AtomicCell::new(EntityPose::Standing),
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
-            native_dimensions_dirty: AtomicBool::new(false),
-            has_multipart_regions: AtomicBool::new(false),
             cold: std::sync::OnceLock::new(),
             immovable: AtomicBool::new(false),
             pass_through_block: AtomicCell::new(None),
@@ -2528,12 +2526,9 @@ impl Entity {
             has_visual_fire: AtomicBool::new(false),
             frozen_ticks: AtomicI32::new(0),
             controlled_projectile_lease: AtomicI32::new(-1),
-            controlled_projectile_resume: AtomicBool::new(false),
             is_in_powder_snow: AtomicBool::new(false),
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
-            has_passengers_flag: AtomicBool::new(false),
-            has_vehicle_flag: AtomicBool::new(false),
 
             riding_cooldown: AtomicI32::new(0),
             fall_distance: AtomicCell::new(0.0),
@@ -2545,19 +2540,16 @@ impl Entity {
             current_biome: AtomicCell::new(current_biome),
             last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
-            has_portal_manager: AtomicBool::new(false),
             custom_name: ArcSwap::new(empty_custom_name()),
             custom_name_visible: AtomicBool::new(false),
             blocks_building: false,
             silent: AtomicBool::new(false),
             air_supply: AtomicI32::new(breath::MAX_AIR),
             has_no_gravity: AtomicBool::new(false),
-            has_scoreboard_tags: AtomicBool::new(false),
             scoreboard_tags: std::sync::OnceLock::new(),
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
-            has_movement_multiplier: AtomicBool::new(false),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
@@ -2572,19 +2564,45 @@ impl Entity {
     }
 
     #[inline]
+    pub(crate) fn internal_flag(&self, bit: u16, ordering: Ordering) -> bool {
+        (self.internal_flags.load(ordering) & bit) != 0
+    }
+
+    #[inline]
+    pub(crate) fn has_any_internal_flag(&self, mask: u16, ordering: Ordering) -> bool {
+        (self.internal_flags.load(ordering) & mask) != 0
+    }
+
+    #[inline]
+    pub(crate) fn set_internal_flag(&self, bit: u16, value: bool, ordering: Ordering) {
+        if value {
+            self.internal_flags.fetch_or(bit, ordering);
+        } else {
+            self.internal_flags.fetch_and(!bit, ordering);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_internal_flag(&self, bit: u16, ordering: Ordering) -> bool {
+        (self.internal_flags.fetch_and(!bit, ordering) & bit) != 0
+    }
+
+    #[inline]
     pub fn is_sleeping(&self) -> bool {
-        self.sleeping.load(Ordering::Acquire)
+        self.internal_flag(INTERNAL_FLAG_SLEEPING, Ordering::Acquire)
     }
 
     #[inline]
     pub fn has_pending_sleep(&self) -> bool {
         self.sleep_start_tick.load(Ordering::Acquire) != u64::MAX
-            || self.sleeping.load(Ordering::Acquire)
+            || self.internal_flag(INTERNAL_FLAG_SLEEPING, Ordering::Acquire)
     }
 
     #[inline]
     pub fn wake_from_sleep(&self) {
-        if self.sleeping.load(Ordering::Acquire) && self.sleeping.swap(false, Ordering::AcqRel) {
+        if self.internal_flag(INTERNAL_FLAG_SLEEPING, Ordering::Acquire)
+            && self.clear_internal_flag(INTERNAL_FLAG_SLEEPING, Ordering::AcqRel)
+        {
             let world = self.world.load();
             let idx = self.sleep_idx.swap(u32::MAX, Ordering::Relaxed);
             if idx != u32::MAX {
@@ -2858,7 +2876,7 @@ impl Entity {
         if tags.len() < MAX_SCOREBOARD_TAGS && !tags.iter().any(|existing| existing.as_ref() == tag)
         {
             tags.push(intern_scoreboard_tag(tag));
-            self.has_scoreboard_tags.store(true, Ordering::Release);
+            self.set_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, true, Ordering::Release);
             true
         } else {
             false
@@ -2869,7 +2887,7 @@ impl Entity {
     ///
     /// Returns `false` if the entity did not have the tag.
     pub fn remove_scoreboard_tag(&self, tag: &str) -> bool {
-        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return false;
         }
         let _mutation = self.checkpoint_mutation();
@@ -2884,7 +2902,11 @@ impl Entity {
             .is_some_and(|pos| {
                 tags.swap_remove(pos);
                 if tags.is_empty() {
-                    self.has_scoreboard_tags.store(false, Ordering::Release);
+                    self.set_internal_flag(
+                        INTERNAL_FLAG_HAS_SCOREBOARD_TAGS,
+                        false,
+                        Ordering::Release,
+                    );
                 }
                 true
             })
@@ -2893,7 +2915,7 @@ impl Entity {
     /// Returns whether this entity currently carries `tag`.
     #[inline]
     pub fn has_scoreboard_tag(&self, tag: &str) -> bool {
-        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return false;
         }
         let Some(tags_lock) = self.scoreboard_tags.get() else {
@@ -2908,7 +2930,7 @@ impl Entity {
 
     /// Returns a cloned snapshot of this entity's scoreboard tags.
     pub fn scoreboard_tags_snapshot(&self) -> Vec<String> {
-        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return Vec::new();
         }
         let Some(tags_lock) = self.scoreboard_tags.get() else {
@@ -2924,7 +2946,7 @@ impl Entity {
 
     /// Extends `out` with clones of all scoreboard tags on this entity.
     pub fn extend_scoreboard_tags_into(&self, out: &mut impl Extend<String>) {
-        if !self.has_scoreboard_tags.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return;
         }
         let Some(tags_lock) = self.scoreboard_tags.get() else {
@@ -2938,7 +2960,7 @@ impl Entity {
 
     /// Copies all scoreboard tags from `source` onto this entity.
     pub fn copy_scoreboard_tags_from(&self, source: &Self) {
-        if !source.has_scoreboard_tags.load(Ordering::Acquire) {
+        if !source.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return;
         }
         let Some(src_lock) = source.scoreboard_tags.get() else {
@@ -2966,7 +2988,7 @@ impl Entity {
             }
         }
         if !dst_tags.is_empty() {
-            self.has_scoreboard_tags.store(true, Ordering::Release);
+            self.set_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, true, Ordering::Release);
         }
     }
 
@@ -3240,7 +3262,7 @@ impl Entity {
     }
 
     pub(crate) fn clear_portal_manager(&self) {
-        if self.has_portal_manager.swap(false, Ordering::Release)
+        if self.clear_internal_flag(INTERNAL_FLAG_HAS_PORTAL_MANAGER, Ordering::Release)
             && let Some(cold) = self.cold()
         {
             *cold
@@ -3942,8 +3964,11 @@ impl Entity {
         frame.origin = pos;
         let has_current = !regions.is_empty();
         *current = regions;
-        self.has_multipart_regions
-            .store(has_current, Ordering::Release);
+        self.set_internal_flag(
+            INTERNAL_FLAG_HAS_MULTIPART_REGIONS,
+            has_current,
+            Ordering::Release,
+        );
         has_current || !frame.previous.is_empty()
     }
 
@@ -4733,7 +4758,7 @@ impl Entity {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
             self.portal_cooldown.fetch_sub(1, Ordering::Relaxed);
         }
-        if !self.has_portal_manager.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_PORTAL_MANAGER, Ordering::Acquire) {
             return;
         }
         let Some(cold) = self.cold() else {
@@ -4795,7 +4820,7 @@ impl Entity {
         }
         if should_remove {
             *manager_guard = None;
-            self.has_portal_manager.store(false, Ordering::Release);
+            self.set_internal_flag(INTERNAL_FLAG_HAS_PORTAL_MANAGER, false, Ordering::Release);
         }
     }
 
@@ -4917,7 +4942,7 @@ impl Entity {
             }
 
             *manager = Some(Box::new(new_manager));
-            self.has_portal_manager.store(true, Ordering::Release);
+            self.set_internal_flag(INTERNAL_FLAG_HAS_PORTAL_MANAGER, true, Ordering::Release);
         } else if let Some(manager) = manager.as_mut() {
             manager.entry_position = pos;
             manager.inside_portal_this_tick = true;
@@ -5759,7 +5784,11 @@ impl Entity {
             .is_none();
         self.refresh_dimensions();
         if first {
-            self.native_dimensions_dirty.store(true, Ordering::Release);
+            self.set_internal_flag(
+                INTERNAL_FLAG_NATIVE_DIMENSIONS_DIRTY,
+                true,
+                Ordering::Release,
+            );
         }
     }
 
@@ -5788,7 +5817,11 @@ impl Entity {
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
         if old != dimensions && self.native_dimensions().is_some() {
-            self.native_dimensions_dirty.store(true, Ordering::Release);
+            self.set_internal_flag(
+                INTERNAL_FLAG_NATIVE_DIMENSIONS_DIRTY,
+                true,
+                Ordering::Release,
+            );
         }
         // Vanilla `reapplyPosition`: the box is rebuilt even at the same size
         self.set_bounding_box(Self::make_bounding_box(
@@ -7396,11 +7429,11 @@ impl Entity {
     }
 
     pub fn has_passengers(&self) -> bool {
-        self.has_passengers_flag.load(Ordering::Acquire)
+        self.internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, Ordering::Acquire)
     }
 
     pub fn has_passenger(&self, id: i32) -> bool {
-        if !self.has_passengers_flag.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, Ordering::Acquire) {
             return false;
         }
         self.passengers()
@@ -7413,13 +7446,13 @@ impl Entity {
     #[must_use]
     #[inline]
     pub fn has_movement_multiplier(&self) -> bool {
-        self.has_movement_multiplier.load(Ordering::Acquire)
+        self.internal_flag(INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER, Ordering::Acquire)
     }
 
     #[must_use]
     #[inline]
     pub fn movement_multiplier(&self) -> Vector3<f64> {
-        if !self.has_movement_multiplier.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER, Ordering::Acquire) {
             return Vector3::default();
         }
         self.cold
@@ -7430,7 +7463,7 @@ impl Entity {
     #[inline]
     pub fn set_movement_multiplier(&self, multiplier: Vector3<f64>) {
         if multiplier == Vector3::default() {
-            if self.has_movement_multiplier.swap(false, Ordering::AcqRel)
+            if self.clear_internal_flag(INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER, Ordering::AcqRel)
                 && let Some(cold) = self.cold.get()
             {
                 cold.movement_multiplier.store(Vector3::default());
@@ -7438,12 +7471,16 @@ impl Entity {
             return;
         }
         self.cold_or_init().movement_multiplier.store(multiplier);
-        self.has_movement_multiplier.store(true, Ordering::Release);
+        self.set_internal_flag(
+            INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER,
+            true,
+            Ordering::Release,
+        );
     }
 
     #[inline]
     fn take_movement_multiplier(&self) -> Vector3<f64> {
-        if !self.has_movement_multiplier.swap(false, Ordering::AcqRel) {
+        if !self.clear_internal_flag(INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER, Ordering::AcqRel) {
             return Vector3::default();
         }
         self.cold.get().map_or_else(Vector3::default, |cold| {
@@ -7452,7 +7489,7 @@ impl Entity {
     }
 
     pub fn has_vehicle(&self) -> bool {
-        if !self.has_vehicle_flag.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_VEHICLE, Ordering::Acquire) {
             return false;
         }
         self.vehicle_lock_if_present().is_some_and(|lock| {
@@ -7464,7 +7501,7 @@ impl Entity {
     }
 
     pub fn get_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
-        if !self.has_vehicle_flag.load(Ordering::Acquire) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_VEHICLE, Ordering::Acquire) {
             return None;
         }
         self.vehicle_lock_if_present().and_then(|lock| {
@@ -7674,9 +7711,7 @@ impl Entity {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
-        passenger_entity
-            .has_vehicle_flag
-            .store(true, Ordering::Release);
+        passenger_entity.set_internal_flag(INTERNAL_FLAG_HAS_VEHICLE, true, Ordering::Release);
 
         if let Some(player) = passenger.get_player() {
             player.pending_riding_jump.store(None);
@@ -7727,7 +7762,7 @@ impl Entity {
         } else {
             passengers.push(passenger.clone());
         }
-        self.has_passengers_flag.store(true, Ordering::Release);
+        self.set_internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, true, Ordering::Release);
         let is_controlling = passengers
             .first()
             .is_some_and(|p| p.get_entity().entity_id == passenger_entity_id);
@@ -7816,9 +7851,7 @@ impl Entity {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
-        passenger_entity
-            .has_vehicle_flag
-            .store(true, Ordering::Release);
+        passenger_entity.set_internal_flag(INTERNAL_FLAG_HAS_VEHICLE, true, Ordering::Release);
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
@@ -7826,7 +7859,7 @@ impl Entity {
         } else {
             passengers.push(passenger);
         }
-        self.has_passengers_flag.store(true, Ordering::Release);
+        self.set_internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, true, Ordering::Release);
         drop(passengers);
     }
 
@@ -7879,8 +7912,11 @@ impl Entity {
             .iter()
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)?;
         let passenger = passengers.remove(index);
-        self.has_passengers_flag
-            .store(!passengers.is_empty(), Ordering::Release);
+        self.set_internal_flag(
+            INTERNAL_FLAG_HAS_PASSENGERS,
+            !passengers.is_empty(),
+            Ordering::Release,
+        );
         let _ = self.release_passenger_seat(passenger_id);
         *passenger
             .get_entity()
@@ -7888,10 +7924,11 @@ impl Entity {
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        passenger
-            .get_entity()
-            .has_vehicle_flag
-            .store(false, Ordering::Release);
+        passenger.get_entity().set_internal_flag(
+            INTERNAL_FLAG_HAS_VEHICLE,
+            false,
+            Ordering::Release,
+        );
         let passenger_ids: Vec<VarInt> = passengers
             .iter()
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
@@ -7988,15 +8025,19 @@ impl Entity {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .take();
-                    passenger
-                        .get_entity()
-                        .has_vehicle_flag
-                        .store(false, Ordering::Release);
+                    passenger.get_entity().set_internal_flag(
+                        INTERNAL_FLAG_HAS_VEHICLE,
+                        false,
+                        Ordering::Release,
+                    );
                     (passenger, vehicle)
                 });
             let is_last_passenger = passengers.is_empty();
-            self.has_passengers_flag
-                .store(!is_last_passenger, Ordering::Release);
+            self.set_internal_flag(
+                INTERNAL_FLAG_HAS_PASSENGERS,
+                !is_last_passenger,
+                Ordering::Release,
+            );
 
             let passenger_ids: Vec<VarInt> = passengers
                 .iter()
@@ -8283,13 +8324,16 @@ impl Entity {
                 return false;
             }
             *vehicle = None;
-            rider.has_vehicle_flag.store(false, Ordering::Release);
+            rider.set_internal_flag(INTERNAL_FLAG_HAS_VEHICLE, false, Ordering::Release);
             if let Some(cold) = rider.cold() {
                 cold.custom_rider_offset.store(None);
             }
             passengers.remove(index);
-            self.has_passengers_flag
-                .store(!passengers.is_empty(), Ordering::Release);
+            self.set_internal_flag(
+                INTERNAL_FLAG_HAS_PASSENGERS,
+                !passengers.is_empty(),
+                Ordering::Release,
+            );
             self.release_passenger_seat(rider.entity_id);
             passengers
                 .iter()
@@ -8553,7 +8597,7 @@ impl Entity {
             nbt.put_bool("HasVisualFire", true);
         }
 
-        if self.has_scoreboard_tags.load(Ordering::Acquire)
+        if self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire)
             && let Some(tags_lock) = self.scoreboard_tags.get()
         {
             let tags = tags_lock
@@ -8707,7 +8751,7 @@ impl Entity {
             .store(nbt.get_int("TicksFrozen").unwrap_or(0), Relaxed);
         if nbt.get_bool("PumpkinControlledProjectile").unwrap_or(false) {
             self.controlled_projectile_lease.store(3, Relaxed);
-            self.controlled_projectile_resume.store(true, Relaxed);
+            self.set_internal_flag(INTERNAL_FLAG_CONTROLLED_PROJECTILE_RESUME, true, Relaxed);
         }
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
@@ -8716,7 +8760,7 @@ impl Entity {
 
         if let Some(tag_list) = nbt.get_list("Tags") {
             if tag_list.is_empty() {
-                if self.has_scoreboard_tags.swap(false, Ordering::AcqRel)
+                if self.clear_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::AcqRel)
                     && let Some(tags_lock) = self.scoreboard_tags.get()
                 {
                     tags_lock
@@ -8738,10 +8782,13 @@ impl Entity {
                         tags.push(intern_scoreboard_tag(tag));
                     }
                 }
-                self.has_scoreboard_tags
-                    .store(!tags.is_empty(), Ordering::Release);
+                self.set_internal_flag(
+                    INTERNAL_FLAG_HAS_SCOREBOARD_TAGS,
+                    !tags.is_empty(),
+                    Ordering::Release,
+                );
             }
-        } else if self.has_scoreboard_tags.swap(false, Ordering::AcqRel)
+        } else if self.clear_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::AcqRel)
             && let Some(tags_lock) = self.scoreboard_tags.get()
         {
             tags_lock

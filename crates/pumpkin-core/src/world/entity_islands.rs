@@ -434,9 +434,10 @@ impl EntityReach {
     pub fn of(entity: &dyn EntityBase, config: &EntityIslandsConfig) -> Self {
         let base = entity.get_entity();
         // Parts can be republished anywhere within the host's ±64 block bound during this tick.
-        let multipart = base
-            .has_multipart_regions
-            .load(std::sync::atomic::Ordering::Acquire);
+        let multipart = base.internal_flag(
+            crate::entity::INTERNAL_FLAG_HAS_MULTIPART_REGIONS,
+            std::sync::atomic::Ordering::Acquire,
+        );
         if !multipart && let Some(reach) = entity.audited_reach() {
             return Self::Audited(reach);
         }

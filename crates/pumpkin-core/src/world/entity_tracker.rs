@@ -406,9 +406,13 @@ impl TrackedEntity {
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
-        if entity.native_dimensions_dirty.load(Ordering::Acquire)
-            && entity.native_dimensions_dirty.swap(false, Ordering::AcqRel)
-        {
+        if entity.internal_flag(
+            crate::entity::INTERNAL_FLAG_NATIVE_DIMENSIONS_DIRTY,
+            Ordering::Acquire,
+        ) && entity.clear_internal_flag(
+            crate::entity::INTERNAL_FLAG_NATIVE_DIMENSIONS_DIRTY,
+            Ordering::AcqRel,
+        ) {
             let body = self.entity_dimensions_payload();
             self.send_to_tracking_players(
                 &CCustomPayload::new(ENTITY_DIMENSIONS_CHANNEL, &body),
@@ -430,7 +434,7 @@ impl TrackedEntity {
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
                 || pitch != entity.last_sent_pitch.load(Relaxed);
 
-            if entity.has_vehicle_flag.load(Relaxed) {
+            if entity.internal_flag(crate::entity::INTERNAL_FLAG_HAS_VEHICLE, Relaxed) {
                 self.stop_predicted_pos(entity, world);
                 self.pos_has_delta_drift.store(false, Relaxed);
                 if rot_changed {
@@ -513,7 +517,11 @@ impl TrackedEntity {
     #[inline]
     fn can_enter_tracker_sleep(&self, entity: &Entity) -> bool {
         if self.bedrock_watchers.load(Relaxed) != 0
-            || entity.native_dimensions_dirty.load(Relaxed)
+            || entity.has_any_internal_flag(
+                crate::entity::INTERNAL_FLAG_NATIVE_DIMENSIONS_DIRTY
+                    | crate::entity::INTERNAL_FLAG_HAS_VEHICLE,
+                Relaxed,
+            )
             || entity.velocity_dirty.load(Relaxed)
             || entity.sync_velocity.load(Relaxed)
             || entity.synched_data.is_dirty()
@@ -521,7 +529,6 @@ impl TrackedEntity {
             || self.pos_has_delta_drift.load(Relaxed)
             || self.pos_delta_streak.load(Relaxed) != 0
             || self.predicted_pos_ticks.load(Relaxed) != 0
-            || entity.has_vehicle_flag.load(Relaxed)
             || self.was_riding.load(Relaxed)
             || self.was_on_ground.load(Relaxed) != entity.on_ground.load(Relaxed)
             || self.last_section_pos.load(Relaxed) != entity.packed_section_pos.load(Relaxed)
@@ -550,7 +557,10 @@ impl TrackedEntity {
             || entity.synched_data.is_dirty()
             || entity.velocity_dirty.load(Relaxed)
             || entity.sync_velocity.load(Relaxed)
-            || entity.native_dimensions_dirty.load(Relaxed)
+            || entity.internal_flag(
+                crate::entity::INTERNAL_FLAG_NATIVE_DIMENSIONS_DIRTY,
+                Relaxed,
+            )
         {
             self.tracker_sleeping.store(false, Ordering::Release);
             return false;
