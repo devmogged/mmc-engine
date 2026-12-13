@@ -1114,13 +1114,32 @@ impl MobEntity {
         }
     }
 
+    pub(crate) fn clear_cached_job_site(&self, world: &crate::world::World) {
+        if let Some(cold) = self.mob_cold()
+            && let Some(old_pos) = cold.cached_job_site.swap(None)
+        {
+            world.remove_job_site_claimant(old_pos);
+        }
+    }
+
     fn sync_brain_caches(&self, brain: &Brain) {
         use crate::entity::ai::brain::memory::types;
         let job_site = brain.get(types::JOB_SITE).copied();
-        if job_site.is_some() {
-            self.mob_cold_or_init().cached_job_site.store(job_site);
+        let prev = if job_site.is_some() {
+            self.mob_cold_or_init().cached_job_site.swap(job_site)
         } else if let Some(cold) = self.mob_cold() {
-            cold.cached_job_site.store(None);
+            cold.cached_job_site.swap(None)
+        } else {
+            None
+        };
+        if prev != job_site {
+            let world = self.living_entity.entity.world.load();
+            if let Some(old_pos) = prev {
+                world.remove_job_site_claimant(old_pos);
+            }
+            if let Some(new_pos) = job_site {
+                world.add_job_site_claimant(new_pos);
+            }
         }
         self.has_potential_job_site.store(
             brain.has_memory_value(types::POTENTIAL_JOB_SITE.id()),
