@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicI8, AtomicI32, AtomicU8, Ordering},
+    atomic::{AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering},
 };
 
 use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
@@ -48,23 +48,39 @@ impl MetadataSerializer for QuaternionfSerializer {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayTransform {
+    pub translation: Vector3<f32>,
+    pub scale: Vector3<f32>,
+    pub left_rotation: [f32; 4],
+    pub right_rotation: [f32; 4],
+}
+
+impl Default for DisplayTransform {
+    fn default() -> Self {
+        Self {
+            translation: Vector3::new(0.0, 0.0, 0.0),
+            scale: Vector3::new(1.0, 1.0, 1.0),
+            left_rotation: [0.0, 0.0, 0.0, 1.0],
+            right_rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
 pub struct DisplayEntity {
     pub entity: Entity,
     pub interpolation_start_delta_ticks: AtomicI32,
     pub interpolation_duration: AtomicI32,
     pub teleport_duration: AtomicI32,
-    pub view_range: Mutex<f32>,
-    pub shadow_radius: Mutex<f32>,
-    pub shadow_strength: Mutex<f32>,
-    pub width: Mutex<f32>,
-    pub height: Mutex<f32>,
+    pub view_range: AtomicU32,
+    pub shadow_radius: AtomicU32,
+    pub shadow_strength: AtomicU32,
+    pub width: AtomicU32,
+    pub height: AtomicU32,
     pub glow_color_override: AtomicI32,
     pub billboard: AtomicU8,
     pub brightness: AtomicI32,
-    pub translation: Mutex<Vector3<f32>>,
-    pub scale: Mutex<Vector3<f32>>,
-    pub left_rotation: Mutex<[f32; 4]>,
-    pub right_rotation: Mutex<[f32; 4]>,
+    pub transform: Mutex<DisplayTransform>,
 }
 
 impl DisplayEntity {
@@ -75,18 +91,15 @@ impl DisplayEntity {
             interpolation_start_delta_ticks: AtomicI32::new(0),
             interpolation_duration: AtomicI32::new(0),
             teleport_duration: AtomicI32::new(0),
-            view_range: Mutex::new(1.0),
-            shadow_radius: Mutex::new(0.0),
-            shadow_strength: Mutex::new(1.0),
-            width: Mutex::new(0.0),
-            height: Mutex::new(0.0),
+            view_range: AtomicU32::new(1.0f32.to_bits()),
+            shadow_radius: AtomicU32::new(0.0f32.to_bits()),
+            shadow_strength: AtomicU32::new(1.0f32.to_bits()),
+            width: AtomicU32::new(0.0f32.to_bits()),
+            height: AtomicU32::new(0.0f32.to_bits()),
             glow_color_override: AtomicI32::new(-1),
             billboard: AtomicU8::new(0),
             brightness: AtomicI32::new(-1),
-            translation: Mutex::new(Vector3::new(0.0, 0.0, 0.0)),
-            scale: Mutex::new(Vector3::new(1.0, 1.0, 1.0)),
-            left_rotation: Mutex::new([0.0, 0.0, 0.0, 1.0]),
-            right_rotation: Mutex::new([0.0, 0.0, 0.0, 1.0]),
+            transform: Mutex::new(DisplayTransform::default()),
         }
     }
 
@@ -139,17 +152,17 @@ impl DisplayEntity {
     }
 
     pub fn get_translation(&self) -> Vector3<f32> {
-        *self
-            .translation
+        self.transform
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .translation
     }
 
     pub fn set_translation(&self, translation: Vector3<f32>) {
-        *self
-            .translation
+        self.transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = translation;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .translation = translation;
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::TRANSLATION,
             Vector3fSerializer(translation.x, translation.y, translation.z),
@@ -157,17 +170,17 @@ impl DisplayEntity {
     }
 
     pub fn get_scale(&self) -> Vector3<f32> {
-        *self
-            .scale
+        self.transform
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .scale
     }
 
     pub fn set_scale(&self, scale: Vector3<f32>) {
-        *self
-            .scale
+        self.transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = scale;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .scale = scale;
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::SCALE,
             Vector3fSerializer(scale.x, scale.y, scale.z),
@@ -175,17 +188,17 @@ impl DisplayEntity {
     }
 
     pub fn get_left_rotation(&self) -> [f32; 4] {
-        *self
-            .left_rotation
+        self.transform
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .left_rotation
     }
 
     pub fn set_left_rotation(&self, left_rotation: [f32; 4]) {
-        *self
-            .left_rotation
+        self.transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = left_rotation;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .left_rotation = left_rotation;
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::LEFT_ROTATION,
             QuaternionfSerializer(
@@ -198,17 +211,17 @@ impl DisplayEntity {
     }
 
     pub fn get_right_rotation(&self) -> [f32; 4] {
-        *self
-            .right_rotation
+        self.transform
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .right_rotation
     }
 
     pub fn set_right_rotation(&self, right_rotation: [f32; 4]) {
-        *self
-            .right_rotation
+        self.transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = right_rotation;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .right_rotation = right_rotation;
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::RIGHT_ROTATION,
             QuaternionfSerializer(
@@ -243,33 +256,23 @@ impl DisplayEntity {
     }
 
     pub fn get_view_range(&self) -> f32 {
-        *self
-            .view_range
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.view_range.load(Ordering::Relaxed))
     }
 
     pub fn set_view_range(&self, view_range: f32) {
-        *self
-            .view_range
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = view_range;
+        self.view_range
+            .store(view_range.to_bits(), Ordering::Relaxed);
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::display::VIEW_RANGE, view_range);
     }
 
     pub fn get_shadow_radius(&self) -> f32 {
-        *self
-            .shadow_radius
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.shadow_radius.load(Ordering::Relaxed))
     }
 
     pub fn set_shadow_radius(&self, shadow_radius: f32) {
-        *self
-            .shadow_radius
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = shadow_radius;
+        self.shadow_radius
+            .store(shadow_radius.to_bits(), Ordering::Relaxed);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::SHADOW_RADIUS,
             shadow_radius,
@@ -277,17 +280,12 @@ impl DisplayEntity {
     }
 
     pub fn get_shadow_strength(&self) -> f32 {
-        *self
-            .shadow_strength
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.shadow_strength.load(Ordering::Relaxed))
     }
 
     pub fn set_shadow_strength(&self, shadow_strength: f32) {
-        *self
-            .shadow_strength
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = shadow_strength;
+        self.shadow_strength
+            .store(shadow_strength.to_bits(), Ordering::Relaxed);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::SHADOW_STRENGTH,
             shadow_strength,
@@ -295,33 +293,21 @@ impl DisplayEntity {
     }
 
     pub fn get_display_width(&self) -> f32 {
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.width.load(Ordering::Relaxed))
     }
 
     pub fn set_display_width(&self, width: f32) {
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = width;
+        self.width.store(width.to_bits(), Ordering::Relaxed);
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::display::WIDTH, width);
     }
 
     pub fn get_display_height(&self) -> f32 {
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.height.load(Ordering::Relaxed))
     }
 
     pub fn set_display_height(&self, height: f32) {
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = height;
+        self.height.store(height.to_bits(), Ordering::Relaxed);
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::display::HEIGHT, height);
     }
@@ -340,40 +326,18 @@ impl DisplayEntity {
 
     #[allow(clippy::too_many_lines)]
     pub fn init_display_data_tracker(&self) {
-        let view_range = *self
-            .view_range
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let shadow_radius = *self
-            .shadow_radius
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let shadow_strength = *self
-            .shadow_strength
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let width = *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let height = *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let translation = *self
-            .translation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let scale = *self
-            .scale
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let left_rotation = *self
-            .left_rotation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let right_rotation = *self
-            .right_rotation
+        let view_range = self.get_view_range();
+        let shadow_radius = self.get_shadow_radius();
+        let shadow_strength = self.get_shadow_strength();
+        let width = self.get_display_width();
+        let height = self.get_display_height();
+        let DisplayTransform {
+            translation,
+            scale,
+            left_rotation,
+            right_rotation,
+        } = *self
+            .transform
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -453,41 +417,11 @@ impl DisplayEntity {
             "start_interpolation",
             self.interpolation_start_delta_ticks.load(Ordering::Relaxed),
         );
-        nbt.put_float(
-            "view_range",
-            *self
-                .view_range
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        nbt.put_float(
-            "shadow_radius",
-            *self
-                .shadow_radius
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        nbt.put_float(
-            "shadow_strength",
-            *self
-                .shadow_strength
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        nbt.put_float(
-            "width",
-            *self
-                .width
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        nbt.put_float(
-            "height",
-            *self
-                .height
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        nbt.put_float("view_range", self.get_view_range());
+        nbt.put_float("shadow_radius", self.get_shadow_radius());
+        nbt.put_float("shadow_strength", self.get_shadow_strength());
+        nbt.put_float("width", self.get_display_width());
+        nbt.put_float("height", self.get_display_height());
         nbt.put_int(
             "teleport_duration",
             self.teleport_duration.load(Ordering::Relaxed),
@@ -517,26 +451,23 @@ impl DisplayEntity {
         }
 
         let mut transform = NbtCompound::new();
-        let trans = *self
-            .translation
+        let DisplayTransform {
+            translation: trans,
+            scale,
+            left_rotation: left_rot,
+            right_rotation: right_rot,
+        } = *self
+            .transform
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         transform.put(
             "translation",
             NbtTag::List(vec![trans.x.into(), trans.y.into(), trans.z.into()]),
         );
-        let scale = *self
-            .scale
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         transform.put(
             "scale",
             NbtTag::List(vec![scale.x.into(), scale.y.into(), scale.z.into()]),
         );
-        let left_rot = *self
-            .left_rotation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         transform.put(
             "left_rotation",
             NbtTag::List(vec![
@@ -546,10 +477,6 @@ impl DisplayEntity {
                 left_rot[3].into(),
             ]),
         );
-        let right_rot = *self
-            .right_rotation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         transform.put(
             "right_rotation",
             NbtTag::List(vec![
@@ -572,34 +499,19 @@ impl DisplayEntity {
                 .store(start, Ordering::Relaxed);
         }
         if let Some(vr) = nbt.get_float("view_range") {
-            *self
-                .view_range
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = vr;
+            self.view_range.store(vr.to_bits(), Ordering::Relaxed);
         }
         if let Some(sr) = nbt.get_float("shadow_radius") {
-            *self
-                .shadow_radius
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = sr;
+            self.shadow_radius.store(sr.to_bits(), Ordering::Relaxed);
         }
         if let Some(ss) = nbt.get_float("shadow_strength") {
-            *self
-                .shadow_strength
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = ss;
+            self.shadow_strength.store(ss.to_bits(), Ordering::Relaxed);
         }
         if let Some(w) = nbt.get_float("width") {
-            *self
-                .width
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = w;
+            self.width.store(w.to_bits(), Ordering::Relaxed);
         }
         if let Some(h) = nbt.get_float("height") {
-            *self
-                .height
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = h;
+            self.height.store(h.to_bits(), Ordering::Relaxed);
         }
         if let Some(glow) = nbt.get_int("glow_color_override") {
             self.glow_color_override.store(glow, Ordering::Relaxed);
@@ -622,16 +534,17 @@ impl DisplayEntity {
         }
 
         if let Some(transform) = nbt.get_compound("transformation") {
+            let mut state = self
+                .transform
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(t_list) = transform.get_list("translation")
                 && t_list.len() >= 3
             {
                 let x = t_list[0].extract_float().unwrap_or(0.0);
                 let y = t_list[1].extract_float().unwrap_or(0.0);
                 let z = t_list[2].extract_float().unwrap_or(0.0);
-                *self
-                    .translation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Vector3::new(x, y, z);
+                state.translation = Vector3::new(x, y, z);
             }
             if let Some(s_list) = transform.get_list("scale")
                 && s_list.len() >= 3
@@ -639,10 +552,7 @@ impl DisplayEntity {
                 let x = s_list[0].extract_float().unwrap_or(1.0);
                 let y = s_list[1].extract_float().unwrap_or(1.0);
                 let z = s_list[2].extract_float().unwrap_or(1.0);
-                *self
-                    .scale
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Vector3::new(x, y, z);
+                state.scale = Vector3::new(x, y, z);
             }
             if let Some(lr_list) = transform.get_list("left_rotation")
                 && lr_list.len() >= 4
@@ -651,10 +561,7 @@ impl DisplayEntity {
                 let y = lr_list[1].extract_float().unwrap_or(0.0);
                 let z = lr_list[2].extract_float().unwrap_or(0.0);
                 let w = lr_list[3].extract_float().unwrap_or(1.0);
-                *self
-                    .left_rotation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = [x, y, z, w];
+                state.left_rotation = [x, y, z, w];
             }
             if let Some(rr_list) = transform.get_list("right_rotation")
                 && rr_list.len() >= 4
@@ -663,10 +570,7 @@ impl DisplayEntity {
                 let y = rr_list[1].extract_float().unwrap_or(0.0);
                 let z = rr_list[2].extract_float().unwrap_or(0.0);
                 let w = rr_list[3].extract_float().unwrap_or(1.0);
-                *self
-                    .right_rotation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = [x, y, z, w];
+                state.right_rotation = [x, y, z, w];
             }
         }
     }
