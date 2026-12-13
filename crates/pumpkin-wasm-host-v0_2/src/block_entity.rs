@@ -1330,38 +1330,26 @@ impl HostStructureBlockBlockEntity for PluginHostState {
     }
 
     fn get_name(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self
-            .get(&res)?
-            .name
-            .try_lock()
-            .ok()
-            .map_or_else(String::new, |g| g.clone()))
+        Ok(self.get(&res)?.try_name())
     }
 
     fn get_author(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self
-            .get(&res)?
-            .author
-            .try_lock()
-            .ok()
-            .map_or_else(String::new, |g| g.clone()))
+        Ok(self.get(&res)?.try_author())
     }
 
     fn get_mode(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self
-            .get(&res)?
-            .mode
-            .try_lock()
-            .ok()
-            .map_or_else(String::new, |g| g.clone()))
+        Ok(self.get(&res)?.try_mode())
     }
 
     fn get_integrity(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<f32> {
-        Ok(self.get(&res)?.integrity.try_lock().map_or(1.0, |g| *g))
+        Ok(self.get(&res)?.integrity())
     }
 
     fn get_seed(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<i64> {
-        Ok(self.get(&res)?.seed.try_lock().map_or(0, |g| *g))
+        Ok(self
+            .get(&res)?
+            .seed
+            .load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn drop(&mut self, rep: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<()> {
