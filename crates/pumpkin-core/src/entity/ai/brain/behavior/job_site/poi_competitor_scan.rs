@@ -34,6 +34,9 @@ pub fn create() -> OneShot {
             let Some(pos) = tick.state.get(types::JOB_SITE).copied() else {
                 return false;
             };
+            if tick.world.job_site_claimant_count(&pos) <= 1 {
+                return true;
+            }
             let poi_type = tick.world.poi_get_type(&pos.pos);
             let Some(poi_type) = poi_type else {
                 return true;

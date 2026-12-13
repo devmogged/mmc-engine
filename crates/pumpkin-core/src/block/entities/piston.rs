@@ -365,6 +365,10 @@ impl BlockEntity for PistonBlockEntity {
         self.position
     }
 
+    fn needs_tick(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let current_progress = self.current_progress.load();
         self.last_progress.store(current_progress);

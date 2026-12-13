@@ -395,6 +395,10 @@ impl BlockEntity for MobSpawnerBlockEntity {
         self.position
     }
 
+    fn needs_tick(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         if let Some(observer) = SPAWNER_TICK.get() {
             observer(world, self.position);

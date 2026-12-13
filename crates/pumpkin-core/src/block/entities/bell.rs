@@ -55,6 +55,10 @@ impl BlockEntity for BellBlockEntity {
         Self::new(position)
     }
 
+    fn needs_tick(&self) -> bool {
+        self.ringing.load() || self.resonating.load() || self.ring_ticks.load() >= 50
+    }
+
     fn tick(&self, world: &Arc<World>) {
         if self.ringing.load() {
             self.ring_ticks.fetch_add(1);

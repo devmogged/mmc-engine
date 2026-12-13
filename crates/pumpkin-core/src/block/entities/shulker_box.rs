@@ -146,6 +146,17 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = world;
     }
 
+    fn needs_tick(&self) -> bool {
+        self.is_comparator_dirty()
+            || self.viewers.current.load(Ordering::Relaxed)
+                != self.viewers.old.load(Ordering::Relaxed)
+            || !self
+                .support_animation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .closed
+    }
+
     fn tick(&self, world: &Arc<World>) {
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);

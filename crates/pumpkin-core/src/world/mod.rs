@@ -754,6 +754,9 @@ pub struct World {
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
+    /// Per-world count of live mobs whose `cached_job_site` points at each `GlobalPos`.
+    /// Enables O(1) early-out in `PoiCompetitorScan` when no other villager shares the site.
+    pub(crate) job_site_claimants: DashMap<crate::entity::ai::brain::memory::GlobalPos, u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -1310,6 +1313,7 @@ impl World {
             native_block_entity_identities: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
+            job_site_claimants: DashMap::new(),
         });
         let weak = Arc::downgrade(&world);
         world.level.before_chunk_unload(move |chunk| {
@@ -9431,6 +9435,36 @@ impl World {
         true
     }
 
+    pub(crate) fn add_job_site_claimant(&self, pos: crate::entity::ai::brain::memory::GlobalPos) {
+        *self.job_site_claimants.entry(pos).or_insert(0) += 1;
+    }
+
+    pub(crate) fn remove_job_site_claimant(
+        &self,
+        pos: crate::entity::ai::brain::memory::GlobalPos,
+    ) {
+        let mut remove = false;
+        if let Some(mut entry) = self.job_site_claimants.get_mut(&pos) {
+            if *entry <= 1 {
+                remove = true;
+            } else {
+                *entry -= 1;
+            }
+        }
+        if remove {
+            self.job_site_claimants
+                .remove_if(&pos, |_, count| *count <= 1);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn job_site_claimant_count(
+        &self,
+        pos: &crate::entity::ai::brain::memory::GlobalPos,
+    ) -> u32 {
+        self.job_site_claimants.get(pos).map_or(0, |count| *count)
+    }
+
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
         self.discard_entity(entity);
     }
@@ -9693,6 +9727,12 @@ impl World {
         for (entity, _) in &nodes {
             let base = entity.get_entity();
             if !same_world {
+                if let Some(mob) = entity.get_mob()
+                    && let Some(pos) = mob.get_mob_entity().cached_job_site()
+                {
+                    self.remove_job_site_claimant(pos);
+                    destination.add_job_site_claimant(pos);
+                }
                 base.set_world(destination.clone());
             }
             base.reset_portal_cooldown();
@@ -9825,6 +9865,9 @@ impl World {
         base_entity.removed.store(true, Ordering::Release);
         drop(leash);
         on_claim();
+        if let Some(mob) = entity.get_mob() {
+            mob.get_mob_entity().clear_cached_job_site(self);
+        }
         self.multipart_entities.remove(&base_entity.entity_id);
         self.unregister_navigating_mob(base_entity.entity_id);
         self.unregister_game_event_listener(base_entity.entity_id);
