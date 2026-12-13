@@ -305,56 +305,104 @@ pub struct ChunkLight {
 impl ChunkLight {
     /// Compacts changed sections that returned to a uniform light level before wire encoding.
     pub fn compact_pending_sections(&mut self) {
-        for (word_idx, &word) in self.pending_updates.sky.iter().enumerate() {
-            let mut bits = word;
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if let Some(sec) = self.sky_light.get_mut(word_idx * 64 + bit) {
-                    sec.compact_if_uniform();
-                }
+        self.pending_updates.for_each_sky(|section| {
+            if let Some(sec) = self.sky_light.get_mut(section) {
+                sec.compact_if_uniform();
             }
-        }
-        for (word_idx, &word) in self.pending_updates.block.iter().enumerate() {
-            let mut bits = word;
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if let Some(sec) = self.block_light.get_mut(word_idx * 64 + bit) {
-                    sec.compact_if_uniform();
-                }
+        });
+        self.pending_updates.for_each_block(|section| {
+            if let Some(sec) = self.block_light.get_mut(section) {
+                sec.compact_if_uniform();
             }
-        }
+        });
     }
 }
 
 #[derive(Default, Clone)]
 pub struct LightUpdateSections {
-    pub sky: Vec<u64>,
-    pub block: Vec<u64>,
+    sky_lo: u64,
+    block_lo: u64,
+    overflow: Option<Box<(Vec<u64>, Vec<u64>)>>,
 }
 
+const _: () = assert!(std::mem::size_of::<LightUpdateSections>() == 24);
+
 impl LightUpdateSections {
+    #[inline]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.sky.is_empty() && self.block.is_empty()
+        self.sky_lo == 0 && self.block_lo == 0 && self.overflow.is_none()
     }
 
     /// Returns true when the chunk must be added to the publication queue.
     pub(crate) fn record(&mut self, section: usize, sky: bool) -> bool {
         let first = self.is_empty();
-        let mask = if sky { &mut self.sky } else { &mut self.block };
-        let word = section / 64;
+        if section < 64 {
+            let bit = 1u64 << section;
+            if sky {
+                self.sky_lo |= bit;
+            } else {
+                self.block_lo |= bit;
+            }
+            return first;
+        }
+        let overflow = self
+            .overflow
+            .get_or_insert_with(|| Box::new((Vec::new(), Vec::new())));
+        let mask = if sky {
+            &mut overflow.0
+        } else {
+            &mut overflow.1
+        };
+        let word = (section / 64) - 1;
         if mask.len() <= word {
             mask.resize(word + 1, 0);
         }
-        mask[word] |= 1 << (section % 64);
+        mask[word] |= 1u64 << (section % 64);
         first
     }
 
+    #[inline]
+    pub fn for_each_sky(&self, f: impl FnMut(usize)) {
+        Self::for_each_bits(
+            self.sky_lo,
+            self.overflow.as_deref().map_or(&[], |(s, _)| s.as_slice()),
+            f,
+        );
+    }
+
+    #[inline]
+    pub fn for_each_block(&self, f: impl FnMut(usize)) {
+        Self::for_each_bits(
+            self.block_lo,
+            self.overflow.as_deref().map_or(&[], |(_, b)| b.as_slice()),
+            f,
+        );
+    }
+
+    #[inline]
+    fn for_each_bits(mut lo: u64, hi: &[u64], mut f: impl FnMut(usize)) {
+        while lo != 0 {
+            let bit = lo.trailing_zeros() as usize;
+            lo &= lo - 1;
+            f(bit);
+        }
+        for (word_idx, &word) in hi.iter().enumerate() {
+            let mut bits = word;
+            let base = (word_idx + 1) * 64;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                f(base + bit);
+            }
+        }
+    }
+
+    #[inline]
     pub fn clear(&mut self) {
-        self.sky.clear();
-        self.block.clear();
+        self.sky_lo = 0;
+        self.block_lo = 0;
+        self.overflow = None;
     }
 }
 

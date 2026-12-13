@@ -27,9 +27,9 @@ impl ChunkLightExt for CLightUpdate {
 #[must_use]
 pub fn changed_light_data(light: &ChunkLight, changed: &LightUpdateSections) -> LightData {
     let (sky_light_mask, empty_sky_light_mask, sky_light_arrays) =
-        changed_arrays(&light.sky_light, &changed.sky);
+        changed_arrays(&light.sky_light, |f| changed.for_each_sky(f));
     let (block_light_mask, empty_block_light_mask, block_light_arrays) =
-        changed_arrays(&light.block_light, &changed.block);
+        changed_arrays(&light.block_light, |f| changed.for_each_block(f));
     LightData {
         trust_edges: true,
         sky_light_mask,
@@ -41,22 +41,22 @@ pub fn changed_light_data(light: &ChunkLight, changed: &LightUpdateSections) -> 
     }
 }
 
-fn changed_arrays(sections: &[LightContainer], changed: &[u64]) -> (BitSet, BitSet, Vec<Vec<u8>>) {
+fn changed_arrays(
+    sections: &[LightContainer],
+    for_each_changed: impl FnOnce(&mut dyn FnMut(usize)),
+) -> (BitSet, BitSet, Vec<Vec<u8>>) {
     let mut present = BitSet::default();
     let mut empty = BitSet::default();
     let mut arrays = Vec::new();
-    for (index, section) in sections.iter().enumerate() {
-        if changed
-            .get(index / 64)
-            .is_none_or(|word| word & (1 << (index % 64)) == 0)
-        {
-            continue;
-        }
+    for_each_changed(&mut |index| {
+        let Some(section) = sections.get(index) else {
+            return;
+        };
         // The wire includes an extra section below the world.
         let bit = index + 1;
         if section.is_all_zero() {
             empty.set_bit(bit, true);
-            continue;
+            return;
         }
         match section {
             LightContainer::Empty(0) | LightContainer::Uniform(0) => empty.set_bit(bit, true),
@@ -69,7 +69,7 @@ fn changed_arrays(sections: &[LightContainer], changed: &[u64]) -> (BitSet, BitS
                 arrays.push(data.to_vec());
             }
         }
-    }
+    });
     (present, empty, arrays)
 }
 
