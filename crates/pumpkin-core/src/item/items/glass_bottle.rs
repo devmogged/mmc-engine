@@ -118,13 +118,7 @@ impl ItemBehaviour for GlassBottleItem {
                     .id
                     == Item::DRAGON_BREATH.id
             {
-                let mut radius = cloud
-                    .radius
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *radius -= 0.5;
-                let new_radius = *radius;
-                drop(radius);
+                let new_radius = cloud.adjust_radius(-0.5);
                 if new_radius <= 0.0 {
                     cloud.entity.remove();
                 } else {
