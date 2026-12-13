@@ -46,8 +46,7 @@ pub fn bedrock_water_state(id: BlockStateId) -> BlockStateId {
 #[derive(Clone)]
 pub struct HeterogeneousPaletteData<V: Hash + Eq + Copy, const DIM: usize> {
     storage: PaletteStorage<V, DIM>,
-    palette: Vec<V>,
-    counts: Vec<u16>,
+    entries: Vec<(V, u16)>,
 }
 
 #[derive(Clone)]
@@ -118,18 +117,18 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
 
         match &self.storage {
             PaletteStorage::Dense(cube) => cube[y][z][x],
-            PaletteStorage::Indexed(indices) => self.palette[indices[y][z][x] as usize],
+            PaletteStorage::Indexed(indices) => self.entries[indices[y][z][x] as usize].0,
             PaletteStorage::Packed1(bits) => {
                 let idx = Self::get_packed1(bits, Self::flat_index(x, y, z)) as usize;
-                self.palette[idx]
+                self.entries[idx].0
             }
             PaletteStorage::Packed2(crumbs) => {
                 let idx = Self::get_packed2(crumbs, Self::flat_index(x, y, z)) as usize;
-                self.palette[idx]
+                self.entries[idx].0
             }
             PaletteStorage::Packed4(nibbles) => {
                 let idx = Self::get_packed4(nibbles, Self::flat_index(x, y, z)) as usize;
-                self.palette[idx]
+                self.entries[idx].0
             }
         }
     }
@@ -147,19 +146,19 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
         }
 
         let original_index = self
-            .palette
+            .entries
             .iter()
-            .position(|v| v == &original)
+            .position(|(v, _)| v == &original)
             .unwrap_or(0);
 
         // Find or add the new value to the palette.
-        let new_index = if let Some(new_index) = self.palette.iter().position(|v| v == &value) {
-            self.counts[new_index] += 1;
+        let new_index = if let Some(new_index) = self.entries.iter().position(|(v, _)| v == &value)
+        {
+            self.entries[new_index].1 += 1;
             new_index
         } else {
-            self.palette.push(value);
-            self.counts.push(1);
-            self.palette.len() - 1
+            self.entries.push((value, 1));
+            self.entries.len() - 1
         };
 
         // Handle storage upgrades or updates
@@ -223,7 +222,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
                         let y = i / (DIM * DIM);
                         let z = (i / DIM) % DIM;
                         let x = i % DIM;
-                        *v = self.palette[indices[y][z][x] as usize];
+                        *v = self.entries[indices[y][z][x] as usize].0;
                     }
                     cube[y][z][x] = value;
                     self.storage = PaletteStorage::Dense(cube);
@@ -232,17 +231,15 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
             }
         }
 
-        self.counts[original_index] -= 1;
+        self.entries[original_index].1 -= 1;
 
-        if self.counts[original_index] == 0 {
-            let last_index = self.palette.len() - 1;
-            // Remove from palette and counts Vecs if the count hits zero.
-            self.palette.swap_remove(original_index);
-            self.counts.swap_remove(original_index);
+        if self.entries[original_index].1 == 0 {
+            let last_index = self.entries.len() - 1;
+            // Remove from entries Vec if the count hits zero.
+            self.entries.swap_remove(original_index);
 
-            if self.palette.capacity() > 16 && self.palette.len() < self.palette.capacity() / 2 {
-                self.palette.shrink_to_fit();
-                self.counts.shrink_to_fit();
+            if self.entries.capacity() > 16 && self.entries.len() < self.entries.capacity() / 2 {
+                self.entries.shrink_to_fit();
             }
 
             // If we are indexed or nibble-packed, update references to `last_index`.
@@ -321,7 +318,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
     pub fn any_palette_entry(&self, mut f: impl FnMut(V) -> bool) -> bool {
         match self {
             Self::Homogeneous(v) => f(*v),
-            Self::Heterogeneous(data) => data.palette.iter().copied().any(f),
+            Self::Heterogeneous(data) => data.entries.iter().any(|&(v, _)| f(v)),
         }
     }
 
@@ -329,75 +326,68 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
     pub const VOLUME: usize = DIM * DIM * DIM;
 
     fn from_cube(cube: Box<AbstractCube<V, DIM>>) -> Self {
-        let mut palette: Vec<V> = Vec::new();
-        let mut counts: Vec<u16> = Vec::new();
+        let mut entries: Vec<(V, u16)> = Vec::new();
 
-        // Iterate over the flattened cube to populate the palette and counts
+        // Iterate over the flattened cube to populate the palette entries
         for val in cube.as_flattened().as_flattened() {
-            if let Some(index) = palette.iter().position(|v| v == val) {
+            if let Some(entry) = entries.iter_mut().find(|(v, _)| v == val) {
                 // Value already exists, increment its count
-                counts[index] += 1;
+                entry.1 += 1;
             } else {
                 // New value, add it to the palette and start its count
-                palette.push(*val);
-                counts.push(1);
+                entries.push((*val, 1));
             }
         }
 
-        if palette.len() == 1 {
+        if entries.len() == 1 {
             // Fast path: the cube is homogeneous, so we can store just one value
-            Self::Homogeneous(palette[0])
+            Self::Homogeneous(entries[0].0)
         } else {
             // Heterogeneous cube, store the full data
-            if palette.len() <= 2 && std::mem::size_of::<V>() > 1 {
+            if entries.len() <= 2 && std::mem::size_of::<V>() > 1 {
                 let mut bits = vec![0u8; Self::VOLUME.div_ceil(8)].into_boxed_slice();
                 for (i, v) in cube.as_flattened().as_flattened().iter().enumerate() {
-                    let idx = palette.iter().position(|p| p == v).unwrap_or(0);
+                    let idx = entries.iter().position(|(p, _)| p == v).unwrap_or(0);
                     HeterogeneousPaletteData::<V, DIM>::set_packed1(&mut bits, i, idx as u8);
                 }
                 Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                     storage: PaletteStorage::Packed1(bits),
-                    palette,
-                    counts,
+                    entries,
                 }))
-            } else if palette.len() <= 4 && std::mem::size_of::<V>() > 1 {
+            } else if entries.len() <= 4 && std::mem::size_of::<V>() > 1 {
                 let mut crumbs = vec![0u8; Self::VOLUME.div_ceil(4)].into_boxed_slice();
                 for (i, v) in cube.as_flattened().as_flattened().iter().enumerate() {
-                    let idx = palette.iter().position(|p| p == v).unwrap_or(0);
+                    let idx = entries.iter().position(|(p, _)| p == v).unwrap_or(0);
                     HeterogeneousPaletteData::<V, DIM>::set_packed2(&mut crumbs, i, idx as u8);
                 }
                 Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                     storage: PaletteStorage::Packed2(crumbs),
-                    palette,
-                    counts,
+                    entries,
                 }))
-            } else if palette.len() <= 16 && std::mem::size_of::<V>() > 1 {
+            } else if entries.len() <= 16 && std::mem::size_of::<V>() > 1 {
                 let mut nibbles = vec![0u8; Self::VOLUME.div_ceil(2)].into_boxed_slice();
                 for (i, v) in cube.as_flattened().as_flattened().iter().enumerate() {
-                    let idx = palette.iter().position(|p| p == v).unwrap_or(0);
+                    let idx = entries.iter().position(|(p, _)| p == v).unwrap_or(0);
                     HeterogeneousPaletteData::<V, DIM>::set_packed4(&mut nibbles, i, idx as u8);
                 }
                 Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                     storage: PaletteStorage::Packed4(nibbles),
-                    palette,
-                    counts,
+                    entries,
                 }))
-            } else if palette.len() <= 256 && std::mem::size_of::<V>() > 1 {
+            } else if entries.len() <= 256 && std::mem::size_of::<V>() > 1 {
                 let mut indices = Box::new([[[0u8; DIM]; DIM]; DIM]);
                 for (i, v) in cube.as_flattened().as_flattened().iter().enumerate() {
-                    let idx = palette.iter().position(|p| p == v).unwrap_or(0);
+                    let idx = entries.iter().position(|(p, _)| p == v).unwrap_or(0);
                     indices.as_flattened_mut().as_flattened_mut()[i] = idx as u8;
                 }
                 Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                     storage: PaletteStorage::Indexed(indices),
-                    palette,
-                    counts,
+                    entries,
                 }))
             } else {
                 Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                     storage: PaletteStorage::Dense(cube),
-                    palette,
-                    counts,
+                    entries,
                 }))
             }
         }
@@ -429,12 +419,9 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             return Self::Homogeneous(first);
         };
 
-        let mut palette = Vec::with_capacity(16);
-        palette.push(first);
-        palette.push(second);
-        let mut counts = Vec::<u16>::with_capacity(16);
-        counts.push(first_count);
-        counts.push(1);
+        let mut entries = Vec::with_capacity(4);
+        entries.push((first, first_count));
+        entries.push((second, 1));
 
         if std::mem::size_of::<V>() <= 1 {
             let mut cube = Box::new([[[first; DIM]; DIM]; DIM]);
@@ -455,26 +442,24 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                         *cell = value;
                         let index = if value == last_val {
                             last_idx
-                        } else if let Some(idx) = palette.iter().position(|&e| e == value) {
+                        } else if let Some(idx) = entries.iter().position(|&(e, _)| e == value) {
                             last_val = value;
                             last_idx = idx;
                             idx
                         } else {
-                            palette.push(value);
-                            counts.push(0);
+                            entries.push((value, 0));
                             last_val = value;
-                            last_idx = palette.len() - 1;
+                            last_idx = entries.len() - 1;
                             last_idx
                         };
-                        counts[index] += 1;
+                        entries[index].1 += 1;
                     }
                 }
             }
 
             return Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                 storage: PaletteStorage::Dense(cube),
-                palette,
-                counts,
+                entries,
             }));
         }
 
@@ -495,22 +480,21 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                 for x in x_start..DIM {
                     let value = value_at(x, y, z);
                     let index = if value == last_val {
-                        counts[last_idx] += 1;
+                        entries[last_idx].1 += 1;
                         last_idx
                     } else if value == first {
-                        counts[0] += 1;
+                        entries[0].1 += 1;
                         last_val = first;
                         last_idx = 0;
                         0
-                    } else if let Some(idx) = palette.iter().position(|&e| e == value) {
-                        counts[idx] += 1;
+                    } else if let Some(idx) = entries.iter().position(|&(e, _)| e == value) {
+                        entries[idx].1 += 1;
                         last_val = value;
                         last_idx = idx;
                         idx
                     } else {
-                        palette.push(value);
-                        counts.push(1);
-                        let idx = palette.len() - 1;
+                        entries.push((value, 1));
+                        let idx = entries.len() - 1;
                         last_val = value;
                         last_idx = idx;
                         if idx == 256 {
@@ -520,7 +504,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                                 for cz in 0..cz_end {
                                     let cx_end = if cy == y && cz == z { x } else { DIM };
                                     for cx in 0..cx_end {
-                                        cube[cy][cz][cx] = palette[indices[cy][cz][cx] as usize];
+                                        cube[cy][cz][cx] = entries[indices[cy][cz][cx] as usize].0;
                                     }
                                 }
                             }
@@ -541,7 +525,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         let storage = dense_cube.map_or_else(
             || {
                 let flat = indices.as_flattened().as_flattened();
-                if palette.len() <= 2 && Self::VOLUME.is_multiple_of(8) {
+                if entries.len() <= 2 && Self::VOLUME.is_multiple_of(8) {
                     let mut bits = vec![0u8; Self::VOLUME / 8].into_boxed_slice();
                     for (bi, chunk) in flat.as_chunks::<8>().0.iter().enumerate() {
                         bits[bi] = (chunk[0] & 1)
@@ -554,7 +538,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                             | ((chunk[7] & 1) << 7);
                     }
                     PaletteStorage::Packed1(bits)
-                } else if palette.len() <= 4 && Self::VOLUME.is_multiple_of(4) {
+                } else if entries.len() <= 4 && Self::VOLUME.is_multiple_of(4) {
                     let mut crumbs = vec![0u8; Self::VOLUME / 4].into_boxed_slice();
                     for (bi, quad) in flat.as_chunks::<4>().0.iter().enumerate() {
                         crumbs[bi] = (quad[0] & 0x03)
@@ -563,7 +547,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                             | ((quad[3] & 0x03) << 6);
                     }
                     PaletteStorage::Packed2(crumbs)
-                } else if palette.len() <= 16 && Self::VOLUME.is_multiple_of(2) {
+                } else if entries.len() <= 16 && Self::VOLUME.is_multiple_of(2) {
                     let mut nibbles = vec![0u8; Self::VOLUME / 2].into_boxed_slice();
                     for (bi, pair) in flat.as_chunks::<2>().0.iter().enumerate() {
                         nibbles[bi] = (pair[0] & 0x0F) | ((pair[1] & 0x0F) << 4);
@@ -575,17 +559,13 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             },
             PaletteStorage::Dense,
         );
-        Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
-            storage,
-            palette,
-            counts,
-        }))
+        Self::Heterogeneous(Box::new(HeterogeneousPaletteData { storage, entries }))
     }
 
     fn bits_per_entry(&self) -> u8 {
         match self {
             Self::Homogeneous(_) => 0,
-            Self::Heterogeneous(data) => encompassing_bits(data.counts.len()),
+            Self::Heterogeneous(data) => encompassing_bits(data.entries.len()),
         }
     }
 
@@ -616,7 +596,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         match self {
             Self::Homogeneous(registry_id) => (Box::new([*registry_id]), Box::new([])),
             Self::Heterogeneous(data) => {
-                debug_assert!(bits_per_entry >= encompassing_bits(data.counts.len()));
+                debug_assert!(bits_per_entry >= encompassing_bits(data.entries.len()));
                 debug_assert!(bits_per_entry <= 15);
 
                 // Don't use HashMap's here, because its slow
@@ -629,8 +609,11 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                         .chunks(blocks_per_i64 as usize)
                         .map(|chunk| {
                             chunk.iter().enumerate().fold(0, |acc, (index, key)| {
-                                let key_index =
-                                    data.palette.iter().position(|&x| x == *key).unwrap_or(0);
+                                let key_index = data
+                                    .entries
+                                    .iter()
+                                    .position(|&(x, _)| x == *key)
+                                    .unwrap_or(0);
                                 debug_assert!((1 << bits_per_entry) > key_index);
 
                                 let packed_offset_index =
@@ -671,7 +654,10 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     }
                 };
 
-                (data.palette.clone().into_boxed_slice(), packed_indices)
+                (
+                    data.entries.iter().map(|&(v, _)| v).collect(),
+                    packed_indices,
+                )
             }
         }
     }
@@ -705,7 +691,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             } else {
                 PaletteStorage::Packed4(vec![0u8; Self::VOLUME.div_ceil(2)].into_boxed_slice())
             };
-            let mut counts = vec![0u16; palette.len()];
+            let mut entries: Vec<(V, u16)> = palette.iter().map(|&v| (v, 0)).collect();
 
             let mut packed_data_iter = packed_data.iter();
             let mut current_packed_word = *packed_data_iter.next().unwrap_or(&0);
@@ -721,7 +707,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     & index_mask;
 
                 let idx = lookup_index as usize;
-                if idx < palette.len() {
+                if idx < entries.len() {
                     match &mut storage {
                         PaletteStorage::Packed1(bits) => {
                             HeterogeneousPaletteData::<V, DIM>::set_packed1(bits, i, idx as u8);
@@ -734,23 +720,19 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                         }
                         _ => unreachable!(),
                     }
-                    counts[idx] += 1;
+                    entries[idx].1 += 1;
                 } else {
                     warn!("Lookup index out of bounds! Defaulting...");
-                    counts[0] += 1;
+                    entries[0].1 += 1;
                 }
             }
 
-            return Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
-                storage,
-                palette: palette.to_vec(),
-                counts,
-            }));
+            return Self::Heterogeneous(Box::new(HeterogeneousPaletteData { storage, entries }));
         }
 
         if palette.len() <= 256 && std::mem::size_of::<V>() > 1 {
             let mut indices = Box::new([[[0u8; DIM]; DIM]; DIM]);
-            let mut counts = vec![0u16; palette.len()];
+            let mut entries: Vec<(V, u16)> = palette.iter().map(|&v| (v, 0)).collect();
             let indices_flat = indices.as_flattened_mut().as_flattened_mut();
 
             let mut packed_data_iter = packed_data.iter();
@@ -767,19 +749,18 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     & index_mask;
 
                 let idx = lookup_index as usize;
-                if idx < palette.len() {
+                if idx < entries.len() {
                     *index_out = idx as u8;
-                    counts[idx] += 1;
+                    entries[idx].1 += 1;
                 } else {
                     warn!("Lookup index out of bounds! Defaulting...");
-                    counts[0] += 1;
+                    entries[0].1 += 1;
                 }
             }
 
             return Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                 storage: PaletteStorage::Indexed(indices),
-                palette: palette.to_vec(),
-                counts,
+                entries,
             }));
         }
 
@@ -810,14 +791,12 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             decompressed_values.push(value);
         }
 
-        // Now, with all decompressed values, build the counts.
-        let mut counts = vec![0; palette.len()];
+        // Now, with all decompressed values, build the palette entries with counts.
+        let mut entries: Vec<(V, u16)> = palette.iter().map(|&v| (v, 0)).collect();
 
         for &value in &decompressed_values {
-            // This is the key optimization: find the index in the palette Vec
-            // and increment the corresponding count.
-            if let Some(index) = palette.iter().position(|v| v == &value) {
-                counts[index] += 1;
+            if let Some(entry) = entries.iter_mut().find(|(v, _)| v == &value) {
+                entry.1 += 1;
             } else {
                 // This case should ideally not happen if the palette is complete.
                 warn!("Decompressed value not found in palette!");
@@ -831,8 +810,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
 
         Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
             storage: PaletteStorage::Dense(cube),
-            palette: palette.to_vec(),
-            counts,
+            entries,
         }))
     }
 
@@ -881,40 +859,40 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     }
                 }
                 PaletteStorage::Indexed(indices) => {
-                    let palette = &data.palette;
+                    let entries = &data.entries;
                     for _ in 0..samples {
                         let (x, y, z) = next_coords(lcg);
-                        on_sample(x, y, z, palette[indices[y][z][x] as usize]);
+                        on_sample(x, y, z, entries[indices[y][z][x] as usize].0);
                     }
                 }
                 PaletteStorage::Packed1(bits) => {
-                    let palette = &data.palette;
+                    let entries = &data.entries;
                     for _ in 0..samples {
                         let (x, y, z) = next_coords(lcg);
                         let flat = HeterogeneousPaletteData::<V, DIM>::flat_index(x, y, z);
                         let idx =
                             HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, flat) as usize;
-                        on_sample(x, y, z, palette[idx]);
+                        on_sample(x, y, z, entries[idx].0);
                     }
                 }
                 PaletteStorage::Packed2(crumbs) => {
-                    let palette = &data.palette;
+                    let entries = &data.entries;
                     for _ in 0..samples {
                         let (x, y, z) = next_coords(lcg);
                         let flat = HeterogeneousPaletteData::<V, DIM>::flat_index(x, y, z);
                         let idx =
                             HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, flat) as usize;
-                        on_sample(x, y, z, palette[idx]);
+                        on_sample(x, y, z, entries[idx].0);
                     }
                 }
                 PaletteStorage::Packed4(nibbles) => {
-                    let palette = &data.palette;
+                    let entries = &data.entries;
                     for _ in 0..samples {
                         let (x, y, z) = next_coords(lcg);
                         let flat = HeterogeneousPaletteData::<V, DIM>::flat_index(x, y, z);
                         let idx =
                             HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, flat) as usize;
-                        on_sample(x, y, z, palette[idx]);
+                        on_sample(x, y, z, entries[idx].0);
                     }
                 }
             },
@@ -938,8 +916,8 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             }
             Self::Heterogeneous(data) => {
                 let original = data.set(x, y, z, value);
-                if data.counts.len() == 1 {
-                    *self = Self::Homogeneous(data.palette[0]);
+                if data.entries.len() == 1 {
+                    *self = Self::Homogeneous(data.entries[0].0);
                 }
                 original
             }
@@ -952,10 +930,9 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         match self {
             Self::Homogeneous(value) => predicate(*value),
             Self::Heterogeneous(data) => data
-                .palette
+                .entries
                 .iter()
-                .zip(&data.counts)
-                .any(|(&value, &count)| count > 0 && predicate(value)),
+                .any(|&(value, count)| count > 0 && predicate(value)),
         }
     }
 
@@ -973,19 +950,19 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                         .as_flattened()
                         .as_flattened()
                         .iter()
-                        .map(|&idx| data.palette[idx as usize]),
+                        .map(|&idx| data.entries[idx as usize].0),
                 ),
                 PaletteStorage::Packed1(bits) => Box::new((0..Self::VOLUME).map(|i| {
                     let idx = HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, i) as usize;
-                    data.palette[idx]
+                    data.entries[idx].0
                 })),
                 PaletteStorage::Packed2(crumbs) => Box::new((0..Self::VOLUME).map(|i| {
                     let idx = HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, i) as usize;
-                    data.palette[idx]
+                    data.entries[idx].0
                 })),
                 PaletteStorage::Packed4(nibbles) => Box::new((0..Self::VOLUME).map(|i| {
                     let idx = HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, i) as usize;
-                    data.palette[idx]
+                    data.entries[idx].0
                 })),
             },
         }
@@ -1020,26 +997,26 @@ impl<'a, V: Hash + Eq + Copy + Default, const DIM: usize> IntoIterator
                         .as_flattened()
                         .as_flattened()
                         .iter()
-                        .map(|&idx| data.palette[idx as usize]),
+                        .map(|&idx| data.entries[idx as usize].0),
                 ),
                 PaletteStorage::Packed1(bits) => {
                     Box::new((0..PalettedContainer::<V, DIM>::VOLUME).map(|i| {
                         let idx = HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, i) as usize;
-                        data.palette[idx]
+                        data.entries[idx].0
                     }))
                 }
                 PaletteStorage::Packed2(crumbs) => {
                     Box::new((0..PalettedContainer::<V, DIM>::VOLUME).map(|i| {
                         let idx =
                             HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, i) as usize;
-                        data.palette[idx]
+                        data.entries[idx].0
                     }))
                 }
                 PaletteStorage::Packed4(nibbles) => {
                     Box::new((0..PalettedContainer::<V, DIM>::VOLUME).map(|i| {
                         let idx =
                             HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, i) as usize;
-                        data.palette[idx]
+                        data.entries[idx].0
                     }))
                 }
             },
@@ -1063,7 +1040,7 @@ impl BiomePalette {
                 packed_data: Box::new([]),
             },
             Self::Heterogeneous(data) => {
-                let raw_bits_per_entry = encompassing_bits(data.counts.len());
+                let raw_bits_per_entry = encompassing_bits(data.entries.len());
                 if raw_bits_per_entry > BIOME_NETWORK_MAX_MAP_BITS {
                     let bits_per_entry = encompassing_bits(Biome::registry_size());
                     let values_per_i64 = 64 / bits_per_entry;
@@ -1117,13 +1094,13 @@ impl BiomePalette {
                 packed_data: Box::new([]),
             },
             Self::Heterogeneous(data) => {
-                let bits_per_entry = bedrock_palette_bits(data.palette.len());
+                let bits_per_entry = bedrock_palette_bits(data.entries.len());
 
                 let key_to_index_map: HashMap<_, usize> = data
-                    .palette
+                    .entries
                     .iter()
                     .enumerate()
-                    .map(|(index, key)| (*key, index))
+                    .map(|(index, &(key, _))| (key, index))
                     .collect();
 
                 let biomes_per_word = 32 / bits_per_entry;
@@ -1162,9 +1139,9 @@ impl BiomePalette {
                 BeNetworkSerialization {
                     bits_per_entry,
                     palette: NetworkPalette::Indirect(
-                        data.palette
+                        data.entries
                             .iter()
-                            .map(|&id| {
+                            .map(|&(id, _)| {
                                 pumpkin_data::biome::Biome::from_id(id)
                                     .map_or(1, |b| b.be_network_id)
                             })
@@ -1223,19 +1200,19 @@ impl BlockPalette {
             }
             Self::Heterogeneous(data) => {
                 let water_states = data
-                    .palette
+                    .entries
                     .iter()
-                    .map(|&id| bedrock_water_state(id) != air)
+                    .map(|&(id, _)| bedrock_water_state(id) != air)
                     .collect::<Vec<_>>();
                 if !water_states.iter().any(|&waterlogged| waterlogged) {
                     return None;
                 }
 
                 let key_to_index = data
-                    .palette
+                    .entries
                     .iter()
                     .enumerate()
-                    .map(|(index, &id)| (id, index))
+                    .map(|(index, &(id, _))| (id, index))
                     .collect::<HashMap<_, _>>();
                 let mut packed_data = vec![0u32; Self::VOLUME / u32::BITS as usize];
                 let mut output_index = 0;
@@ -1273,13 +1250,13 @@ impl BlockPalette {
                 packed_data: Box::new([]),
             },
             Self::Heterogeneous(data) => {
-                let raw_bits_per_entry = encompassing_bits(data.counts.len());
+                let raw_bits_per_entry = encompassing_bits(data.entries.len());
                 if raw_bits_per_entry > BLOCK_NETWORK_MAX_MAP_BITS {
                     let bits_per_entry = BLOCK_NETWORK_MAX_BITS;
                     let values_per_i64 = 64 / bits_per_entry;
                     let mut packed_data =
                         Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
-                    let translate = data.palette.iter().any(|&id| id != id.vanilla_view());
+                    let translate = data.entries.iter().any(|&(id, _)| id != id.vanilla_view());
                     let mut current_idx = 0;
                     while current_idx < Self::VOLUME {
                         let mut acc = 0u64;
@@ -1333,13 +1310,13 @@ impl BlockPalette {
                 packed_data: Box::new([]),
             },
             Self::Heterogeneous(data) => {
-                let bits_per_entry = bedrock_palette_bits(data.palette.len());
+                let bits_per_entry = bedrock_palette_bits(data.entries.len());
 
                 let key_to_index_map: HashMap<_, usize> = data
-                    .palette
+                    .entries
                     .iter()
                     .enumerate()
-                    .map(|(index, key)| (*key, index))
+                    .map(|(index, &(key, _))| (key, index))
                     .collect();
 
                 let blocks_per_word = 32 / bits_per_entry;
@@ -1379,9 +1356,9 @@ impl BlockPalette {
                 BeNetworkSerialization {
                     bits_per_entry,
                     palette: NetworkPalette::Indirect(
-                        data.palette
+                        data.entries
                             .iter()
-                            .map(|&id| BlockState::to_be_network_id(id))
+                            .map(|&(id, _)| BlockState::to_be_network_id(id))
                             .collect(),
                     ),
                     packed_data: packed_data.into_boxed_slice(),
@@ -1395,7 +1372,7 @@ impl BlockPalette {
     pub fn has_only_air(&self) -> bool {
         match self {
             Self::Homogeneous(id) => is_air(*id),
-            Self::Heterogeneous(data) => data.palette.iter().all(|&id| is_air(id)),
+            Self::Heterogeneous(data) => data.entries.iter().all(|&(id, _)| is_air(id)),
         }
     }
 
@@ -1415,7 +1392,7 @@ impl BlockPalette {
                 };
                 (block_count, fluid_count)
             }
-            Self::Heterogeneous(data) => data.palette.iter().zip(data.counts.iter()).fold(
+            Self::Heterogeneous(data) => data.entries.iter().fold(
                 (0, 0),
                 |(block_count, fluid_count), (registry_id, count)| {
                     let block_count = if has_random_ticks(*registry_id) {
@@ -1445,10 +1422,9 @@ impl BlockPalette {
                 }
             }
             Self::Heterogeneous(data) => data
-                .palette
+                .entries
                 .iter()
-                .zip(data.counts.iter())
-                .filter_map(|(registry_id, count)| (!is_air(*registry_id)).then_some(*count))
+                .filter_map(|&(registry_id, count)| (!is_air(registry_id)).then_some(count))
                 .sum(),
         }
     }
@@ -1464,10 +1440,9 @@ impl BlockPalette {
                 }
             }
             Self::Heterogeneous(data) => data
-                .palette
+                .entries
                 .iter()
-                .zip(data.counts.iter())
-                .filter_map(|(registry_id, count)| is_liquid(*registry_id).then_some(*count))
+                .filter_map(|&(registry_id, count)| is_liquid(registry_id).then_some(count))
                 .sum(),
         }
     }
@@ -1513,12 +1488,12 @@ impl BlockPalette {
             Self::Heterogeneous(data) => match &data.storage {
                 PaletteStorage::Indexed(indices) => {
                     let wide = data
-                        .palette
+                        .entries
                         .iter()
-                        .any(|id| id.as_u32() > u32::from(u16::MAX));
+                        .any(|(id, _)| id.as_u32() > u32::from(u16::MAX));
                     out.put_u8(if wide { 4 } else { 1 });
-                    out.put_u16(data.palette.len() as u16);
-                    for (&id, &count) in data.palette.iter().zip(&data.counts) {
+                    out.put_u16(data.entries.len() as u16);
+                    for &(id, count) in &data.entries {
                         if wide {
                             out.put_u32(id.as_u32());
                         } else {
@@ -1532,12 +1507,12 @@ impl BlockPalette {
                 | PaletteStorage::Packed2(_)
                 | PaletteStorage::Packed4(_) => {
                     let wide = data
-                        .palette
+                        .entries
                         .iter()
-                        .any(|id| id.as_u32() > u32::from(u16::MAX));
+                        .any(|(id, _)| id.as_u32() > u32::from(u16::MAX));
                     out.put_u8(if wide { 4 } else { 1 });
-                    out.put_u16(data.palette.len() as u16);
-                    for (&id, &count) in data.palette.iter().zip(&data.counts) {
+                    out.put_u16(data.entries.len() as u16);
+                    for &(id, count) in &data.entries {
                         if wide {
                             out.put_u32(id.as_u32());
                         } else {
@@ -1576,9 +1551,9 @@ impl BlockPalette {
                 }
                 PaletteStorage::Dense(cube) => {
                     let wide = data
-                        .palette
+                        .entries
                         .iter()
-                        .any(|id| id.as_u32() > u32::from(u16::MAX));
+                        .any(|(id, _)| id.as_u32() > u32::from(u16::MAX));
                     out.put_u8(if wide { 5 } else { 2 });
                     out.reserve(Self::VOLUME * if wide { 4 } else { 2 });
                     for &id in cube.as_flattened().as_flattened() {
@@ -1641,9 +1616,9 @@ impl BlockPalette {
                         "Invalid indexed block palette length".into(),
                     ));
                 }
-                let mut palette = Vec::with_capacity(palette_len);
+                let mut entries = Vec::with_capacity(palette_len);
                 for _ in 0..palette_len {
-                    palette.push(read_id(raw_id(buf)));
+                    entries.push((read_id(raw_id(buf)), 0u16));
                     buf.advance(2);
                 }
                 if exact
@@ -1658,7 +1633,7 @@ impl BlockPalette {
                 if palette_len == 1 {
                     buf.advance(Self::VOLUME);
                     *removed |= missing;
-                    return Ok(Self::Homogeneous(palette[0]));
+                    return Ok(Self::Homogeneous(entries[0].0));
                 }
                 if palette_len <= 16 {
                     let mut storage = if palette_len <= 2 {
@@ -1674,7 +1649,6 @@ impl BlockPalette {
                             vec![0u8; Self::VOLUME.div_ceil(2)].into_boxed_slice(),
                         )
                     };
-                    let mut counts = vec![0u16; palette_len];
                     for (i, &raw_idx) in buf[..Self::VOLUME].iter().enumerate() {
                         let idx = if (raw_idx as usize) < palette_len {
                             raw_idx
@@ -1699,13 +1673,12 @@ impl BlockPalette {
                             }
                             _ => unreachable!(),
                         }
-                        counts[idx as usize] += 1;
+                        entries[idx as usize].1 += 1;
                     }
                     buf.advance(Self::VOLUME);
                     Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                         storage,
-                        palette,
-                        counts,
+                        entries,
                     })))
                 } else {
                     let mut indices = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
@@ -1713,17 +1686,15 @@ impl BlockPalette {
                     flat.copy_from_slice(&buf[..Self::VOLUME]);
                     buf.advance(Self::VOLUME);
 
-                    let mut counts = vec![0; palette_len];
                     for idx in flat.iter_mut() {
                         if *idx as usize >= palette_len {
                             *idx = 0;
                         }
-                        counts[*idx as usize] += 1;
+                        entries[*idx as usize].1 += 1;
                     }
                     Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                         storage: PaletteStorage::Indexed(indices),
-                        palette,
-                        counts,
+                        entries,
                     })))
                 }
             }
@@ -1767,7 +1738,7 @@ impl BiomePalette {
         let custom = |id: u8| usize::from(id) >= Biome::ALL.len();
         let has_custom = match self {
             Self::Homogeneous(id) => custom(*id),
-            Self::Heterogeneous(data) => data.palette.iter().copied().any(custom),
+            Self::Heterogeneous(data) => data.entries.iter().any(|&(id, _)| custom(id)),
         };
         if has_custom {
             // Datapack ordering can change the numeric IDs between server starts.
@@ -1794,8 +1765,8 @@ impl BiomePalette {
             }
             Self::Heterogeneous(data) => {
                 out.put_u8(1);
-                out.put_u8(data.palette.len() as u8);
-                for (&id, &count) in data.palette.iter().zip(&data.counts) {
+                out.put_u8(data.entries.len() as u8);
+                for &(id, count) in &data.entries {
                     out.put_u8(id);
                     out.put_u16(count);
                 }
@@ -1805,28 +1776,28 @@ impl BiomePalette {
                     }
                     PaletteStorage::Indexed(indices) => {
                         for &idx in indices.as_flattened().as_flattened() {
-                            out.put_u8(data.palette.get(idx as usize).copied().unwrap_or(0));
+                            out.put_u8(data.entries.get(idx as usize).map_or(0, |&(id, _)| id));
                         }
                     }
                     PaletteStorage::Packed1(bits) => {
                         for i in 0..Self::VOLUME {
                             let idx =
                                 HeterogeneousPaletteData::<u8, 4>::get_packed1(bits, i) as usize;
-                            out.put_u8(data.palette.get(idx).copied().unwrap_or(0));
+                            out.put_u8(data.entries.get(idx).map_or(0, |&(id, _)| id));
                         }
                     }
                     PaletteStorage::Packed2(crumbs) => {
                         for i in 0..Self::VOLUME {
                             let idx =
                                 HeterogeneousPaletteData::<u8, 4>::get_packed2(crumbs, i) as usize;
-                            out.put_u8(data.palette.get(idx).copied().unwrap_or(0));
+                            out.put_u8(data.entries.get(idx).map_or(0, |&(id, _)| id));
                         }
                     }
                     PaletteStorage::Packed4(nibbles) => {
                         for i in 0..Self::VOLUME {
                             let idx =
                                 HeterogeneousPaletteData::<u8, 4>::get_packed4(nibbles, i) as usize;
-                            out.put_u8(data.palette.get(idx).copied().unwrap_or(0));
+                            out.put_u8(data.entries.get(idx).map_or(0, |&(id, _)| id));
                         }
                     }
                 }
@@ -1865,13 +1836,12 @@ impl BiomePalette {
                         "Invalid heterogeneous biome palette length".into(),
                     ));
                 }
-                let mut palette = Vec::with_capacity(palette_len);
-                let mut counts = Vec::with_capacity(palette_len);
+                let mut entries = Vec::with_capacity(palette_len);
                 let mut count_sum = 0u32;
                 for _ in 0..palette_len {
-                    palette.push(buf.get_u8());
+                    let id = buf.get_u8();
                     let c = buf.get_u16();
-                    counts.push(c);
+                    entries.push((id, c));
                     count_sum += u32::from(c);
                 }
                 let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
@@ -1880,15 +1850,14 @@ impl BiomePalette {
                     .copy_from_slice(&buf[..Self::VOLUME]);
                 buf.advance(Self::VOLUME);
                 if palette_len == 1 {
-                    return Ok(Self::Homogeneous(palette[0]));
+                    return Ok(Self::Homogeneous(entries[0].0));
                 }
                 if count_sum != Self::VOLUME as u32 {
                     return Ok(Self::from_cube(cube));
                 }
                 Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
                     storage: PaletteStorage::Dense(cube),
-                    palette,
-                    counts,
+                    entries,
                 })))
             }
             2 => Self::read_named_pump_palette(buf),
