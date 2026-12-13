@@ -31,7 +31,7 @@ impl MobEntity {
 
     #[must_use]
     pub fn is_forced_sleeping(&self) -> bool {
-        self.forced_sleep.load(Relaxed)
+        self.internal_flag(super::MOB_INTERNAL_FORCED_SLEEP, Relaxed)
     }
 
     /// Put a nearby, living mob to bed until it wakes, takes damage or daylight returns.
@@ -103,7 +103,7 @@ impl MobEntity {
         entity.set_pos(bed_pos.to_f64().add_raw(0.0, height + ADJUST_HEIGHT, 0.0));
         BedBlock::set_occupied(true, &world, block, &bed_pos, state.id);
         *sleeping = Some(bed_pos);
-        self.forced_sleep.store(forced, Relaxed);
+        self.set_internal_flag(super::MOB_INTERNAL_FORCED_SLEEP, forced, Relaxed);
         drop(sleeping);
         entity.set_pose(EntityPose::Sleeping);
         if forced && entity.pose.load() != EntityPose::Sleeping {
@@ -140,7 +140,7 @@ impl MobEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()?;
-        self.forced_sleep.store(false, Relaxed);
+        self.set_internal_flag(super::MOB_INTERNAL_FORCED_SLEEP, false, Relaxed);
         if let Some(state_id) = world.get_block_state_id_if_loaded(&bed_pos) {
             let block = Block::from_state_id(state_id);
             if block.has_tag(&BlockTag::MINECRAFT_BEDS) {
