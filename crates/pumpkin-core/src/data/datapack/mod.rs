@@ -2156,9 +2156,10 @@ static BUILTIN_DATAPACKS: RwLock<Vec<(String, PathBuf)>> = RwLock::new(Vec::new(
 static BUILTIN_ITEM_TAGS: std::sync::OnceLock<HashMap<String, tag_loader::DynamicTagEntry>> =
     std::sync::OnceLock::new();
 
-/// Install item tags derived from the completed item registry before the first
-/// world loads. Built-in and world datapacks may add, remove or replace members
-/// on each reload. Returns false if a registry was already installed.
+/// Install item tags before the first world loads.
+///
+/// Datapacks may add, remove or replace members on each reload.
+/// Returns false if the tags were already installed.
 #[must_use]
 pub fn install_builtin_item_tags(tags: impl IntoIterator<Item = (String, Vec<String>)>) -> bool {
     let entries = tags
