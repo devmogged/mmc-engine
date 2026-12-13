@@ -1,6 +1,6 @@
 use pumpkin_data::tag::Taggable;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -44,7 +44,7 @@ pub struct PillagerEntity {
     pub mob_entity: MobEntity,
     pub raider_data: RaiderData,
     pub is_charging_crossbow: AtomicBool,
-    pub inventory: Mutex<Vec<ItemStack>>,
+    pub inventory: OnceLock<Box<Mutex<Vec<ItemStack>>>>,
 }
 
 impl PillagerEntity {
@@ -56,7 +56,7 @@ impl PillagerEntity {
             mob_entity: MobEntity::new(entity),
             raider_data: RaiderData::default(),
             is_charging_crossbow: AtomicBool::new(false),
-            inventory: Mutex::new(Vec::new()),
+            inventory: OnceLock::new(),
         });
 
         let mob_weak: Weak<dyn Mob> = {
@@ -108,6 +108,7 @@ impl PillagerEntity {
     pub fn add_to_inventory(&self, item: ItemStack) -> Option<ItemStack> {
         let mut inv = self
             .inventory
+            .get_or_init(|| Box::new(Mutex::new(Vec::new())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if inv.len() < Self::INVENTORY_SIZE {
@@ -119,10 +120,15 @@ impl PillagerEntity {
     }
 
     pub fn drop_inventory(&self) {
-        let items = self
-            .inventory
+        let Some(inventory) = self.inventory.get() else {
+            return;
+        };
+        let items = inventory
             .try_lock()
             .map_or_else(|_| Vec::new(), |mut inv| std::mem::take(&mut *inv));
+        if items.is_empty() {
+            return;
+        }
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
         let pos = entity.pos.load();
@@ -176,19 +182,20 @@ impl Mob for PillagerEntity {
         self.write_raider_nbt(nbt);
         nbt.put_bool("CanPickUpLoot", true);
 
-        let inv = self
-            .inventory
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !inv.is_empty() {
-            let mut items_tag = Vec::new();
-            for item in inv.iter() {
-                if let Some(item_nbt) = item.to_nbt() {
-                    items_tag.push(NbtTag::Compound(item_nbt));
+        if let Some(inventory) = self.inventory.get() {
+            let inv = inventory
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !inv.is_empty() {
+                let mut items_tag = Vec::new();
+                for item in inv.iter() {
+                    if let Some(item_nbt) = item.to_nbt() {
+                        items_tag.push(NbtTag::Compound(item_nbt));
+                    }
                 }
-            }
-            if !items_tag.is_empty() {
-                nbt.put_list("Inventory", items_tag);
+                if !items_tag.is_empty() {
+                    nbt.put_list("Inventory", items_tag);
+                }
             }
         }
     }
@@ -197,8 +204,18 @@ impl Mob for PillagerEntity {
         self.read_raider_nbt(nbt);
 
         if let Some(inv_list) = nbt.get_list("Inventory") {
+            if inv_list.is_empty() {
+                if let Some(inventory) = self.inventory.get() {
+                    inventory
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
+                }
+                return;
+            }
             let mut inv = self
                 .inventory
+                .get_or_init(|| Box::new(Mutex::new(Vec::new())))
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             inv.clear();
