@@ -115,7 +115,7 @@ fn reclaim_os_heap() {
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn reclaim_os_heap() {}
+const fn reclaim_os_heap() {}
 
 static SHARED_GENERATION_POOL: std::sync::OnceLock<Arc<rayon::ThreadPool>> =
     std::sync::OnceLock::new();
