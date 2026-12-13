@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 
 use pumpkin_data::{
     Block, block_properties::OakSignLikeProperties, item::Item, item_stack::ItemStack,
@@ -305,17 +305,11 @@ fn submit(player: &Player, sign: &SignEntityRef<'_>, line: &str) {
 }
 
 fn editor(sign: &SignEntityRef<'_>) -> Option<uuid::Uuid> {
-    *sign
-        .currently_editing_player()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    sign.currently_editing_player().get()
 }
 
 fn set_editor(sign: &SignEntityRef<'_>, editor: Option<uuid::Uuid>) {
-    *sign
-        .currently_editing_player()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = editor;
+    sign.currently_editing_player().set(editor);
 }
 
 fn stored_text(sign: &SignEntityRef<'_>) -> String {
@@ -326,16 +320,7 @@ fn stored_text(sign: &SignEntityRef<'_>) -> String {
 
 fn set_click_component(sign: &SignBlockEntity, line: &str, allow_op_features: bool) {
     let messages = [line, "", "", ""].map(Box::<str>::from);
-    sign.front_text
-        .messages
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone_from(&messages);
-    *sign
-        .front_text
-        .filtered_messages
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = messages;
+    sign.front_text.set_raw_and_filtered(messages);
     sign.allow_op_features
         .store(allow_op_features, Ordering::Relaxed);
     set_editor(&SignEntityRef::Sign(sign), None);

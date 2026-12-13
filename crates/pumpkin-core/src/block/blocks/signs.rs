@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::block::entities::hanging_sign::HangingSignBlockEntity;
 use crate::block::entities::sign::{SIGN_EDIT_RANGE_BUFFER, SignBlockEntity, SignEntityRef, Text};
@@ -27,7 +27,6 @@ use pumpkin_util::text::click::{ClickEvent, ClickPayload};
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::tick::TickPriority;
 use tracing::debug;
-use uuid::Uuid;
 
 use crate::block::BlockBehaviour;
 use crate::block::CanPlaceAtArgs;
@@ -677,13 +676,11 @@ impl BlockBehaviour for SignBlock {
 /// Opens the sign text edit interface for the player and registers them as allowed editor.
 fn open_text_edit(
     player: &Player,
-    currently_editing_player: &Arc<Mutex<Option<Uuid>>>,
+    currently_editing_player: &crate::block::entities::sign::SignEditorSlot,
     position: &BlockPos,
     is_front_text: bool,
 ) {
-    *currently_editing_player
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(player.gameprofile.id);
+    currently_editing_player.set(Some(player.gameprofile.id));
     player.try_enqueue_packet_editioned(
         &COpenSignEditor::new(*position, is_front_text),
         &pumpkin_protocol::bedrock::client::open_sign::COpenSign::new(*position, is_front_text),
@@ -693,14 +690,11 @@ fn open_text_edit(
 /// Checks if another player is actively editing the sign within reach.
 fn other_player_is_editing_sign(
     player: &Player,
-    currently_editing_player: &Arc<Mutex<Option<Uuid>>>,
+    currently_editing_player: &crate::block::entities::sign::SignEditorSlot,
     world: &World,
     position: &BlockPos,
 ) -> bool {
-    let currently_editing = currently_editing_player
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(editing_player_id) = *currently_editing
+    if let Some(editing_player_id) = currently_editing_player.get()
         && editing_player_id != player.gameprofile.id
         && let Some(editing_player) = world.get_player_by_uuid(editing_player_id)
         && editing_player.can_interact_with_block_at(position, SIGN_EDIT_RANGE_BUFFER)
@@ -712,11 +706,7 @@ fn other_player_is_editing_sign(
 
 /// Checks whether all messages on the given sign text face are plain text or empty.
 fn has_editable_text(text: &Text) -> bool {
-    let messages = text
-        .messages
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    messages.iter().all(|msg| is_plain_or_empty_text(msg))
+    text.all_messages(is_plain_or_empty_text)
 }
 
 fn is_plain_or_empty_text(text: &str) -> bool {
