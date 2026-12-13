@@ -106,12 +106,7 @@ impl BlockBehaviour for VaultBlock {
             &args.position.to_f64(),
         );
 
-        let custom_loot_table = vault_entity
-            .config
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned));
+        let custom_loot_table = vault_entity.custom_loot_table();
         let default_loot_table = if props.ominous {
             "minecraft:chests/trial_chambers/reward_ominous"
         } else {

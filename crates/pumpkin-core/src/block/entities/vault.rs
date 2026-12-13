@@ -102,6 +102,17 @@ impl VaultBlockEntity {
         })
     }
 
+    #[must_use]
+    pub fn custom_loot_table(&self) -> Option<String> {
+        self.data.get().and_then(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned))
+        })
+    }
+
     pub fn mark_rewarded(&self, player_id: Uuid) {
         self.data
             .get_or_init(|| Box::new(Mutex::new(VaultData::default())))
