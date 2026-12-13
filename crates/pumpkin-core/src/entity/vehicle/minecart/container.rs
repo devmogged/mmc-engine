@@ -16,11 +16,16 @@ use pumpkin_util::text::TextComponent;
 
 use crate::entity::{Entity, player::Player};
 
+#[derive(Default)]
+struct MinecartInventoryMetadata {
+    loot_table: Option<(String, i64)>,
+    private_owner: Option<String>,
+}
+
 pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
     size: usize,
-    loot_table: Mutex<Option<(String, i64)>>,
-    private_owner: Mutex<Option<String>>,
+    metadata: OnceLock<Box<Mutex<MinecartInventoryMetadata>>>,
     access: AtomicU8,
     drops_claimed: AtomicBool,
 }
@@ -32,11 +37,24 @@ impl MinecartInventory {
         Self {
             items: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
             size,
-            loot_table: Mutex::new(None),
-            private_owner: Mutex::new(None),
+            metadata: OnceLock::new(),
             access: AtomicU8::new(0),
             drops_claimed: AtomicBool::new(false),
         }
+    }
+
+    fn lock_metadata(&self) -> MutexGuard<'_, MinecartInventoryMetadata> {
+        self.metadata
+            .get_or_init(|| Box::new(Mutex::new(MinecartInventoryMetadata::default())))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_metadata_if_initialized(&self) -> Option<MutexGuard<'_, MinecartInventoryMetadata>> {
+        self.metadata.get().map(|meta| {
+            meta.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
     }
 
     fn read_items(&self) -> RwLockReadGuard<'_, Vec<ItemStack>> {
@@ -64,12 +82,11 @@ impl MinecartInventory {
     }
 
     pub(super) fn deferred_source(&self) -> Option<(String, i64)> {
-        let loot = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let meta = self.lock_metadata_if_initialized()?;
         if self.access.load(Ordering::Acquire) == 0 {
-            loot.clone().filter(|(table, _)| !table.is_empty())
+            meta.loot_table
+                .clone()
+                .filter(|(table, _)| !table.is_empty())
         } else {
             None
         }
@@ -81,16 +98,11 @@ impl MinecartInventory {
         if owner.is_empty() || expected.0.is_empty() || self.size != 27 {
             return false;
         }
-        let loot = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut private = self
-            .private_owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut meta) = self.lock_metadata_if_initialized() else {
+            return false;
+        };
         let items = self.write_items();
-        if loot.as_ref() != Some(expected)
+        if meta.loot_table.as_ref() != Some(expected)
             || !items.iter().all(ItemStack::is_empty)
             || self.drops_claimed.load(Ordering::Acquire)
             || self
@@ -100,34 +112,21 @@ impl MinecartInventory {
         {
             return false;
         }
-        *private = Some(owner.to_owned());
+        meta.private_owner = Some(owner.to_owned());
         true
     }
 
     pub(super) fn private_source(&self) -> Option<(String, String, i64)> {
-        let loot = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let owner = self
-            .private_owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (table, seed) = loot.as_ref()?;
-        Some((owner.as_ref()?.clone(), table.clone(), *seed))
+        let meta = self.lock_metadata_if_initialized()?;
+        let (table, seed) = meta.loot_table.as_ref()?;
+        Some((meta.private_owner.as_ref()?.clone(), table.clone(), *seed))
     }
 
     pub(super) fn clear_private(&self) {
-        let mut loot = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut owner = self
-            .private_owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *loot = None;
-        *owner = None;
+        if let Some(mut meta) = self.lock_metadata_if_initialized() {
+            meta.loot_table = None;
+            meta.private_owner = None;
+        }
         self.access.store(0, Ordering::Release);
     }
 
@@ -138,56 +137,59 @@ impl MinecartInventory {
                 nbt.get_long("LootTableSeed").unwrap_or(0),
             )
         });
-        let mut guard = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut owner = self
-            .private_owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Do not let a live NBT edit reopen a reserved source.
+        let private_owner = (self.size == 27)
+            .then(|| nbt.get_string(PRIVATE_OWNER))
+            .flatten();
+        let has_loot_table = loot_table.is_some();
+        if has_loot_table || private_owner.is_some() || self.metadata.get().is_some() {
+            let mut meta = self.lock_metadata();
+            // Do not let a live NBT edit reopen a reserved source.
+            if self.is_private() {
+                return;
+            }
+            let mut items = self.write_items();
+            meta.loot_table = loot_table;
+            if let Some(value) = private_owner
+                && self
+                    .access
+                    .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                meta.private_owner = Some(value.to_owned());
+            }
+
+            // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
+            items.fill_with(|| ItemStack::EMPTY.clone());
+            if !has_loot_table && !self.is_private() {
+                self.read_data(nbt, &mut items);
+            }
+            return;
+        }
+
         if self.is_private() {
             return;
         }
         let mut items = self.write_items();
-        let has_loot_table = loot_table.is_some();
-        *guard = loot_table;
-        if self.size == 27
-            && let Some(value) = nbt.get_string(PRIVATE_OWNER)
-            && self
-                .access
-                .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            *owner = Some(value.to_owned());
-        }
-
-        // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
         items.fill_with(|| ItemStack::EMPTY.clone());
-        if !has_loot_table && !self.is_private() {
-            self.read_data(nbt, &mut items);
-        }
+        self.read_data(nbt, &mut items);
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
-        let loot_table = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let owner = self
-            .private_owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(owner) = owner.as_ref() {
-            nbt.put_string(PRIVATE_OWNER, owner.clone());
-        }
-        if let Some((loot_table, seed)) = loot_table.as_ref() {
-            nbt.put_string("LootTable", loot_table.clone());
-            if *seed != 0 {
-                nbt.put_long("LootTableSeed", *seed);
+        let meta = self.lock_metadata_if_initialized();
+        let mut wrote_loot_table = false;
+        if let Some(meta) = meta.as_ref() {
+            if let Some(owner) = meta.private_owner.as_ref() {
+                nbt.put_string(PRIVATE_OWNER, owner.clone());
             }
-        } else if !self.is_private() {
+            if let Some((loot_table, seed)) = meta.loot_table.as_ref() {
+                nbt.put_string("LootTable", loot_table.clone());
+                if *seed != 0 {
+                    nbt.put_long("LootTableSeed", *seed);
+                }
+                wrote_loot_table = true;
+            }
+        }
+        if !wrote_loot_table && !self.is_private() {
             let items = self.read_items();
             let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
             for (slot, stack) in items.iter().enumerate() {
@@ -216,10 +218,8 @@ impl MinecartInventory {
     }
 
     pub fn has_loot_table(&self) -> bool {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        self.lock_metadata_if_initialized()
+            .is_some_and(|meta| meta.loot_table.is_some())
     }
 
     pub fn unpack_loot(self: &Arc<Self>, params: &crate::world::loot::LootContextParameters<'_>) {
@@ -227,18 +227,13 @@ impl MinecartInventory {
             return;
         }
         let loot_table = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .lock_metadata_if_initialized()
+            .and_then(|mut meta| meta.loot_table.take());
         let Some((loot_table, seed)) = loot_table else {
             return;
         };
         let Some(table) = crate::world::loot::get_loot_table(&loot_table) else {
-            *self
-                .loot_table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((loot_table, seed));
+            self.lock_metadata().loot_table = Some((loot_table, seed));
             return;
         };
 

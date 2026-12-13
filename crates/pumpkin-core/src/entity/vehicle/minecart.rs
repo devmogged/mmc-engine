@@ -178,10 +178,10 @@ pub fn is_minecart(entity_type: &EntityType) -> bool {
 enum MinecartKind {
     Rideable(RideableMinecart),
     Chest(ChestMinecart),
-    CommandBlock(CommandBlockMinecart),
+    CommandBlock(Box<CommandBlockMinecart>),
     Furnace(FurnaceMinecart),
     Hopper(HopperMinecart),
-    Spawner(SpawnerMinecart),
+    Spawner(Box<SpawnerMinecart>),
     Tnt(TntMinecart),
 }
 
@@ -190,10 +190,10 @@ impl MinecartKind {
         match kind {
             MinecartType::Rideable => Self::Rideable(RideableMinecart),
             MinecartType::Chest => Self::Chest(ChestMinecart::new()),
-            MinecartType::CommandBlock => Self::CommandBlock(CommandBlockMinecart::new()),
+            MinecartType::CommandBlock => Self::CommandBlock(Box::new(CommandBlockMinecart::new())),
             MinecartType::Furnace => Self::Furnace(FurnaceMinecart::new()),
             MinecartType::Hopper => Self::Hopper(HopperMinecart::new()),
-            MinecartType::Spawner => Self::Spawner(SpawnerMinecart::new()),
+            MinecartType::Spawner => Self::Spawner(Box::new(SpawnerMinecart::new())),
             MinecartType::Tnt => Self::Tnt(TntMinecart::new()),
         }
     }
@@ -290,9 +290,9 @@ impl AbstractMinecart {
     }
 
     #[must_use]
-    pub const fn command_block(&self) -> Option<&CommandBlockMinecart> {
+    pub fn command_block(&self) -> Option<&CommandBlockMinecart> {
         match &self.kind {
-            MinecartKind::CommandBlock(minecart) => Some(minecart),
+            MinecartKind::CommandBlock(minecart) => Some(minecart.as_ref()),
             _ => None,
         }
     }
