@@ -33,7 +33,7 @@ impl FlatGenerator {
         let clean_biome = self.biome.strip_prefix("minecraft:").unwrap_or(&self.biome);
         let biome_id = pumpkin_data::chunk::Biome::from_name(clean_biome)
             .map_or(pumpkin_data::chunk::Biome::PLAINS.id, |b| b.id);
-        chunk.flat_biome_map.fill(biome_id);
+        chunk.ensure_biome_map().fill(biome_id);
         chunk.stage = StagedChunkEnum::Biomes;
     }
 

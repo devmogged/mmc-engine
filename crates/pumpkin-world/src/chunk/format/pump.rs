@@ -669,7 +669,7 @@ impl RegionFile for PumpFile {
 
     // Batch solid v2 region rewrites so adjacent chunk saves share one columnar encode.
     const FLUSH_DELAY: Duration = Duration::from_secs(30);
-    const CACHE_CAPACITY: usize = 64;
+    const CACHE_CAPACITY: usize = 16;
 
     fn file_name(region: Vector2<i32>) -> String {
         format!("r.{}.{}.pump", region.x, region.y)

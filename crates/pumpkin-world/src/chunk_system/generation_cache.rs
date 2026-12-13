@@ -779,6 +779,11 @@ impl Cache {
                 }
             }
             StagedChunkEnum::Lighting => {
+                for c in &mut self.chunks {
+                    if let Chunk::Proto(proto) = c {
+                        proto.ensure_light_initialized();
+                    }
+                }
                 let mut engine = LIGHT_ENGINE_POOL
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)

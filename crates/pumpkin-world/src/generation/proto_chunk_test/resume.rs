@@ -308,12 +308,13 @@ fn blocks_and_ocean_floor_survive_chunk_data_resume() {
     proto.set_structure_references(generator);
     proto.step_to_noise(generator);
     assert_ne!(
-        proto.flat_ocean_floor_height_map, proto.flat_surface_height_map,
+        proto.heightmaps.as_deref().map(|h| h.ocean_floor),
+        proto.heightmaps.as_deref().map(|h| h.surface),
         "test chunk must have water above its ocean floor"
     );
 
     let height = i32::from(proto.height());
-    let expected_ocean_floor = proto.flat_ocean_floor_height_map;
+    let expected_ocean_floor = proto.heightmaps.as_deref().map(|h| h.ocean_floor);
     let mut expected_blocks = Vec::with_capacity((height * 256) as usize);
     for x in 0..16 {
         for y in 0..height {
@@ -342,5 +343,8 @@ fn blocks_and_ocean_floor_survive_chunk_data_resume() {
         resumed_blocks == expected_blocks,
         "blocks changed in the round trip"
     );
-    assert_eq!(resumed.flat_ocean_floor_height_map, expected_ocean_floor);
+    assert_eq!(
+        resumed.heightmaps.as_deref().map(|h| h.ocean_floor),
+        expected_ocean_floor
+    );
 }
