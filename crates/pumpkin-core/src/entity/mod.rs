@@ -2196,18 +2196,12 @@ pub struct Entity {
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
     value: AtomicCell<BoundingBox>,
-    index: ArcSwap<crate::world::EntityIndex>,
-    is_player: bool,
-    entity_id: i32,
 }
 
 impl EntityBoundingBox {
-    fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
+    const fn new(bounds: BoundingBox) -> Self {
         Self {
             value: AtomicCell::new(bounds),
-            index: ArcSwap::from(Arc::clone(&world.entity_index)),
-            is_player: entity_type == &EntityType::PLAYER,
-            entity_id,
         }
     }
 
@@ -2217,22 +2211,17 @@ impl EntityBoundingBox {
         self.value.load()
     }
 
-    /// Publishes bounds and their spatial index membership together.
-    pub fn store(&self, bounds: BoundingBox) {
-        let index = self.index.load();
-        if self.is_player {
-            index.set_player_bounds(self.entity_id, &self.value, bounds);
+    fn store_in(
+        &self,
+        index: &crate::world::EntityIndex,
+        entity_id: i32,
+        is_player: bool,
+        bounds: BoundingBox,
+    ) {
+        if is_player {
+            index.set_player_bounds(entity_id, &self.value, bounds);
         } else {
-            index.set_bounds(self.entity_id, &self.value, bounds);
-        }
-    }
-
-    fn set_index(&self, index: &Arc<crate::world::EntityIndex>) {
-        self.index.store(Arc::clone(index));
-        if self.is_player {
-            index.set_player_bounds(self.entity_id, &self.value, self.value.load());
-        } else {
-            index.set_bounds(self.entity_id, &self.value, self.value.load());
+            index.set_bounds(entity_id, &self.value, bounds);
         }
     }
 }
@@ -2467,12 +2456,11 @@ impl Entity {
             .level
             .get_rough_biome(&BlockPos::new(floor_x, floor_y, floor_z));
 
-        let bounding_box = EntityBoundingBox::new(
-            &world,
-            entity_id,
+        let bounding_box = EntityBoundingBox::new(Self::make_bounding_box(
             entity_type,
-            Self::make_bounding_box(entity_type, position, &bounding_box_size),
-        );
+            position,
+            &bounding_box_size,
+        ));
 
         Self {
             entity_id,
@@ -2639,6 +2627,17 @@ impl Entity {
     }
 
     /// Updates the world reference for this entity.
+    /// Publishes bounds and updates this entity's spatial index membership.
+    pub fn set_bounding_box(&self, bounds: BoundingBox) {
+        let world = self.world.load();
+        self.bounding_box.store_in(
+            &world.entity_index,
+            self.entity_id,
+            self.entity_type == &EntityType::PLAYER,
+            bounds,
+        );
+    }
+
     /// Called when the entity changes dimensions (e.g., through a nether portal).
     pub fn set_world(&self, world: Arc<World>) {
         let _mutation = self.checkpoint_mutation();
@@ -2646,7 +2645,12 @@ impl Entity {
         let biome = world.level.get_rough_biome(&block_pos);
         self.current_biome.store(biome);
         self.last_biome_update_pos.store(block_pos);
-        self.bounding_box.set_index(&world.entity_index);
+        self.bounding_box.store_in(
+            &world.entity_index,
+            self.entity_id,
+            self.entity_type == &EntityType::PLAYER,
+            self.bounding_box.load(),
+        );
         self.world.store(world);
     }
 
@@ -3156,7 +3160,7 @@ impl Entity {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
-            self.bounding_box.store(Self::make_bounding_box(
+            self.set_bounding_box(Self::make_bounding_box(
                 self.entity_type,
                 new_position,
                 &self.entity_dimension.load(),
@@ -5501,6 +5505,9 @@ impl Entity {
         }
 
         let world = self.world.load();
+        if !world.has_bedrock_players() {
+            return;
+        }
         let chunk_pos = self.chunk_pos.load();
         let mut metadata = SyncedActorDataList(std::collections::HashMap::new());
         metadata.set(
@@ -5784,7 +5791,7 @@ impl Entity {
             self.native_dimensions_dirty.store(true, Ordering::Release);
         }
         // Vanilla `reapplyPosition`: the box is rebuilt even at the same size
-        self.bounding_box.store(Self::make_bounding_box(
+        self.set_bounding_box(Self::make_bounding_box(
             self.entity_type,
             self.pos.load(),
             &dimensions,

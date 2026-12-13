@@ -2347,7 +2347,7 @@ impl World {
     }
 
     #[inline]
-    fn has_bedrock_players(&self) -> bool {
+    pub(crate) fn has_bedrock_players(&self) -> bool {
         if self.watched_sections_active.load(Ordering::Acquire) {
             return self.watched_sections_snapshot.load().1;
         }
