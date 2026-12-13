@@ -835,8 +835,12 @@ pub fn encode_compact_chunk_batch_payload(
         for (sec_idx, section) in light_engine.sky_light.iter().enumerate() {
             match section {
                 LightContainer::Empty(_) => light_headers.write_u8(0)?,
+                LightContainer::Uniform(level) => {
+                    light_headers.write_u8(1)?;
+                    light_headers.write_u8((*level << 4) | *level)?;
+                }
                 LightContainer::Full(data) => {
-                    let slice = data.as_ref();
+                    let slice = data.as_slice();
                     let first = slice[0];
                     if slice.iter().all(|&b| b == first) {
                         light_headers.write_u8(1)?;
@@ -874,8 +878,12 @@ pub fn encode_compact_chunk_batch_payload(
         for (sec_idx, section) in light_engine.block_light.iter().enumerate() {
             match section {
                 LightContainer::Empty(_) => light_headers.write_u8(0)?,
+                LightContainer::Uniform(level) => {
+                    light_headers.write_u8(1)?;
+                    light_headers.write_u8((*level << 4) | *level)?;
+                }
                 LightContainer::Full(data) => {
-                    let slice = data.as_ref();
+                    let slice = data.as_slice();
                     let first = slice[0];
                     if slice.iter().all(|&b| b == first) {
                         light_headers.write_u8(1)?;

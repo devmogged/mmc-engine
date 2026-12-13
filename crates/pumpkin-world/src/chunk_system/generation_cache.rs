@@ -523,8 +523,8 @@ impl GenerationCache for Cache {
         }
 
         match &self.chunks[(dx * self.size + dz) as usize] {
-            Chunk::Proto(chunk) => chunk.blending_data.as_ref(),
-            Chunk::Level(data) => data.blending_data.as_ref(),
+            Chunk::Proto(chunk) => chunk.blending_data.as_deref(),
+            Chunk::Level(data) => data.blending_data.as_deref(),
         }
     }
 
