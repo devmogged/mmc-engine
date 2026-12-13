@@ -12,11 +12,11 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct DecoratedPotBlockEntity {
     pub position: BlockPos,
-    pub decorations: Mutex<PotDecorationsImpl>,
+    decorations: OnceLock<Box<Mutex<PotDecorationsImpl>>>,
     pub item: Mutex<Option<ItemStack>>,
     pub loot_table: super::loot_table::LootTableSlot,
     pub(crate) inventory_access: AtomicU8,
@@ -39,10 +39,14 @@ impl BlockEntity for DecoratedPotBlockEntity {
     where
         Self: Sized,
     {
-        let decorations = nbt
+        let decorations = OnceLock::new();
+        if let Some(parsed) = nbt
             .get("sherds")
             .and_then(PotDecorationsImpl::read_data)
-            .unwrap_or(PotDecorationsImpl::EMPTY);
+            .filter(|d| !d.is_empty())
+        {
+            let _ = decorations.set(Box::new(Mutex::new(parsed)));
+        }
         let loot_table = super::loot_table::LootTableSlot::from_nbt(nbt);
         let item = if loot_table.has_loot_table() {
             None
@@ -53,7 +57,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         };
         Self {
             position,
-            decorations: Mutex::new(decorations),
+            decorations,
             item: Mutex::new(item),
             loot_table,
             inventory_access: AtomicU8::new(0),
@@ -63,7 +67,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(decorations) = self.decorations.lock()
+        if let Some(lock) = self.decorations.get()
+            && let Ok(decorations) = lock.lock()
             && !decorations.is_empty()
         {
             nbt.put("sherds", decorations.write_data());
@@ -79,7 +84,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(decorations) = self.decorations.try_lock()
+        if let Some(lock) = self.decorations.get()
+            && let Ok(decorations) = lock.try_lock()
             && !decorations.is_empty()
         {
             nbt.put("sherds", decorations.write_data());
@@ -99,28 +105,25 @@ impl BlockEntity for DecoratedPotBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let tags = self.decorations.lock().ok().map(|dec| {
-            [&dec.back, &dec.left, &dec.right, &dec.front]
-                .into_iter()
-                .map(|side| {
-                    let name = side.as_ref().map_or_else(
-                        || "minecraft:brick".to_string(),
-                        |s| s.item.identifier().into_owned(),
-                    );
-                    NbtTag::String(name.into())
-                })
-                .collect::<Vec<_>>()
+        let tags = self.decorations.get().and_then(|lock| {
+            lock.lock().ok().map(|dec| {
+                [&dec.back, &dec.left, &dec.right, &dec.front]
+                    .into_iter()
+                    .map(|side| {
+                        let name = side.as_ref().map_or_else(
+                            || "minecraft:brick".to_string(),
+                            |s| s.item.identifier().into_owned(),
+                        );
+                        NbtTag::String(name.into())
+                    })
+                    .collect::<Vec<_>>()
+            })
         });
         Some(build_decorated_pot_actor(self.position, tags.as_deref()))
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
-        let decorations = self
-            .decorations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        stack.set_data_component(decorations);
+        stack.set_data_component(self.get_decorations());
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
@@ -128,10 +131,19 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .get_data_component::<PotDecorationsImpl>()
             .cloned()
             .unwrap_or(PotDecorationsImpl::EMPTY);
-        *self
-            .decorations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = decorations;
+        if decorations.is_empty() {
+            if let Some(lock) = self.decorations.get() {
+                *lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = decorations;
+            }
+        } else {
+            *self
+                .decorations
+                .get_or_init(|| Box::new(Mutex::new(PotDecorationsImpl::EMPTY)))
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = decorations;
+        }
 
         if let Some(loot) = stack.get_data_component::<ContainerLootImpl>() {
             self.loot_table.set(loot.loot_table.clone(), loot.seed);
@@ -197,7 +209,7 @@ impl DecoratedPotBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            decorations: Mutex::new(PotDecorationsImpl::EMPTY),
+            decorations: OnceLock::new(),
             item: Mutex::new(None),
             loot_table: super::loot_table::LootTableSlot::new(),
             inventory_access: AtomicU8::new(0),
@@ -254,9 +266,12 @@ impl DecoratedPotBlockEntity {
 
     pub fn get_decorations(&self) -> PotDecorationsImpl {
         self.decorations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .get()
+            .map_or(PotDecorationsImpl::EMPTY, |lock| {
+                lock.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            })
     }
 
     pub fn get_item(&self) -> Option<ItemStack> {
