@@ -1,3 +1,4 @@
+use flate2::{Compression, write::GzEncoder};
 use proc_macro2::TokenStream;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::resource_location::ResourceLocation;
@@ -8,7 +9,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::PartialEq;
 use std::fmt::Display;
 use std::hash::{Hash, Hasher};
-use std::{collections::BTreeMap, fs};
+use std::io::Write;
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+};
 
 /// helper default used by serde for fields that should be `true` when omitted.
 const fn default_true() -> bool {
@@ -1891,6 +1896,119 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
 /// Parses the advancement files from the 26.2 datapack, builds the advancement tree,
 /// calculates positions using the Reingold-Tilford algorithm, and generates
 /// the final Rust source code.
+fn try_compact_condition(trigger: &str, val: &serde_json::Value) -> Option<(u8, Option<String>)> {
+    if val.is_null() || val.as_object().is_some_and(serde_json::Map::is_empty) {
+        return match trigger {
+            "minecraft:impossible" => Some((1, None)),
+            "minecraft:tick" => Some((2, None)),
+            "minecraft:slept_in_bed"
+            | "minecraft:entity_killed_player"
+            | "minecraft:used_ender_eye"
+            | "minecraft:cured_zombie_villager"
+            | "minecraft:villager_trade"
+            | "minecraft:killed_by_arrow"
+            | "minecraft:enchanted_item"
+            | "minecraft:brewed_potion"
+            | "minecraft:avoid_vibration"
+            | "minecraft:kill_mob_near_sculk_catalyst"
+            | "minecraft:hero_of_the_village"
+            | "minecraft:started_riding"
+            | "minecraft:effects_changed" => None,
+            _ => Some((0, None)),
+        };
+    }
+
+    match trigger {
+        "minecraft:recipe_unlocked" => {
+            let r = val
+                .get("recipes")
+                .or_else(|| val.get("recipe"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some((5, Some(r.to_string())))
+        }
+        "minecraft:enter_block" => {
+            let b = val
+                .get("blocks")
+                .or_else(|| val.get("block"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some((6, Some(b.to_string())))
+        }
+        "minecraft:inventory_changed" => {
+            let arr = val.get("items")?.as_array()?;
+            if arr.len() != 1 || arr[0].get("count").is_some() {
+                return None;
+            }
+            let mut items: Vec<&str> = Vec::new();
+            let mut tag: Option<&str> = None;
+            if let Some(items_val) = arr[0].get("items") {
+                match items_val {
+                    serde_json::Value::String(s) => {
+                        if let Some(t) = s.strip_prefix('#') {
+                            tag = Some(t);
+                        } else {
+                            items.push(s.as_str());
+                        }
+                    }
+                    serde_json::Value::Array(item_arr) => {
+                        for item in item_arr {
+                            if let Some(s) = item.as_str() {
+                                if let Some(t) = s.strip_prefix('#') {
+                                    tag = Some(t);
+                                } else {
+                                    items.push(s);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if tag.is_none() && items.len() == 1 {
+                return Some((3, Some(items[0].to_string())));
+            }
+            if items.is_empty()
+                && let Some(t) = tag
+            {
+                return Some((4, Some(t.to_string())));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+struct StrInterner {
+    buf: Vec<u8>,
+    map: HashMap<String, (u32, u16)>,
+}
+
+impl StrInterner {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn intern(&mut self, s: &str) -> (u32, u16) {
+        if let Some(&span) = self.map.get(s) {
+            return span;
+        }
+        let off = u32::try_from(self.buf.len()).expect("string table overflow");
+        let len = u16::try_from(s.len()).expect("string length overflow");
+        self.buf.extend_from_slice(s.as_bytes());
+        self.map.insert(s.to_string(), (off, len));
+        (off, len)
+    }
+}
+
+fn push_str_ref(out: &mut Vec<u8>, span: (u32, u16)) {
+    out.extend_from_slice(&span.0.to_le_bytes());
+    out.extend_from_slice(&span.1.to_le_bytes());
+}
+
 pub(crate) fn build() -> TokenStream {
     let base_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets/datapack/data/minecraft/advancement");
@@ -1938,11 +2056,103 @@ pub(crate) fn build() -> TokenStream {
     sorted_by_name.sort_by(|a, b| a.0.cmp(&b.0));
     let by_name_indices: Vec<u16> = sorted_by_name.into_iter().map(|(_, idx)| idx).collect();
 
-    let mut advancement_entries = TokenStream::new();
-    for node in tree.nodes_vector {
+    let mut static_entries = TokenStream::new();
+    let mut static_count = 0usize;
+    let mut compact_count = 0u16;
+    let mut interner = StrInterner::new();
+    let mut records = Vec::<u8>::new();
+
+    for (slot_idx, node) in tree.nodes_vector.into_iter().enumerate() {
         let AdvancementHolder(identifier, advancement) = node.value;
         let raw_name = identifier.path();
 
+        // Compact advancement if it has no display, no telemetry, vanilla/no parent, simple reward, and simple criteria
+        let compact_parent: Option<Option<&str>> = match &advancement.parent {
+            None => Some(None),
+            Some(p) if p.namespace() == "minecraft" => Some(Some(p.path())),
+            Some(_) => None,
+        };
+        let compact_reward: Option<(u8, Option<&str>, i32)> = if advancement.rewards.experience == 0
+            && advancement.rewards.recipes.is_empty()
+            && advancement.rewards.loot.is_empty()
+        {
+            Some((0, None, 0))
+        } else if advancement.rewards.experience == 0
+            && advancement.rewards.recipes.len() == 1
+            && advancement.rewards.loot.is_empty()
+        {
+            Some((1, Some(advancement.rewards.recipes[0].as_str()), 0))
+        } else if advancement.rewards.recipes.is_empty() && advancement.rewards.loot.is_empty() {
+            Some((2, None, advancement.rewards.experience))
+        } else {
+            None
+        };
+        let compact_criteria: Option<Vec<(&str, &str, u8, Option<String>)>> = advancement
+            .criteria
+            .iter()
+            .map(|(name, crit)| {
+                let (kind, arg) = try_compact_condition(&crit.trigger, &crit.conditions)?;
+                Some((name.as_str(), crit.trigger.as_str(), kind, arg))
+            })
+            .collect();
+
+        if advancement.display.is_none()
+            && !advancement.sends_telemetry
+            && let Some(parent_path) = compact_parent
+            && let Some((reward_kind, reward_recipe, reward_xp)) = compact_reward
+            && let Some(criteria) = compact_criteria
+            && advancement.requirements.len() <= u8::MAX as usize
+            && advancement
+                .requirements
+                .iter()
+                .all(|g| g.len() <= u8::MAX as usize)
+            && criteria.len() <= u8::MAX as usize
+        {
+            compact_count += 1;
+            records.extend_from_slice(&(slot_idx as u16).to_le_bytes());
+            let id_span = interner.intern(raw_name);
+            push_str_ref(&mut records, id_span);
+            if let Some(pp) = parent_path {
+                records.push(1);
+                let pp_span = interner.intern(pp);
+                push_str_ref(&mut records, pp_span);
+            } else {
+                records.push(0);
+            }
+            records.push(reward_kind);
+            match reward_kind {
+                1 => {
+                    let r_span = interner.intern(reward_recipe.unwrap());
+                    push_str_ref(&mut records, r_span);
+                }
+                2 => records.extend_from_slice(&reward_xp.to_le_bytes()),
+                _ => {}
+            }
+            records.push(advancement.requirements.len() as u8);
+            for group in &advancement.requirements {
+                records.push(group.len() as u8);
+                for req in group {
+                    let req_span = interner.intern(req);
+                    push_str_ref(&mut records, req_span);
+                }
+            }
+            records.push(criteria.len() as u8);
+            for (name, trigger, kind, arg) in criteria {
+                let n_span = interner.intern(name);
+                let t_span = interner.intern(trigger);
+                push_str_ref(&mut records, n_span);
+                push_str_ref(&mut records, t_span);
+                records.push(kind);
+                if let Some(arg_s) = arg {
+                    let a_span = interner.intern(&arg_s);
+                    push_str_ref(&mut records, a_span);
+                }
+            }
+            continue;
+        }
+
+        static_count += 1;
+        let slot_u16 = slot_idx as u16;
         let parent = if let Some(identifier) = &advancement.parent {
             let parent = identifier_to_tokens(identifier);
             quote! { Some(#parent) }
@@ -1986,8 +2196,8 @@ pub(crate) fn build() -> TokenStream {
                 }
             }
         });
-        advancement_entries.extend(quote! {
-            Advancement {
+        static_entries.extend(quote! {
+            (#slot_u16, Advancement {
                 id: Identifier::vanilla_static(#raw_name),
                 parent: #parent,
                 send_telemetry: #send_telemetry,
@@ -1995,9 +2205,24 @@ pub(crate) fn build() -> TokenStream {
                 reward: #reward,
                 requirements: &[#(#requirements),*],
                 criteria_definitions: &[#(#criteria_defs),*],
-            },
+            }),
         });
     }
+
+    // Write gzipped compact recipe advancements archive
+    let mut archive = Vec::with_capacity(6 + interner.buf.len() + records.len());
+    archive.extend_from_slice(&compact_count.to_le_bytes());
+    archive.extend_from_slice(&(interner.buf.len() as u32).to_le_bytes());
+    archive.extend_from_slice(&interner.buf);
+    archive.extend_from_slice(&records);
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&archive).expect("gzip encode failed");
+    let compressed = encoder.finish().expect("gzip finish failed");
+
+    let bundle_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/pumpkin-data/src/generated/recipe_advancements.bin.gz");
+    fs::write(&bundle_path, &compressed).expect("failed to write recipe_advancements.bin.gz");
 
     quote! {
         use crate::advancement_data::*;
@@ -2010,8 +2235,10 @@ pub(crate) fn build() -> TokenStream {
         use std::collections::BTreeMap;
         use std::fmt::Display;
         use std::hash::{Hash, Hasher};
+        use std::io::Read;
         use std::sync::LazyLock;
 
+        #[derive(Clone)]
         pub struct Advancement {
             pub id: Identifier,
             pub parent: Option<Identifier>,
@@ -2042,9 +2269,165 @@ pub(crate) fn build() -> TokenStream {
 
         impl Eq for Advancement {}
 
-        static ADVANCEMENTS: [Advancement; #capacity] = [
-            #advancement_entries
+        static RECIPE_ADVANCEMENTS_GZ: &[u8] = include_bytes!("recipe_advancements.bin.gz");
+
+        static STATIC_ADVANCEMENTS: [(u16, Advancement); #static_count] = [
+            #static_entries
         ];
+
+        fn read_u16(data: &[u8], pos: &mut usize) -> u16 {
+            let v = u16::from_le_bytes([data[*pos], data[*pos + 1]]);
+            *pos += 2;
+            v
+        }
+
+        fn read_u32(data: &[u8], pos: &mut usize) -> u32 {
+            let v = u32::from_le_bytes([
+                data[*pos],
+                data[*pos + 1],
+                data[*pos + 2],
+                data[*pos + 3],
+            ]);
+            *pos += 4;
+            v
+        }
+
+        fn read_str(data: &[u8], pos: &mut usize, pool: &'static str) -> &'static str {
+            let off = read_u32(data, pos) as usize;
+            let len = usize::from(read_u16(data, pos));
+            &pool[off..off + len]
+        }
+
+        static ADVANCEMENTS: LazyLock<&'static [Advancement]> = LazyLock::new(|| {
+            let mut decoder = flate2::read::GzDecoder::new(RECIPE_ADVANCEMENTS_GZ);
+            let mut raw = Vec::new();
+            decoder
+                .read_to_end(&mut raw)
+                .expect("failed to decompress recipe_advancements.bin.gz");
+
+            let mut pos = 0usize;
+            let compact_count = usize::from(read_u16(&raw, &mut pos));
+            let str_len = read_u32(&raw, &mut pos) as usize;
+            let pool_str = std::str::from_utf8(&raw[pos..pos + str_len])
+                .expect("invalid utf8 in recipe_advancements.bin.gz")
+                .to_owned();
+            pos += str_len;
+            let pool: &'static str = Box::leak(pool_str.into_boxed_str());
+
+            let mut slots: Vec<Option<Advancement>> = vec![None; #capacity];
+            for (idx, adv) in &STATIC_ADVANCEMENTS {
+                slots[usize::from(*idx)] = Some(adv.clone());
+            }
+
+            let mut req_strs: Vec<&'static str> = Vec::new();
+            let mut req_group_spans: Vec<(usize, usize)> = Vec::new();
+            let mut adv_req_spans: Vec<(usize, usize)> = Vec::with_capacity(compact_count);
+            let mut crits: Vec<AdvancementCriterion> = Vec::new();
+            let mut adv_crit_spans: Vec<(usize, usize)> = Vec::with_capacity(compact_count);
+            let mut decoded: Vec<(usize, Identifier, Option<Identifier>, AdvancementReward)> =
+                Vec::with_capacity(compact_count);
+
+            for _ in 0..compact_count {
+                let slot_idx = usize::from(read_u16(&raw, &mut pos));
+                let id_path = read_str(&raw, &mut pos, pool);
+                let has_parent = raw[pos];
+                pos += 1;
+                let parent = if has_parent != 0 {
+                    let pp = read_str(&raw, &mut pos, pool);
+                    Some(Identifier::from_static("minecraft", pp))
+                } else {
+                    None
+                };
+                let reward_kind = raw[pos];
+                pos += 1;
+                let reward = match reward_kind {
+                    1 => AdvancementReward::Recipe(read_str(&raw, &mut pos, pool)),
+                    2 => {
+                        let xp = i32::from_le_bytes([
+                            raw[pos],
+                            raw[pos + 1],
+                            raw[pos + 2],
+                            raw[pos + 3],
+                        ]);
+                        pos += 4;
+                        AdvancementReward::Experience(xp)
+                    }
+                    _ => AdvancementReward::None,
+                };
+
+                let group_count = usize::from(raw[pos]);
+                pos += 1;
+                let g_start = req_group_spans.len();
+                for _ in 0..group_count {
+                    let req_count = usize::from(raw[pos]);
+                    pos += 1;
+                    let r_start = req_strs.len();
+                    for _ in 0..req_count {
+                        req_strs.push(read_str(&raw, &mut pos, pool));
+                    }
+                    req_group_spans.push((r_start, req_strs.len()));
+                }
+                adv_req_spans.push((g_start, req_group_spans.len()));
+
+                let crit_count = usize::from(raw[pos]);
+                pos += 1;
+                let c_start = crits.len();
+                for _ in 0..crit_count {
+                    let name = read_str(&raw, &mut pos, pool);
+                    let trigger = read_str(&raw, &mut pos, pool);
+                    let cond_kind = raw[pos];
+                    pos += 1;
+                    let conditions = match cond_kind {
+                        1 => AdvancementCondition::Impossible,
+                        2 => AdvancementCondition::Tick,
+                        3 => AdvancementCondition::InventoryChangedItem(read_str(&raw, &mut pos, pool)),
+                        4 => AdvancementCondition::InventoryChangedTag(read_str(&raw, &mut pos, pool)),
+                        5 => AdvancementCondition::RecipeUnlocked(read_str(&raw, &mut pos, pool)),
+                        6 => AdvancementCondition::EnterBlock(read_str(&raw, &mut pos, pool)),
+                        _ => AdvancementCondition::Empty,
+                    };
+                    crits.push(AdvancementCriterion {
+                        name,
+                        trigger,
+                        conditions,
+                    });
+                }
+                adv_crit_spans.push((c_start, crits.len()));
+                decoded.push((slot_idx, Identifier::vanilla_static(id_path), parent, reward));
+            }
+
+            let req_strs_static: &'static [&'static str] = Box::leak(req_strs.into_boxed_slice());
+            let mut req_groups_vec: Vec<&'static [&'static str]> =
+                Vec::with_capacity(req_group_spans.len());
+            for (s, e) in req_group_spans {
+                req_groups_vec.push(&req_strs_static[s..e]);
+            }
+            let req_groups_static: &'static [&'static [&'static str]] =
+                Box::leak(req_groups_vec.into_boxed_slice());
+            let crits_static: &'static [AdvancementCriterion] = Box::leak(crits.into_boxed_slice());
+
+            for (((slot_idx, id, parent, reward), (gs, ge)), (cs, ce)) in decoded
+                .into_iter()
+                .zip(adv_req_spans)
+                .zip(adv_crit_spans)
+            {
+                slots[slot_idx] = Some(Advancement {
+                    id,
+                    parent,
+                    send_telemetry: false,
+                    display: None,
+                    reward,
+                    requirements: &req_groups_static[gs..ge],
+                    criteria_definitions: &crits_static[cs..ce],
+                });
+            }
+
+            let out: Vec<Advancement> = slots
+                .into_iter()
+                .map(|opt| opt.expect("missing advancement slot"))
+                .collect();
+            Box::leak(out.into_boxed_slice())
+        });
 
         static BY_NAME: [u16; #capacity] = [#(#by_name_indices),*];
 
@@ -2074,31 +2457,34 @@ pub(crate) fn build() -> TokenStream {
             }
 
             pub fn from_name(name: &str) -> Option<&'static Self> {
-                if let Ok(pos) = BY_NAME
-                    .binary_search_by_key(&name, |&idx| ADVANCEMENTS[usize::from(idx)].id.path())
+                let advs = *ADVANCEMENTS;
+                if let Ok(pos) =
+                    BY_NAME.binary_search_by_key(&name, |&idx| advs[usize::from(idx)].id.path())
                 {
-                    return Some(&ADVANCEMENTS[usize::from(BY_NAME[pos])]);
+                    return Some(&advs[usize::from(BY_NAME[pos])]);
                 }
                 datapack_advancement(name)
             }
 
             pub fn from_minecraft_name(name: &str) -> Option<&'static Self> {
+                let advs = *ADVANCEMENTS;
                 if let Some(path) = name.strip_prefix("minecraft:")
-                    && let Ok(pos) = BY_NAME.binary_search_by_key(&path, |&idx| {
-                        ADVANCEMENTS[usize::from(idx)].id.path()
-                    })
+                    && let Ok(pos) =
+                        BY_NAME.binary_search_by_key(&path, |&idx| advs[usize::from(idx)].id.path())
                 {
-                    return Some(&ADVANCEMENTS[usize::from(BY_NAME[pos])]);
+                    return Some(&advs[usize::from(BY_NAME[pos])]);
                 }
                 datapack_advancement(name)
             }
 
             pub fn get_advancements_list() -> [&'static Advancement; #capacity] {
-                std::array::from_fn(|i| &ADVANCEMENTS[i])
+                let advs = *ADVANCEMENTS;
+                std::array::from_fn(|i| &advs[i])
             }
 
             pub fn get_identifier_list() -> [Identifier; #capacity] {
-                std::array::from_fn(|i| ADVANCEMENTS[i].id.clone())
+                let advs = *ADVANCEMENTS;
+                std::array::from_fn(|i| advs[i].id.clone())
             }
 
             pub const fn is_root(&self) -> bool {
@@ -2111,11 +2497,12 @@ pub(crate) fn build() -> TokenStream {
         }
 
         pub static ADVANCEMENT_TREE: LazyLock<AdvancementTree> = LazyLock::new(|| {
+            let advs = *ADVANCEMENTS;
             let mut nodes = BTreeMap::new();
-            let mut nodes_vector = Vec::with_capacity(ADVANCEMENTS.len());
+            let mut nodes_vector = Vec::with_capacity(advs.len());
             let mut roots = Vec::new();
             let mut tasks = Vec::new();
-            for (i, adv) in ADVANCEMENTS.iter().enumerate() {
+            for (i, adv) in advs.iter().enumerate() {
                 nodes.insert(adv.id.clone(), i);
                 let raw_parent = TREE_PARENTS[i];
                 let parent = if raw_parent == u16::MAX {
