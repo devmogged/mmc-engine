@@ -3,9 +3,8 @@ use pumpkin_inventory::Inventory;
 
 use std::{
     array::from_fn,
-    collections::HashMap,
     sync::{
-        Arc, Mutex as StdMutex, RwLock,
+        Arc, RwLock,
         atomic::{AtomicBool, AtomicU16, Ordering},
     },
 };
@@ -34,7 +33,7 @@ pub struct BlastingFurnaceBlockEntity {
 
     /// Tracks recipes used for XP calculation (vanilla `RecipesUsed` NBT format)
     /// Maps result item ID -> craft count
-    pub recipes_used: StdMutex<HashMap<String, u32>>,
+    pub recipes_used: super::furnace_like_block_entity::RecipesUsed,
     pub(crate) cooking_preference: super::furnace_like_block_entity::CookingPreference,
     pub metadata: super::ContainerMetadata,
 }
@@ -54,7 +53,7 @@ impl BlastingFurnaceBlockEntity {
             cooking_time_spent: AtomicU16::new(0),
             lit_total_time: AtomicU16::new(0),
             lit_time_remaining: AtomicU16::new(0),
-            recipes_used: StdMutex::new(HashMap::new()),
+            recipes_used: super::furnace_like_block_entity::RecipesUsed::new(),
             cooking_preference: super::furnace_like_block_entity::CookingPreference::default(),
             metadata: super::ContainerMetadata::default(),
         }
