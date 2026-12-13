@@ -84,6 +84,13 @@ pub(super) struct VibrationData {
 }
 
 impl VibrationData {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.current.is_none()
+            && self.candidate.is_none()
+            && self.delay == 0
+            && !self.reload_particle
+    }
+
     pub(super) fn read_nbt(nbt: &NbtCompound) -> Self {
         let Some(selector) = nbt.get_compound("selector") else {
             return Self::default();
@@ -174,11 +181,8 @@ impl GameEventListener for VibrationListener<'_> {
     ) -> bool {
         let allay = self.0;
         if allay
-            .vibration
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .current
-            .is_some()
+            .lock_vibration_if_initialized()
+            .is_some_and(|data| data.current.is_some())
             || !is_valid_vibration(event, context)
         {
             return false;
@@ -191,10 +195,7 @@ impl GameEventListener for VibrationListener<'_> {
         }
         let time = world.get_world_age();
         let distance = (source_position - destination).length() as f32;
-        let mut data = allay
-            .vibration
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut data = allay.lock_vibration();
         if data
             .candidate
             .as_ref()
@@ -270,11 +271,10 @@ impl AllayEntity {
     }
 
     pub(super) fn tick_vibration(&self) {
+        let Some(mut data) = self.lock_vibration_if_initialized() else {
+            return;
+        };
         let world = self.get_entity().world.load();
-        let mut data = self
-            .vibration
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if data.current.is_none()
             && data
                 .candidate
