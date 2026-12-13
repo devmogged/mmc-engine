@@ -784,6 +784,7 @@ impl GenerationBlockMap {
 }
 
 /// Lazily allocated per-column heightmaps for a [`ProtoChunk`] (3 KiB).
+///
 /// Kept out of inline `ProtoChunk` storage so border chunks parked at early stages
 /// (`Empty`, `StructureStart`, `StructureReferences`, `Biomes`) pay zero heightmap RAM.
 pub struct ProtoHeightmaps {
