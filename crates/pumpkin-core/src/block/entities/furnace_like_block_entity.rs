@@ -85,12 +85,10 @@ pub(crate) struct CookingPreference {
 impl CookingPreference {
     pub(crate) fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound) -> Self {
         let recipe_lock = std::sync::OnceLock::new();
-        let has_recipe = if let Some(recipe) = nbt.get_string(PREFERRED_RECIPE) {
+        let has_recipe = nbt.get_string(PREFERRED_RECIPE).is_some_and(|recipe| {
             let _ = recipe_lock.set(Box::new(std::sync::RwLock::new(Some(recipe.to_owned()))));
             true
-        } else {
-            false
-        };
+        });
         Self {
             revision: std::sync::atomic::AtomicU64::new(u64::from(has_recipe)),
             recipe: recipe_lock,
