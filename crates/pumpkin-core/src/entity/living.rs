@@ -252,6 +252,15 @@ pub(super) struct ColdLivingState {
     /// Lock `cold` after `active_effects`.
     pub(super) hidden_effects: FxHashMap<&'static StatusEffect, Vec<Effect>>,
     auto_spin_attack_item_stack: Option<(ItemStack, Option<EquipmentSlot>)>,
+    auto_spin_attack_ticks: i32,
+    auto_spin_attack_dmg: f32,
+    last_hurt_by_mob: Option<LastHurtByMob>,
+    last_hurt_by_mob_timestamp: i32,
+    last_hurt_mob: Option<(i32, i64)>,
+    last_hurt_by_player: Option<Uuid>,
+    last_hurt_by_player_memory_time: i32,
+    current_impulse_impact_pos: Option<Vector3<f64>>,
+    current_impulse_context_reset_grace_time: i32,
     /// Tracks combat entries, assisted falls, kill credit, and death messages.
     combat_tracker: CombatTracker,
 }
@@ -311,9 +320,6 @@ pub struct LivingEntity {
     /// The position where the entity was last climbing, used for death messages
     pub climbing_pos: AtomicCell<Option<BlockPos>>,
 
-    last_hurt_by_mob: AtomicCell<Option<LastHurtByMob>>,
-    last_hurt_by_mob_timestamp: AtomicI32,
-    last_hurt_mob: AtomicCell<Option<(i32, i64)>>,
     /// Entity id of the last damage source's causing entity, 0 when it had none.
     last_damage_attacker: AtomicI32,
     last_damage_stamp: std::sync::atomic::AtomicI64,
@@ -323,24 +329,15 @@ pub struct LivingEntity {
     /// The tick at which this entity last attacked something (entity age).
     pub last_attack_time: AtomicI32,
 
-    pub last_hurt_by_player: AtomicCell<Option<Uuid>>,
-    pub last_hurt_by_player_memory_time: AtomicI32,
     pub no_action_time: AtomicI32,
 
     water_movement_speed_multiplier: f32,
     livings_flags: AtomicU8,
+    /// Bitmask of active optional combat/impulse/spin fields in `cold` for lock-free fast paths.
+    cold_active: AtomicU8,
 
     /// The last block position the entity occupied, used to trigger location changed effects.
     pub last_block_pos: AtomicCell<Option<BlockPos>>,
-
-    /// Vanilla `currentImpulseImpactPos` (persisted as `current_explosion_impact_pos`).
-    pub current_impulse_impact_pos: AtomicCell<Option<Vector3<f64>>>,
-    /// Vanilla `currentImpulseContextResetGraceTime`.
-    pub current_impulse_context_reset_grace_time: AtomicI32,
-
-    /// Vanilla `autoSpinAttackTicks`, `autoSpinAttackDmg`, and `autoSpinAttackItemStack`.
-    pub auto_spin_attack_ticks: AtomicI32,
-    pub auto_spin_attack_dmg: AtomicCell<f32>,
 
     /// The attributes of the entity
     pub attributes: LazyAttributes,
@@ -445,6 +442,12 @@ impl LivingEntity {
     const RANDOM_TELEPORT_ATTEMPTS: usize = 16;
     const USING_RIPTIDE_FLAG: u8 = 4;
 
+    const COLD_HURT_BY_MOB: u8 = 1 << 0;
+    const COLD_HURT_MOB: u8 = 1 << 1;
+    const COLD_HURT_BY_PLAYER: u8 = 1 << 2;
+    const COLD_IMPULSE: u8 = 1 << 3;
+    const COLD_AUTO_SPIN: u8 = 1 << 4;
+
     #[must_use]
     pub fn is_auto_spin_attack(&self) -> bool {
         (self.livings_flags.load(Relaxed) & Self::USING_RIPTIDE_FLAG) != 0
@@ -457,14 +460,33 @@ impl LivingEntity {
         item_stack: ItemStack,
         slot: Option<EquipmentSlot>,
     ) {
-        self.auto_spin_attack_ticks.store(activation_ticks, Relaxed);
-        self.auto_spin_attack_dmg.store(dmg);
+        let mut guard = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cold = guard.get_or_insert_with(Box::default);
+        cold.auto_spin_attack_ticks = activation_ticks;
+        cold.auto_spin_attack_dmg = dmg;
+        cold.auto_spin_attack_item_stack = Some((item_stack, slot));
+        drop(guard);
+        if activation_ticks > 0 {
+            self.cold_active.fetch_or(Self::COLD_AUTO_SPIN, Relaxed);
+        } else {
+            self.cold_active.fetch_and(!Self::COLD_AUTO_SPIN, Relaxed);
+        }
+        self.set_living_flag(Self::USING_RIPTIDE_FLAG, true);
+    }
+
+    #[must_use]
+    pub fn auto_spin_attack_dmg(&self) -> f32 {
+        if (self.cold_active.load(Relaxed) & Self::COLD_AUTO_SPIN) == 0 {
+            return 0.0;
+        }
         self.cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert_with(Box::default)
-            .auto_spin_attack_item_stack = Some((item_stack, slot));
-        self.set_living_flag(Self::USING_RIPTIDE_FLAG, true);
+            .as_deref()
+            .map_or(0.0, |cold| cold.auto_spin_attack_dmg)
     }
 
     #[must_use]
@@ -477,16 +499,38 @@ impl LivingEntity {
     }
 
     pub fn stop_auto_spin_attack(&self) {
-        self.auto_spin_attack_ticks.store(0, Relaxed);
+        self.cold_active.fetch_and(!Self::COLD_AUTO_SPIN, Relaxed);
         self.set_living_flag(Self::USING_RIPTIDE_FLAG, false);
-        self.auto_spin_attack_dmg.store(0.0);
         if let Some(cold) = self
             .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_deref_mut()
         {
+            cold.auto_spin_attack_ticks = 0;
+            cold.auto_spin_attack_dmg = 0.0;
             cold.auto_spin_attack_item_stack = None;
+        }
+    }
+
+    fn decrement_auto_spin_attack_ticks(&self) -> bool {
+        if (self.cold_active.load(Relaxed) & Self::COLD_AUTO_SPIN) == 0 {
+            return false;
+        }
+        let mut guard = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(cold) = guard.as_deref_mut() else {
+            self.cold_active.fetch_and(!Self::COLD_AUTO_SPIN, Relaxed);
+            return false;
+        };
+        if cold.auto_spin_attack_ticks > 0 {
+            cold.auto_spin_attack_ticks -= 1;
+            true
+        } else {
+            self.cold_active.fetch_and(!Self::COLD_AUTO_SPIN, Relaxed);
+            false
         }
     }
 
@@ -514,7 +558,14 @@ impl LivingEntity {
                     if let Some(player) = caller.get_player() {
                         player.attack(&entity);
                     }
-                    self.auto_spin_attack_ticks.store(0, Relaxed);
+                    if let Some(cold) = self
+                        .cold
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_deref_mut()
+                    {
+                        cold.auto_spin_attack_ticks = 0;
+                    }
                     self.entity
                         .velocity
                         .store(self.entity.velocity.load() * -0.2);
@@ -522,11 +573,23 @@ impl LivingEntity {
                     break;
                 }
             }
-        } else if self.entity.horizontal_collision.load(Relaxed) {
-            self.auto_spin_attack_ticks.store(0, Relaxed);
+        } else if self.entity.horizontal_collision.load(Relaxed)
+            && let Some(cold) = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref_mut()
+        {
+            cold.auto_spin_attack_ticks = 0;
         }
 
-        if self.auto_spin_attack_ticks.load(Relaxed) <= 0 {
+        let remaining = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .map_or(0, |cold| cold.auto_spin_attack_ticks);
+        if remaining <= 0 {
             self.stop_auto_spin_attack();
         }
     }
@@ -543,47 +606,113 @@ impl LivingEntity {
         new_impulse_impact_pos: Vector3<f64>,
     ) {
         if ignore_fall_damage {
-            self.apply_post_impulse_grace_time(40);
-            self.current_impulse_impact_pos
-                .store(Some(new_impulse_impact_pos));
-        } else {
-            self.current_impulse_context_reset_grace_time
-                .store(0, Relaxed);
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cold = guard.get_or_insert_with(Box::default);
+            cold.current_impulse_context_reset_grace_time =
+                cold.current_impulse_context_reset_grace_time.max(40);
+            cold.current_impulse_impact_pos = Some(new_impulse_impact_pos);
+            self.cold_active.fetch_or(Self::COLD_IMPULSE, Relaxed);
+        } else if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) != 0 {
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cold) = guard.as_deref_mut() {
+                cold.current_impulse_context_reset_grace_time = 0;
+                if cold.current_impulse_impact_pos.is_none() {
+                    self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
+                }
+            }
         }
     }
 
     pub fn apply_post_impulse_grace_time(&self, ticks: i32) {
-        self.current_impulse_context_reset_grace_time
-            .fetch_max(ticks, Relaxed);
+        if ticks <= 0 {
+            return;
+        }
+        let mut guard = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cold = guard.get_or_insert_with(Box::default);
+        cold.current_impulse_context_reset_grace_time =
+            cold.current_impulse_context_reset_grace_time.max(ticks);
+        self.cold_active.fetch_or(Self::COLD_IMPULSE, Relaxed);
     }
 
     #[must_use]
     pub fn is_ignoring_fall_damage_from_current_impulse(&self) -> bool {
-        self.current_impulse_impact_pos.load().is_some()
+        if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
+            return false;
+        }
+        self.cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .is_some_and(|cold| cold.current_impulse_impact_pos.is_some())
     }
 
     pub fn try_reset_current_impulse_context(&self) {
-        if self.current_impulse_context_reset_grace_time.load(Relaxed) == 0 {
-            self.reset_current_impulse_context();
+        if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
+            return;
+        }
+        let mut guard = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cold) = guard.as_deref_mut()
+            && cold.current_impulse_context_reset_grace_time == 0
+        {
+            cold.current_impulse_impact_pos = None;
+            self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
         }
     }
 
     #[must_use]
     pub fn is_in_post_impulse_grace_time(&self) -> bool {
-        self.current_impulse_context_reset_grace_time.load(Relaxed) > 0
+        if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
+            return false;
+        }
+        self.cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .is_some_and(|cold| cold.current_impulse_context_reset_grace_time > 0)
     }
 
     pub fn reset_current_impulse_context(&self) {
-        self.current_impulse_context_reset_grace_time
-            .store(0, Relaxed);
-        self.current_impulse_impact_pos.store(None);
+        if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
+            return;
+        }
+        self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
+        if let Some(cold) = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref_mut()
+        {
+            cold.current_impulse_context_reset_grace_time = 0;
+            cold.current_impulse_impact_pos = None;
+        }
     }
 
     /// Mirrors `MaceItem.calculateImpactPosition`.
     #[must_use]
     pub fn calculate_impact_position(&self) -> Vector3<f64> {
         let current_pos = self.entity.pos.load();
-        match self.current_impulse_impact_pos.load() {
+        if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
+            return current_pos;
+        }
+        let impact_pos = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .and_then(|cold| cold.current_impulse_impact_pos);
+        match impact_pos {
             Some(impact_pos) if impact_pos.y <= current_pos.y => impact_pos,
             _ => current_pos,
         }
@@ -711,43 +840,56 @@ impl LivingEntity {
             jumping_cooldown: AtomicU8::new(0),
             climbing: AtomicBool::new(false),
             climbing_pos: AtomicCell::new(None),
-            last_hurt_by_mob: AtomicCell::new(None),
-            last_hurt_by_mob_timestamp: AtomicI32::new(0),
-            last_hurt_mob: AtomicCell::new(None),
             last_damage_attacker: AtomicI32::new(0),
             last_damage_stamp: std::sync::atomic::AtomicI64::new(0),
             last_attacking_id: AtomicI32::new(0),
             last_attack_time: AtomicI32::new(0),
-            last_hurt_by_player: AtomicCell::new(None),
-            last_hurt_by_player_memory_time: AtomicI32::new(0),
             no_action_time: AtomicI32::new(0),
             movement_input: AtomicCell::new(Vector3::default()),
             speed: AtomicCell::new(0.0),
             water_movement_speed_multiplier,
+            cold_active: AtomicU8::new(0),
             last_block_pos: AtomicCell::new(None),
-            current_impulse_impact_pos: AtomicCell::new(None),
-            current_impulse_context_reset_grace_time: AtomicI32::new(0),
-            auto_spin_attack_ticks: AtomicI32::new(0),
-            auto_spin_attack_dmg: AtomicCell::new(0.0),
         }
     }
 
+    fn load_last_hurt_by_mob_ref(&self) -> Option<LastHurtByMob> {
+        if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
+            return None;
+        }
+        self.cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .and_then(|cold| cold.last_hurt_by_mob)
+    }
+
     pub fn get_last_hurt_by_mob(&self) -> Option<Arc<dyn EntityBase>> {
-        let reference = self.last_hurt_by_mob.load()?;
+        let reference = self.load_last_hurt_by_mob_ref()?;
         let world = self.entity.world.load();
         if reference.entity_id != 0 {
             return world.get_entity_by_id(reference.entity_id);
         }
         let attacker = find_by_uuid(&world, reference.uuid)?;
-        self.last_hurt_by_mob.store(Some(LastHurtByMob {
-            entity_id: attacker.get_entity().entity_id,
-            ..reference
-        }));
+        if let Some(cold) = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref_mut()
+            && cold
+                .last_hurt_by_mob
+                .is_some_and(|r| r.uuid == reference.uuid)
+        {
+            cold.last_hurt_by_mob = Some(LastHurtByMob {
+                entity_id: attacker.get_entity().entity_id,
+                ..reference
+            });
+        }
         Some(attacker)
     }
 
     pub fn get_last_hurt_by_mob_id(&self) -> Option<i32> {
-        match self.last_hurt_by_mob.load()?.entity_id {
+        match self.load_last_hurt_by_mob_ref()?.entity_id {
             0 => self
                 .get_last_hurt_by_mob()
                 .map(|attacker| attacker.get_entity().entity_id),
@@ -762,17 +904,31 @@ impl LivingEntity {
     }
 
     pub fn get_last_hurt_by_mob_timestamp(&self) -> i32 {
-        self.last_hurt_by_mob_timestamp.load(Relaxed)
+        if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
+            return 0;
+        }
+        self.cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .map_or(0, |cold| cold.last_hurt_by_mob_timestamp)
     }
 
     /// Last living target damaged by this entity, with the world's game time of the hit.
     pub fn get_last_hurt_mob(&self) -> Option<(i32, i64)> {
-        self.last_hurt_mob.load()
+        if (self.cold_active.load(Relaxed) & Self::COLD_HURT_MOB) == 0 {
+            return None;
+        }
+        self.cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .and_then(|cold| cold.last_hurt_mob)
     }
 
     /// Remembered living attacker, with the world's game time of the hit.
     pub fn get_last_hurt_by_mob_game_time(&self) -> Option<(i32, i64)> {
-        let reference = self.last_hurt_by_mob.load()?;
+        let reference = self.load_last_hurt_by_mob_ref()?;
         let id = if reference.entity_id == 0 {
             find_by_uuid(&self.entity.world.load(), reference.uuid)?
                 .get_entity()
@@ -807,21 +963,40 @@ impl LivingEntity {
     }
 
     fn set_last_hurt_by_mob_at(&self, attacker: Option<(&dyn EntityBase, i64)>) {
-        self.last_hurt_by_mob
-            .store(attacker.map(|(attacker, game_time)| {
-                let entity = attacker.get_entity();
-                LastHurtByMob {
-                    uuid: entity.entity_uuid,
-                    entity_id: entity.entity_id,
-                    game_time,
-                }
-            }));
-        self.last_hurt_by_mob_timestamp
-            .store(self.entity.tick_count.load(Relaxed), Relaxed);
+        let tick = self.entity.tick_count.load(Relaxed);
+        if let Some((attacker, game_time)) = attacker {
+            let entity = attacker.get_entity();
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cold = guard.get_or_insert_with(Box::default);
+            cold.last_hurt_by_mob = Some(LastHurtByMob {
+                uuid: entity.entity_uuid,
+                entity_id: entity.entity_id,
+                game_time,
+            });
+            cold.last_hurt_by_mob_timestamp = tick;
+            self.cold_active.fetch_or(Self::COLD_HURT_BY_MOB, Relaxed);
+        } else {
+            if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
+                return;
+            }
+            self.cold_active.fetch_and(!Self::COLD_HURT_BY_MOB, Relaxed);
+            if let Some(cold) = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref_mut()
+            {
+                cold.last_hurt_by_mob = None;
+                cold.last_hurt_by_mob_timestamp = tick;
+            }
+        }
     }
 
     fn tick_last_hurt_by_mob(&self) {
-        if self.last_hurt_by_mob.load().is_none() {
+        if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
             return;
         }
         if self.entity.tick_count.load(Relaxed) - self.get_last_hurt_by_mob_timestamp() > 100
@@ -844,9 +1019,16 @@ impl LivingEntity {
             .get_entity_by_id(id)
             .is_some_and(|target| target.get_living_entity().is_some_and(Self::is_alive))
         {
-            let _ = self
-                .last_hurt_mob
-                .compare_exchange(Some((id, timestamp)), None);
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cold) = guard.as_deref_mut()
+                && cold.last_hurt_mob == Some((id, timestamp))
+            {
+                cold.last_hurt_mob = None;
+                self.cold_active.fetch_and(!Self::COLD_HURT_MOB, Relaxed);
+            }
         }
     }
 
@@ -870,8 +1052,51 @@ impl LivingEntity {
     }
 
     pub fn get_last_hurt_by_player(&self) -> Option<Arc<crate::entity::player::Player>> {
-        let uuid = self.last_hurt_by_player.load()?;
+        let uuid = self.last_hurt_by_player_uuid()?;
         self.entity.world.load().get_player_by_uuid(uuid)
+    }
+
+    #[must_use]
+    pub fn last_hurt_by_player_uuid(&self) -> Option<Uuid> {
+        if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) == 0 {
+            return None;
+        }
+        self.cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .and_then(|cold| cold.last_hurt_by_player)
+    }
+
+    pub(crate) fn copy_last_hurt_by_player_to(&self, target: &Self) {
+        if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) == 0 {
+            return;
+        }
+        let state = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .map(|cold| {
+                (
+                    cold.last_hurt_by_player,
+                    cold.last_hurt_by_player_memory_time,
+                )
+            });
+        if let Some((player, memory_time)) = state
+            && (player.is_some() || memory_time > 0)
+        {
+            let mut guard = target
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cold = guard.get_or_insert_with(Box::default);
+            cold.last_hurt_by_player = player;
+            cold.last_hurt_by_player_memory_time = memory_time;
+            target
+                .cold_active
+                .fetch_or(Self::COLD_HURT_BY_PLAYER, Relaxed);
+        }
     }
 
     /// Returns the entity that should receive kill credit for this entity's death.
@@ -879,9 +1104,12 @@ impl LivingEntity {
     /// 1. Prioritize `last_hurt_by_player`, which is forgotten 100 ticks after the hit.
     /// 2. Then `last_hurt_by_mob`, which is cleared 100 ticks after the hit.
     pub fn get_kill_credit(&self) -> Option<Arc<dyn EntityBase>> {
-        if self.last_hurt_by_player.load().is_some() {
+        if let Some(uuid) = self.last_hurt_by_player_uuid() {
             return self
-                .get_last_hurt_by_player()
+                .entity
+                .world
+                .load()
+                .get_player_by_uuid(uuid)
                 .map(|player| player as Arc<dyn EntityBase>);
         }
 
@@ -3144,18 +3372,24 @@ impl LivingEntity {
             );
         }
 
-        let effective_fall_distance =
-            self.current_impulse_impact_pos
-                .load()
-                .map_or(fall_distance, |impact_pos| {
-                    let effective = fall_distance.min(impact_pos.y - self.entity.pos.load().y);
-                    if effective <= 0.0 {
-                        self.reset_current_impulse_context();
-                    } else {
-                        self.try_reset_current_impulse_context();
-                    }
-                    effective
-                });
+        let impact_pos = if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
+            None
+        } else {
+            self.cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+                .and_then(|cold| cold.current_impulse_impact_pos)
+        };
+        let effective_fall_distance = impact_pos.map_or(fall_distance, |impact_pos| {
+            let effective = fall_distance.min(impact_pos.y - self.entity.pos.load().y);
+            if effective <= 0.0 {
+                self.reset_current_impulse_context();
+            } else {
+                self.try_reset_current_impulse_context();
+            }
+            effective
+        });
 
         self.entity
             .propagate_fall_to_passengers(effective_fall_distance, damage_modifier);
@@ -3443,7 +3677,13 @@ impl LivingEntity {
             let is_raining = world.is_raining();
             let is_thundering = world.is_thundering();
 
-            let has_player_kill = self.last_hurt_by_player_memory_time.load(Relaxed) > 0;
+            let has_player_kill = (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) != 0
+                && self
+                    .cold
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_deref()
+                    .is_some_and(|cold| cold.last_hurt_by_player_memory_time > 0);
 
             let params = LootContextParameters {
                 killed_by_player: Some(has_player_kill),
@@ -4576,34 +4816,49 @@ impl LivingEntity {
         nbt.put_list("attributes", pack_attributes(self));
         self.write_effects_nbt(nbt);
         nbt.put_bool("FallFlying", self.entity.is_fall_flying());
-        nbt.put_int(
-            "current_impulse_context_reset_grace_time",
-            self.current_impulse_context_reset_grace_time.load(Relaxed),
-        );
-        if let Some(impact_pos) = self.current_impulse_impact_pos.load() {
-            nbt.put(
-                "current_explosion_impact_pos",
-                NbtTag::List(vec![
-                    impact_pos.x.into(),
-                    impact_pos.y.into(),
-                    impact_pos.z.into(),
-                ]),
-            );
-        }
-        if let Some(player) = self.last_hurt_by_player.load() {
-            nbt.put_uuid("last_hurt_by_player", player);
-            nbt.put_int(
-                "last_hurt_by_player_memory_time",
-                self.last_hurt_by_player_memory_time.load(Relaxed),
-            );
-        }
-        if let Some(reference) = self.last_hurt_by_mob.load() {
-            nbt.put_uuid("last_hurt_by_mob", reference.uuid);
-            nbt.put_long("last_hurt_by_mob_game_time", reference.game_time);
-            nbt.put_int(
-                "ticks_since_last_hurt_by_mob",
-                self.entity.tick_count.load(Relaxed) - self.get_last_hurt_by_mob_timestamp(),
-            );
+        let cold_mask = self.cold_active.load(Relaxed);
+        if (cold_mask & (Self::COLD_IMPULSE | Self::COLD_HURT_BY_PLAYER | Self::COLD_HURT_BY_MOB))
+            == 0
+        {
+            nbt.put_int("current_impulse_context_reset_grace_time", 0);
+        } else {
+            let guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cold) = guard.as_deref() {
+                nbt.put_int(
+                    "current_impulse_context_reset_grace_time",
+                    cold.current_impulse_context_reset_grace_time,
+                );
+                if let Some(impact_pos) = cold.current_impulse_impact_pos {
+                    nbt.put(
+                        "current_explosion_impact_pos",
+                        NbtTag::List(vec![
+                            impact_pos.x.into(),
+                            impact_pos.y.into(),
+                            impact_pos.z.into(),
+                        ]),
+                    );
+                }
+                if let Some(player) = cold.last_hurt_by_player {
+                    nbt.put_uuid("last_hurt_by_player", player);
+                    nbt.put_int(
+                        "last_hurt_by_player_memory_time",
+                        cold.last_hurt_by_player_memory_time,
+                    );
+                }
+                if let Some(reference) = cold.last_hurt_by_mob {
+                    nbt.put_uuid("last_hurt_by_mob", reference.uuid);
+                    nbt.put_long("last_hurt_by_mob_game_time", reference.game_time);
+                    nbt.put_int(
+                        "ticks_since_last_hurt_by_mob",
+                        self.entity.tick_count.load(Relaxed) - cold.last_hurt_by_mob_timestamp,
+                    );
+                }
+            } else {
+                nbt.put_int("current_impulse_context_reset_grace_time", 0);
+            }
         }
         let equipment = {
             let guard = self
@@ -4776,12 +5031,10 @@ impl LivingEntity {
         self.entity
             .fall_flying
             .store(nbt.get_bool("FallFlying").unwrap_or(false), Relaxed);
-        self.current_impulse_context_reset_grace_time.store(
-            nbt.get_int("current_impulse_context_reset_grace_time")
-                .unwrap_or(0)
-                .max(0),
-            Relaxed,
-        );
+        let grace_time = nbt
+            .get_int("current_impulse_context_reset_grace_time")
+            .unwrap_or(0)
+            .max(0);
         let impact_pos = nbt
             .get_list("current_explosion_impact_pos")
             .and_then(|list| {
@@ -4793,32 +5046,64 @@ impl LivingEntity {
                 let z = list[2].extract_double()?;
                 (x.is_finite() && y.is_finite() && z.is_finite()).then_some(Vector3::new(x, y, z))
             });
-        self.current_impulse_impact_pos.store(impact_pos);
-        self.last_hurt_by_player
-            .store(nbt.get_uuid("last_hurt_by_player"));
-        self.last_hurt_by_player_memory_time.store(
-            nbt.get_int("last_hurt_by_player_memory_time").unwrap_or(0),
-            Relaxed,
-        );
-        self.last_hurt_by_mob
-            .store(nbt.get_uuid("last_hurt_by_mob").map(|uuid| {
-                LastHurtByMob {
-                    uuid,
-                    entity_id: 0,
-                    game_time: nbt
-                        .get_long("last_hurt_by_mob_game_time")
-                        .unwrap_or_else(|| {
-                            self.game_time().saturating_sub(i64::from(
-                                nbt.get_int("ticks_since_last_hurt_by_mob").unwrap_or(0),
-                            ))
-                        }),
+        let last_hurt_by_player = nbt.get_uuid("last_hurt_by_player");
+        let last_hurt_by_player_memory_time =
+            nbt.get_int("last_hurt_by_player_memory_time").unwrap_or(0);
+        let last_hurt_by_mob = nbt.get_uuid("last_hurt_by_mob").map(|uuid| LastHurtByMob {
+            uuid,
+            entity_id: 0,
+            game_time: nbt
+                .get_long("last_hurt_by_mob_game_time")
+                .unwrap_or_else(|| {
+                    self.game_time().saturating_sub(i64::from(
+                        nbt.get_int("ticks_since_last_hurt_by_mob").unwrap_or(0),
+                    ))
+                }),
+        });
+        let mut new_bits = 0u8;
+        if grace_time > 0 || impact_pos.is_some() {
+            new_bits |= Self::COLD_IMPULSE;
+        }
+        if last_hurt_by_player.is_some() || last_hurt_by_player_memory_time > 0 {
+            new_bits |= Self::COLD_HURT_BY_PLAYER;
+        }
+        if last_hurt_by_mob.is_some() {
+            new_bits |= Self::COLD_HURT_BY_MOB;
+        }
+        if new_bits != 0 {
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cold = guard.get_or_insert_with(Box::default);
+            cold.current_impulse_context_reset_grace_time = grace_time;
+            cold.current_impulse_impact_pos = impact_pos;
+            cold.last_hurt_by_player = last_hurt_by_player;
+            cold.last_hurt_by_player_memory_time = last_hurt_by_player_memory_time;
+            cold.last_hurt_by_mob = last_hurt_by_mob;
+            cold.last_hurt_by_mob_timestamp = self.entity.tick_count.load(Relaxed)
+                - nbt.get_int("ticks_since_last_hurt_by_mob").unwrap_or(0);
+            self.cold_active.fetch_or(new_bits, Relaxed);
+        } else {
+            let clear_mask =
+                Self::COLD_IMPULSE | Self::COLD_HURT_BY_PLAYER | Self::COLD_HURT_BY_MOB;
+            if (self.cold_active.load(Relaxed) & clear_mask) != 0 {
+                self.cold_active.fetch_and(!clear_mask, Relaxed);
+                if let Some(cold) = self
+                    .cold
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_deref_mut()
+                {
+                    cold.current_impulse_context_reset_grace_time = 0;
+                    cold.current_impulse_impact_pos = None;
+                    cold.last_hurt_by_player = None;
+                    cold.last_hurt_by_player_memory_time = 0;
+                    cold.last_hurt_by_mob = None;
+                    cold.last_hurt_by_mob_timestamp = 0;
                 }
-            }));
-        self.last_hurt_by_mob_timestamp.store(
-            self.entity.tick_count.load(Relaxed)
-                - nbt.get_int("ticks_since_last_hurt_by_mob").unwrap_or(0),
-            Relaxed,
-        );
+            }
+        }
 
         let mut equipment = self
             .entity_equipment
@@ -5273,9 +5558,14 @@ impl LivingEntity {
             && let Some(living) = attacker.get_living_entity()
         {
             let game_time = self.game_time();
-            living
-                .last_hurt_mob
-                .store(Some((self.entity.entity_id, game_time)));
+            let mut guard = living
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.get_or_insert_with(Box::default).last_hurt_mob =
+                Some((self.entity.entity_id, game_time));
+            drop(guard);
+            living.cold_active.fetch_or(Self::COLD_HURT_MOB, Relaxed);
             living
                 .last_attacking_id
                 .store(self.entity.entity_id, Relaxed);
@@ -5519,10 +5809,15 @@ impl LivingEntity {
                     CustomStatistic::DamageDealt as i32,
                     (dmg_to_health * 10.0).round() as i32,
                 );
-                self.last_hurt_by_player
-                    .store(Some(attacker_player.gameprofile.id));
-                self.last_hurt_by_player_memory_time
-                    .store(LAST_HURT_BY_PLAYER_MEMORY_TIME, Relaxed);
+                let mut guard = self
+                    .cold
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let cold = guard.get_or_insert_with(Box::default);
+                cold.last_hurt_by_player = Some(attacker_player.gameprofile.id);
+                cold.last_hurt_by_player_memory_time = LAST_HURT_BY_PLAYER_MEMORY_TIME;
+                self.cold_active
+                    .fetch_or(Self::COLD_HURT_BY_PLAYER, Relaxed);
             }
         }
 
@@ -5672,20 +5967,32 @@ impl EntityBase for LivingEntity {
         let is_alive = !self.dead.load(Relaxed) && self.health.load() > 0.0;
         let in_death_animation = self.health.load() <= 0.0
             && self.death_time.load(Relaxed) < self.death_animation_ticks.load(Relaxed);
-        if is_alive || in_death_animation {
-            let _ = self.current_impulse_context_reset_grace_time.fetch_update(
-                Relaxed,
-                Relaxed,
-                |grace_time| (grace_time > 0).then_some(grace_time - 1),
-            );
+        if (is_alive || in_death_animation)
+            && (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) != 0
+        {
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cold) = guard.as_deref_mut() {
+                if cold.current_impulse_context_reset_grace_time > 0 {
+                    cold.current_impulse_context_reset_grace_time -= 1;
+                }
+                if cold.current_impulse_context_reset_grace_time == 0
+                    && cold.current_impulse_impact_pos.is_none()
+                {
+                    self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
+                }
+            } else {
+                self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
+            }
         }
         if (is_alive || in_death_animation) && !is_player {
             let before_travel_box = self.entity.bounding_box.load();
             self.tick_movement(caller);
             // Vanilla-like order: freeze logic runs after movement/collisions.
             self.entity.tick_frozen(caller);
-            if self.auto_spin_attack_ticks.load(Relaxed) > 0 {
-                self.auto_spin_attack_ticks.fetch_sub(1, Relaxed);
+            if self.decrement_auto_spin_attack_ticks() {
                 self.check_auto_spin_attack(
                     caller,
                     before_travel_box,
@@ -5725,8 +6032,7 @@ impl EntityBase for LivingEntity {
 
             // Players push from `World::tick` once all players ticked
             self.entity.tick_frozen(caller);
-            if self.auto_spin_attack_ticks.load(Relaxed) > 0 {
-                self.auto_spin_attack_ticks.fetch_sub(1, Relaxed);
+            if self.decrement_auto_spin_attack_ticks() {
                 let before_travel_box = BoundingBox::new_from_pos(
                     pre_tick_pos.x,
                     pre_tick_pos.y,
@@ -5852,10 +6158,23 @@ impl EntityBase for LivingEntity {
             self.hurt_cooldown.fetch_sub(1, Relaxed);
         }
 
-        if self.last_hurt_by_player_memory_time.load(Relaxed) > 0 {
-            self.last_hurt_by_player_memory_time.fetch_sub(1, Relaxed);
-        } else {
-            self.last_hurt_by_player.store(None);
+        if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) != 0 {
+            let mut guard = self
+                .cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cold) = guard.as_deref_mut() {
+                if cold.last_hurt_by_player_memory_time > 0 {
+                    cold.last_hurt_by_player_memory_time -= 1;
+                } else {
+                    cold.last_hurt_by_player = None;
+                    self.cold_active
+                        .fetch_and(!Self::COLD_HURT_BY_PLAYER, Relaxed);
+                }
+            } else {
+                self.cold_active
+                    .fetch_and(!Self::COLD_HURT_BY_PLAYER, Relaxed);
+            }
         }
 
         self.refresh_dirty_attributes(caller);

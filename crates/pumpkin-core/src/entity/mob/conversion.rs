@@ -141,13 +141,7 @@ fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
     to_entity
         .fall_flying
         .store(from_entity.fall_flying.load(Relaxed), Relaxed);
-    to_living
-        .last_hurt_by_player
-        .store(from_living.last_hurt_by_player.load());
-    to_living.last_hurt_by_player_memory_time.store(
-        from_living.last_hurt_by_player_memory_time.load(Relaxed),
-        Relaxed,
-    );
+    from_living.copy_last_hurt_by_player_to(to_living);
     to_entity.body_yaw.store(from_entity.body_yaw.load());
     to_entity
         .on_ground
