@@ -70,8 +70,8 @@ pub const fn player_screen_equipment_slot(screen_slot: usize) -> Option<Equipmen
         _ => None,
     }
 }
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::{any::Any, collections::HashMap, sync::Arc};
 use tracing::warn;
 
@@ -316,6 +316,7 @@ pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
 pub enum SlotClickEffect {
     Drop(ItemStack, bool),
     Equipment(EquipmentSlot, ItemStack),
+    ItemAction(MenuAction),
 }
 
 impl SlotClickEffect {
@@ -323,6 +324,7 @@ impl SlotClickEffect {
         match self {
             Self::Drop(stack, retain_ownership) => player.drop_item(stack, retain_ownership),
             Self::Equipment(slot, stack) => player.enqueue_equipment_change(&slot, &stack),
+            Self::ItemAction(action) => action(player),
         }
     }
 }
@@ -375,6 +377,52 @@ impl SlotClickEffects<'_> {
 }
 
 pub type MenuAction = Arc<dyn Fn(&dyn InventoryPlayer) + Send + Sync>;
+
+/// A replacement pair for one normal click. Feedback runs only after the menu commits.
+pub struct StackInteraction {
+    pub cursor: ItemStack,
+    pub slot: ItemStack,
+    pub after_commit: Option<MenuAction>,
+}
+
+impl StackInteraction {
+    fn fits(&self, slot: &dyn Slot) -> bool {
+        (self.cursor.is_empty() || self.cursor.item_count <= self.cursor.get_max_stack_size())
+            && (self.slot.is_empty()
+                || (slot.can_insert(&self.slot)
+                    && self.slot.item_count <= slot.get_max_item_count_for_stack(&self.slot)))
+    }
+}
+
+/// Inspect the cursor and clicked slot, in that order. Return None for vanilla handling.
+pub type StackInteractionHook = fn(&ItemStack, &ItemStack, &MouseClick) -> Option<StackInteraction>;
+static STACK_INTERACTION: OnceLock<StackInteractionHook> = OnceLock::new();
+
+pub fn install_stack_interaction(hook: StackInteractionHook) {
+    let _ = STACK_INTERACTION.set(hook);
+}
+
+#[test]
+fn stack_interactions_check_both_outputs_and_the_destination_slot() {
+    use crate::{SimpleInventory, slot::ArmorSlot};
+    use pumpkin_data::item::Item;
+
+    let inventory = Arc::new(SimpleInventory::new(1));
+    let normal = NormalSlot::new(inventory.clone(), 0);
+    let head = ArmorSlot::new(inventory, 0, EquipmentSlot::HEAD);
+    let mut change = StackInteraction {
+        cursor: ItemStack::new(1, &Item::DIAMOND_PICKAXE),
+        slot: ItemStack::new(64, &Item::WHEAT_SEEDS),
+        after_commit: None,
+    };
+    assert!(change.fits(&normal));
+    assert!(!change.fits(&head));
+    change.slot.item_count = 65;
+    assert!(!change.fits(&normal));
+    change.slot = ItemStack::EMPTY.clone();
+    change.cursor.item_count = 2;
+    assert!(!change.fits(&normal));
+}
 
 /// The main trait for container screen handlers.
 ///
@@ -1235,6 +1283,35 @@ pub trait ScreenHandler: Send + Sync {
                     .cursor_stack
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+                // Item overrides can run against trial inventories. Keep even sound effects
+                // out of the proposal until the container and cursor are committed together.
+                if let Some(hook) = STACK_INTERACTION.get()
+                    && can_put
+                    && can_grab
+                    && !slot.is_recipe_result()
+                    && let Some(change) = hook(&cursor_stack, &slot_stack, &click_type)
+                    && slot.allow_modification(player)
+                    && change.fits(slot.as_ref())
+                {
+                    if self.window_type().is_none()
+                        && let Some(equipment) = player_screen_equipment_slot(slot_index as usize)
+                    {
+                        effects.equipment(player, &equipment, &change.slot);
+                    }
+                    slot.set_stack_prev(change.slot, slot_stack);
+                    *cursor_stack = change.cursor;
+                    drop(cursor_stack);
+                    if let Some(action) = change.after_commit {
+                        match effects {
+                            SlotClickEffects::Immediate => action(player),
+                            SlotClickEffects::Staged { effects, .. } => {
+                                effects.push(SlotClickEffect::ItemAction(action));
+                            }
+                        }
+                    }
+                    return;
+                }
 
                 // 26.3 Bundle click overrides (`AbstractContainerMenu.tryItemClickBehaviourOverride`):
                 // 1. `BundleItem.overrideStackedOnOther` (bundle on cursor)

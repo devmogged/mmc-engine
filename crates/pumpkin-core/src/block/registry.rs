@@ -722,17 +722,37 @@ struct PlacementTarget {
 // These native onPlace callbacks only select state and install the cell(s)
 // represented below. Do not admit arbitrary mod or scheduled-effect hooks.
 fn journaled_behaviour(block: &Block, player_placement: bool) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_DOORS)
+    if block.has_tag(&tag::Block::MINECRAFT_DOORS)
         || block == &Block::BARREL
         || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
-        || (player_placement
-            && [
-                &tag::Block::MINECRAFT_LOGS,
-                &tag::Block::MINECRAFT_SLABS,
-                &tag::Block::MINECRAFT_STAIRS,
-            ]
-            .iter()
-            .any(|tag| block.has_tag(tag)))
+    {
+        return true;
+    }
+    if !player_placement {
+        return false;
+    }
+    [
+        &tag::Block::MINECRAFT_LOGS,
+        &tag::Block::MINECRAFT_SLABS,
+        &tag::Block::MINECRAFT_STAIRS,
+        &tag::Block::MINECRAFT_CROPS,
+        &tag::Block::MINECRAFT_SAPLINGS,
+    ]
+    .iter()
+    .any(|tag| block.has_tag(tag))
+        || matches!(
+            block.id,
+            BlockId::COCOA
+                | BlockId::SWEET_BERRY_BUSH
+                | BlockId::NETHER_WART
+                | BlockId::SUGAR_CANE
+                | BlockId::BAMBOO
+                | BlockId::KELP
+                | BlockId::CRIMSON_FUNGUS
+                | BlockId::WARPED_FUNGUS
+                | BlockId::RED_MUSHROOM
+                | BlockId::BROWN_MUSHROOM
+        )
 }
 
 pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) -> bool {
@@ -1521,7 +1541,7 @@ impl BlockRegistry {
         // A native placement selector may reject a candidate. Abort before the
         // component override, collision checks, mutation or held-item debit.
         if new_state == BlockStateId::AIR
-            && (exact_target || placed_block.id.as_u16() >= BlockId::COUNT)
+            && (commit.is_some() || exact_target || placed_block.id.as_u16() >= BlockId::COUNT)
         {
             return Ok(None);
         }
