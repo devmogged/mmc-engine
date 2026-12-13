@@ -7,15 +7,16 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use pumpkin_util::random::{RandomGenerator, RandomImpl};
 use pumpkin_world::world::BlockFlags;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::world::World;
 
 pub struct EndGatewayBlockEntity {
     pub position: BlockPos,
-    pub age: Mutex<i64>,
-    pub teleport_cooldown: Mutex<i32>,
-    pub exact_teleport: Mutex<bool>,
+    pub age: AtomicI64,
+    pub teleport_cooldown: AtomicI32,
+    pub exact_teleport: AtomicBool,
     pub exit_portal: Mutex<Option<BlockPos>>,
     destination_load: tokio::sync::Mutex<()>,
 }
@@ -51,21 +52,17 @@ impl BlockEntity for EndGatewayBlockEntity {
             });
         Self {
             position,
-            age: Mutex::new(age),
-            teleport_cooldown: Mutex::new(0),
-            exact_teleport: Mutex::new(exact_teleport),
+            age: AtomicI64::new(age),
+            teleport_cooldown: AtomicI32::new(0),
+            exact_teleport: AtomicBool::new(exact_teleport),
             exit_portal: Mutex::new(exit_portal),
             destination_load: tokio::sync::Mutex::const_new(()),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(age) = self.age.lock() {
-            nbt.put_long("Age", *age);
-        }
-        if let Ok(exact_teleport) = self.exact_teleport.lock()
-            && *exact_teleport
-        {
+        nbt.put_long("Age", self.age.load(Ordering::Relaxed));
+        if self.exact_teleport.load(Ordering::Relaxed) {
             nbt.put_bool("ExactTeleport", true);
         }
         if let Ok(exit_portal) = self.exit_portal.lock()
@@ -80,10 +77,8 @@ impl BlockEntity for EndGatewayBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_long("Age", *self.age.try_lock().ok()?);
-        if let Ok(exact_teleport) = self.exact_teleport.try_lock()
-            && *exact_teleport
-        {
+        nbt.put_long("Age", self.age.load(Ordering::Relaxed));
+        if self.exact_teleport.load(Ordering::Relaxed) {
             nbt.put_bool("ExactTeleport", true);
         }
         if let Ok(exit_portal) = self.exit_portal.try_lock()
@@ -99,15 +94,11 @@ impl BlockEntity for EndGatewayBlockEntity {
 
     fn tick(&self, world: &Arc<World>) {
         let cooling_down = self.is_cooling_down();
-        if let Ok(mut age) = self.age.lock() {
-            *age += 1;
-            if cooling_down {
-                if let Ok(mut cooldown) = self.teleport_cooldown.lock() {
-                    *cooldown -= 1;
-                }
-            } else if *age % Self::ATTENTION_INTERVAL == 0 {
-                self.trigger_cooldown(world, self.position);
-            }
+        let age = self.age.fetch_add(1, Ordering::Relaxed) + 1;
+        if cooling_down {
+            self.teleport_cooldown.fetch_sub(1, Ordering::Relaxed);
+        } else if age % Self::ATTENTION_INTERVAL == 0 {
+            self.trigger_cooldown(world, self.position);
         }
     }
 
@@ -115,8 +106,8 @@ impl BlockEntity for EndGatewayBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let age = self.age.try_lock().map_or(0, |g| *g);
-        let exact = self.exact_teleport.try_lock().is_ok_and(|g| *g);
+        let age = self.age.load(Ordering::Relaxed);
+        let exact = self.exact_teleport.load(Ordering::Relaxed);
         let exit = self.exit_portal.try_lock().ok().and_then(|g| *g);
         let mut builder =
             super::bedrock::BedrockBlockActorBuilder::new("EndGateway", self.position)
@@ -156,9 +147,9 @@ impl EndGatewayBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            age: Mutex::new(0),
-            teleport_cooldown: Mutex::new(0),
-            exact_teleport: Mutex::new(false),
+            age: AtomicI64::new(0),
+            teleport_cooldown: AtomicI32::new(0),
+            exact_teleport: AtomicBool::new(false),
             exit_portal: Mutex::new(None),
             destination_load: tokio::sync::Mutex::const_new(()),
         }
@@ -166,49 +157,43 @@ impl EndGatewayBlockEntity {
 
     #[must_use]
     pub fn is_spawning(&self) -> bool {
-        self.age.lock().is_ok_and(|age| *age < Self::SPAWN_TIME)
+        self.age.load(Ordering::Relaxed) < Self::SPAWN_TIME
     }
 
     #[must_use]
     pub fn is_cooling_down(&self) -> bool {
-        self.teleport_cooldown.lock().is_ok_and(|cd| *cd > 0)
+        self.teleport_cooldown.load(Ordering::Relaxed) > 0
     }
 
     #[must_use]
     pub fn get_spawn_percent(&self, a: f32) -> f32 {
-        let age = self.age.lock().map_or(0, |g| *g);
+        let age = self.age.load(Ordering::Relaxed);
         ((age as f32 + a) / Self::SPAWN_TIME as f32).clamp(0.0, 1.0)
     }
 
     #[must_use]
     pub fn get_cooldown_percent(&self, a: f32) -> f32 {
-        let cd = self.teleport_cooldown.lock().map_or(0, |g| *g);
+        let cd = self.teleport_cooldown.load(Ordering::Relaxed);
         1.0 - ((cd as f32 - a) / Self::COOLDOWN_TIME as f32).clamp(0.0, 1.0)
     }
 
     pub fn trigger_cooldown(&self, world: &World, pos: BlockPos) {
-        if let Ok(mut cd) = self.teleport_cooldown.lock() {
-            *cd = Self::COOLDOWN_TIME;
-        }
+        self.teleport_cooldown
+            .store(Self::COOLDOWN_TIME, Ordering::Relaxed);
         world.add_synced_block_event(pos, Self::EVENT_COOLDOWN, 0);
     }
 
     pub fn beam_animation_tick(&self) {
-        if let Ok(mut age) = self.age.lock() {
-            *age += 1;
-        }
-        if self.is_cooling_down()
-            && let Ok(mut cd) = self.teleport_cooldown.lock()
-        {
-            *cd -= 1;
+        self.age.fetch_add(1, Ordering::Relaxed);
+        if self.is_cooling_down() {
+            self.teleport_cooldown.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
     pub fn trigger_event(&self, b0: u8, _b1: u8) -> bool {
         if b0 == Self::EVENT_COOLDOWN {
-            if let Ok(mut cd) = self.teleport_cooldown.lock() {
-                *cd = Self::COOLDOWN_TIME;
-            }
+            self.teleport_cooldown
+                .store(Self::COOLDOWN_TIME, Ordering::Relaxed);
             true
         } else {
             false
@@ -216,9 +201,7 @@ impl EndGatewayBlockEntity {
     }
 
     pub fn set_exit_position(&self, exact_position: BlockPos, exact: bool) {
-        if let Ok(mut exact_tp) = self.exact_teleport.lock() {
-            *exact_tp = exact;
-        }
+        self.exact_teleport.store(exact, Ordering::Relaxed);
         if let Ok(mut exit) = self.exit_portal.lock() {
             *exit = Some(exact_position);
         }
@@ -252,13 +235,13 @@ impl EndGatewayBlockEntity {
             );
             tracing::debug!("Creating portal at {:?}", exit_portal_pos);
             Self::spawn_gateway_portal(current_level, exit_portal_pos, portal_entry_pos);
-            let exact = self.exact_teleport.lock().is_ok_and(|g| *g);
+            let exact = self.exact_teleport.load(Ordering::Relaxed);
             self.set_exit_position(exit_portal_pos, exact);
             current_level.update_block_entity(&block_entity);
         }
 
         let exit_portal = self.exit_portal.lock().ok().and_then(|opt| *opt)?;
-        let exact = self.exact_teleport.lock().is_ok_and(|g| *g);
+        let exact = self.exact_teleport.load(Ordering::Relaxed);
         let search_radius = if exact { 0 } else { 5 };
         Self::load_chunks_around(current_level, exit_portal, search_radius).await;
         let pos = if exact {

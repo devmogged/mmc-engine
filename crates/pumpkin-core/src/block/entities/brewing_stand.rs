@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::sync::{
     Arc, Mutex as StdMutex, RwLock,
-    atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering},
 };
 
 use crate::block::entities::PropertyDelegate;
@@ -31,7 +31,7 @@ pub struct BrewingStandBlockEntity {
     pub fuel: AtomicI32,
     pub total_fuel: AtomicI32,
     pub speed_multiplier_bits: AtomicU32,
-    pub last_potion_count: StdMutex<Option<[bool; 3]>>,
+    pub last_potion_mask: AtomicU8,
     pub ingredient_item: StdMutex<Option<&'static pumpkin_data::item::Item>>,
     pub metadata: super::ContainerMetadata,
 }
@@ -41,6 +41,11 @@ impl BrewingStandBlockEntity {
     pub const ID: &'static str = "minecraft:brewing_stand";
     const DEFAULT_BREW_TICKS: f32 = 400.0;
     const DEFAULT_FUEL_USES: i32 = 20;
+
+    #[inline]
+    const fn encode_potion_mask(slots: [bool; 3]) -> u8 {
+        0x80 | (slots[0] as u8) | ((slots[1] as u8) << 1) | ((slots[2] as u8) << 2)
+    }
 
     #[must_use]
     pub fn new(position: BlockPos) -> Self {
@@ -56,7 +61,7 @@ impl BrewingStandBlockEntity {
             fuel: AtomicI32::new(0),
             total_fuel: AtomicI32::new(0),
             speed_multiplier_bits: AtomicU32::new(1.0f32.to_bits()),
-            last_potion_count: StdMutex::new(None),
+            last_potion_mask: AtomicU8::new(0),
             ingredient_item: StdMutex::new(None),
             metadata: super::ContainerMetadata::default(),
         }
@@ -698,10 +703,9 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(item);
         }
 
-        *entity
-            .last_potion_count
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(current);
+        entity
+            .last_potion_mask
+            .store(Self::encode_potion_mask(current), Ordering::Relaxed);
 
         entity
     }
@@ -889,13 +893,8 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         // `last_potion_count` is only recorded once the state is actually written below, so a
         // stale entity that bails out at the block-id guard will retry on a later tick instead of
         // believing the update was already applied.
-        let needs_update = {
-            let last_guard = self
-                .last_potion_count
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            last_guard.as_ref() != Some(&current)
-        };
+        let current_mask = Self::encode_potion_mask(current);
+        let needs_update = self.last_potion_mask.load(Ordering::Relaxed) != current_mask;
 
         if needs_update {
             // Update the block state properties for the brewing stand to reflect bottle presence
@@ -919,10 +918,7 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
                     crate::world::BlockFlags::NOTIFY_ALL,
                 );
 
-                *self
-                    .last_potion_count
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(current);
+                self.last_potion_mask.store(current_mask, Ordering::Relaxed);
 
                 // Also mark dirty so inventory/container updates are sent to open screens.
                 // The slot change that flipped these bits already flagged the comparator.
