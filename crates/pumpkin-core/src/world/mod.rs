@@ -2347,7 +2347,7 @@ impl World {
     }
 
     #[inline]
-    fn has_bedrock_players(&self) -> bool {
+    pub(crate) fn has_bedrock_players(&self) -> bool {
         if self.watched_sections_active.load(Ordering::Acquire) {
             return self.watched_sections_snapshot.load().1;
         }
@@ -13525,14 +13525,6 @@ impl World {
         });
 
         Self::broadcast_java_players(packet, recipients);
-    }
-
-    #[must_use]
-    pub fn has_bedrock_players(&self) -> bool {
-        self.players
-            .load()
-            .iter()
-            .any(|player| matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)))
     }
 
     pub fn broadcast_to_chunk_bedrock<P: BClientPacket>(
