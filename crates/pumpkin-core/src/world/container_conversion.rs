@@ -101,7 +101,6 @@ struct NativeSource<'a> {
 enum NativeSeed<'a> {
     Fixed(i64),
     Atomic(&'a AtomicI64),
-    Locked(&'a Mutex<i64>),
 }
 
 impl NativeSeed<'_> {
@@ -109,9 +108,6 @@ impl NativeSeed<'_> {
         match self {
             Self::Fixed(seed) => *seed,
             Self::Atomic(seed) => seed.load(Ordering::Acquire),
-            Self::Locked(seed) => *seed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
         }
     }
 }
@@ -177,7 +173,7 @@ fn native_source(entity: &dyn BlockEntity) -> Option<NativeSource<'_>> {
         return Some(NativeSource {
             items: NativeSlots::Single(&brushable.item),
             loot: &brushable.loot_table,
-            seed: NativeSeed::Locked(&brushable.loot_table_seed),
+            seed: NativeSeed::Atomic(&brushable.loot_table_seed),
             access: &brushable.inventory_access,
         });
     }

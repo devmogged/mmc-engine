@@ -54,7 +54,9 @@ fn get_archaeology_loot(
                     },
                 );
             }
-            let seed = brushable.loot_table_seed.lock().map_or(0, |g| *g);
+            let seed = brushable
+                .loot_table_seed
+                .load(std::sync::atomic::Ordering::Relaxed);
             let actual_seed = if seed == 0 { rand::random() } else { seed };
             let stripped = loot_key.strip_prefix("minecraft:").unwrap_or(&loot_key);
             if let Some(table) = world

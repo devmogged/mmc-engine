@@ -4,7 +4,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::info;
 
@@ -13,14 +13,25 @@ use crate::world::World;
 use super::BlockEntity;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum TestBlockMode {
-    Start,
-    Log,
-    Fail,
-    Accept,
+    Start = 0,
+    Log = 1,
+    Fail = 2,
+    Accept = 3,
 }
 
 impl TestBlockMode {
+    #[must_use]
+    const fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Start,
+            1 => Self::Log,
+            3 => Self::Accept,
+            _ => Self::Fail,
+        }
+    }
+
     #[must_use]
     pub const fn from_serialized_name(name: &str) -> Option<Self> {
         match name.as_bytes() {
@@ -73,7 +84,7 @@ impl TestBlockMode {
 
 pub struct TestBlockBlockEntity {
     pub position: BlockPos,
-    pub mode: Mutex<String>,
+    mode: AtomicU8,
     pub message: Mutex<String>,
     pub powered: AtomicBool,
     triggered: AtomicBool,
@@ -93,13 +104,16 @@ impl BlockEntity for TestBlockBlockEntity {
     where
         Self: Sized,
     {
-        let mode = nbt.get_string("mode").unwrap_or("FAIL").to_string();
+        let mode = nbt
+            .get_string("mode")
+            .and_then(|raw| TestBlockMode::from_serialized_name(&raw.to_ascii_lowercase()))
+            .unwrap_or(TestBlockMode::Fail);
         let message = nbt.get_string("message").unwrap_or("").to_string();
         let powered = nbt.get_bool("powered").unwrap_or(false);
 
         Self {
             position,
-            mode: Mutex::new(mode),
+            mode: AtomicU8::new(mode as u8),
             message: Mutex::new(message),
             powered: AtomicBool::new(powered),
             triggered: AtomicBool::new(false),
@@ -108,9 +122,7 @@ impl BlockEntity for TestBlockBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(mode) = self.mode.lock() {
-            nbt.put_string("mode", mode.clone());
-        }
+        nbt.put_string("mode", self.mode().serialized_name().to_string());
 
         if let Ok(message) = self.message.lock() {
             nbt.put_string("message", message.clone());
@@ -122,9 +134,7 @@ impl BlockEntity for TestBlockBlockEntity {
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
 
-        if let Ok(mode) = self.mode.try_lock() {
-            nbt.put_string("mode", mode.clone());
-        }
+        nbt.put_string("mode", self.mode().serialized_name().to_string());
 
         if let Ok(message) = self.message.try_lock() {
             nbt.put_string("message", message.clone());
@@ -152,15 +162,15 @@ impl TestBlockBlockEntity {
     pub const ID: &'static str = "minecraft:test_block";
 
     #[must_use]
-    pub fn new(position: BlockPos) -> Self {
+    pub const fn new(position: BlockPos) -> Self {
         Self::new_with_mode(position, TestBlockMode::Start)
     }
 
     #[must_use]
-    pub fn new_with_mode(position: BlockPos, mode: TestBlockMode) -> Self {
+    pub const fn new_with_mode(position: BlockPos, mode: TestBlockMode) -> Self {
         Self {
             position,
-            mode: Mutex::new(mode.serialized_name().to_string()),
+            mode: AtomicU8::new(mode as u8),
             message: Mutex::new(String::new()),
             powered: AtomicBool::new(false),
             triggered: AtomicBool::new(false),
@@ -170,12 +180,7 @@ impl TestBlockBlockEntity {
 
     #[must_use]
     pub fn mode(&self) -> TestBlockMode {
-        let mode = self
-            .mode
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        TestBlockMode::from_serialized_name(&mode.to_ascii_lowercase())
-            .unwrap_or(TestBlockMode::Fail)
+        TestBlockMode::from_u8(self.mode.load(Ordering::Acquire))
     }
 
     fn world_mode(&self, world: &World) -> TestBlockMode {
@@ -191,11 +196,7 @@ impl TestBlockBlockEntity {
     }
 
     pub fn set_mode(&self, world: &Arc<World>, mode: TestBlockMode) {
-        *self
-            .mode
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            mode.serialized_name().to_string();
+        self.mode.store(mode as u8, Ordering::Release);
 
         if world.get_block(&self.position) == &Block::TEST_BLOCK {
             let state_id = world.get_block_state_id(&self.position);
