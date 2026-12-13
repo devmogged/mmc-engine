@@ -71,29 +71,8 @@ impl ToFromWasmEvent for ChunkLoad {
         match event {
             Event::ChunkLoadEvent(data) => {
                 let world = consume_world(state, &data.target_world);
-                let chunk_data = pumpkin_world::chunk::ChunkData {
-                    section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-                    heightmap: std::sync::Mutex::new(
-                        pumpkin_world::chunk::ChunkHeightmaps::default(),
-                    ),
-                    x: data.chunk_x,
-                    z: data.chunk_z,
-                    block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-                    fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-                    post_processing: std::sync::Mutex::default(),
-                    pending_block_entities: std::sync::Mutex::new(
-                        std::collections::HashMap::default(),
-                    ),
-                    light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
-                    light_populated: std::sync::atomic::AtomicBool::new(false),
-                    status: pumpkin_data::chunk::ChunkStatus::Empty,
-                    blending_data: None,
-                    dirty: std::sync::atomic::AtomicBool::new(false),
-                    inhabited_time: std::sync::atomic::AtomicU64::new(0),
-                    custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                    preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                    structure_spawn_bounds: std::sync::OnceLock::new(),
-                };
+                let chunk_data =
+                    pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z, 24, -64);
                 Self {
                     world,
                     chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
@@ -127,29 +106,8 @@ impl ToFromWasmEvent for ChunkSave {
         match event {
             Event::ChunkSaveEvent(data) => {
                 let world = consume_world(state, &data.target_world);
-                let chunk_data = pumpkin_world::chunk::ChunkData {
-                    section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-                    heightmap: std::sync::Mutex::new(
-                        pumpkin_world::chunk::ChunkHeightmaps::default(),
-                    ),
-                    x: data.chunk_x,
-                    z: data.chunk_z,
-                    block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-                    fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-                    post_processing: std::sync::Mutex::default(),
-                    pending_block_entities: std::sync::Mutex::new(
-                        std::collections::HashMap::default(),
-                    ),
-                    light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
-                    light_populated: std::sync::atomic::AtomicBool::new(false),
-                    status: pumpkin_data::chunk::ChunkStatus::Empty,
-                    blending_data: None,
-                    dirty: std::sync::atomic::AtomicBool::new(false),
-                    inhabited_time: std::sync::atomic::AtomicU64::new(0),
-                    custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                    preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                    structure_spawn_bounds: std::sync::OnceLock::new(),
-                };
+                let chunk_data =
+                    pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z, 24, -64);
                 Self {
                     world,
                     chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
@@ -179,29 +137,8 @@ impl ToFromWasmEvent for ChunkSend {
         match event {
             Event::ChunkSendEvent(data) => {
                 let world = consume_world(state, &data.target_world);
-                let chunk_data = pumpkin_world::chunk::ChunkData {
-                    section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-                    heightmap: std::sync::Mutex::new(
-                        pumpkin_world::chunk::ChunkHeightmaps::default(),
-                    ),
-                    x: data.chunk_x,
-                    z: data.chunk_z,
-                    block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-                    fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-                    post_processing: std::sync::Mutex::default(),
-                    pending_block_entities: std::sync::Mutex::new(
-                        std::collections::HashMap::default(),
-                    ),
-                    light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
-                    light_populated: std::sync::atomic::AtomicBool::new(false),
-                    status: pumpkin_data::chunk::ChunkStatus::Empty,
-                    blending_data: None,
-                    dirty: std::sync::atomic::AtomicBool::new(false),
-                    inhabited_time: std::sync::atomic::AtomicU64::new(0),
-                    custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                    preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-                    structure_spawn_bounds: std::sync::OnceLock::new(),
-                };
+                let chunk_data =
+                    pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z, 24, -64);
                 Self {
                     world,
                     chunk: Arc::new(chunk_data),

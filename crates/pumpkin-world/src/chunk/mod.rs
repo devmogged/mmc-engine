@@ -1045,6 +1045,27 @@ impl ChunkSections {
 }
 
 impl ChunkData {
+    #[must_use]
+    pub fn empty(x: i32, z: i32, sections: usize, min_y: i32) -> Self {
+        Self {
+            section: ChunkSections::new(sections, min_y),
+            heightmap: std::sync::Mutex::new(ChunkHeightmaps::default()),
+            x,
+            z,
+            block_ticks: ChunkTickScheduler::default(),
+            fluid_ticks: ChunkTickScheduler::default(),
+            pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
+            light_engine: std::sync::Mutex::new(ChunkLight::default()),
+            light_populated: AtomicBool::new(false),
+            status: ChunkStatus::Empty,
+            blending_data: None,
+            dirty: AtomicBool::new(false),
+            inhabited_time: AtomicU64::new(0),
+            preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
+            cold: std::sync::OnceLock::new(),
+        }
+    }
+
     pub(crate) fn init_cold(
         post_processing: post_processing::PostProcessing,
         custom_data: NbtCompound,
