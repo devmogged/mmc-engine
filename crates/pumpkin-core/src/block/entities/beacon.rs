@@ -14,6 +14,11 @@ use crate::block::entities::BlockEntity;
 use crate::world::World;
 use pumpkin_inventory::{Clearable, Inventory};
 
+struct BeaconLegacyMeta {
+    custom_name: Option<String>,
+    lock_key: Option<String>,
+}
+
 pub struct BeaconBlockEntity {
     pub position: BlockPos,
     pub primary_effect: AtomicI32,
@@ -23,8 +28,7 @@ pub struct BeaconBlockEntity {
     pub payment: Arc<Mutex<ItemStack>>,
 
     // Vanilla Parity Fields
-    pub custom_name: Mutex<Option<String>>,
-    pub lock_key: Mutex<Option<String>>,
+    legacy_meta: Option<Box<BeaconLegacyMeta>>,
     pub metadata: super::ContainerMetadata,
     pub last_check_y: AtomicI32,
 }
@@ -47,8 +51,7 @@ impl BeaconBlockEntity {
             levels: AtomicI32::new(0),
             dirty: AtomicBool::new(false),
             payment: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
-            custom_name: Mutex::new(None),
-            lock_key: Mutex::new(None),
+            legacy_meta: None,
             metadata: super::ContainerMetadata::default(),
             last_check_y: AtomicI32::new(position.0.y - 1),
         }
@@ -278,8 +281,12 @@ impl BlockEntity for BeaconBlockEntity {
             levels: AtomicI32::new(levels),
             dirty: AtomicBool::new(false),
             payment: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
-            custom_name: Mutex::new(custom_name),
-            lock_key: Mutex::new(lock_key),
+            legacy_meta: (custom_name.is_some() || lock_key.is_some()).then(|| {
+                Box::new(BeaconLegacyMeta {
+                    custom_name,
+                    lock_key,
+                })
+            }),
             metadata: super::ContainerMetadata::from_nbt(nbt),
             last_check_y: AtomicI32::new(position.0.y - 1),
         }
@@ -304,19 +311,13 @@ impl BlockEntity for BeaconBlockEntity {
         }
         nbt.put_int("Levels", self.levels.load(Ordering::Relaxed));
 
-        if let Some(name) = &*self
-            .custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            nbt.put_string("CustomName", name.clone());
-        }
-        if let Some(lock) = &*self
-            .lock_key
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            nbt.put_string("Lock", lock.clone());
+        if let Some(legacy) = self.legacy_meta.as_deref() {
+            if let Some(name) = &legacy.custom_name {
+                nbt.put_string("CustomName", name.clone());
+            }
+            if let Some(lock) = &legacy.lock_key {
+                nbt.put_string("Lock", lock.clone());
+            }
         }
         self.metadata.write_nbt(nbt);
     }
@@ -376,15 +377,13 @@ impl BlockEntity for BeaconBlockEntity {
             }
         }
         nbt.put_int("Levels", self.levels.load(Ordering::Relaxed));
-        if let Ok(name) = self.custom_name.try_lock()
-            && let Some(ref name) = *name
-        {
-            nbt.put_string("CustomName", name.clone());
-        }
-        if let Ok(lock) = self.lock_key.try_lock()
-            && let Some(ref lock) = *lock
-        {
-            nbt.put_string("Lock", lock.clone());
+        if let Some(legacy) = self.legacy_meta.as_deref() {
+            if let Some(name) = &legacy.custom_name {
+                nbt.put_string("CustomName", name.clone());
+            }
+            if let Some(lock) = &legacy.lock_key {
+                nbt.put_string("Lock", lock.clone());
+            }
         }
         Some(nbt)
     }
@@ -393,8 +392,10 @@ impl BlockEntity for BeaconBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let name_guard = self.custom_name.lock().ok();
-        let name = name_guard.as_ref().and_then(|n| n.as_deref());
+        let name = self
+            .legacy_meta
+            .as_deref()
+            .and_then(|legacy| legacy.custom_name.as_deref());
         Some(build_beacon_actor(
             self.position,
             self.primary_effect.load(Ordering::Relaxed),

@@ -935,13 +935,7 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 let custom_name = args.world.get_block_entity(args.position).and_then(|be| {
                     be.as_any()
                         .downcast_ref::<CopperGolemStatueBlockEntity>()
-                        .and_then(|statue| {
-                            statue
-                                .custom_name
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .clone()
-                        })
+                        .and_then(CopperGolemStatueBlockEntity::custom_name)
                 });
 
                 args.world.set_block_state(
