@@ -1,5 +1,4 @@
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use rustc_hash::FxHashMap;
 
 use crate::entity::ai::pathfinder::{
     node::{Node, PathType, Target},
@@ -10,7 +9,6 @@ use crate::entity::ai::pathfinder::{
 
 pub struct FlyNodeEvaluator {
     pub walk: WalkNodeEvaluator,
-    path_types_cache: FxHashMap<Vector3<i32>, PathType>,
 }
 
 impl FlyNodeEvaluator {
@@ -18,12 +16,11 @@ impl FlyNodeEvaluator {
     pub fn new() -> Self {
         Self {
             walk: WalkNodeEvaluator::new(),
-            path_types_cache: FxHashMap::default(),
         }
     }
 
     pub fn get_cached_path_type(&mut self, pos: Vector3<i32>) -> PathType {
-        if let Some(&cached) = self.path_types_cache.get(&pos) {
+        if let Some(&cached) = self.walk.path_types_cache.get(&pos) {
             return cached;
         }
 
@@ -37,7 +34,7 @@ impl FlyNodeEvaluator {
             PathType::Blocked
         };
 
-        self.path_types_cache.insert(pos, path_type);
+        self.walk.path_types_cache.insert(pos, path_type);
         path_type
     }
 
@@ -76,18 +73,9 @@ impl FlyNodeEvaluator {
 impl NodeEvaluator for FlyNodeEvaluator {
     fn prepare(&mut self, context: PathfindingContext, mob_data: MobData) {
         self.walk.prepare(context, mob_data);
-        if self.path_types_cache.capacity() == 0 {
-            self.path_types_cache =
-                crate::entity::ai::pathfinder::walk_node_evaluator::take_walk_path_types_scratch();
-        } else {
-            self.path_types_cache.clear();
-        }
     }
 
     fn done(&mut self) {
-        crate::entity::ai::pathfinder::walk_node_evaluator::return_walk_path_types_scratch(
-            std::mem::take(&mut self.path_types_cache),
-        );
         self.walk.done();
     }
 
