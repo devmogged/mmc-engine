@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     path::PathBuf,
     str::FromStr,
     sync::{
@@ -754,10 +753,7 @@ impl ChunkData {
         use pumpkin_nbt::tag::NbtTag;
 
         fn extract_light_ref(light: Option<&LightContainer>) -> Option<&[u8]> {
-            match light {
-                Some(LightContainer::Full(data)) => Some(data.as_ref()),
-                _ => None,
-            }
+            light.and_then(LightContainer::full_bytes)
         }
 
         let is_light_correct = self
@@ -1080,18 +1076,14 @@ impl ChunkData {
             block_lock[i].write_pump_binary(&mut out);
             biome_lock[i].write_pump_binary(&mut out);
 
-            let bl = match light_lock.block_light.get(i) {
-                Some(LightContainer::Full(data)) if data.len() == LightContainer::ARRAY_SIZE => {
-                    Some(data.as_ref())
-                }
-                _ => None,
-            };
-            let sl = match light_lock.sky_light.get(i) {
-                Some(LightContainer::Full(data)) if data.len() == LightContainer::ARRAY_SIZE => {
-                    Some(data.as_ref())
-                }
-                _ => None,
-            };
+            let bl = light_lock
+                .block_light
+                .get(i)
+                .and_then(LightContainer::full_bytes);
+            let sl = light_lock
+                .sky_light
+                .get(i)
+                .and_then(LightContainer::full_bytes);
             let mut light_flags = 0u8;
             if bl.is_some() {
                 light_flags |= 1;
@@ -1723,8 +1715,11 @@ pub struct ChunkSectionBlockStates {
 #[derive(Debug, Clone)]
 pub enum LightContainer {
     Empty(u8),
-    Full(Cow<'static, [u8]>),
+    Uniform(u8),
+    Full(Box<[u8; Self::ARRAY_SIZE]>),
 }
+
+const _: () = assert!(std::mem::size_of::<LightContainer>() == 16);
 
 static UNIFORM_LIGHT_BYTES: [[u8; LightContainer::ARRAY_SIZE]; 16] = {
     let mut levels = [[0; LightContainer::ARRAY_SIZE]; 16];
@@ -1754,9 +1749,13 @@ impl LightContainer {
             "Data length must be {}",
             Self::ARRAY_SIZE
         );
-        let data =
-            Self::shared_bytes(&data).map_or_else(|| Cow::Owned(data.into_vec()), Cow::Borrowed);
-        Self::Full(data)
+        if let Some(level) = Self::uniform_level(&data) {
+            return Self::Uniform(level);
+        }
+        let Ok(boxed) = Box::<[u8; Self::ARRAY_SIZE]>::try_from(data) else {
+            panic!("Data length must be {}", Self::ARRAY_SIZE);
+        };
+        Self::Full(boxed)
     }
 
     fn from_bytes(data: &[u8]) -> Self {
@@ -1766,22 +1765,25 @@ impl LightContainer {
             "Data length must be {}",
             Self::ARRAY_SIZE
         );
-        let data =
-            Self::shared_bytes(data).map_or_else(|| Cow::Owned(data.to_vec()), Cow::Borrowed);
-        Self::Full(data)
+        if let Some(level) = Self::uniform_level(data) {
+            return Self::Uniform(level);
+        }
+        let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
+        boxed.copy_from_slice(data);
+        Self::Full(boxed)
     }
 
-    fn shared_bytes(data: &[u8]) -> Option<&'static [u8]> {
+    fn uniform_level(data: &[u8]) -> Option<u8> {
         let byte = data[0];
-        let level = usize::from(byte & 15);
-        let uniform = UNIFORM_LIGHT_BYTES[level].as_slice();
-        (data == uniform).then_some(uniform)
+        let level = byte & 15;
+        let uniform = UNIFORM_LIGHT_BYTES[usize::from(level)].as_slice();
+        (data == uniform).then_some(level)
     }
 
     #[must_use]
     pub fn new_filled(default: u8) -> Self {
         assert!(default <= 15, "Default value must be between 0 and 15");
-        Self::Full(Cow::Borrowed(&UNIFORM_LIGHT_BYTES[usize::from(default)]))
+        Self::Uniform(default)
     }
 
     #[must_use]
@@ -1789,16 +1791,33 @@ impl LightContainer {
         matches!(self, Self::Empty(_))
     }
 
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        !matches!(self, Self::Empty(_))
+    }
+
+    /// Returns the 2048-byte nibble slice for populated (`Uniform` or `Full`) containers,
+    /// or `None` for `Empty`.
+    #[inline]
+    #[must_use]
+    pub fn full_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Empty(_) => None,
+            Self::Uniform(level) => Some(&UNIFORM_LIGHT_BYTES[usize::from(*level)]),
+            Self::Full(data) => Some(data.as_slice()),
+        }
+    }
+
     /// Reclaims a heap-allocated `Full` array when all nibbles have returned to a uniform level
     /// (compacting all-zero back to `Empty(0)` so live light updates emit empty-mask bits).
     pub fn compact_if_uniform(&mut self) {
-        if let Self::Full(Cow::Owned(data)) = self
-            && let Some(shared) = Self::shared_bytes(data)
+        if let Self::Full(data) = self
+            && let Some(level) = Self::uniform_level(data.as_slice())
         {
-            if std::ptr::eq(shared.as_ptr(), UNIFORM_LIGHT_BYTES[0].as_ptr()) {
+            if level == 0 {
                 *self = Self::Empty(0);
             } else {
-                *self = Self::Full(Cow::Borrowed(shared));
+                *self = Self::Uniform(level);
             }
         }
     }
@@ -1808,12 +1827,9 @@ impl LightContainer {
     #[must_use]
     pub fn is_all_zero(&self) -> bool {
         match self {
-            Self::Empty(0) => true,
-            Self::Empty(_) => false,
-            Self::Full(data) => {
-                std::ptr::eq(data.as_ptr(), UNIFORM_LIGHT_BYTES[0].as_ptr())
-                    || data.iter().all(|&b| b == 0)
-            }
+            Self::Empty(0) | Self::Uniform(0) => true,
+            Self::Empty(_) | Self::Uniform(_) => false,
+            Self::Full(data) => data.iter().all(|&b| b == 0),
         }
     }
 
@@ -1823,19 +1839,13 @@ impl LightContainer {
     }
 
     /// Returns `Some(level)` in O(1) when this container is known to hold a single uniform
-    /// light level (`Empty` or borrowed from `UNIFORM_LIGHT_BYTES`), or `None` for owned buffers.
+    /// light level (`Empty` or `Uniform`), or `None` for owned buffers.
     #[inline]
     #[must_use]
-    pub fn uniform_value(&self) -> Option<u8> {
+    pub const fn uniform_value(&self) -> Option<u8> {
         match self {
-            Self::Empty(default) => Some(*default),
-            Self::Full(Cow::Borrowed(bytes)) => {
-                debug_assert_eq!(bytes.len(), Self::ARRAY_SIZE);
-                // SAFETY: Every `Cow::Borrowed` in `LightContainer::Full` points to a
-                // 2048-byte entry in `UNIFORM_LIGHT_BYTES`.
-                Some(unsafe { *bytes.get_unchecked(0) } & 0x0F)
-            }
-            Self::Full(Cow::Owned(_)) => None,
+            Self::Empty(default) | Self::Uniform(default) => Some(*default),
+            Self::Full(_) => None,
         }
     }
 
@@ -1846,13 +1856,10 @@ impl LightContainer {
             Self::Full(data) => {
                 let index = Self::index(x, y, z);
                 let byte_idx = index >> 1;
-                debug_assert_eq!(data.len(), Self::ARRAY_SIZE);
-                // SAFETY: `index` is masked to 0..4096 so `byte_idx < 2048 == ARRAY_SIZE`,
-                // and every `LightContainer::Full` buffer has length `ARRAY_SIZE`.
-                let byte = unsafe { *data.get_unchecked(byte_idx) };
+                let byte = data[byte_idx];
                 (byte >> (4 * (index & 1))) & 0x0F
             }
-            Self::Empty(default) => *default,
+            Self::Empty(default) | Self::Uniform(default) => *default,
         }
     }
 
@@ -1864,23 +1871,21 @@ impl LightContainer {
                 let byte_idx = index >> 1;
                 let shift = 4 * (index & 1);
                 let mask = 0x0F << shift;
-                debug_assert_eq!(data.len(), Self::ARRAY_SIZE);
-                // SAFETY: `byte_idx < 2048 == ARRAY_SIZE` and `data.len() == ARRAY_SIZE`.
-                let byte = unsafe { *data.get_unchecked(byte_idx) };
+                let byte = data[byte_idx];
                 let updated = (byte & !mask) | (value << shift);
                 if updated != byte {
-                    let slice = data.to_mut();
-                    debug_assert_eq!(slice.len(), Self::ARRAY_SIZE);
-                    // SAFETY: `byte_idx < 2048 == ARRAY_SIZE` and `slice.len() == ARRAY_SIZE`.
-                    unsafe {
-                        *slice.get_unchecked_mut(byte_idx) = updated;
-                    }
+                    data[byte_idx] = updated;
                 }
             }
-            Self::Empty(default) => {
+            Self::Empty(default) | Self::Uniform(default) => {
                 if value != *default {
-                    *self = Self::new_filled(*default);
-                    self.set(x, y, z, value);
+                    let mut boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
+                    let index = Self::index(x, y, z);
+                    let byte_idx = index >> 1;
+                    let shift = 4 * (index & 1);
+                    let mask = 0x0F << shift;
+                    boxed[byte_idx] = (boxed[byte_idx] & !mask) | (value << shift);
+                    *self = Self::Full(boxed);
                 }
             }
         }
@@ -1899,35 +1904,35 @@ impl LightContainer {
         if y_start >= y_end {
             return;
         }
+        let target = value & 0x0F;
         match self {
-            Self::Full(data) => {
-                if let Cow::Borrowed(bytes) = data
-                    && std::ptr::eq(
-                        *bytes,
-                        UNIFORM_LIGHT_BYTES[usize::from(value & 15)].as_slice(),
-                    )
-                {
+            Self::Empty(default) | Self::Uniform(default) => {
+                if target == *default {
                     return;
                 }
-                let data = data.to_mut();
-                debug_assert_eq!(data.len(), Self::ARRAY_SIZE);
+                let mut boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
                 let lx = x & 15;
                 let lz = z & 15;
                 let shift = 4 * (lx & 1);
                 let mask = 0x0F << shift;
-                let val = (value & 0x0F) << shift;
+                let val = target << shift;
                 let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
                 for _ in y_start..y_end {
-                    // SAFETY: `y < 16`, `lx < 16`, `lz < 16`, so `byte_idx < 2048 == ARRAY_SIZE`.
-                    let slot = unsafe { data.get_unchecked_mut(byte_idx) };
-                    *slot = (*slot & !mask) | val;
+                    boxed[byte_idx] = (boxed[byte_idx] & !mask) | val;
                     byte_idx += 128;
                 }
+                *self = Self::Full(boxed);
             }
-            Self::Empty(default) => {
-                if value != *default {
-                    *self = Self::new_filled(*default);
-                    self.set_column_y_range(x, z, y_start, y_end, value);
+            Self::Full(data) => {
+                let lx = x & 15;
+                let lz = z & 15;
+                let shift = 4 * (lx & 1);
+                let mask = 0x0F << shift;
+                let val = target << shift;
+                let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
+                for _ in y_start..y_end {
+                    data[byte_idx] = (data[byte_idx] & !mask) | val;
+                    byte_idx += 128;
                 }
             }
         }
@@ -1938,13 +1943,13 @@ impl LightContainer {
         *self = Self::new_filled(value);
     }
 
-    /// Collapses uniform owned buffers back to static shared slices to reclaim heap memory.
+    /// Collapses uniform owned buffers back to `Uniform(level)` to reclaim heap memory.
     #[inline]
     pub fn compact(&mut self) {
-        if let Self::Full(Cow::Owned(bytes)) = self
-            && let Some(shared) = Self::shared_bytes(bytes)
+        if let Self::Full(bytes) = self
+            && let Some(level) = Self::uniform_level(bytes.as_slice())
         {
-            *self = Self::Full(Cow::Borrowed(shared));
+            *self = Self::Uniform(level);
         }
     }
 }

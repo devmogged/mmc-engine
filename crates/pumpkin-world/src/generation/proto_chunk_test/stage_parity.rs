@@ -501,7 +501,7 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
     ) -> Option<&crate::generation::blender::blending_data::BlendingData> {
         self.chunks
             .get(&(chunk_x, chunk_z))
-            .and_then(|c| c.blending_data.as_ref())
+            .and_then(|c| c.blending_data.as_deref())
     }
 }
 

@@ -256,14 +256,14 @@ pub(crate) fn write_chunk_data_with_shapes(
             let bit_index = section_index + 1; // Offset by 1 for the below-world section
 
             let sky = &light_engine.sky_light[section_index];
-            if matches!(sky, LightContainer::Full(_)) && !sky.is_all_zero() {
+            if sky.is_full() && !sky.is_all_zero() {
                 sky_light_mask |= 1 << bit_index;
             } else {
                 sky_light_empty_mask |= 1 << bit_index;
             }
 
             let block = &light_engine.block_light[section_index];
-            if matches!(block, LightContainer::Full(_)) && !block.is_all_zero() {
+            if block.is_full() && !block.is_all_zero() {
                 block_light_mask |= 1 << bit_index;
             } else {
                 block_light_empty_mask |= 1 << bit_index;
@@ -294,10 +294,10 @@ pub(crate) fn write_chunk_data_with_shapes(
         write.write_var_int(&VarInt(sky_light_mask.count_ones() as i32))?;
         for section_index in 0..num_sections {
             if (sky_light_mask & (1 << (section_index + 1))) != 0
-                && let LightContainer::Full(data) = &light_engine.sky_light[section_index]
+                && let Some(data) = light_engine.sky_light[section_index].full_bytes()
             {
                 write.write_var_int(&light_data_size)?;
-                write.write_slice(data.as_ref())?;
+                write.write_slice(data)?;
             }
         }
 
@@ -305,10 +305,10 @@ pub(crate) fn write_chunk_data_with_shapes(
         write.write_var_int(&VarInt(block_light_mask.count_ones() as i32))?;
         for section_index in 0..num_sections {
             if (block_light_mask & (1 << (section_index + 1))) != 0
-                && let LightContainer::Full(data) = &light_engine.block_light[section_index]
+                && let Some(data) = light_engine.block_light[section_index].full_bytes()
             {
                 write.write_var_int(&light_data_size)?;
-                write.write_slice(data.as_ref())?;
+                write.write_slice(data)?;
             }
         }
     }

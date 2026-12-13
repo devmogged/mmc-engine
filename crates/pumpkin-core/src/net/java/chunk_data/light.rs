@@ -59,8 +59,8 @@ fn changed_arrays(sections: &[LightContainer], changed: &[u64]) -> (BitSet, BitS
             continue;
         }
         match section {
-            LightContainer::Empty(0) => empty.set_bit(bit, true),
-            LightContainer::Empty(value) => {
+            LightContainer::Empty(0) | LightContainer::Uniform(0) => empty.set_bit(bit, true),
+            LightContainer::Empty(value) | LightContainer::Uniform(value) => {
                 present.set_bit(bit, true);
                 arrays.push(vec![*value << 4 | *value; LightContainer::ARRAY_SIZE]);
             }
@@ -99,11 +99,11 @@ pub fn light_data_from_chunk(
                     sky_light_mask |= 1 << 0;
                     sky_light_arrays.push(data.to_vec());
                 }
-                LightContainer::Empty(val) if *val > 0 => {
+                LightContainer::Empty(val) | LightContainer::Uniform(val) if *val > 0 => {
                     sky_light_mask |= 1 << 0;
                     sky_light_arrays.push(vec![*val << 4 | *val; 2048]);
                 }
-                LightContainer::Empty(_) => {
+                LightContainer::Empty(_) | LightContainer::Uniform(_) => {
                     sky_light_empty_mask |= 1 << 0;
                 }
             }
@@ -117,11 +117,11 @@ pub fn light_data_from_chunk(
                     block_light_mask |= 1 << 0;
                     block_light_arrays.push(data.to_vec());
                 }
-                LightContainer::Empty(val) if *val > 0 => {
+                LightContainer::Empty(val) | LightContainer::Uniform(val) if *val > 0 => {
                     block_light_mask |= 1 << 0;
                     block_light_arrays.push(vec![*val << 4 | *val; 2048]);
                 }
-                LightContainer::Empty(_) => {
+                LightContainer::Empty(_) | LightContainer::Uniform(_) => {
                     block_light_empty_mask |= 1 << 0;
                 }
             }
@@ -140,11 +140,11 @@ pub fn light_data_from_chunk(
                         sky_light_mask |= 1 << bit_index;
                         sky_light_arrays.push(data.to_vec());
                     }
-                    LightContainer::Empty(val) if *val > 0 => {
+                    LightContainer::Empty(val) | LightContainer::Uniform(val) if *val > 0 => {
                         sky_light_mask |= 1 << bit_index;
                         sky_light_arrays.push(vec![*val << 4 | *val; 2048]);
                     }
-                    LightContainer::Empty(_) => {
+                    LightContainer::Empty(_) | LightContainer::Uniform(_) => {
                         sky_light_empty_mask |= 1 << bit_index;
                     }
                 }
@@ -158,11 +158,11 @@ pub fn light_data_from_chunk(
                         block_light_mask |= 1 << bit_index;
                         block_light_arrays.push(data.to_vec());
                     }
-                    LightContainer::Empty(val) if *val > 0 => {
+                    LightContainer::Empty(val) | LightContainer::Uniform(val) if *val > 0 => {
                         block_light_mask |= 1 << bit_index;
                         block_light_arrays.push(vec![*val << 4 | *val; 2048]);
                     }
-                    LightContainer::Empty(_) => {
+                    LightContainer::Empty(_) | LightContainer::Uniform(_) => {
                         block_light_empty_mask |= 1 << bit_index;
                     }
                 }
@@ -179,11 +179,11 @@ pub fn light_data_from_chunk(
                     sky_light_mask |= 1 << 17;
                     sky_light_arrays.push(data.to_vec());
                 }
-                LightContainer::Empty(val) if *val > 0 => {
+                LightContainer::Empty(val) | LightContainer::Uniform(val) if *val > 0 => {
                     sky_light_mask |= 1 << 17;
                     sky_light_arrays.push(vec![*val << 4 | *val; 2048]);
                 }
-                LightContainer::Empty(_) => {
+                LightContainer::Empty(_) | LightContainer::Uniform(_) => {
                     sky_light_empty_mask |= 1 << 17;
                 }
             }
@@ -197,11 +197,11 @@ pub fn light_data_from_chunk(
                     block_light_mask |= 1 << 17;
                     block_light_arrays.push(data.to_vec());
                 }
-                LightContainer::Empty(val) if *val > 0 => {
+                LightContainer::Empty(val) | LightContainer::Uniform(val) if *val > 0 => {
                     block_light_mask |= 1 << 17;
                     block_light_arrays.push(vec![*val << 4 | *val; 2048]);
                 }
-                LightContainer::Empty(_) => {
+                LightContainer::Empty(_) | LightContainer::Uniform(_) => {
                     block_light_empty_mask |= 1 << 17;
                 }
             }
@@ -236,7 +236,7 @@ pub fn light_data_from_chunk(
 
             if light_engine.sky_light[section_index].is_all_zero() {
                 sky_light_empty_mask |= 1 << bit_index;
-            } else if let LightContainer::Full(data) = &light_engine.sky_light[section_index] {
+            } else if let Some(data) = light_engine.sky_light[section_index].full_bytes() {
                 sky_light_mask |= 1 << bit_index;
                 sky_light_arrays.push(data.to_vec());
             } else {
@@ -245,7 +245,7 @@ pub fn light_data_from_chunk(
 
             if light_engine.block_light[section_index].is_all_zero() {
                 block_light_empty_mask |= 1 << bit_index;
-            } else if let LightContainer::Full(data) = &light_engine.block_light[section_index] {
+            } else if let Some(data) = light_engine.block_light[section_index].full_bytes() {
                 block_light_mask |= 1 << bit_index;
                 block_light_arrays.push(data.to_vec());
             } else {

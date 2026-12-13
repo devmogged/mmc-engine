@@ -811,7 +811,7 @@ pub struct ProtoChunk {
     sea_level: i32,
     pub stage: StagedChunkEnum,
     pub light: ChunkLight,
-    pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
+    pub blending_data: Option<Box<crate::generation::blender::blending_data::BlendingData>>,
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
     pub block_ticks: Vec<ScheduledTick<&'static Block>>,
