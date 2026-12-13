@@ -422,6 +422,12 @@ impl EntityBase for InteractionEntity {
         }
     }
 
+    fn is_trivially_isolated(&self) -> bool {
+        self.consumption.get().is_none()
+            && !self.entity.has_vehicle()
+            && !self.entity.has_passengers()
+    }
+
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
         let Some(use_) = self.consumption.get() else {
             return;

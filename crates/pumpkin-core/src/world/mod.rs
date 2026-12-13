@@ -3730,22 +3730,33 @@ impl World {
                 };
             match tick_plan {
                 EntityTickPlan::AllIsolated => {
-                    let chunk_size =
-                        (tickable.len() / (rayon::current_num_threads() * 2).clamp(4, 32)).max(256);
-                    tickable
-                        .par_chunks(chunk_size)
-                        .enumerate()
-                        .for_each(|(chunk_idx, chunk)| {
-                            let base_index = chunk_idx * chunk_size;
-                            for (offset, entity) in chunk.iter().enumerate() {
-                                if entity.get_entity().is_removed() {
-                                    continue;
-                                }
-                                set_turn_order(base_index + offset);
-                                tick_entity_isolated(entity.as_ref(), server);
+                    if tickable.len() <= 512 {
+                        for (index, entity) in tickable.iter().enumerate() {
+                            if entity.get_entity().is_removed() {
+                                continue;
                             }
-                            order::set_entity_order(None);
-                        });
+                            set_turn_order(index);
+                            tick_entity_isolated(entity.as_ref(), server);
+                        }
+                        order::set_entity_order(None);
+                    } else {
+                        let chunk_size = (tickable.len()
+                            / (rayon::current_num_threads() * 2).clamp(4, 32))
+                        .max(256);
+                        tickable.par_chunks(chunk_size).enumerate().for_each(
+                            |(chunk_idx, chunk)| {
+                                let base_index = chunk_idx * chunk_size;
+                                for (offset, entity) in chunk.iter().enumerate() {
+                                    if entity.get_entity().is_removed() {
+                                        continue;
+                                    }
+                                    set_turn_order(base_index + offset);
+                                    tick_entity_isolated(entity.as_ref(), server);
+                                }
+                                order::set_entity_order(None);
+                            },
+                        );
+                    }
                 }
                 EntityTickPlan::Split {
                     isolated,
@@ -3753,11 +3764,8 @@ impl World {
                     active_islands,
                 } => {
                     if !isolated.is_empty() {
-                        let chunk_size = (isolated.len()
-                            / (rayon::current_num_threads() * 2).clamp(4, 32))
-                        .max(256);
-                        isolated.par_chunks(chunk_size).for_each(|chunk| {
-                            for &index in chunk {
+                        if isolated.len() <= 512 {
+                            for &index in &isolated {
                                 let entity = tickable[index];
                                 if entity.get_entity().is_removed() {
                                     continue;
@@ -3766,7 +3774,22 @@ impl World {
                                 tick_entity_isolated(entity.as_ref(), server);
                             }
                             order::set_entity_order(None);
-                        });
+                        } else {
+                            let chunk_size = (isolated.len()
+                                / (rayon::current_num_threads() * 2).clamp(4, 32))
+                            .max(256);
+                            isolated.par_chunks(chunk_size).for_each(|chunk| {
+                                for &index in chunk {
+                                    let entity = tickable[index];
+                                    if entity.get_entity().is_removed() {
+                                        continue;
+                                    }
+                                    set_turn_order(index);
+                                    tick_entity_isolated(entity.as_ref(), server);
+                                }
+                                order::set_entity_order(None);
+                            });
+                        }
                     }
                     if let Some(islands) = active_islands {
                         run_islands_mapped(&islands, Some(&active_indices));
@@ -3899,11 +3922,14 @@ impl World {
                     hoppers
                 }
                 let _watch_guard = self.enter_watched_sections_snapshot();
-                if block_entities.len() <= 128 {
+                if block_entities.len() <= 512 {
                     tick_be_chunk(self, &block_entities)
                 } else {
+                    let chunk_size = (block_entities.len()
+                        / (rayon::current_num_threads() * 2).clamp(4, 32))
+                    .max(128);
                     block_entities
-                        .par_chunks(64)
+                        .par_chunks(chunk_size)
                         .flat_map_iter(|chunk| tick_be_chunk(self, chunk))
                         .collect()
                 }

@@ -634,6 +634,10 @@ impl EntityBase for BlockDisplayEntity {
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
 
+    fn is_trivially_isolated(&self) -> bool {
+        !self.display.entity.has_vehicle() && !self.display.entity.has_passengers()
+    }
+
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();
         self.display.entity.set_synced_data(
@@ -796,6 +800,10 @@ impl EntityBase for ItemDisplayEntity {
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+
+    fn is_trivially_isolated(&self) -> bool {
+        !self.display.entity.has_vehicle() && !self.display.entity.has_passengers()
+    }
 
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();
@@ -1094,6 +1102,10 @@ impl EntityBase for TextDisplayEntity {
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+
+    fn is_trivially_isolated(&self) -> bool {
+        !self.display.entity.has_vehicle() && !self.display.entity.has_passengers()
+    }
 
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();

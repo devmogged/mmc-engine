@@ -56,6 +56,10 @@ impl EntityBase for MarkerEntity {
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
 
+    fn is_trivially_isolated(&self) -> bool {
+        !self.entity.has_vehicle() && !self.entity.has_passengers()
+    }
+
     fn init_data_tracker(&self) {}
 
     fn get_entity(&self) -> &Entity {
