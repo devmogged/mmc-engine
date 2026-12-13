@@ -2199,7 +2199,7 @@ pub struct EntityBoundingBox {
 }
 
 impl EntityBoundingBox {
-    fn new(bounds: BoundingBox) -> Self {
+    const fn new(bounds: BoundingBox) -> Self {
         Self {
             value: AtomicCell::new(bounds),
         }
