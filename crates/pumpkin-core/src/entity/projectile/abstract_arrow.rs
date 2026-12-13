@@ -1,6 +1,6 @@
 use pumpkin_data::entity::EntityType;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockStateId;
@@ -35,8 +35,8 @@ pub struct ArrowFlight {
     pub shake_time: AtomicU8,
     /// The block the arrow is stuck in, it falls once that block changes.
     pub last_state: AtomicCell<Option<BlockStateId>>,
-    /// Entities a piercing arrow already went through.
-    pub pierced: Mutex<Vec<i32>>,
+    /// Entities a piercing arrow already went through (lazily allocated on first pierce).
+    pub pierced: OnceLock<Box<Mutex<Vec<i32>>>>,
 }
 
 impl Default for ArrowFlight {
@@ -54,7 +54,7 @@ impl ArrowFlight {
             life: AtomicU32::new(0),
             shake_time: AtomicU8::new(0),
             last_state: AtomicCell::new(None),
-            pierced: Mutex::new(Vec::new()),
+            pierced: OnceLock::new(),
         }
     }
 
@@ -65,17 +65,21 @@ impl ArrowFlight {
 
     #[must_use]
     pub fn has_pierced(&self, entity: &Entity) -> bool {
-        self.pierced
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&entity.entity_id)
+        self.pierced.get().is_some_and(|pierced| {
+            pierced
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&entity.entity_id)
+        })
     }
 
     pub fn reset_pierced(&self) {
-        self.pierced
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        if let Some(pierced) = self.pierced.get() {
+            pierced
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+        }
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
