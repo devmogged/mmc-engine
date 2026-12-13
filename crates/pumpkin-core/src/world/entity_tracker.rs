@@ -239,6 +239,12 @@ impl SeenBy {
     }
 }
 
+struct BedrockSyncState {
+    pos: AtomicCell<Vector3<f64>>,
+    /// Packed pitch, yaw, head yaw (`[u8; 3]` in low 24 bits).
+    rot: AtomicU32,
+}
+
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
@@ -266,9 +272,7 @@ pub struct TrackedEntity {
     tracker_sleeping: AtomicBool,
     /// Slot index in `EntityTracker::active_list`, or `usize::MAX` when not in `active_list`.
     active_slot: AtomicUsize,
-    bedrock_pos: AtomicCell<Vector3<f64>>,
-    /// Packed pitch, yaw, head yaw (`[u8; 3]` in low 24 bits).
-    bedrock_rot: AtomicU32,
+    bedrock_sync: std::sync::OnceLock<Box<BedrockSyncState>>,
 }
 
 #[inline]
@@ -312,7 +316,6 @@ impl TrackedEntity {
         let entity_id = base.entity_id;
         let pos = base.pos.load();
         let on_ground = base.on_ground.load(Relaxed);
-        let bedrock_pos = entity.bedrock_pos();
         let rot = [
             pack_degrees(base.pitch.load()),
             pack_degrees(base.yaw.load()),
@@ -348,14 +351,26 @@ impl TrackedEntity {
             pos_has_delta_drift: AtomicBool::new(false),
             tracker_sleeping: AtomicBool::new(false),
             active_slot: AtomicUsize::new(usize::MAX),
-            bedrock_pos: AtomicCell::new(bedrock_pos),
-            bedrock_rot: AtomicU32::new(pack_bedrock_rot(rot)),
+            bedrock_sync: std::sync::OnceLock::new(),
         }
     }
 
     #[must_use]
     pub fn has_bedrock_watchers(&self) -> bool {
         self.bedrock_watchers.load(Relaxed) > 0
+    }
+
+    fn bedrock_sync_or_init(&self, entity: &Entity) -> &BedrockSyncState {
+        self.bedrock_sync.get_or_init(|| {
+            Box::new(BedrockSyncState {
+                pos: AtomicCell::new(self.entity.bedrock_pos()),
+                rot: AtomicU32::new(pack_bedrock_rot([
+                    pack_degrees(entity.pitch.load()),
+                    pack_degrees(entity.yaw.load()),
+                    pack_degrees(entity.head_yaw.load()),
+                ])),
+            })
+        })
     }
 
     #[must_use]
@@ -864,8 +879,9 @@ impl TrackedEntity {
             pack_degrees(entity.yaw.load()),
             pack_degrees(entity.head_yaw.load()),
         ];
-        let last_pos = self.bedrock_pos.load();
-        let last_rot = unpack_bedrock_rot(self.bedrock_rot.load(Relaxed));
+        let bedrock = self.bedrock_sync_or_init(entity);
+        let last_pos = bedrock.pos.load();
+        let last_rot = unpack_bedrock_rot(bedrock.rot.load(Relaxed));
 
         let mut flags = 0;
         if !self.entity.is_passenger() {
@@ -901,9 +917,9 @@ impl TrackedEntity {
                 | MOVE_ACTOR_DELTA_FLAG_HAS_Z)
             != 0
         {
-            self.bedrock_pos.store(pos);
+            bedrock.pos.store(pos);
         }
-        self.bedrock_rot.store(pack_bedrock_rot(rot), Relaxed);
+        bedrock.rot.store(pack_bedrock_rot(rot), Relaxed);
         if entity.on_ground.load(Relaxed) {
             flags |= MOVE_ACTOR_DELTA_FLAG_ON_GROUND;
         }
@@ -1043,8 +1059,9 @@ impl TrackedEntity {
                         && self.bedrock_watchers.fetch_add(1, Relaxed) == 0
                     {
                         let entity = self.entity.get_entity();
-                        self.bedrock_pos.store(self.entity.bedrock_pos());
-                        self.bedrock_rot.store(
+                        let bedrock = self.bedrock_sync_or_init(entity);
+                        bedrock.pos.store(self.entity.bedrock_pos());
+                        bedrock.rot.store(
                             pack_bedrock_rot([
                                 pack_degrees(entity.pitch.load()),
                                 pack_degrees(entity.yaw.load()),
