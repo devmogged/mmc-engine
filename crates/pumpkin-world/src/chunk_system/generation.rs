@@ -227,33 +227,37 @@ pub fn generate_tile_with_lighting(
         }
     }
 
-    // Build SurfaceBiomeNeighborhood for each requested chunk from the shared halo.
+    // Build SurfaceBiomeNeighborhood for every requested chunk BEFORE taking any
+    // chunks out of `grid`, so adjacent requested chunks see each other's biomes.
+    let neighborhoods: Vec<Option<super::generation_cache::SurfaceBiomeNeighborhood>> =
+        unique_coords
+            .iter()
+            .map(|&pos| {
+                let mut neighborhood =
+                    super::generation_cache::SurfaceBiomeNeighborhood::new(pos.x, pos.y);
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        let idx = grid_idx(pos.x + dx, pos.y + dz);
+                        let chunk = grid[idx].as_ref()?;
+                        if !neighborhood.push_chunk(chunk) {
+                            return None;
+                        }
+                    }
+                }
+                Some(neighborhood)
+            })
+            .collect();
+
     let mut surface_tasks: Vec<(
         pumpkin_util::math::vector2::Vector2<i32>,
         Chunk,
         Option<super::generation_cache::SurfaceBiomeNeighborhood>,
     )> = Vec::with_capacity(unique_coords.len());
 
-    for &pos in &unique_coords {
-        let mut neighborhood = super::generation_cache::SurfaceBiomeNeighborhood::new(pos.x, pos.y);
-        let mut complete = true;
-        'outer: for dx in -1..=1 {
-            for dz in -1..=1 {
-                let idx = grid_idx(pos.x + dx, pos.y + dz);
-                if let Some(chunk) = grid[idx].as_ref() {
-                    if !neighborhood.push_chunk(chunk) {
-                        complete = false;
-                        break 'outer;
-                    }
-                } else {
-                    complete = false;
-                    break 'outer;
-                }
-            }
-        }
+    for (&pos, nb) in unique_coords.iter().zip(neighborhoods) {
         let center_idx = grid_idx(pos.x, pos.y);
         if let Some(chunk) = grid[center_idx].take() {
-            surface_tasks.push((pos, chunk, complete.then_some(neighborhood)));
+            surface_tasks.push((pos, chunk, nb));
         }
     }
 
