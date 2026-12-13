@@ -3845,6 +3845,30 @@ impl LivingEntity {
         }
     }
 
+    fn tick_hidden_effect(
+        &self,
+        effect_type: &'static StatusEffect,
+        effect: &mut Effect,
+    ) -> Option<Effect> {
+        let mut cold_guard = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cold = cold_guard.as_deref_mut()?;
+        let hidden = cold.hidden_effects.get_mut(&effect_type)?;
+        hidden.iter_mut().for_each(tick_down_duration);
+        let downgraded = if effect.duration == 0 && !hidden.is_empty() {
+            *effect = hidden.remove(0);
+            Some(effect.clone())
+        } else {
+            None
+        };
+        if hidden.is_empty() {
+            cold.hidden_effects.remove(&effect_type);
+        }
+        downgraded
+    }
+
     fn tick_effects(&self, caller: Option<&dyn EntityBase>) {
         let effect_types: Vec<&'static StatusEffect> = {
             let Ok(effects) = self.active_effects.try_lock() else {
@@ -3916,22 +3940,7 @@ impl LivingEntity {
                     continue;
                 };
                 tick_down_duration(effect);
-                if let Some(cold) = self
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_deref_mut()
-                    && let Some(hidden) = cold.hidden_effects.get_mut(&effect_type)
-                {
-                    hidden.iter_mut().for_each(tick_down_duration);
-                    if effect.duration == 0 && !hidden.is_empty() {
-                        *effect = hidden.remove(0);
-                        downgraded = Some(effect.clone());
-                    }
-                    if hidden.is_empty() {
-                        cold.hidden_effects.remove(&effect_type);
-                    }
-                }
+                downgraded = self.tick_hidden_effect(effect_type, effect);
                 if !has_remaining_duration(effect) {
                     expired = true;
                 } else if effect.duration % EFFECT_RESEND_INTERVAL == 0 {
