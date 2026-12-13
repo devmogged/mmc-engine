@@ -779,8 +779,10 @@ fn entities_in(
 /// Parent-relative parts replace the pick box of a multipart mob. Each projectile can
 /// hit its parent only once, even when several regions overlap.
 fn hit_boxes(entity: &Entity) -> Vec<(BoundingBox, f32, Option<usize>)> {
-    let parts = entity
-        .multipart_regions
+    let Some(parts_lock) = entity.multipart_regions_if_present() else {
+        return vec![(entity.bounding_box.load(), 1.0, None)];
+    };
+    let parts = parts_lock
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if parts.is_empty() {

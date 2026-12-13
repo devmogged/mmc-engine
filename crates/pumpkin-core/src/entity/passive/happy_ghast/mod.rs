@@ -418,7 +418,7 @@ impl Mob for HappyGhastEntity {
         if self.is_wearing_body_armor() && !self.is_on_still_timeout() {
             let passengers = self
                 .get_entity()
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(first) = passengers.first()
@@ -517,7 +517,7 @@ impl Mob for HappyGhastEntity {
             && other.get_entity().entity_type == &pumpkin_data::entity::EntityType::HAPPY_GHAST
             && !self
                 .get_entity()
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_empty()

@@ -129,7 +129,7 @@ impl EntityBase for BoatEntity {
         let seats = entity.entity_type.boat?;
         let mut offset = seats.single_passenger_x_offset;
         let passenger_count = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len();
@@ -156,7 +156,7 @@ impl EntityBase for BoatEntity {
 
     fn get_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {
         self.get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .first()
@@ -311,7 +311,7 @@ impl EntityBase for BoatEntity {
             && self
                 .vehicle
                 .entity
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .len()

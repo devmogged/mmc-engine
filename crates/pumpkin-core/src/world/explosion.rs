@@ -1105,7 +1105,7 @@ impl<'a> Explosion<'a> {
             }
             let position = entity.pos.load();
             let parts = entity
-                .multipart_regions
+                .multipart_regions()
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();

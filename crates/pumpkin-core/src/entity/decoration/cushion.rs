@@ -161,7 +161,7 @@ impl EntityBase for CushionEntity {
         }
         if !self
             .entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()

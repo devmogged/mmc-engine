@@ -542,7 +542,7 @@ impl Mob for CamelEntity {
         };
         let mut offset = DRIVER_SEAT_OFFSET;
         let passenger_count = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len();
@@ -622,7 +622,7 @@ impl Mob for CamelEntity {
         }
         let entity = self.get_entity();
         let passengers = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len();

@@ -33,7 +33,7 @@ impl BodyRotationControl {
             self.last_stable_y_head_rot = entity.head_yaw.load();
             self.head_stable_time = 0;
         } else if entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .first()

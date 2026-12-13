@@ -895,7 +895,9 @@ impl TrackedEntity {
         entity: &Arc<dyn EntityBase>,
         result: &mut Vec<Arc<dyn EntityBase>>,
     ) {
-        if let Ok(passengers) = entity.get_entity().passengers.try_lock() {
+        if let Some(passengers_lock) = entity.get_entity().passengers_if_present()
+            && let Ok(passengers) = passengers_lock.try_lock()
+        {
             for passenger in passengers.iter() {
                 result.push(passenger.clone());
                 Self::collect_indirect_passengers(passenger, result);
@@ -1230,7 +1232,7 @@ impl TrackedEntity {
                     client.try_enqueue_packet(packet_data);
                 }
             }
-            if self.entity.get_entity().native_dimensions.load().is_some() {
+            if self.entity.get_entity().native_dimensions().is_some() {
                 let body = self.entity_dimensions_payload();
                 if let Ok(packet) =
                     client.serialize_packet(&CCustomPayload::new(ENTITY_DIMENSIONS_CHANNEL, &body))
@@ -1371,7 +1373,8 @@ impl TrackedEntity {
             }
         }
 
-        if let Ok(passengers) = self.entity.get_entity().passengers.try_lock()
+        if let Some(passengers_lock) = self.entity.get_entity().passengers_if_present()
+            && let Ok(passengers) = passengers_lock.try_lock()
             && !passengers.is_empty()
         {
             match player.client.as_ref() {
@@ -1406,9 +1409,11 @@ impl TrackedEntity {
             }
         }
 
-        if let Ok(vehicle_guard) = self.entity.get_entity().vehicle.try_lock()
+        if let Some(vehicle_lock) = self.entity.get_entity().vehicle_lock_if_present()
+            && let Ok(vehicle_guard) = vehicle_lock.try_lock()
             && let Some(vehicle) = vehicle_guard.as_ref().and_then(std::sync::Weak::upgrade)
-            && let Ok(vehicle_passengers) = vehicle.get_entity().passengers.try_lock()
+            && let Some(vp_lock) = vehicle.get_entity().passengers_if_present()
+            && let Ok(vehicle_passengers) = vp_lock.try_lock()
         {
             match player.client.as_ref() {
                 ClientPlatform::Java(client) => {

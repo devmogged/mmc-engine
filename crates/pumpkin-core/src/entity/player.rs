@@ -6190,8 +6190,10 @@ impl Player {
     pub fn attack_multipart(&self, target: &Arc<dyn EntityBase>) {
         use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
         let entity = target.get_entity();
-        let regions = entity
-            .multipart_regions
+        let Some(regions_lock) = entity.multipart_regions_if_present() else {
+            return None;
+        };
+        let regions = regions_lock
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if regions.is_empty()
@@ -8639,7 +8641,7 @@ impl Player {
         // cannot implement PlayerRideableJumping.
         let passengers = vehicle
             .get_entity()
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if (0..=100).contains(&jump_scale)

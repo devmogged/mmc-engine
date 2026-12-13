@@ -2062,7 +2062,7 @@ impl LivingEntity {
         }
         let passengers = self
             .entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -3364,7 +3364,7 @@ impl LivingEntity {
             });
             self.update_death_stats(&*dyn_self, detached_killer.or(kill_credit.as_deref()));
 
-            if let Some((death, volume)) = self.entity.mob_sounds.get().and_then(|sounds| {
+            if let Some((death, volume)) = self.entity.mob_sounds().and_then(|sounds| {
                 sounds
                     .death
                     .as_ref()
@@ -5281,7 +5281,7 @@ impl LivingEntity {
             if let Some(mob) = caller.get_mob() {
                 mob.reset_ambient_sound_time();
             }
-            if let Some((hurt, volume)) = self.entity.mob_sounds.get().and_then(|sounds| {
+            if let Some((hurt, volume)) = self.entity.mob_sounds().and_then(|sounds| {
                 sounds
                     .hurt_sound(|| self.is_blocking())
                     .map(|hurt| (hurt, sounds.voice_volume))

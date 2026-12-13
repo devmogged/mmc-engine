@@ -448,7 +448,7 @@ pub fn self_and_passengers(entity: &Arc<dyn EntityBase>) -> Vec<Arc<dyn EntityBa
     let mut stack = vec![entity.clone()];
     let passengers = entity
         .get_entity()
-        .passengers
+        .passengers()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();

@@ -239,7 +239,7 @@ impl BeehiveBlockEntity {
             vehicle.get_entity().remove_passenger_sync(entity.entity_id);
         }
         let passengers = entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();

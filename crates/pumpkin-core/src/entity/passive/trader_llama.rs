@@ -94,7 +94,7 @@ impl TraderLlamaEntity {
         let leashed_to_other = entity.is_leashed() && wandering_trader_holder(entity).is_none();
         let one_player_passenger = {
             let passengers = entity
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             passengers.len() == 1 && passengers[0].get_player().is_some()
