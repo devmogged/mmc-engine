@@ -100,12 +100,14 @@ const SMALL_SEEN_BY_LIMIT: usize = 16;
 enum SeenBy {
     #[default]
     Empty,
+    One(Uuid, Arc<Player>),
     Small(Vec<(Uuid, Arc<Player>)>),
-    Large(FxHashMap<Uuid, Arc<Player>>),
+    Large(Box<FxHashMap<Uuid, Arc<Player>>>),
 }
 
 enum SeenByValues<'a> {
     Empty,
+    One(Option<&'a Arc<Player>>),
     Small(std::slice::Iter<'a, (Uuid, Arc<Player>)>),
     Large(std::collections::hash_map::Values<'a, Uuid, Arc<Player>>),
 }
@@ -114,6 +116,7 @@ impl Clone for SeenByValues<'_> {
     fn clone(&self) -> Self {
         match self {
             Self::Empty => Self::Empty,
+            Self::One(player) => Self::One(*player),
             Self::Small(iter) => Self::Small(iter.clone()),
             Self::Large(iter) => Self::Large(iter.clone()),
         }
@@ -126,6 +129,7 @@ impl<'a> Iterator for SeenByValues<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Empty => None,
+            Self::One(player) => player.take(),
             Self::Small(iter) => iter.next().map(|(_, player)| player),
             Self::Large(iter) => iter.next(),
         }
@@ -136,6 +140,7 @@ impl SeenBy {
     fn is_empty(&self) -> bool {
         match self {
             Self::Empty => true,
+            Self::One(_, _) => false,
             Self::Small(entries) => entries.is_empty(),
             Self::Large(map) => map.is_empty(),
         }
@@ -144,6 +149,7 @@ impl SeenBy {
     fn contains_key(&self, uuid: &Uuid) -> bool {
         match self {
             Self::Empty => false,
+            Self::One(id, _) => id == uuid,
             Self::Small(entries) => entries.iter().any(|(id, _)| id == uuid),
             Self::Large(map) => map.contains_key(uuid),
         }
@@ -152,7 +158,16 @@ impl SeenBy {
     fn insert(&mut self, uuid: Uuid, player: Arc<Player>) -> Option<Arc<Player>> {
         match self {
             Self::Empty => {
-                *self = Self::Small(vec![(uuid, player)]);
+                *self = Self::One(uuid, player);
+                None
+            }
+            Self::One(existing_id, existing_player) => {
+                if *existing_id == uuid {
+                    return Some(std::mem::replace(existing_player, player));
+                }
+                if let Self::One(old_id, old_player) = std::mem::take(self) {
+                    *self = Self::Small(vec![(old_id, old_player), (uuid, player)]);
+                }
                 None
             }
             Self::Small(entries) => {
@@ -171,7 +186,7 @@ impl SeenBy {
                     map.insert(id, existing);
                 }
                 map.insert(uuid, player);
-                *self = Self::Large(map);
+                *self = Self::Large(Box::new(map));
                 None
             }
             Self::Large(map) => map.insert(uuid, player),
@@ -181,11 +196,26 @@ impl SeenBy {
     fn remove(&mut self, uuid: &Uuid) -> Option<Arc<Player>> {
         match self {
             Self::Empty => None,
+            Self::One(existing_id, _) => {
+                if existing_id != uuid {
+                    return None;
+                }
+                match std::mem::take(self) {
+                    Self::One(_, removed) => Some(removed),
+                    _ => None,
+                }
+            }
             Self::Small(entries) => {
                 let pos = entries.iter().position(|(id, _)| id == uuid)?;
                 let (_, removed) = entries.swap_remove(pos);
-                if entries.is_empty() {
-                    *self = Self::Empty;
+                match entries.len() {
+                    0 => *self = Self::Empty,
+                    1 => {
+                        if let Some((last_id, last_player)) = entries.pop() {
+                            *self = Self::One(last_id, last_player);
+                        }
+                    }
+                    _ => {}
                 }
                 Some(removed)
             }
@@ -202,6 +232,7 @@ impl SeenBy {
     fn values(&self) -> SeenByValues<'_> {
         match self {
             Self::Empty => SeenByValues::Empty,
+            Self::One(_, player) => SeenByValues::One(Some(player)),
             Self::Small(entries) => SeenByValues::Small(entries.iter()),
             Self::Large(map) => SeenByValues::Large(map.values()),
         }
