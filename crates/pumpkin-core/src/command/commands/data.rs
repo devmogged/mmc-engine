@@ -917,107 +917,110 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         let mut target_path_arg = argument("targetPath", NbtPathArgumentType);
 
         for &(mod_name, mod_mode) in &modify_modes {
-            let mut mod_node = if mod_name == "insert" {
-                literal("insert").then(argument("index", IntegerArgumentType::any()))
-            } else {
-                literal(mod_name)
-            };
-
-            // value <value>
-            mod_node = mod_node.then(literal("value").then(
-                argument("value", NbtTagArgumentType).executes(ModifyExecutor {
+            let value = literal("value").then(argument("value", NbtTagArgumentType).executes(
+                ModifyExecutor {
                     target_kind,
                     modify_mode: mod_mode,
                     source_kind: None,
                     source_mode: SourceMode::Value,
-                }),
+                },
             ));
 
-            // from & string sources
+            // Sibling names replace each other in the builder. Attach each
+            // verb once, after collecting all three source providers.
+            let mut from = literal("from");
+            let mut string = literal("string");
             for &(source_kind, source_name) in &all_target_kinds {
                 // from <source> [<sourcePath>]
-                mod_node = mod_node.then(
-                    literal("from").then(
-                        literal(source_name).then(
-                            make_target_arg(source_kind, "source")
-                                .executes(ModifyExecutor {
+                from = from.then(
+                    literal(source_name).then(
+                        make_target_arg(source_kind, "source")
+                            .executes(ModifyExecutor {
+                                target_kind,
+                                modify_mode: mod_mode,
+                                source_kind: Some(source_kind),
+                                source_mode: SourceMode::From { has_path: false },
+                            })
+                            .then(argument("sourcePath", NbtPathArgumentType).executes(
+                                ModifyExecutor {
                                     target_kind,
                                     modify_mode: mod_mode,
                                     source_kind: Some(source_kind),
-                                    source_mode: SourceMode::From { has_path: false },
-                                })
-                                .then(argument("sourcePath", NbtPathArgumentType).executes(
-                                    ModifyExecutor {
-                                        target_kind,
-                                        modify_mode: mod_mode,
-                                        source_kind: Some(source_kind),
-                                        source_mode: SourceMode::From { has_path: true },
-                                    },
-                                )),
-                        ),
+                                    source_mode: SourceMode::From { has_path: true },
+                                },
+                            )),
                     ),
                 );
 
                 // string <source> [<sourcePath>] [<start>] [<end>]
-                mod_node = mod_node.then(
-                    literal("string").then(
-                        literal(source_name).then(
-                            make_target_arg(source_kind, "source")
-                                .executes(ModifyExecutor {
-                                    target_kind,
-                                    modify_mode: mod_mode,
-                                    source_kind: Some(source_kind),
-                                    source_mode: SourceMode::String {
-                                        has_path: false,
-                                        has_start: false,
-                                        has_end: false,
-                                    },
-                                })
-                                .then(
-                                    argument("sourcePath", NbtPathArgumentType)
-                                        .executes(ModifyExecutor {
-                                            target_kind,
-                                            modify_mode: mod_mode,
-                                            source_kind: Some(source_kind),
-                                            source_mode: SourceMode::String {
-                                                has_path: true,
-                                                has_start: false,
-                                                has_end: false,
-                                            },
-                                        })
-                                        .then(
-                                            argument("start", IntegerArgumentType::any())
-                                                .executes(ModifyExecutor {
-                                                    target_kind,
-                                                    modify_mode: mod_mode,
-                                                    source_kind: Some(source_kind),
-                                                    source_mode: SourceMode::String {
-                                                        has_path: true,
-                                                        has_start: true,
-                                                        has_end: false,
-                                                    },
-                                                })
-                                                .then(
-                                                    argument("end", IntegerArgumentType::any())
-                                                        .executes(ModifyExecutor {
-                                                            target_kind,
-                                                            modify_mode: mod_mode,
-                                                            source_kind: Some(source_kind),
-                                                            source_mode: SourceMode::String {
-                                                                has_path: true,
-                                                                has_start: true,
-                                                                has_end: true,
-                                                            },
-                                                        }),
-                                                ),
-                                        ),
-                                ),
-                        ),
+                string = string.then(
+                    literal(source_name).then(
+                        make_target_arg(source_kind, "source")
+                            .executes(ModifyExecutor {
+                                target_kind,
+                                modify_mode: mod_mode,
+                                source_kind: Some(source_kind),
+                                source_mode: SourceMode::String {
+                                    has_path: false,
+                                    has_start: false,
+                                    has_end: false,
+                                },
+                            })
+                            .then(
+                                argument("sourcePath", NbtPathArgumentType)
+                                    .executes(ModifyExecutor {
+                                        target_kind,
+                                        modify_mode: mod_mode,
+                                        source_kind: Some(source_kind),
+                                        source_mode: SourceMode::String {
+                                            has_path: true,
+                                            has_start: false,
+                                            has_end: false,
+                                        },
+                                    })
+                                    .then(
+                                        argument("start", IntegerArgumentType::any())
+                                            .executes(ModifyExecutor {
+                                                target_kind,
+                                                modify_mode: mod_mode,
+                                                source_kind: Some(source_kind),
+                                                source_mode: SourceMode::String {
+                                                    has_path: true,
+                                                    has_start: true,
+                                                    has_end: false,
+                                                },
+                                            })
+                                            .then(
+                                                argument("end", IntegerArgumentType::any())
+                                                    .executes(ModifyExecutor {
+                                                        target_kind,
+                                                        modify_mode: mod_mode,
+                                                        source_kind: Some(source_kind),
+                                                        source_mode: SourceMode::String {
+                                                            has_path: true,
+                                                            has_start: true,
+                                                            has_end: true,
+                                                        },
+                                                    }),
+                                            ),
+                                    ),
+                            ),
                     ),
                 );
             }
 
-            target_path_arg = target_path_arg.then(mod_node);
+            let mode = literal(mod_name);
+            let mode = if matches!(mod_mode, ModifyMode::Insert(_)) {
+                mode.then(
+                    argument("index", IntegerArgumentType::any())
+                        .then(value)
+                        .then(from)
+                        .then(string),
+                )
+            } else {
+                mode.then(value).then(from).then(string)
+            };
+            target_path_arg = target_path_arg.then(mode);
         }
 
         modify_node = modify_node.then(
