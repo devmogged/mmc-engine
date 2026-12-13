@@ -989,10 +989,13 @@ impl ProtoChunk {
         proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
         proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
         proto_chunk.post_processing = chunk_data
-            .post_processing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .post_processing_if_init()
+            .map(|pp| {
+                pp.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            })
+            .unwrap_or_default();
         proto_chunk.pending_block_entities = chunk_data
             .pending_block_entities
             .lock()

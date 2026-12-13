@@ -547,16 +547,16 @@ fn decode_heightmaps(root_tag: &NbtCompound) -> ChunkHeightmaps {
         |h_compound| ChunkHeightmaps {
             world_surface: h_compound
                 .get_long_array("WORLD_SURFACE")
-                .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                .map(|a| a.to_vec().into_boxed_slice()),
+                .and_then(|a| <[i64; ChunkHeightmaps::LONGS]>::try_from(a).ok())
+                .map(Box::new),
             motion_blocking: h_compound
                 .get_long_array("MOTION_BLOCKING")
-                .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                .map(|a| a.to_vec().into_boxed_slice()),
+                .and_then(|a| <[i64; ChunkHeightmaps::LONGS]>::try_from(a).ok())
+                .map(Box::new),
             motion_blocking_no_leaves: h_compound
                 .get_long_array("MOTION_BLOCKING_NO_LEAVES")
-                .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                .map(|a| a.to_vec().into_boxed_slice()),
+                .and_then(|a| <[i64; ChunkHeightmaps::LONGS]>::try_from(a).ok())
+                .map(Box::new),
         },
     )
 }
@@ -727,6 +727,7 @@ impl ChunkData {
             .cloned()
             .unwrap_or_default();
 
+        let cold = Self::init_cold(post_processing, custom_data, std::sync::OnceLock::new());
         Ok(Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
@@ -735,16 +736,14 @@ impl ChunkData {
             dirty: AtomicBool::new(removed),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
-            post_processing: std::sync::Mutex::new(post_processing),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
             light_populated: AtomicBool::new(light_correct),
             status,
             blending_data: None,
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
-            custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            cold,
         })
     }
 
@@ -923,10 +922,14 @@ impl ChunkData {
         root_compound.put_list("fluid_ticks", fluid_ticks_list);
         root_compound.put_list(
             "PostProcessing",
-            self.post_processing
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .to_nbt(self.section.count),
+            self.post_processing_if_init().map_or_else(
+                || PostProcessing::default().to_nbt(self.section.count),
+                |pp| {
+                    pp.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .to_nbt(self.section.count)
+                },
+            ),
         );
 
         let mut block_entities_list = Vec::new();
@@ -941,12 +944,13 @@ impl ChunkData {
             self.inhabited_time.load(Ordering::Relaxed) as i64,
         );
 
-        let custom_data = self
-            .custom_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !custom_data.is_empty() {
-            root_compound.put_compound("PumpkinCustomData", custom_data.clone());
+        if let Some(custom_data) = self.custom_data_if_init() {
+            let custom_data = custom_data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !custom_data.is_empty() {
+                root_compound.put_compound("PumpkinCustomData", custom_data.clone());
+            }
         }
 
         let nbt = pumpkin_nbt::Nbt::from(root_compound);
@@ -983,9 +987,8 @@ impl ChunkData {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let custom_data = self
-            .custom_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .custom_data_if_init()
+            .map(|cd| cd.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let preserved_tags = self
             .preserved_tags
             .lock()
@@ -994,20 +997,20 @@ impl ChunkData {
         let ws = heightmap_lock
             .world_surface
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .map(<[i64; ChunkHeightmaps::LONGS]>::as_slice);
         let mb = heightmap_lock
             .motion_blocking
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .map(<[i64; ChunkHeightmaps::LONGS]>::as_slice);
         let mbnl = heightmap_lock
             .motion_blocking_no_leaves
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
-        let has_custom = !custom_data.is_empty();
+            .map(<[i64; ChunkHeightmaps::LONGS]>::as_slice);
+        let has_custom = custom_data.as_deref().is_some_and(|cd| !cd.is_empty());
         let post_processing = self
-            .post_processing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .post_processing_if_init()
+            .map(|pp| pp.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let has_post_processing = post_processing.as_deref().is_some_and(|pp| !pp.is_empty());
         let has_preserved = !preserved_tags.is_empty();
 
         let mut flags = u8::from(is_light_correct);
@@ -1028,7 +1031,7 @@ impl ChunkData {
             flags |= 1 << 5;
         }
 
-        if !post_processing.is_empty() {
+        if has_post_processing {
             flags |= 1 << 6;
         }
 
@@ -1135,7 +1138,7 @@ impl ChunkData {
             out.extend_from_slice(&bytes);
         }
 
-        if has_custom {
+        if let Some(custom_data) = custom_data.as_deref().filter(|_| has_custom) {
             let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone()).write_unnamed();
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
@@ -1148,7 +1151,7 @@ impl ChunkData {
             out.extend_from_slice(&bytes);
         }
 
-        if !post_processing.is_empty() {
+        if let Some(post_processing) = post_processing.as_deref().filter(|_| has_post_processing) {
             let mut data = NbtCompound::new();
             data.put_list("PostProcessing", post_processing.to_nbt(self.section.count));
             let bytes = pumpkin_nbt::Nbt::new(String::new(), data).write_unnamed();
@@ -1213,7 +1216,9 @@ impl ChunkData {
         let light_correct = (flags & 1) != 0;
 
         let read_heightmap =
-            |buf: &mut &[u8], present: bool| -> Result<Option<Box<[i64]>>, ChunkParsingError> {
+            |buf: &mut &[u8],
+             present: bool|
+             -> Result<Option<Box<[i64; ChunkHeightmaps::LONGS]>>, ChunkParsingError> {
                 if !present {
                     return Ok(None);
                 }
@@ -1222,11 +1227,11 @@ impl ChunkData {
                         "Unexpected EOF reading heightmap".into(),
                     ));
                 }
-                let mut hm = Vec::with_capacity(ChunkHeightmaps::LONGS);
-                for _ in 0..ChunkHeightmaps::LONGS {
-                    hm.push(buf.get_i64());
+                let mut hm = Box::new([0i64; ChunkHeightmaps::LONGS]);
+                for slot in &mut *hm {
+                    *slot = buf.get_i64();
                 }
-                Ok(Some(hm.into_boxed_slice()))
+                Ok(Some(hm))
             };
 
         let heightmaps = ChunkHeightmaps {
@@ -1491,6 +1496,7 @@ impl ChunkData {
             PostProcessing::default()
         };
 
+        let cold = Self::init_cold(post_processing, custom_data, std::sync::OnceLock::new());
         Ok(Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
@@ -1499,22 +1505,20 @@ impl ChunkData {
             dirty: AtomicBool::new(removed),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
-            post_processing: std::sync::Mutex::new(post_processing),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
             light_populated: AtomicBool::new(light_correct),
             status,
             blending_data: None,
             inhabited_time: AtomicU64::new(inhabited_time),
-            custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            cold,
         })
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
         let mut custom_data = self
-            .custom_data
+            .custom_data()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -1537,7 +1541,7 @@ impl ChunkData {
 
     pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<pumpkin_nbt::tag::NbtTag> {
         let custom_data = self
-            .custom_data
+            .custom_data_if_init()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         custom_data
@@ -1548,8 +1552,10 @@ impl ChunkData {
     }
 
     pub fn remove_custom_data(&self, namespace: &str, key: &str) {
-        let mut custom_data = self
-            .custom_data
+        let Some(custom_data) = self.custom_data_if_init() else {
+            return;
+        };
+        let mut custom_data = custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 

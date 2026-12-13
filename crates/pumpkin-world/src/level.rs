@@ -1809,7 +1809,7 @@ impl Level {
         chunk: &ChunkData,
         f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
     ) -> R {
-        let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
+        let bounds = chunk.structure_spawn_bounds().get_or_init(|| {
             let world_gen = self.world_gen();
             let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &*world_gen else {
                 return Box::new([]);
