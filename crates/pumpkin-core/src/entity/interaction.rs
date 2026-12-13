@@ -244,6 +244,7 @@ impl InteractionEntity {
             && self.behavior.set(behavior).is_ok()
             && let Some(behavior) = self.behavior.get()
         {
+            self.entity.wake_from_sleep();
             behavior.loaded(self);
         }
         drop(activity);
@@ -419,6 +420,36 @@ impl EntityBase for InteractionEntity {
         } else if let Some(mut cold) = self.cold_lock() {
             cold.attack = None;
             cold.interaction = None;
+        }
+    }
+
+    fn is_trivially_isolated(&self) -> bool {
+        self.consumption.get().is_none()
+            && !self.entity.has_vehicle()
+            && !self.entity.has_passengers()
+    }
+
+    fn try_sleep_schedule(
+        &self,
+        _world: &crate::world::World,
+        _current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        (self.consumption.get().is_none()
+            && self.behavior.get().is_none()
+            && !self.entity.has_vehicle()
+            && !self.entity.has_passengers())
+        .then_some(crate::world::sleeping_entities::SleepSchedule {
+            wake_tick: u64::MAX,
+            player_proximity: None,
+            wake_on_block_change: false,
+        })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.entity.claim_sleep_elapsed(current_tick) {
+            self.entity
+                .tick_count
+                .fetch_add(elapsed as i32, Ordering::Relaxed);
         }
     }
 

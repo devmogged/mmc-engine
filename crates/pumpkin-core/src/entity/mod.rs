@@ -2024,6 +2024,8 @@ pub(crate) const INTERNAL_FLAG_HAS_VEHICLE: u16 = 1 << 6;
 pub(crate) const INTERNAL_FLAG_HAS_PORTAL_MANAGER: u16 = 1 << 7;
 pub(crate) const INTERNAL_FLAG_HAS_SCOREBOARD_TAGS: u16 = 1 << 8;
 pub(crate) const INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER: u16 = 1 << 9;
+pub(crate) const INTERNAL_FLAG_SLEEP_WAKE_ON_BLOCK: u16 = 1 << 10;
+pub(crate) const INTERNAL_FLAG_TRACKER_SLEEPING: u16 = 1 << 11;
 
 pub struct Entity {
     /// A unique identifier for the entity
@@ -2596,6 +2598,13 @@ impl Entity {
     pub fn has_pending_sleep(&self) -> bool {
         self.sleep_start_tick.load(Ordering::Acquire) != u64::MAX
             || self.internal_flag(INTERNAL_FLAG_SLEEPING, Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn wake_tracker_if_sleeping(&self) {
+        if self.internal_flag(INTERNAL_FLAG_TRACKER_SLEEPING, Ordering::Acquire) {
+            self.world.load().entity_tracker.wake_entity(self.entity_id);
+        }
     }
 
     #[inline]
@@ -3174,7 +3183,21 @@ impl Entity {
     /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
         let _mutation = self.checkpoint_mutation();
-        self.wake_from_sleep();
+        if self.is_sleeping() {
+            if self.internal_flag(INTERNAL_FLAG_SLEEP_WAKE_ON_BLOCK, Ordering::Relaxed)
+                || !matches!(
+                    self.entity_type.id,
+                    id if id == EntityType::BLOCK_DISPLAY.id
+                        || id == EntityType::ITEM_DISPLAY.id
+                        || id == EntityType::TEXT_DISPLAY.id
+                        || id == EntityType::MARKER.id
+                )
+            {
+                self.wake_from_sleep();
+            } else {
+                self.wake_tracker_if_sleeping();
+            }
+        }
         self.set_pos_fenced(new_position);
     }
 
@@ -5112,6 +5135,7 @@ impl Entity {
     pub fn set_pitch(&self, pitch: f32) {
         let _mutation = self.checkpoint_mutation();
         self.pitch.store(pitch.clamp(-90.0, 90.0) % 360.0);
+        self.wake_tracker_if_sleeping();
     }
 
     /// Removes the `Entity` from their current `World`
@@ -5568,7 +5592,11 @@ impl Entity {
         value: T,
     ) -> bool {
         // Sent by the tracker at end of tick, vanilla `sendDirtyEntityData`.
-        self.synched_data.set(tracked, value)
+        let changed = self.synched_data.set(tracked, value);
+        if changed {
+            self.wake_tracker_if_sleeping();
+        }
+        changed
     }
 
     pub fn send_bedrock_actor_data(&self, bedrock_meta: &SyncedActorDataList) {
@@ -7712,6 +7740,8 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
         passenger_entity.set_internal_flag(INTERNAL_FLAG_HAS_VEHICLE, true, Ordering::Release);
+        self.wake_from_sleep();
+        passenger_entity.wake_from_sleep();
 
         if let Some(player) = passenger.get_player() {
             player.pending_riding_jump.store(None);
@@ -7852,6 +7882,8 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
         passenger_entity.set_internal_flag(INTERNAL_FLAG_HAS_VEHICLE, true, Ordering::Release);
+        self.wake_from_sleep();
+        passenger_entity.wake_from_sleep();
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {

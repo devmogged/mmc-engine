@@ -270,6 +270,8 @@ pub struct TrackedEntity {
     pos_has_delta_drift: AtomicBool,
     /// True once this sleeping entity has flushed all pending position/rotation/metadata updates.
     tracker_sleeping: AtomicBool,
+    /// Consecutive quiet ticks while sleeping before entering `tracker_sleeping` (avoids `active_list` thrash on animated displays).
+    quiet_sleep_ticks: AtomicU8,
     /// Slot index in `EntityTracker::active_list`, or `usize::MAX` when not in `active_list`.
     active_slot: AtomicUsize,
     bedrock_sync: std::sync::OnceLock<Box<BedrockSyncState>>,
@@ -350,6 +352,7 @@ impl TrackedEntity {
             predicted_pos_ticks: AtomicU8::new(0),
             pos_has_delta_drift: AtomicBool::new(false),
             tracker_sleeping: AtomicBool::new(false),
+            quiet_sleep_ticks: AtomicU8::new(0),
             active_slot: AtomicUsize::new(usize::MAX),
             bedrock_sync: std::sync::OnceLock::new(),
         }
@@ -423,6 +426,7 @@ impl TrackedEntity {
         let tick = self.tick_count.fetch_add(1, Relaxed);
         let needs_sync = entity.velocity_dirty.load(Relaxed)
             && entity.velocity_dirty.swap(false, Ordering::SeqCst);
+        let mut had_update = needs_sync || entity.synched_data.is_dirty();
         // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
@@ -464,6 +468,7 @@ impl TrackedEntity {
                 }
                 let mut sent_pos = pos;
                 if let Some(sync) = sync {
+                    had_update = true;
                     if let Some(predicted) = self.send_move(entity, sync, yaw, pitch, tick, world) {
                         sent_pos = predicted;
                     }
@@ -504,13 +509,38 @@ impl TrackedEntity {
             entity.last_sent_head_yaw.store(head_yaw, Relaxed);
         }
 
-        if entity.is_sleeping() && self.can_enter_tracker_sleep(entity) {
+        self.update_tracker_sleep(entity, world, had_update);
+    }
+
+    #[inline]
+    fn update_tracker_sleep(&self, entity: &Entity, world: &World, had_update: bool) {
+        if !had_update && entity.is_sleeping() && self.can_enter_tracker_sleep(entity) {
+            let quiet = self.quiet_sleep_ticks.load(Relaxed);
+            if quiet < 20 {
+                self.quiet_sleep_ticks.store(quiet + 1, Relaxed);
+                return;
+            }
             if !self.tracker_sleeping.swap(true, Ordering::AcqRel) {
+                entity.set_internal_flag(
+                    crate::entity::INTERNAL_FLAG_TRACKER_SLEEPING,
+                    true,
+                    Ordering::Release,
+                );
                 world.entity_tracker.remove_active_if_sleeping(self);
             }
-        } else if self.tracker_sleeping.load(Ordering::Acquire) {
-            self.tracker_sleeping.store(false, Ordering::Release);
-            world.entity_tracker.wake_entity(self.entity_id);
+        } else {
+            if self.quiet_sleep_ticks.load(Relaxed) != 0 {
+                self.quiet_sleep_ticks.store(0, Relaxed);
+            }
+            if self.tracker_sleeping.load(Ordering::Acquire) {
+                self.tracker_sleeping.store(false, Ordering::Release);
+                entity.set_internal_flag(
+                    crate::entity::INTERNAL_FLAG_TRACKER_SLEEPING,
+                    false,
+                    Ordering::Release,
+                );
+                world.entity_tracker.wake_entity(self.entity_id);
+            }
         }
     }
 
@@ -563,6 +593,11 @@ impl TrackedEntity {
             )
         {
             self.tracker_sleeping.store(false, Ordering::Release);
+            entity.set_internal_flag(
+                crate::entity::INTERNAL_FLAG_TRACKER_SLEEPING,
+                false,
+                Ordering::Release,
+            );
             return false;
         }
         true
@@ -604,7 +639,9 @@ impl TrackedEntity {
         ]
         .contains(&entity.entity_type);
 
-        let flush_sleep_drift = entity.is_sleeping() && self.pos_has_delta_drift.load(Relaxed);
+        let flush_sleep_drift = entity.is_sleeping()
+            && entity.internal_flag(crate::entity::INTERNAL_FLAG_SLEEP_WAKE_ON_BLOCK, Relaxed)
+            && self.pos_has_delta_drift.load(Relaxed);
 
         match delta {
             Some(delta)
@@ -1920,9 +1957,18 @@ impl EntityTracker {
             .active_list
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let entity = tracked.entity.get_entity();
         if !tracked.tracker_sleeping.load(Ordering::Acquire)
-            || !tracked.entity.get_entity().is_sleeping()
+            || !entity.is_sleeping()
+            || entity.synched_data.is_dirty()
+            || tracked.pos_dirty.load(Relaxed)
         {
+            tracked.tracker_sleeping.store(false, Ordering::Release);
+            entity.set_internal_flag(
+                crate::entity::INTERNAL_FLAG_TRACKER_SLEEPING,
+                false,
+                Ordering::Release,
+            );
             return;
         }
         let slot = tracked.active_slot.swap(usize::MAX, Relaxed);
@@ -1937,7 +1983,13 @@ impl EntityTracker {
     #[inline]
     pub fn wake_entity(&self, entity_id: i32) {
         if let Some(tracked) = self.entity_map.get(&entity_id) {
+            tracked.quiet_sleep_ticks.store(0, Relaxed);
             tracked.tracker_sleeping.store(false, Ordering::Release);
+            tracked.entity.get_entity().set_internal_flag(
+                crate::entity::INTERNAL_FLAG_TRACKER_SLEEPING,
+                false,
+                Ordering::Release,
+            );
             self.add_active(tracked.value());
         }
     }
@@ -2090,6 +2142,11 @@ impl EntityTracker {
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
             tracked.tracker_sleeping.store(false, Ordering::Release);
+            entity.get_entity().set_internal_flag(
+                crate::entity::INTERNAL_FLAG_TRACKER_SLEEPING,
+                false,
+                Ordering::Release,
+            );
             self.add_active(tracked.value());
             let new_pos = entity.get_entity().packed_section_pos.load(Relaxed);
             tracked.last_section_pos.store(new_pos, Relaxed);

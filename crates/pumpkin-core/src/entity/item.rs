@@ -1080,6 +1080,7 @@ impl EntityBase for ItemEntity {
         Some(crate::world::sleeping_entities::SleepSchedule {
             wake_tick,
             player_proximity: None,
+            wake_on_block_change: true,
         })
     }
 

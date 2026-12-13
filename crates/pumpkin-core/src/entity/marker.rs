@@ -56,6 +56,31 @@ impl EntityBase for MarkerEntity {
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
 
+    fn is_trivially_isolated(&self) -> bool {
+        !self.entity.has_vehicle() && !self.entity.has_passengers()
+    }
+
+    fn try_sleep_schedule(
+        &self,
+        _world: &crate::world::World,
+        _current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        self.is_trivially_isolated()
+            .then_some(crate::world::sleeping_entities::SleepSchedule {
+                wake_tick: u64::MAX,
+                player_proximity: None,
+                wake_on_block_change: false,
+            })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.entity.claim_sleep_elapsed(current_tick) {
+            self.entity
+                .tick_count
+                .fetch_add(elapsed as i32, Ordering::Relaxed);
+        }
+    }
+
     fn init_data_tracker(&self) {}
 
     fn get_entity(&self) -> &Entity {
