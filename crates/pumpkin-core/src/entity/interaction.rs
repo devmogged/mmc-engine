@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex, OnceLock, PoisonError, TryLockError,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 use uuid::Uuid;
 
@@ -42,13 +42,18 @@ impl PlayerAction {
     }
 }
 
+#[derive(Default)]
+struct InteractionActions {
+    attack: Option<PlayerAction>,
+    interaction: Option<PlayerAction>,
+}
+
 pub struct InteractionEntity {
     pub entity: Entity,
-    pub width: Mutex<f32>,
-    pub height: Mutex<f32>,
+    width: AtomicU32,
+    height: AtomicU32,
     pub response: AtomicBool,
-    pub attack: Mutex<Option<PlayerAction>>,
-    pub interaction: Mutex<Option<PlayerAction>>,
+    actions: OnceLock<Box<Mutex<InteractionActions>>>,
     behavior: OnceLock<Arc<dyn InteractionBehavior>>,
     named_entity_type: OnceLock<String>,
     activity: Mutex<()>,
@@ -56,8 +61,8 @@ pub struct InteractionEntity {
     passenger_limit: AtomicUsize,
     projectile: OnceLock<ProjectileOwner>,
     arrow: AtomicBool,
-    rider_input: Mutex<Option<(i32, i64, i32)>>,
-    consumption: OnceLock<QueuedConsumption>,
+    rider_input: OnceLock<Box<Mutex<Option<(i32, i64, i32)>>>>,
+    consumption: OnceLock<Box<QueuedConsumption>>,
 }
 
 const QUEUED_CONSUMPTION: &str = "moddedmc:queued_consumption";
@@ -143,11 +148,10 @@ impl InteractionEntity {
 
         Arc::new(Self {
             entity,
-            width: Mutex::new(width),
-            height: Mutex::new(height),
+            width: AtomicU32::new(width.to_bits()),
+            height: AtomicU32::new(height.to_bits()),
             response: AtomicBool::new(false),
-            attack: Mutex::new(None),
-            interaction: Mutex::new(None),
+            actions: OnceLock::new(),
             behavior: OnceLock::new(),
             named_entity_type: OnceLock::new(),
             activity: Mutex::new(()),
@@ -155,7 +159,7 @@ impl InteractionEntity {
             passenger_limit: AtomicUsize::new(0),
             projectile: OnceLock::new(),
             arrow: AtomicBool::new(false),
-            rider_input: Mutex::new(None),
+            rider_input: OnceLock::new(),
             consumption: OnceLock::new(),
         })
     }
@@ -179,11 +183,8 @@ impl InteractionEntity {
             actor.pos.load(),
             &EntityType::INTERACTION,
         ));
-        *carrier.width.lock().unwrap_or_else(PoisonError::into_inner) = 0.0;
-        *carrier
-            .height
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = 0.0;
+        carrier.width.store(0.0f32.to_bits(), Ordering::Relaxed);
+        carrier.height.store(0.0f32.to_bits(), Ordering::Relaxed);
         let mut nbt = NbtCompound::new();
         carrier.write_nbt(&mut nbt);
         let mut use_record = NbtCompound::new();
@@ -205,6 +206,7 @@ impl InteractionEntity {
         let tick = self.entity.world.load().get_world_age();
         *self
             .rider_input
+            .get_or_init(|| Box::new(Mutex::new(None)))
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((rider, tick, keys));
     }
@@ -212,11 +214,9 @@ impl InteractionEntity {
     /// Input is usable in the submission tick and the next tick, allowing
     /// either entity tick order without continuing an abandoned command.
     pub fn rider_input(&self, rider: i32) -> Option<i32> {
+        let lock = self.rider_input.get()?;
         let now = self.entity.world.load().get_world_age();
-        let frame = *self
-            .rider_input
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let frame = *lock.lock().unwrap_or_else(PoisonError::into_inner);
         frame.and_then(|(id, tick, keys)| {
             (id == rider && now >= tick && now.saturating_sub(tick) <= 1).then_some(keys)
         })
@@ -284,36 +284,24 @@ impl InteractionEntity {
     }
 
     pub fn get_width(&self) -> f32 {
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.width.load(Ordering::Relaxed))
     }
 
     pub fn set_width(&self, width: f32) {
         let _mutation = self.entity.checkpoint_mutation();
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = width;
+        self.width.store(width.to_bits(), Ordering::Relaxed);
         self.update_dimensions();
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::interaction::WIDTH, width);
     }
 
     pub fn get_height(&self) -> f32 {
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        f32::from_bits(self.height.load(Ordering::Relaxed))
     }
 
     pub fn set_height(&self, height: f32) {
         let _mutation = self.entity.checkpoint_mutation();
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = height;
+        self.height.store(height.to_bits(), Ordering::Relaxed);
         self.update_dimensions();
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::interaction::HEIGHT, height);
@@ -331,30 +319,26 @@ impl InteractionEntity {
     }
 
     pub fn update_dimensions(&self) {
-        let width = *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let height = *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = self.get_width();
+        let height = self.get_height();
         self.entity
             .set_default_dimensions(EntityDimensions::new(width, height, height * 0.85));
     }
 
     pub fn get_last_attacker(&self) -> Option<PlayerAction> {
-        *self
-            .attack
+        self.actions
+            .get()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .attack
     }
 
     pub fn get_target(&self) -> Option<PlayerAction> {
-        *self
-            .interaction
+        self.actions
+            .get()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .interaction
     }
 }
 
@@ -387,36 +371,20 @@ impl EntityBase for InteractionEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_float(
-            "width",
-            *self
-                .width
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        nbt.put_float(
-            "height",
-            *self
-                .height
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        nbt.put_float("width", self.get_width());
+        nbt.put_float("height", self.get_height());
         nbt.put_bool("response", self.response.load(Ordering::Relaxed));
 
-        let attack = *self
-            .attack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(attack) = attack {
-            nbt.put("attack", NbtTag::Compound(attack.to_nbt()));
-        }
-
-        let interaction = *self
-            .interaction
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(interaction) = interaction {
-            nbt.put("interaction", NbtTag::Compound(interaction.to_nbt()));
+        if let Some(actions) = self.actions.get() {
+            let actions = actions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(attack) = actions.attack {
+                nbt.put("attack", NbtTag::Compound(attack.to_nbt()));
+            }
+            if let Some(interaction) = actions.interaction {
+                nbt.put("interaction", NbtTag::Compound(interaction.to_nbt()));
+            }
         }
         if let Some(use_) = self.consumption.get()
             && let Some(item) = use_.item.to_nbt()
@@ -434,44 +402,32 @@ impl EntityBase for InteractionEntity {
         let height = nbt.get_float("height").unwrap_or(1.0);
         let response = nbt.get_bool("response").unwrap_or(false);
 
-        *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = width;
-        *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = height;
+        self.width.store(width.to_bits(), Ordering::Relaxed);
+        self.height.store(height.to_bits(), Ordering::Relaxed);
         self.response.store(response, Ordering::Relaxed);
         self.update_dimensions();
         if let Some(pending) = QueuedConsumption::read(nbt) {
-            let _ = self.consumption.set(pending);
+            let _ = self.consumption.set(Box::new(pending));
         }
 
-        if let Some(attack_compound) = nbt.get_compound("attack") {
-            *self
-                .attack
+        let attack = nbt.get_compound("attack").and_then(PlayerAction::from_nbt);
+        let interaction = nbt
+            .get_compound("interaction")
+            .and_then(PlayerAction::from_nbt);
+        if attack.is_some() || interaction.is_some() {
+            let mut actions = self
+                .actions
+                .get_or_init(|| Box::new(Mutex::new(InteractionActions::default())))
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                PlayerAction::from_nbt(attack_compound);
-        } else {
-            *self
-                .attack
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            actions.attack = attack;
+            actions.interaction = interaction;
+        } else if let Some(lock) = self.actions.get() {
+            let mut actions = lock
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        }
-
-        if let Some(interaction_compound) = nbt.get_compound("interaction") {
-            *self
-                .interaction
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                PlayerAction::from_nbt(interaction_compound);
-        } else {
-            *self
-                .interaction
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            actions.attack = None;
+            actions.interaction = None;
         }
     }
 
@@ -499,14 +455,8 @@ impl EntityBase for InteractionEntity {
     }
 
     fn init_data_tracker(&self) {
-        let width = *self
-            .width
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let height = *self
-            .height
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = self.get_width();
+        let height = self.get_height();
         let response = self.response.load(Ordering::Relaxed);
 
         self.entity
@@ -605,10 +555,11 @@ impl EntityBase for InteractionEntity {
             .and_then(|e| e.cast_any().downcast_ref::<Player>());
         if let Some(player) = player {
             let timestamp = self.entity.world.load().get_world_age();
-            *self
-                .attack
+            self.actions
+                .get_or_init(|| Box::new(Mutex::new(InteractionActions::default())))
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PlayerAction {
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .attack = Some(PlayerAction {
                 player: player.gameprofile.id,
                 timestamp,
             });
@@ -622,10 +573,11 @@ impl EntityBase for InteractionEntity {
         }
         let _mutation = self.entity.checkpoint_mutation();
         let timestamp = self.entity.world.load().get_world_age();
-        *self
-            .interaction
+        self.actions
+            .get_or_init(|| Box::new(Mutex::new(InteractionActions::default())))
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PlayerAction {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .interaction = Some(PlayerAction {
             player: player.gameprofile.id,
             timestamp,
         });
