@@ -1079,14 +1079,20 @@ impl HostEndGatewayBlockEntity for PluginHostState {
     }
 
     fn get_age(&mut self, res: Resource<EndGatewayBlockEntity>) -> wasmtime::Result<i64> {
-        Ok(self.get(&res)?.age.try_lock().ok().map_or(0, |g| *g))
+        Ok(self
+            .get(&res)?
+            .age
+            .load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn is_exact_teleport(
         &mut self,
         res: Resource<EndGatewayBlockEntity>,
     ) -> wasmtime::Result<bool> {
-        Ok(self.get(&res)?.exact_teleport.try_lock().is_ok_and(|g| *g))
+        Ok(self
+            .get(&res)?
+            .exact_teleport
+            .load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn drop(&mut self, rep: Resource<EndGatewayBlockEntity>) -> wasmtime::Result<()> {
