@@ -309,7 +309,6 @@ impl Chunk {
                 z: 0,
                 block_ticks: ChunkTickScheduler::default(),
                 fluid_ticks: ChunkTickScheduler::default(),
-                post_processing: Mutex::default(),
                 pending_block_entities: Mutex::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),
@@ -317,9 +316,8 @@ impl Chunk {
                 blending_data: None,
                 dirty: AtomicBool::new(false),
                 inhabited_time: AtomicU64::new(0),
-                custom_data: Mutex::new(NbtCompound::new()),
                 preserved_tags: Mutex::new(NbtCompound::new()),
-                structure_spawn_bounds: std::sync::OnceLock::new(),
+                cold: std::sync::OnceLock::new(),
             })),
         ) {
             Self::Proto(proto) => proto,
