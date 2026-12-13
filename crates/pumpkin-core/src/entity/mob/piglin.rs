@@ -784,10 +784,9 @@ impl PiglinEntity {
                 .spawn_at_location(self.off_hand_item());
             self.mob_entity
                 .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::EMPTY.clone());
-            self.admiring_item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            if let Some(mut state) = self.lock_state_if_initialized() {
+                state.admiring_item.take();
+            }
         }
     }
 

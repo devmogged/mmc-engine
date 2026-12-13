@@ -59,6 +59,19 @@ pub struct AllayEntity {
 }
 
 impl AllayEntity {
+    fn lock_vibration(&self) -> MutexGuard<'_, vibration::VibrationData> {
+        self.vibration
+            .get_or_init(|| Box::new(Mutex::new(vibration::VibrationData::default())))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_vibration_if_initialized(&self) -> Option<MutexGuard<'_, vibration::VibrationData>> {
+        self.vibration
+            .get()
+            .map(|v| v.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
     pub fn new(entity: Entity) -> Arc<Self> {
         let mut mob_entity = MobEntity::new(entity);
         *mob_entity
@@ -603,21 +616,6 @@ impl Mob for AllayEntity {
             *v.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
                 vibration::VibrationData::default();
         }
-    }
-
-    pub(super) fn lock_vibration(&self) -> MutexGuard<'_, vibration::VibrationData> {
-        self.vibration
-            .get_or_init(|| Box::new(Mutex::new(vibration::VibrationData::default())))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(super) fn lock_vibration_if_initialized(
-        &self,
-    ) -> Option<MutexGuard<'_, vibration::VibrationData>> {
-        self.vibration
-            .get()
-            .map(|v| v.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     fn drop_inventory(&self) {
