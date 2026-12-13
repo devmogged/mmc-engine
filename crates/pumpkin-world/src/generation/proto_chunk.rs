@@ -1479,6 +1479,15 @@ impl ProtoChunk {
     }
 
     #[inline]
+    /// Sets the four non-WG heightmaps to a uniform `height` across all 256 columns.
+    pub fn fill_heightmaps(&mut self, height: i16) {
+        let hm = self.heightmaps_mut();
+        hm.surface = [height; CHUNK_AREA];
+        hm.ocean_floor = [height; CHUNK_AREA];
+        hm.motion_blocking = [height; CHUNK_AREA];
+        hm.motion_blocking_no_leaves = [height; CHUNK_AREA];
+    }
+
     pub fn snapshot_wg_heightmaps(&mut self) {
         let hm = self.heightmaps_mut();
         hm.surface_wg = hm.surface;
