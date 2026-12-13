@@ -9,9 +9,10 @@ use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
 use std::collections::hash_map::Entry;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, warn};
 
 pub enum RecvChunk {
@@ -98,6 +99,7 @@ pub async fn io_read_work(
     debug!("io read thread start");
 
     // Cleaner loop and async recv
+    let mut quarantined_regions = rustc_hash::FxHashSet::<(i32, i32)>::default();
     loop {
         let batch = {
             let mut lock_rx = recv.lock().await;
@@ -156,7 +158,23 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
+                LoadedData::Missing(pos) => {
+                    if send
+                        .send((
+                            pos,
+                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
+                                pos.x,
+                                pos.y,
+                                &level.world_gen(),
+                            )))),
+                        ))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                LoadedData::Error((pos, err)) => {
+                    handle_chunk_read_error(pos, &err, &level, &mut quarantined_regions).await;
                     if send
                         .send((
                             pos,
@@ -333,5 +351,94 @@ pub fn run_generation(
                 error: msg.to_string(),
             }
         }
+    }
+}
+
+async fn handle_chunk_read_error(
+    pos: ChunkPos,
+    err: &impl std::fmt::Display,
+    level: &Level,
+    quarantined_regions: &mut rustc_hash::FxHashSet<(i32, i32)>,
+) {
+    let region = (pos.x >> 5, pos.y >> 5);
+    if quarantined_regions.insert(region) {
+        let region_folder = level.level_folder.region_folder.clone();
+        let copied =
+            run_blocking(move || quarantine_corrupt_region(&region_folder, region.0, region.1))
+                .await
+                .unwrap_or_default();
+        if copied.is_empty() {
+            error!(
+                "Failed to load chunk ({}, {}) from disk ({err}); regenerating chunk",
+                pos.x, pos.y
+            );
+        } else {
+            error!(
+                "Failed to load chunk ({}, {}) from disk ({err}); quarantined corrupt region file(s) {:?} and regenerating chunk",
+                pos.x, pos.y, copied
+            );
+        }
+    } else {
+        error!(
+            "Failed to load chunk ({}, {}) from disk ({err}); region ({}, {}) already quarantined, regenerating chunk",
+            pos.x, pos.y, region.0, region.1
+        );
+    }
+}
+
+/// Copy any existing region files for `(region_x, region_z)` aside before a corrupt chunk is
+/// regenerated, so the original on-disk bytes are preserved for recovery without blocking chunk
+/// loading in an infinite retry loop.
+fn quarantine_corrupt_region(region_folder: &Path, region_x: i32, region_z: i32) -> Vec<PathBuf> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut copied = Vec::new();
+    for ext in ["pump", "mca", "linear"] {
+        let src = region_folder.join(format!("r.{region_x}.{region_z}.{ext}"));
+        if !src.is_file() {
+            continue;
+        }
+        let mut dst = region_folder.join(format!("r.{region_x}.{region_z}.{ext}.corrupt.{ts}"));
+        let mut suffix = 1u32;
+        while dst.exists() {
+            dst = region_folder.join(format!(
+                "r.{region_x}.{region_z}.{ext}.corrupt.{ts}.{suffix}"
+            ));
+            suffix += 1;
+        }
+        match std::fs::copy(&src, &dst) {
+            Ok(_) => copied.push(dst),
+            Err(copy_err) => {
+                warn!(
+                    "Failed to copy corrupt region file {} to {}: {copy_err}",
+                    src.display(),
+                    dst.display()
+                );
+            }
+        }
+    }
+    copied
+}
+
+#[cfg(test)]
+mod corrupt_quarantine_tests {
+    use super::quarantine_corrupt_region;
+
+    #[test]
+    fn quarantine_copies_corrupt_region_bytes_without_clobbering() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_path = dir.path().join("r.-1.2.pump");
+        let payload = b"corrupt-region-bytes";
+        std::fs::write(&region_path, payload).unwrap();
+
+        let copied1 = quarantine_corrupt_region(dir.path(), -1, 2);
+        assert_eq!(copied1.len(), 1);
+        assert_eq!(std::fs::read(&copied1[0]).unwrap(), payload);
+
+        let copied2 = quarantine_corrupt_region(dir.path(), -1, 2);
+        assert_eq!(copied2.len(), 1);
+        assert_ne!(copied1[0], copied2[0]);
+        assert_eq!(std::fs::read(&copied2[0]).unwrap(), payload);
     }
 }

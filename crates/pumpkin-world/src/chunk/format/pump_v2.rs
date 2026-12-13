@@ -14,11 +14,11 @@
 
 use std::{
     collections::BTreeMap,
-    io::{self, Read, Write},
+    io::{self, Read},
 };
 
 use bytes::{Buf, BufMut, Bytes};
-use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+use flate2::read::DeflateDecoder;
 use rustc_hash::FxHashMap;
 use xxhash_rust::xxh64::xxh64;
 
@@ -29,6 +29,77 @@ pub const SIGNATURE_V2: [u8; 8] = *b"PUMP\x00\x00\x00\x02";
 
 /// Fixed v2 file header size in bytes.
 pub const HEADER_BYTES_V2: usize = 36;
+
+/// Magic signature and format version (`"PUMP"` + version 3, indexed checksummed chunk groups).
+pub const SIGNATURE_V3: [u8; 8] = *b"PUMP\x00\x00\x00\x03";
+
+/// Fixed v3 file header size in bytes.
+pub const HEADER_BYTES_V3: usize = 32;
+
+/// Presence bitmap size in bytes (1 bit per chunk slot across 1,024 chunks).
+pub const PRESENCE_BYTES_V3: usize = CHUNK_COUNT / 8;
+
+/// Serialized size of one v3 group index entry in bytes.
+pub const GROUP_ENTRY_BYTES_V3: usize = 24;
+
+/// Default v3 group shift: `3` => 8x8 chunks per group (16 groups per 32x32 region).
+pub const V3_GROUP_SHIFT: u8 = 3;
+
+/// Number of groups in a v3 region for a given shift (`2` => 64 groups of 4x4, `3` => 16 groups of 8x8).
+#[must_use]
+pub const fn v3_group_count(group_shift: u8) -> usize {
+    let side = 32usize >> group_shift;
+    side * side
+}
+
+/// Map a chunk slot index (`x + z * 32`) to its v3 group index.
+#[must_use]
+pub const fn v3_group_id(slot: usize, group_shift: u8) -> usize {
+    let x = slot & 31;
+    let z = (slot >> 5) & 31;
+    let side = 32usize >> group_shift;
+    (x >> group_shift) + (z >> group_shift) * side
+}
+
+/// Metadata for a single independently checksummed chunk group inside a Pump v3 region file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V3GroupEntry {
+    pub offset: u64,
+    pub compressed_len: u32,
+    pub chunk_count: u16,
+    pub codec: u8,
+    pub checksum: u64,
+}
+
+/// Parsed header, presence bitmap, and group index table of a Pump v3 region file.
+#[derive(Clone, Debug)]
+pub struct V3RegionIndex {
+    pub region_x: i32,
+    pub region_z: i32,
+    pub group_shift: u8,
+    pub presence: [u8; PRESENCE_BYTES_V3],
+    pub groups: Vec<V3GroupEntry>,
+}
+
+impl V3RegionIndex {
+    /// Returns true if the presence bitmap records a saved chunk at `slot`.
+    #[must_use]
+    pub const fn has_slot(&self, slot: usize) -> bool {
+        slot < CHUNK_COUNT && (self.presence[slot >> 3] & (1u8 << (slot & 7))) != 0
+    }
+
+    /// Sets or clears the presence bit for `slot`.
+    pub const fn set_slot(&mut self, slot: usize, present: bool) {
+        if slot < CHUNK_COUNT {
+            let mask = 1u8 << (slot & 7);
+            if present {
+                self.presence[slot >> 3] |= mask;
+            } else {
+                self.presence[slot >> 3] &= !mask;
+            }
+        }
+    }
+}
 
 /// Upper bound on uncompressed columnar region payload (128 MiB).
 const MAX_REGION_UNCOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
@@ -41,6 +112,7 @@ const CODEC_DEFLATE: u8 = 2;
 
 const KIND_JAVA_NBT: u8 = 0;
 const KIND_RAW: u8 = 1;
+const KIND_PCHK: u8 = 2;
 
 /// Decoded chunk entry in a Pump v2 region.
 #[derive(Clone, Debug)]
@@ -280,9 +352,15 @@ fn unpack_longs(longs_bytes: &[u8], count: usize, bits: u8) -> Vec<u16> {
 
 fn pack_longs(vals: &[u16], bits: u8, out: &mut Vec<u8>) {
     let per_long = 64 / usize::from(bits);
-    let mask = (1u64 << bits) - 1;
     let n_longs = vals.len().div_ceil(per_long);
     out.put_i32(n_longs as i32);
+    pack_longs_raw(vals, bits, out);
+}
+
+fn pack_longs_raw(vals: &[u16], bits: u8, out: &mut Vec<u8>) {
+    let per_long = 64 / usize::from(bits);
+    let mask = (1u64 << bits) - 1;
+    let n_longs = vals.len().div_ceil(per_long);
     let mut idx = 0usize;
     for _ in 0..n_longs {
         let mut v = 0u64;
@@ -691,7 +769,6 @@ impl ColumnEncoder {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     fn encode_block_states(
         &mut self,
         data: &[u8],
@@ -729,7 +806,11 @@ impl ColumnEncoder {
         self.block_meta.push(bits);
         self.block_meta
             .extend_from_slice(&(palette_len as u16).to_le_bytes());
+        self.encode_block_indices(&vals, palette_len);
+    }
 
+    #[expect(clippy::too_many_lines)]
+    fn encode_block_indices(&mut self, vals: &[u16], palette_len: usize) {
         let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
         let mut is_lit = [0u8; 4096];
         let mut run = 0u32;
@@ -876,6 +957,10 @@ impl ColumnEncoder {
                 .extend_from_slice(&data[cs..ce]);
             return;
         }
+        self.encode_light_bytes(arr, cn);
+    }
+
+    fn encode_light_bytes(&mut self, arr: &[u8], cn: &[u8]) {
         let first = arr[0];
         if arr.iter().all(|&b| b == first) {
             let flags = self.light_flags.entry(cn.to_vec()).or_default();
@@ -948,6 +1033,286 @@ impl ColumnEncoder {
             }
         }
     }
+
+    fn validate_pchk(data: &[u8]) -> bool {
+        if data.len() < 33 || &data[..4] != b"PCHK" || !matches!(data[4], 1 | 2) {
+            return false;
+        }
+        let flags = data[22];
+        let hm_count = usize::from((flags & 2) != 0)
+            + usize::from((flags & 4) != 0)
+            + usize::from((flags & 8) != 0);
+        let mut pos = 31 + hm_count * 296;
+        if pos + 2 > data.len() {
+            return false;
+        }
+        let sc = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
+        pos += 2;
+        if sc > 256 {
+            return false;
+        }
+        for _ in 0..sc {
+            if pos >= data.len() {
+                return false;
+            }
+            let bmode = data[pos];
+            pos += 1;
+            let bw = if matches!(bmode, 3..=5) { 4 } else { 2 };
+            match bmode {
+                0 | 3 => pos += bw,
+                1 | 4 => {
+                    if pos + 2 > data.len() {
+                        return false;
+                    }
+                    let plen = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
+                    if !(1..=256).contains(&plen) {
+                        return false;
+                    }
+                    pos += 2 + plen * (bw + 2) + 4096;
+                }
+                2 | 5 => pos += 4096 * bw,
+                _ => return false,
+            }
+            if pos >= data.len() {
+                return false;
+            }
+            let biomode = data[pos];
+            pos += 1;
+            match biomode {
+                0 => pos += 1,
+                1 => {
+                    if pos >= data.len() {
+                        return false;
+                    }
+                    pos += 1 + usize::from(data[pos]) * 3 + 64;
+                }
+                2 => {
+                    if pos >= data.len() {
+                        return false;
+                    }
+                    let plen = usize::from(data[pos]);
+                    pos += 1;
+                    for _ in 0..plen {
+                        if pos + 4 > data.len() {
+                            return false;
+                        }
+                        let slen = u32::from_be_bytes([
+                            data[pos],
+                            data[pos + 1],
+                            data[pos + 2],
+                            data[pos + 3],
+                        ]) as usize;
+                        pos = match pos.checked_add(4).and_then(|v| v.checked_add(slen)) {
+                            Some(p) if p <= data.len() => p,
+                            _ => return false,
+                        };
+                    }
+                    if pos >= data.len() {
+                        return false;
+                    }
+                    pos += 1 + usize::from(data[pos]) * 8;
+                }
+                _ => return false,
+            }
+            if pos >= data.len() {
+                return false;
+            }
+            let lf = data[pos];
+            pos += 1;
+            if (lf & 1) != 0 {
+                pos += 2048;
+            }
+            if (lf & 2) != 0 {
+                pos += 2048;
+            }
+            if pos > data.len() {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn encode_chunk_pchk(&mut self, data: &[u8]) {
+        self.fields
+            .entry(b"pchk/hdr".to_vec())
+            .or_default()
+            .extend_from_slice(&data[4..31]);
+        let flags = data[22];
+        let mut pos = 31usize;
+        let hm_specs: [(u8, &[u8]); 3] = [
+            (2, b"WORLD_SURFACE"),
+            (4, b"MOTION_BLOCKING"),
+            (8, b"MOTION_BLOCKING_NO_LEAVES"),
+        ];
+        let mut ws_vals: Option<Vec<u16>> = None;
+        for (bit, name) in hm_specs {
+            if (flags & bit) == 0 {
+                continue;
+            }
+            let vals = unpack_longs(&data[pos..pos + 296], 256, 9);
+            pos += 296;
+            let is_base = ws_vals.is_none();
+            self.hm_meta
+                .entry(name.to_vec())
+                .or_default()
+                .push(if is_base { 1 } else { 2 });
+            let stream = self.hm_deltas.entry(name.to_vec()).or_default();
+            if is_base {
+                for i in 0..256 {
+                    let (x, z) = (i & 15, i >> 4);
+                    let pred = if x > 0 {
+                        i32::from(vals[i - 1])
+                    } else if z > 0 {
+                        i32::from(vals[i - 16])
+                    } else {
+                        0
+                    };
+                    let mut diff = (i32::from(vals[i]) - pred) & 0x1FF;
+                    if diff >= 256 {
+                        diff -= 512;
+                    }
+                    write_varint_zigzag(diff, stream);
+                }
+                ws_vals = Some(vals);
+            } else if let Some(base) = &ws_vals {
+                let mut prev_r = 0i32;
+                for i in 0..256 {
+                    let r = i32::from(vals[i]) - i32::from(base[i]);
+                    write_varint_zigzag(r - prev_r, stream);
+                    prev_r = r;
+                }
+            }
+        }
+        let sc = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
+        self.fields
+            .entry(b"pchk/sc".to_vec())
+            .or_default()
+            .extend_from_slice(&data[pos..pos + 2]);
+        pos += 2;
+        let mut vals_u16 = [0u16; 4096];
+        for _ in 0..sc {
+            let bmode = data[pos];
+            pos += 1;
+            self.fields
+                .entry(b"pchk/bmode".to_vec())
+                .or_default()
+                .push(bmode);
+            let bw = if matches!(bmode, 3..=5) { 4 } else { 2 };
+            match bmode {
+                0 | 3 => {
+                    self.fields
+                        .entry(b"pchk/bhom".to_vec())
+                        .or_default()
+                        .extend_from_slice(&data[pos..pos + bw]);
+                    pos += bw;
+                }
+                1 | 4 => {
+                    let plen = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
+                    self.fields
+                        .entry(b"pchk/bplen".to_vec())
+                        .or_default()
+                        .extend_from_slice(&data[pos..pos + 2]);
+                    pos += 2;
+                    let pal_start = pos;
+                    let pal_len_b = plen * (bw + 2);
+                    pos += pal_len_b;
+                    let indices = &data[pos..pos + 4096];
+                    pos += 4096;
+                    let mut hist = [0u16; 256];
+                    let mut exact = true;
+                    for (i, &idx) in indices.iter().enumerate() {
+                        vals_u16[i] = u16::from(idx);
+                        if usize::from(idx) < plen {
+                            hist[usize::from(idx)] += 1;
+                        } else {
+                            exact = false;
+                        }
+                    }
+                    if exact {
+                        for (k, &expected) in hist.iter().enumerate().take(plen) {
+                            let c_off = pal_start + k * (bw + 2) + bw;
+                            if u16::from_be_bytes([data[c_off], data[c_off + 1]]) != expected {
+                                exact = false;
+                                break;
+                            }
+                        }
+                    }
+                    self.fields
+                        .entry(b"pchk/bcexact".to_vec())
+                        .or_default()
+                        .push(u8::from(exact));
+                    let ps = self.fields.entry(b"pchk/bpal".to_vec()).or_default();
+                    if exact {
+                        for k in 0..plen {
+                            let o = pal_start + k * (bw + 2);
+                            ps.extend_from_slice(&data[o..o + bw]);
+                        }
+                    } else {
+                        ps.extend_from_slice(&data[pal_start..pal_start + pal_len_b]);
+                    }
+                    if plen > 1 {
+                        self.block_meta.push(2);
+                        self.encode_block_indices(&vals_u16, plen);
+                    }
+                }
+                2 | 5 => {
+                    self.fields
+                        .entry(b"pchk/bdense".to_vec())
+                        .or_default()
+                        .extend_from_slice(&data[pos..pos + 4096 * bw]);
+                    pos += 4096 * bw;
+                }
+                _ => unreachable!(),
+            }
+            let bio_start = pos;
+            let biomode = data[pos];
+            pos += 1;
+            match biomode {
+                0 => pos += 1,
+                1 => {
+                    pos += 1 + usize::from(data[pos]) * 3 + 64;
+                }
+                2 => {
+                    let plen = usize::from(data[pos]);
+                    pos += 1;
+                    for _ in 0..plen {
+                        let slen = u32::from_be_bytes([
+                            data[pos],
+                            data[pos + 1],
+                            data[pos + 2],
+                            data[pos + 3],
+                        ]) as usize;
+                        pos += 4 + slen;
+                    }
+                    pos += 1 + usize::from(data[pos]) * 8;
+                }
+                _ => unreachable!(),
+            }
+            self.fields
+                .entry(b"pchk/bio".to_vec())
+                .or_default()
+                .extend_from_slice(&data[bio_start..pos]);
+            let lf = data[pos];
+            pos += 1;
+            self.fields
+                .entry(b"pchk/lflags".to_vec())
+                .or_default()
+                .push(lf);
+            if (lf & 1) != 0 {
+                self.encode_light_bytes(&data[pos..pos + 2048], b"BlockLight");
+                pos += 2048;
+            }
+            if (lf & 2) != 0 {
+                self.encode_light_bytes(&data[pos..pos + 2048], b"SkyLight");
+                pos += 2048;
+            }
+        }
+        let tail = &data[pos..];
+        let ts = self.fields.entry(b"pchk/tail".to_vec()).or_default();
+        write_varint_u32(tail.len() as u32, ts);
+        ts.extend_from_slice(tail);
+    }
 }
 
 fn ends_with_segment(path: &[u8], seg: &[u8]) -> bool {
@@ -985,8 +1350,8 @@ fn read_slice<'a>(buf: &mut &'a [u8]) -> io::Result<&'a [u8]> {
     Ok(slice)
 }
 
-/// Encode a complete set of region chunks into a Pump v2 file byte buffer.
-pub fn encode_region(region_x: i32, region_z: i32, chunks: &[V2Chunk]) -> io::Result<Vec<u8>> {
+/// Encode a set of chunks into a columnar bundle `(codec, body_bytes)`.
+fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
     if chunks.len() > CHUNK_COUNT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -999,11 +1364,20 @@ pub fn encode_region(region_x: i32, region_z: i32, chunks: &[V2Chunk]) -> io::Re
 
     for chunk in chunks {
         let is_nbt = validate_nbt_compound(&chunk.payload);
+        let is_pchk = !is_nbt && ColumnEncoder::validate_pchk(&chunk.payload);
         dir.put_u16(chunk.index);
-        dir.put_u8(if is_nbt { KIND_JAVA_NBT } else { KIND_RAW });
+        dir.put_u8(if is_nbt {
+            KIND_JAVA_NBT
+        } else if is_pchk {
+            KIND_PCHK
+        } else {
+            KIND_RAW
+        });
         dir.put_u64(chunk.timestamp);
         if is_nbt {
             enc.encode_chunk_nbt(&chunk.payload)?;
+        } else if is_pchk {
+            enc.encode_chunk_pchk(&chunk.payload);
         } else {
             write_slice(&mut raw_payloads, &chunk.payload);
         }
@@ -1048,29 +1422,38 @@ pub fn encode_region(region_x: i32, region_z: i32, chunks: &[V2Chunk]) -> io::Re
         write_slice(&mut blob, bytes);
     }
 
+    if blob.len() > MAX_REGION_UNCOMPRESSED_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "columnar bundle uncompressed length {} exceeds {} byte limit",
+                blob.len(),
+                MAX_REGION_UNCOMPRESSED_BYTES
+            ),
+        ));
+    }
     let uncompressed_len = u32::try_from(blob.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "region blob exceeds u32"))?;
 
-    // Pick the smaller of zrip (zstd level 4) and raw deflate (level 9).
-    let zstd_compressed = zrip::compress(&blob, zrip::MAX_LEVEL).map_err(io::Error::other)?;
-    let mut deflate_encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    deflate_encoder.write_all(&blob)?;
-    let deflate_compressed = deflate_encoder.finish()?;
-
-    let (codec, compressed_blob) = if deflate_compressed.len() < zstd_compressed.len() {
-        (CODEC_DEFLATE, deflate_compressed)
-    } else {
-        (CODEC_ZSTD, zstd_compressed)
-    };
+    // Use fast Zstd alone on hot writes (avoiding a redundant level-9 deflate pass).
+    let mut compressed_blob = Vec::new();
+    crate::chunk::format::zstd::compress_append(&blob, &mut compressed_blob)
+        .map_err(io::Error::other)?;
 
     let mut body = Vec::with_capacity(8 + rc_bytes.len() + compressed_blob.len());
     body.put_u32(rc_bytes.len() as u32);
     body.put_u32(uncompressed_len);
     body.extend_from_slice(&rc_bytes);
     body.extend_from_slice(&compressed_blob);
+    Ok((CODEC_ZSTD, body))
+}
+
+/// Encode a complete set of region chunks into a legacy Pump v2 file byte buffer.
+pub fn encode_region(region_x: i32, region_z: i32, chunks: &[V2Chunk]) -> io::Result<Vec<u8>> {
+    let (codec, body) = encode_chunk_bundle(chunks)?;
     let checksum = xxh64(&body, 0);
 
-    let mut out = Vec::with_capacity(HEADER_BYTES_V2 + rc_bytes.len() + compressed_blob.len());
+    let mut out = Vec::with_capacity(28 + body.len());
     out.extend_from_slice(&SIGNATURE_V2);
     out.put_i32(region_x);
     out.put_i32(region_z);
@@ -1080,6 +1463,120 @@ pub fn encode_region(region_x: i32, region_z: i32, chunks: &[V2Chunk]) -> io::Re
     out.put_u64(checksum);
     out.extend_from_slice(&body);
     Ok(out)
+}
+
+/// Encode a single Pump v3 chunk group, returning `(codec, independent_xxh64_checksum, body_bytes)`.
+pub fn encode_v3_group(chunks: &[V2Chunk]) -> io::Result<(u8, u64, Vec<u8>)> {
+    let (codec, body) = encode_chunk_bundle(chunks)?;
+    let checksum = xxh64(&body, 0);
+    Ok((codec, checksum, body))
+}
+
+/// Serialize a Pump v3 header, presence bitmap, and group index table.
+#[must_use]
+pub fn encode_v3_header_and_index(index: &V3RegionIndex) -> Vec<u8> {
+    let mut table =
+        Vec::with_capacity(PRESENCE_BYTES_V3 + index.groups.len() * GROUP_ENTRY_BYTES_V3);
+    table.extend_from_slice(&index.presence);
+    for entry in &index.groups {
+        table.put_u64(entry.offset);
+        table.put_u32(entry.compressed_len);
+        table.put_u16(entry.chunk_count);
+        table.put_u8(entry.codec);
+        table.put_u8(0);
+        table.put_u64(entry.checksum);
+    }
+    let index_checksum = xxh64(&table, 0);
+
+    let mut out = Vec::with_capacity(HEADER_BYTES_V3 + table.len());
+    out.extend_from_slice(&SIGNATURE_V3);
+    out.put_i32(index.region_x);
+    out.put_i32(index.region_z);
+    out.put_u8(index.group_shift);
+    out.put_u8(0);
+    out.put_u16(index.groups.len() as u16);
+    out.put_u32(0);
+    out.put_u64(index_checksum);
+    out.extend_from_slice(&table);
+    out
+}
+
+/// Parse and validate a Pump v3 header, presence bitmap, and group index table.
+pub fn parse_v3_header_and_index(
+    raw_header: &[u8; HEADER_BYTES_V3],
+    raw_table: &[u8],
+    file_len: u64,
+) -> Result<V3RegionIndex, ChunkReadingError> {
+    if raw_header[..8] != SIGNATURE_V3 {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let mut h = &raw_header[8..];
+    let region_x = h.get_i32();
+    let region_z = h.get_i32();
+    let group_shift = h.get_u8();
+    let _flags = h.get_u8();
+    let group_count = usize::from(h.get_u16());
+    let _reserved = h.get_u32();
+    let expected_checksum = h.get_u64();
+
+    if !(2..=5).contains(&group_shift) || group_count != v3_group_count(group_shift) {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let expected_table_len = PRESENCE_BYTES_V3 + group_count * GROUP_ENTRY_BYTES_V3;
+    if raw_table.len() != expected_table_len {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    if xxh64(raw_table, 0) != expected_checksum {
+        return Err(ChunkReadingError::IoError(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pump v3 index checksum mismatch",
+        )));
+    }
+    let data_start = (HEADER_BYTES_V3 + expected_table_len) as u64;
+    let mut presence = [0u8; PRESENCE_BYTES_V3];
+    presence.copy_from_slice(&raw_table[..PRESENCE_BYTES_V3]);
+
+    let mut cur = &raw_table[PRESENCE_BYTES_V3..];
+    let mut groups = Vec::with_capacity(group_count);
+    for _ in 0..group_count {
+        let offset = cur.get_u64();
+        let compressed_len = cur.get_u32();
+        let chunk_count = cur.get_u16();
+        let codec = cur.get_u8();
+        let _pad = cur.get_u8();
+        let checksum = cur.get_u64();
+        if chunk_count == 0 {
+            if offset != 0 || compressed_len != 0 {
+                return Err(ChunkReadingError::InvalidHeader);
+            }
+        } else {
+            let end = offset
+                .checked_add(u64::from(compressed_len))
+                .ok_or(ChunkReadingError::InvalidHeader)?;
+            if offset < data_start
+                || compressed_len < 8
+                || end > file_len
+                || usize::from(chunk_count) > CHUNK_COUNT
+            {
+                return Err(ChunkReadingError::InvalidHeader);
+            }
+        }
+        groups.push(V3GroupEntry {
+            offset,
+            compressed_len,
+            chunk_count,
+            codec,
+            checksum,
+        });
+    }
+
+    Ok(V3RegionIndex {
+        region_x,
+        region_z,
+        group_shift,
+        presence,
+        groups,
+    })
 }
 
 struct StreamCursor<'a> {
@@ -1442,7 +1939,6 @@ impl<'a> ColumnDecoder<'a> {
         Ok(())
     }
 
-    #[expect(clippy::too_many_lines)]
     fn decode_block_states(&mut self, cp: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         let encoded = self.block_meta.take_u8()?;
         if encoded == 0 {
@@ -1465,6 +1961,13 @@ impl<'a> ColumnDecoder<'a> {
             ));
         }
 
+        let vals = self.decode_block_indices(palette_len)?;
+        pack_longs(&vals, bits, out);
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn decode_block_indices(&mut self, palette_len: usize) -> io::Result<[u16; 4096]> {
         let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
         let mut vals = [0u16; 4096];
         let mut is_lit = [0u8; 4096];
@@ -1621,8 +2124,7 @@ impl<'a> ColumnDecoder<'a> {
             };
         }
 
-        pack_longs(&vals, bits, out);
-        Ok(())
+        Ok(vals)
     }
 
     fn decode_light(&mut self, cn: &[u8], cp: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
@@ -1631,18 +2133,31 @@ impl<'a> ColumnDecoder<'a> {
             .get_mut(cn)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing light flags"))?
             .take_u8()?;
+        if mode == 2 {
+            let mut p = cp.to_vec();
+            return self.decode_tag(7, &mut p, out, None, 1);
+        }
+        out.put_i32(2048);
+        self.decode_light_body(mode, cn, out)
+    }
+
+    fn decode_light_bytes(&mut self, cn: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
+        let mode = self
+            .light_flags
+            .get_mut(cn)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing light flags"))?
+            .take_u8()?;
+        self.decode_light_body(mode, cn, out)
+    }
+
+    fn decode_light_body(&mut self, mode: u8, cn: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         match mode {
-            2 => {
-                let mut p = cp.to_vec();
-                self.decode_tag(7, &mut p, out, None, 1)
-            }
             1 => {
                 let val = self
                     .light_flags
                     .get_mut(cn)
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing light val"))?
                     .take_u8()?;
-                out.put_i32(2048);
                 out.resize(out.len() + 2048, val);
                 Ok(())
             }
@@ -1703,7 +2218,6 @@ impl<'a> ColumnDecoder<'a> {
                     };
                     nibs[i] = pred.wrapping_add(delta) & 0xF;
                 }
-                out.put_i32(2048);
                 out.reserve(2048);
                 for bi in 0..2048 {
                     out.push(nibs[bi * 2] | (nibs[bi * 2 + 1] << 4));
@@ -1716,27 +2230,181 @@ impl<'a> ColumnDecoder<'a> {
             )),
         }
     }
+
+    #[expect(clippy::too_many_lines)]
+    fn decode_chunk_pchk(&mut self) -> io::Result<Bytes> {
+        let mut out = Vec::with_capacity(16 * 1024);
+        out.extend_from_slice(b"PCHK");
+        let hdr = self.take_field(b"pchk/hdr", 27)?;
+        let flags = hdr[18];
+        out.extend_from_slice(hdr);
+        let hm_specs: [(u8, &[u8]); 3] = [
+            (2, b"WORLD_SURFACE"),
+            (4, b"MOTION_BLOCKING"),
+            (8, b"MOTION_BLOCKING_NO_LEAVES"),
+        ];
+        let mut base_vals: Option<[u16; 256]> = None;
+        for (bit, name) in hm_specs {
+            if (flags & bit) == 0 {
+                continue;
+            }
+            let mode = self
+                .hm_meta
+                .get_mut(name)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing hm_meta"))?
+                .take_u8()?;
+            let dc = self
+                .hm_deltas
+                .get_mut(name)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing hm_deltas"))?;
+            let mut vals = [0u16; 256];
+            if mode == 1 {
+                for i in 0..256 {
+                    let diff = read_varint_zigzag(dc.data, &mut dc.pos)?;
+                    let (x, z) = (i & 15, i >> 4);
+                    let pred = if x > 0 {
+                        i32::from(vals[i - 1])
+                    } else if z > 0 {
+                        i32::from(vals[i - 16])
+                    } else {
+                        0
+                    };
+                    vals[i] = ((pred + diff) & 0x1FF) as u16;
+                }
+                base_vals = Some(vals);
+            } else if mode == 2 {
+                let base = base_vals
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing base hm"))?;
+                let mut prev_r = 0i32;
+                for i in 0..256 {
+                    prev_r += read_varint_zigzag(dc.data, &mut dc.pos)?;
+                    vals[i] = ((i32::from(base[i]) + prev_r) & 0x1FF) as u16;
+                }
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid pchk hm mode",
+                ));
+            }
+            pack_longs_raw(&vals, 9, &mut out);
+        }
+        let sc_b = self.take_field(b"pchk/sc", 2)?;
+        let sc = usize::from(u16::from_be_bytes([sc_b[0], sc_b[1]]));
+        out.extend_from_slice(sc_b);
+        for _ in 0..sc {
+            let bmode = self.take_field_u8(b"pchk/bmode")?;
+            out.push(bmode);
+            let bw = if matches!(bmode, 3..=5) { 4 } else { 2 };
+            match bmode {
+                0 | 3 => out.extend_from_slice(self.take_field(b"pchk/bhom", bw)?),
+                1 | 4 => {
+                    let plen_b = self.take_field(b"pchk/bplen", 2)?;
+                    let plen = usize::from(u16::from_be_bytes([plen_b[0], plen_b[1]]));
+                    out.extend_from_slice(plen_b);
+                    let exact = self.take_field_u8(b"pchk/bcexact")? != 0;
+                    let pal_b = self.take_field(
+                        b"pchk/bpal",
+                        if exact { plen * bw } else { plen * (bw + 2) },
+                    )?;
+                    let mut indices = [0u8; 4096];
+                    if plen > 1 {
+                        if self.block_meta.take_u8()? != 2 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid pchk block_meta",
+                            ));
+                        }
+                        let vals = self.decode_block_indices(plen)?;
+                        for (d, &v) in indices.iter_mut().zip(vals.iter()) {
+                            *d = v as u8;
+                        }
+                    }
+                    if exact {
+                        let mut hist = [0u16; 256];
+                        for &idx in &indices {
+                            hist[usize::from(idx)] += 1;
+                        }
+                        for (k, c) in hist.iter().take(plen).enumerate() {
+                            out.extend_from_slice(&pal_b[k * bw..(k + 1) * bw]);
+                            out.put_u16(*c);
+                        }
+                    } else {
+                        out.extend_from_slice(pal_b);
+                    }
+                    out.extend_from_slice(&indices);
+                }
+                2 | 5 => out.extend_from_slice(self.take_field(b"pchk/bdense", 4096 * bw)?),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid pchk bmode",
+                    ));
+                }
+            }
+            let biomode = self.take_field_u8(b"pchk/bio")?;
+            out.push(biomode);
+            match biomode {
+                0 => out.push(self.take_field_u8(b"pchk/bio")?),
+                1 => {
+                    let plen = self.take_field_u8(b"pchk/bio")?;
+                    out.push(plen);
+                    out.extend_from_slice(
+                        self.take_field(b"pchk/bio", usize::from(plen) * 3 + 64)?,
+                    );
+                }
+                2 => {
+                    let plen = self.take_field_u8(b"pchk/bio")?;
+                    out.push(plen);
+                    for _ in 0..usize::from(plen) {
+                        let sb = self.take_field(b"pchk/bio", 4)?;
+                        let slen = u32::from_be_bytes([sb[0], sb[1], sb[2], sb[3]]) as usize;
+                        out.extend_from_slice(sb);
+                        out.extend_from_slice(self.take_field(b"pchk/bio", slen)?);
+                    }
+                    let dlen = self.take_field_u8(b"pchk/bio")?;
+                    out.push(dlen);
+                    out.extend_from_slice(self.take_field(b"pchk/bio", usize::from(dlen) * 8)?);
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid pchk biomode",
+                    ));
+                }
+            }
+            let lf = self.take_field_u8(b"pchk/lflags")?;
+            out.push(lf);
+            if (lf & 1) != 0 {
+                self.decode_light_bytes(b"BlockLight", &mut out)?;
+            }
+            if (lf & 2) != 0 {
+                self.decode_light_bytes(b"SkyLight", &mut out)?;
+            }
+        }
+        let tc = self
+            .fields
+            .get_mut(b"pchk/tail".as_slice())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing pchk/tail"))?;
+        let tlen = read_varint_u32(tc.data, &mut tc.pos)? as usize;
+        out.extend_from_slice(tc.take(tlen)?);
+        Ok(out.into())
+    }
 }
 
 /// Decode an entire Pump v2 region file into its individual chunks.
-#[expect(clippy::too_many_lines)]
+/// Decode a complete legacy Pump v2 region file.
 pub fn decode_region(raw: &[u8]) -> Result<V2Region, ChunkReadingError> {
     if raw.len() < HEADER_BYTES_V2 || raw[..8] != SIGNATURE_V2 {
         return Err(ChunkReadingError::InvalidHeader);
     }
-    let mut header = &raw[8..HEADER_BYTES_V2];
+    let mut header = &raw[8..28];
     let region_x = header.get_i32();
     let region_z = header.get_i32();
     let chunk_count = usize::from(header.get_u16());
     let codec = header.get_u8();
     let _flags = header.get_u8();
     let expected_checksum = header.get_u64();
-    let rc_len = header.get_u32() as usize;
-    let uncompressed_len = header.get_u32() as usize;
 
-    if chunk_count > CHUNK_COUNT || uncompressed_len > MAX_REGION_UNCOMPRESSED_BYTES {
-        return Err(ChunkReadingError::InvalidHeader);
-    }
     let body = &raw[28..];
     if xxh64(body, 0) != expected_checksum {
         return Err(ChunkReadingError::IoError(io::Error::new(
@@ -1744,12 +2412,58 @@ pub fn decode_region(raw: &[u8]) -> Result<V2Region, ChunkReadingError> {
             "pump v2 region checksum mismatch",
         )));
     }
-    let rc_end = HEADER_BYTES_V2
+    let chunks = decode_chunk_bundle(chunk_count, codec, body)?;
+    Ok(V2Region {
+        region_x,
+        region_z,
+        chunks,
+    })
+}
+
+/// Verify and decode a single Pump v3 chunk group body.
+pub fn decode_v3_group(
+    entry: &V3GroupEntry,
+    raw_body: &[u8],
+) -> Result<Vec<V2Chunk>, ChunkReadingError> {
+    if entry.chunk_count == 0 {
+        return Ok(Vec::new());
+    }
+    if raw_body.len() != entry.compressed_len as usize {
+        return Err(ChunkReadingError::IoError(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "pump v3 group length mismatch",
+        )));
+    }
+    if xxh64(raw_body, 0) != entry.checksum {
+        return Err(ChunkReadingError::IoError(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pump v3 group checksum mismatch",
+        )));
+    }
+    decode_chunk_bundle(usize::from(entry.chunk_count), entry.codec, raw_body)
+}
+
+#[expect(clippy::too_many_lines)]
+fn decode_chunk_bundle(
+    chunk_count: usize,
+    codec: u8,
+    body: &[u8],
+) -> Result<Vec<V2Chunk>, ChunkReadingError> {
+    if body.len() < 8 || chunk_count > CHUNK_COUNT {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let mut hdr = &body[..8];
+    let rc_len = hdr.get_u32() as usize;
+    let uncompressed_len = hdr.get_u32() as usize;
+    if uncompressed_len > MAX_REGION_UNCOMPRESSED_BYTES {
+        return Err(ChunkReadingError::InvalidHeader);
+    }
+    let rc_end = 8usize
         .checked_add(rc_len)
-        .filter(|&end| end <= raw.len())
+        .filter(|&end| end <= body.len())
         .ok_or(ChunkReadingError::InvalidHeader)?;
-    let rc_bytes = &raw[HEADER_BYTES_V2..rc_end];
-    let compressed_blob = &raw[rc_end..];
+    let rc_bytes = &body[8..rc_end];
+    let compressed_blob = &body[rc_end..];
 
     let blob = match codec {
         CODEC_ZSTD => zrip::decompress_with_limit(compressed_blob, uncompressed_len)
@@ -1875,6 +2589,9 @@ pub fn decode_region(raw: &[u8]) -> Result<V2Region, ChunkReadingError> {
             KIND_JAVA_NBT => decoder
                 .decode_chunk_nbt()
                 .map_err(ChunkReadingError::IoError)?,
+            KIND_PCHK => decoder
+                .decode_chunk_pchk()
+                .map_err(ChunkReadingError::IoError)?,
             KIND_RAW => {
                 let slice = read_slice(&mut raw_cur).map_err(ChunkReadingError::IoError)?;
                 Bytes::copy_from_slice(slice)
@@ -1888,9 +2605,5 @@ pub fn decode_region(raw: &[u8]) -> Result<V2Region, ChunkReadingError> {
         });
     }
 
-    Ok(V2Region {
-        region_x,
-        region_z,
-        chunks,
-    })
+    Ok(chunks)
 }

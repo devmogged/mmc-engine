@@ -1,7 +1,7 @@
 use std::{
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +16,11 @@ use crate::chunk::{
     ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     format::{
         anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer},
-        pump_v2::{self, HEADER_BYTES_V2, SIGNATURE_V2, V2Chunk},
+        pump_v2::{
+            self, GROUP_ENTRY_BYTES_V3, HEADER_BYTES_V2, HEADER_BYTES_V3, PRESENCE_BYTES_V3,
+            SIGNATURE_V2, SIGNATURE_V3, V2Chunk, V3_GROUP_SHIFT, V3GroupEntry, V3RegionIndex,
+            v3_group_count, v3_group_id,
+        },
         zstd,
     },
     io::{RegionFile, read_exact_at, write_all_at},
@@ -63,6 +67,78 @@ const fn sector_count(byte_len: u32) -> u32 {
 /// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
 /// is updated at offset 0, so a crash at any point leaves every chunk readable in either its old
 /// or its new version.
+const V3_CACHE_MAX_GROUPS: usize = 2;
+const V3_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct V3GroupCache {
+    tick: u64,
+    total_bytes: usize,
+    entries: FxHashMap<usize, V3CachedGroup>,
+}
+
+struct V3CachedGroup {
+    last_used: u64,
+    bytes: usize,
+    chunks: FxHashMap<usize, (u64, Bytes)>,
+}
+
+impl V3GroupCache {
+    fn get_chunk(&mut self, gid: usize, slot: usize) -> Option<(u64, Bytes)> {
+        let e = self.entries.get_mut(&gid)?;
+        self.tick = self.tick.wrapping_add(1);
+        e.last_used = self.tick;
+        e.chunks.get(&slot).cloned()
+    }
+    fn get_group_cloned(&mut self, gid: usize) -> Option<FxHashMap<usize, (u64, Bytes)>> {
+        let e = self.entries.get_mut(&gid)?;
+        self.tick = self.tick.wrapping_add(1);
+        e.last_used = self.tick;
+        Some(e.chunks.clone())
+    }
+    fn insert(&mut self, gid: usize, chunks: FxHashMap<usize, (u64, Bytes)>) {
+        if let Some(prev) = self.entries.remove(&gid) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
+        }
+        let bytes: usize = chunks.values().map(|(_, b)| b.len()).sum();
+        while !self.entries.is_empty()
+            && (self.entries.len() >= V3_CACHE_MAX_GROUPS
+                || self.total_bytes.saturating_add(bytes) > V3_CACHE_MAX_BYTES)
+        {
+            if let Some((&ev, _)) = self.entries.iter().min_by_key(|(_, e)| e.last_used) {
+                if let Some(rm) = self.entries.remove(&ev) {
+                    self.total_bytes = self.total_bytes.saturating_sub(rm.bytes);
+                }
+            } else {
+                break;
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(
+            gid,
+            V3CachedGroup {
+                last_used: self.tick,
+                bytes,
+                chunks,
+            },
+        );
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(dir: &Path) -> std::io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+#[cfg(not(unix))]
+fn sync_parent_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 pub struct PumpFile {
     path: PathBuf,
     region: Vector2<i32>,
@@ -74,11 +150,10 @@ pub struct PumpFile {
     staged: FxHashMap<usize, Bytes>,
     inexact_header: bool,
     unsynced: bool,
-    /// When true, this region is stored as a Pump v2 solid columnar file (`PUMP\0\0\0\2`).
     v2_solid: bool,
-    /// Decoded Pump v2 chunk payloads & timestamps (loaded lazily or initialized on v2 open).
+    v3_index: Option<V3RegionIndex>,
+    v3_cache: Mutex<V3GroupCache>,
     v2_chunks: OnceLock<FxHashMap<usize, (u64, Bytes)>>,
-    /// Chunk indices deleted since last v2 flush.
     v2_deleted: FxHashSet<usize>,
 }
 
@@ -99,12 +174,15 @@ impl PumpFile {
         if let Some(map) = self.v2_chunks.get() {
             return Ok(map);
         }
-        let map = if self.file.is_some() && self.file_len >= HEADER_BYTES_V2 as u64 {
+        let map = if self.v3_index.is_none()
+            && self.file.is_some()
+            && self.file_len >= HEADER_BYTES_V2 as u64
+        {
             let raw = std::fs::read(&self.path).map_err(ChunkReadingError::IoError)?;
             let decoded = pump_v2::decode_region(&raw)?;
             let mut m = FxHashMap::with_capacity_and_hasher(decoded.chunks.len(), FxBuildHasher);
-            for chunk in decoded.chunks {
-                m.insert(usize::from(chunk.index), (chunk.timestamp, chunk.payload));
+            for c in decoded.chunks {
+                m.insert(usize::from(c.index), (c.timestamp, c.payload));
             }
             m
         } else {
@@ -113,6 +191,60 @@ impl PumpFile {
         Ok(self.v2_chunks.get_or_init(|| map))
     }
 
+    fn read_v3_group(
+        &self,
+        idx: &V3RegionIndex,
+        gid: usize,
+    ) -> Result<FxHashMap<usize, (u64, Bytes)>, ChunkReadingError> {
+        let entry = idx
+            .groups
+            .get(gid)
+            .ok_or(ChunkReadingError::InvalidHeader)?;
+        if entry.chunk_count == 0 {
+            return Ok(FxHashMap::default());
+        }
+        let file = self.file.as_ref().ok_or_else(|| {
+            ChunkReadingError::IoError(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing file",
+            ))
+        })?;
+        let mut raw = vec![0u8; entry.compressed_len as usize];
+        read_exact_at(file, &mut raw, entry.offset).map_err(ChunkReadingError::IoError)?;
+        let decoded = pump_v2::decode_v3_group(entry, &raw)?;
+        let mut m = FxHashMap::with_capacity_and_hasher(decoded.len(), FxBuildHasher);
+        for c in decoded {
+            m.insert(usize::from(c.index), (c.timestamp, c.payload));
+        }
+        Ok(m)
+    }
+
+    fn read_v3_slot(&self, slot: usize) -> Result<Option<(u64, Bytes)>, ChunkReadingError> {
+        let Some(idx) = &self.v3_index else {
+            return Ok(None);
+        };
+        if !idx.has_slot(slot) {
+            return Ok(None);
+        }
+        let gid = v3_group_id(slot, idx.group_shift);
+        let cached = self
+            .v3_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_chunk(gid, slot);
+        if let Some(hit) = cached {
+            return Ok(Some(hit));
+        }
+        let map = self.read_v3_group(idx, gid)?;
+        let res = map.get(&slot).cloned();
+        self.v3_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(gid, map);
+        Ok(res)
+    }
+
+    #[expect(clippy::too_many_lines)]
     fn flush_v2(
         &mut self,
         sync: bool,
@@ -128,72 +260,206 @@ impl PumpFile {
             }
             return Ok(());
         }
-
-        let timestamp = SystemTime::now()
+        let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
+            .map_or(0, |d| d.as_secs());
+        let gshift = V3_GROUP_SHIFT;
+        let gcount = v3_group_count(gshift);
+        let mut entries = vec![V3GroupEntry::default(); gcount];
+        let mut bodies: Vec<Vec<u8>> = vec![Vec::new(); gcount];
+        let mut presence = [0u8; PRESENCE_BYTES_V3];
 
-        // Start from any existing persisted chunks (either v2 or v1 if upgrading).
-        let mut merged: FxHashMap<usize, (u64, Bytes)> = if self.v2_chunks.get().is_some()
-            || (self.file.is_some() && self.offsets.iter().all(|&o| o == 0))
+        if let Some(old) = self.v3_index.clone()
+            && old.group_shift == gshift
+            && let Some(old_f) = &self.file
         {
-            self.load_v2_map()
-                .map_err(|e| std::io::Error::other(format!("{e:?}")))?
-                .clone()
-        } else {
-            let mut m = FxHashMap::default();
-            for index in 0..CHUNK_COUNT {
-                if self.offsets[index] != 0
-                    && let Some(raw) = self
-                        .read_v1_chunk(index)
-                        .map_err(|e| std::io::Error::other(format!("{e:?}")))?
-                {
-                    let payload = Self::decode_chunk(raw)
-                        .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
-                    let ts = self.saved_v1_timestamp(index).unwrap_or(0);
-                    m.insert(index, (ts, payload));
+            presence = old.presence;
+            let mut dirty = vec![false; gcount];
+            for &s in self.staged.keys().chain(self.v2_deleted.iter()) {
+                if s < CHUNK_COUNT {
+                    dirty[v3_group_id(s, gshift)] = true;
                 }
             }
-            m
+            for gid in 0..gcount {
+                if !dirty[gid] {
+                    let e = old.groups[gid];
+                    if e.chunk_count > 0 {
+                        let mut raw = vec![0u8; e.compressed_len as usize];
+                        read_exact_at(old_f, &mut raw, e.offset)?;
+                        entries[gid] = e;
+                        bodies[gid] = raw;
+                    }
+                    continue;
+                }
+                let mut m = if old.groups[gid].chunk_count > 0 {
+                    let cached = self
+                        .v3_cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_group_cloned(gid);
+                    match cached {
+                        Some(c) => c,
+                        None => self
+                            .read_v3_group(&old, gid)
+                            .map_err(|e| std::io::Error::other(format!("{e:?}")))?,
+                    }
+                } else {
+                    FxHashMap::default()
+                };
+                for &s in &self.v2_deleted {
+                    if s < CHUNK_COUNT && v3_group_id(s, gshift) == gid {
+                        m.remove(&s);
+                        presence[s >> 3] &= !(1u8 << (s & 7));
+                    }
+                }
+                for (&s, enc) in &self.staged {
+                    if s < CHUNK_COUNT && v3_group_id(s, gshift) == gid {
+                        let p = Self::decode_chunk(enc.clone())
+                            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+                        m.insert(s, (ts, p));
+                        presence[s >> 3] |= 1u8 << (s & 7);
+                    }
+                }
+                if !m.is_empty() {
+                    let mut ch: Vec<V2Chunk> = m
+                        .into_iter()
+                        .map(|(s, (t, p))| V2Chunk {
+                            index: s as u16,
+                            timestamp: t,
+                            payload: p,
+                        })
+                        .collect();
+                    ch.sort_unstable_by_key(|c| c.index);
+                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
+                    entries[gid] = V3GroupEntry {
+                        offset: 0,
+                        compressed_len: body.len() as u32,
+                        chunk_count: ch.len() as u16,
+                        codec,
+                        checksum: csum,
+                    };
+                    bodies[gid] = body;
+                }
+            }
+        } else {
+            let mut m: FxHashMap<usize, (u64, Bytes)> = if let Some(old) = self.v3_index.clone() {
+                let mut all = FxHashMap::default();
+                for gid in 0..old.groups.len() {
+                    if old.groups[gid].chunk_count > 0 {
+                        all.extend(
+                            self.read_v3_group(&old, gid)
+                                .map_err(|e| std::io::Error::other(format!("{e:?}")))?,
+                        );
+                    }
+                }
+                all
+            } else if self.v2_chunks.get().is_some()
+                || (self.file.is_some() && self.offsets.iter().all(|&o| o == 0))
+            {
+                self.load_v2_map()
+                    .map_err(|e| std::io::Error::other(format!("{e:?}")))?
+                    .clone()
+            } else {
+                let mut all = FxHashMap::default();
+                for i in 0..CHUNK_COUNT {
+                    if self.offsets[i] != 0
+                        && self.lengths[i] != 0
+                        && !self.v2_deleted.contains(&i)
+                        && !self.staged.contains_key(&i)
+                    {
+                        let t = self.saved_v1_timestamp(i).unwrap_or(0);
+                        if let Ok(Some(r)) = self.read_v1_chunk(i)
+                            && let Ok(p) = Self::decode_chunk(r)
+                        {
+                            all.insert(i, (t, p));
+                        }
+                    }
+                }
+                all
+            };
+            for &i in &self.v2_deleted {
+                m.remove(&i);
+            }
+            for (&i, enc) in &self.staged {
+                let p = Self::decode_chunk(enc.clone())
+                    .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+                m.insert(i, (ts, p));
+            }
+            let mut buckets: Vec<Vec<V2Chunk>> = vec![Vec::new(); gcount];
+            for (s, (t, p)) in m {
+                if s < CHUNK_COUNT {
+                    presence[s >> 3] |= 1u8 << (s & 7);
+                    buckets[v3_group_id(s, gshift)].push(V2Chunk {
+                        index: s as u16,
+                        timestamp: t,
+                        payload: p,
+                    });
+                }
+            }
+            for gid in 0..gcount {
+                let ch = &mut buckets[gid];
+                if !ch.is_empty() {
+                    ch.sort_unstable_by_key(|c| c.index);
+                    let (codec, csum, body) = pump_v2::encode_v3_group(ch)?;
+                    entries[gid] = V3GroupEntry {
+                        offset: 0,
+                        compressed_len: body.len() as u32,
+                        chunk_count: ch.len() as u16,
+                        codec,
+                        checksum: csum,
+                    };
+                    bodies[gid] = body;
+                }
+            }
+        }
+
+        let mut cursor =
+            (HEADER_BYTES_V3 + PRESENCE_BYTES_V3 + gcount * GROUP_ENTRY_BYTES_V3) as u64;
+        for entry in &mut entries {
+            if entry.chunk_count > 0 {
+                entry.offset = cursor;
+                cursor += u64::from(entry.compressed_len);
+            }
+        }
+        let new_idx = V3RegionIndex {
+            region_x: self.region.x,
+            region_z: self.region.y,
+            group_shift: gshift,
+            presence,
+            groups: entries,
         };
-
-        for &index in &self.v2_deleted {
-            merged.remove(&index);
-        }
-        for (&index, encoded) in &self.staged {
-            let payload = Self::decode_chunk(encoded.clone())
-                .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
-            merged.insert(index, (timestamp, payload));
-        }
-
-        let mut chunks: Vec<V2Chunk> = merged
-            .iter()
-            .map(|(&index, (ts, payload))| V2Chunk {
-                index: index as u16,
-                timestamp: *ts,
-                payload: payload.clone(),
-            })
-            .collect();
-        chunks.sort_unstable_by_key(|c| c.index);
-
-        let bytes = pump_v2::encode_region(self.region.x, self.region.y, &chunks)?;
+        let hdr = pump_v2::encode_v3_header_and_index(&new_idx);
         let parent = self.path.parent().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent")
         })?;
         std::fs::create_dir_all(parent)?;
-        // Drop existing file handle before atomic replace on Windows.
         self.file = None;
         let mut temp = NamedTempFile::new_in(parent)?;
-        std::io::Write::write_all(temp.as_file_mut(), &bytes)?;
+        {
+            let f = temp.as_file_mut();
+            std::io::Write::write_all(f, &hdr)?;
+            for b in &bodies {
+                if !b.is_empty() {
+                    std::io::Write::write_all(f, b)?;
+                }
+            }
+        }
         if sync {
             sync_file(temp.as_file())?;
         }
         let persisted = temp.persist(&self.path).map_err(|e| e.error)?;
+        if sync {
+            sync_parent_dir(parent)?;
+        }
         self.file = Some(persisted);
-        self.file_len = bytes.len() as u64;
+        self.file_len = cursor;
         self.offsets.fill(0);
         self.lengths.fill(0);
-        // Release decoded chunk cache after flushing to disk so idle regions hold ~0 RAM.
+        self.v3_index = Some(new_idx);
+        self.v3_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.v2_chunks = OnceLock::new();
         self.staged.clear();
         self.v2_deleted.clear();
@@ -395,8 +661,8 @@ impl RegionFile for PumpFile {
     type Encoded = Bytes;
     type Raw = Bytes;
 
-    // Writes only touch the changed chunks, so there is nothing to gain from waiting.
-    const FLUSH_DELAY: Duration = Duration::ZERO;
+    // Batch solid v2 region rewrites so adjacent chunk saves share one columnar encode.
+    const FLUSH_DELAY: Duration = Duration::from_secs(30);
     const CACHE_CAPACITY: usize = 64;
 
     fn file_name(region: Vector2<i32>) -> String {
@@ -415,7 +681,9 @@ impl RegionFile for PumpFile {
             staged: FxHashMap::default(),
             inexact_header: false,
             unsynced: false,
-            v2_solid: false,
+            v2_solid: true,
+            v3_index: None,
+            v3_cache: Mutex::new(V3GroupCache::default()),
             v2_chunks: OnceLock::new(),
             v2_deleted: FxHashSet::default(),
         };
@@ -436,6 +704,30 @@ impl RegionFile for PumpFile {
         if file_len >= 8 {
             let mut sig = [0u8; 8];
             read_exact_at(&file, &mut sig, 0).map_err(ChunkReadingError::IoError)?;
+            if sig == SIGNATURE_V3 {
+                if file_len < (HEADER_BYTES_V3 + PRESENCE_BYTES_V3) as u64 {
+                    return Err(ChunkReadingError::InvalidHeader);
+                }
+                let mut raw_h = [0u8; HEADER_BYTES_V3];
+                read_exact_at(&file, &mut raw_h, 0).map_err(ChunkReadingError::IoError)?;
+                let gshift = raw_h[16];
+                if !(2..=5).contains(&gshift) {
+                    return Err(ChunkReadingError::InvalidHeader);
+                }
+                let tlen = PRESENCE_BYTES_V3 + v3_group_count(gshift) * GROUP_ENTRY_BYTES_V3;
+                if file_len < (HEADER_BYTES_V3 + tlen) as u64 {
+                    return Err(ChunkReadingError::InvalidHeader);
+                }
+                let mut raw_t = vec![0u8; tlen];
+                read_exact_at(&file, &mut raw_t, HEADER_BYTES_V3 as u64)
+                    .map_err(ChunkReadingError::IoError)?;
+                let idx = pump_v2::parse_v3_header_and_index(&raw_h, &raw_t, file_len)?;
+                this.v2_solid = true;
+                this.v3_index = Some(idx);
+                this.file = Some(file);
+                this.file_len = file_len;
+                return Ok(this);
+            }
             if sig == SIGNATURE_V2 {
                 if file_len < HEADER_BYTES_V2 as u64 {
                     return Err(ChunkReadingError::InvalidHeader);
@@ -458,6 +750,7 @@ impl RegionFile for PumpFile {
         if header[..SIGNATURE.len()] != SIGNATURE {
             return Err(ChunkReadingError::InvalidHeader);
         }
+        this.v2_solid = false;
 
         let mut table = &header[SECTOR_BYTES..];
         for index in 0..CHUNK_COUNT {
@@ -493,6 +786,9 @@ impl RegionFile for PumpFile {
         if self.v2_deleted.contains(&index) {
             return false;
         }
+        if let Some(v3) = &self.v3_index {
+            return v3.has_slot(index);
+        }
         if self.v2_solid {
             return self.load_v2_map().is_ok_and(|map| map.contains_key(&index));
         }
@@ -504,7 +800,11 @@ impl RegionFile for PumpFile {
             if self.staged.contains_key(&index) || self.v2_deleted.contains(&index) {
                 return None;
             }
-            let ts = self.load_v2_map().ok()?.get(&index)?.0;
+            let ts = if self.v3_index.is_some() {
+                self.read_v3_slot(index).ok()??.0
+            } else {
+                self.load_v2_map().ok()?.get(&index)?.0
+            };
             return (ts != 0).then_some(ts);
         }
         self.saved_v1_timestamp(index)
@@ -513,8 +813,12 @@ impl RegionFile for PumpFile {
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         let was_staged = self.staged.remove(&index).is_some();
         if self.v2_solid {
-            let existed = self.load_v2_map().is_ok_and(|map| map.contains_key(&index))
-                && !self.v2_deleted.contains(&index);
+            let existed = if let Some(v3) = &self.v3_index {
+                v3.has_slot(index) && !self.v2_deleted.contains(&index)
+            } else {
+                self.load_v2_map().is_ok_and(|map| map.contains_key(&index))
+                    && !self.v2_deleted.contains(&index)
+            };
             if existed {
                 self.v2_deleted.insert(index);
                 self.flush_v2(false, File::sync_data)?;
@@ -557,16 +861,21 @@ impl RegionFile for PumpFile {
             return Ok(None);
         }
         if self.v2_solid {
-            let map = self.load_v2_map()?;
-            let Some((_, payload)) = map.get(&index) else {
-                return Ok(None);
+            let payload = if self.v3_index.is_some() {
+                let Some((_, p)) = self.read_v3_slot(index)? else {
+                    return Ok(None);
+                };
+                p
+            } else {
+                let map = self.load_v2_map()?;
+                let Some((_, p)) = map.get(&index) else {
+                    return Ok(None);
+                };
+                p.clone()
             };
-            // Return a lightweight raw-wrapped frame (uncompressed_len + checksum + raw tag)
-            // OR encode via v1 frame? Even cleaner: prefix with V2_RAW_FRAME_MAGIC so
-            // `decode_chunk` is zero-copy O(1) without re-compressing!
             let mut framed = Vec::with_capacity(4 + payload.len());
             framed.extend_from_slice(&V2_PASSTHROUGH_MAGIC);
-            framed.extend_from_slice(payload);
+            framed.extend_from_slice(&payload);
             return Ok(Some(framed.into()));
         }
         self.read_v1_chunk(index)
@@ -651,5 +960,65 @@ impl RegionFile for PumpFile {
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
         self.flush_with_sync(sync, File::sync_data)
+    }
+}
+
+#[cfg(test)]
+mod v3_tests {
+    use super::*;
+
+    #[test]
+    fn v3_indexed_groups_round_trip_incremental_flush_and_corruption_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let slot_a = 0usize;
+        let slot_b = 8 + 8 * 32;
+        let pa = Bytes::from_static(b"chunk-payload-group-0-initial");
+        let pb = Bytes::from_static(b"chunk-payload-group-5-untouched");
+        let mut r = PumpFile::open_v2(&path, Vector2::new(0, 0)).unwrap();
+        r.stage_chunk(slot_a, PumpFile::encode_chunk(pa.clone(), &()).unwrap());
+        r.stage_chunk(slot_b, PumpFile::encode_chunk(pb.clone(), &()).unwrap());
+        r.flush(true).unwrap();
+        drop(r);
+
+        assert_eq!(&std::fs::read(&path).unwrap()[..8], &SIGNATURE_V3);
+
+        let mut r = PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        assert!(r.has_chunk(slot_a) && r.has_chunk(slot_b) && !r.has_chunk(1));
+        assert_eq!(
+            PumpFile::decode_chunk(r.read_chunk(slot_a).unwrap().unwrap()).unwrap(),
+            pa
+        );
+        assert_eq!(
+            PumpFile::decode_chunk(r.read_chunk(slot_b).unwrap().unwrap()).unwrap(),
+            pb
+        );
+        let pa2 = Bytes::from_static(b"chunk-payload-group-0-updated");
+        r.stage_chunk(slot_a, PumpFile::encode_chunk(pa2.clone(), &()).unwrap());
+        r.flush(true).unwrap();
+        drop(r);
+
+        let r2 = PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        assert_eq!(
+            PumpFile::decode_chunk(r2.read_chunk(slot_a).unwrap().unwrap()).unwrap(),
+            pa2
+        );
+        assert_eq!(
+            PumpFile::decode_chunk(r2.read_chunk(slot_b).unwrap().unwrap()).unwrap(),
+            pb
+        );
+        let g0 = r2.v3_index.as_ref().unwrap().groups[v3_group_id(slot_a, V3_GROUP_SHIFT)];
+        drop(r2);
+
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[g0.offset as usize] ^= 0xFF;
+        std::fs::write(&path, &raw).unwrap();
+
+        let r3 = PumpFile::open(&path, Vector2::new(0, 0)).unwrap();
+        assert!(r3.read_chunk(slot_a).is_err());
+        assert_eq!(
+            PumpFile::decode_chunk(r3.read_chunk(slot_b).unwrap().unwrap()).unwrap(),
+            pb
+        );
     }
 }
