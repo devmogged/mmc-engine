@@ -5531,8 +5531,12 @@ impl LivingEntity {
             let fall_location = FallLocation::get_current_fall_location(self, &world);
             let fall_distance = self.entity.fall_distance.load();
 
-            self.cold_mut(|cold| {
-                cold.combat_tracker.record_damage(
+            self.cold
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(Box::default)
+                .combat_tracker
+                .record_damage(
                     current_tick,
                     self.health.load() > 0.0 && !self.dead.load(Relaxed),
                     fall_distance,
@@ -5542,7 +5546,6 @@ impl LivingEntity {
                     source,
                     cause,
                 );
-            });
         }
         (dmg_to_health, absorbed_damage)
     }
