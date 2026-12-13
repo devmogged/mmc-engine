@@ -3857,12 +3857,10 @@ impl LivingEntity {
         let cold = cold_guard.as_deref_mut()?;
         let hidden = cold.hidden_effects.get_mut(&effect_type)?;
         hidden.iter_mut().for_each(tick_down_duration);
-        let downgraded = if effect.duration == 0 && !hidden.is_empty() {
+        let downgraded = (effect.duration == 0 && !hidden.is_empty()).then(|| {
             *effect = hidden.remove(0);
-            Some(effect.clone())
-        } else {
-            None
-        };
+            effect.clone()
+        });
         if hidden.is_empty() {
             cold.hidden_effects.remove(&effect_type);
         }
@@ -3928,7 +3926,7 @@ impl LivingEntity {
                 continue;
             }
 
-            let mut downgraded = None;
+            let downgraded;
             let mut resent = None;
             let mut expired = false;
             {
