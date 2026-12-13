@@ -34,7 +34,7 @@ use crate::{
 
 pub const RESIDENT_VIEW_DISTANCE_CAP: u16 = 32;
 pub const MAX_HORIZON_VIEW_DISTANCE: u16 = 2048;
-pub const MAX_HORIZON_IN_FLIGHT: usize = 2;
+pub const MAX_HORIZON_IN_FLIGHT: usize = 4;
 const MAX_SENT_DISCS: usize = 8;
 
 #[must_use]

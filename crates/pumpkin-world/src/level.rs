@@ -558,8 +558,6 @@ impl Level {
         self: &Arc<Self>,
         coords: Vec<Vector2<i32>>,
     ) -> Vec<(Vector2<i32>, SyncChunk)> {
-        use rayon::prelude::*;
-
         if coords.is_empty() {
             return Vec::new();
         }
@@ -607,24 +605,12 @@ impl Level {
             let lighting_config = self.lighting_config;
 
             if let Ok(generated) = tokio::task::spawn_blocking(move || {
-                missing
-                    .into_par_iter()
-                    .filter_map(|pos| {
-                        let chunk =
-                            crate::chunk_system::generation::generate_single_chunk_with_lighting(
-                                &generator,
-                                portal.as_ref(),
-                                &lighting_config,
-                                pos.x,
-                                pos.y,
-                                crate::chunk_system::StagedChunkEnum::Full,
-                            );
-                        match chunk {
-                            crate::chunk_system::Chunk::Level(data) => Some((pos, data)),
-                            crate::chunk_system::Chunk::Proto(_) => None,
-                        }
-                    })
-                    .collect::<Vec<_>>()
+                crate::chunk_system::generation::generate_tile_with_lighting(
+                    &generator,
+                    portal.as_ref(),
+                    &lighting_config,
+                    &missing,
+                )
             })
             .await
                 && !generated.is_empty()
