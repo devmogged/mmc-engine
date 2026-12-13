@@ -104,26 +104,24 @@ impl BlockBehaviour for BrushableBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         if let Some(be) = args.world.get_block_entity(args.position)
             && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
-        {
-            if let Ok(prev_hits) =
+            && let Ok(prev_hits) =
                 brush_be
                     .hits
                     .fetch_update(Ordering::AcqRel, Ordering::Acquire, |h| {
                         (h > 0).then_some(h - 1)
                     })
-            {
-                let hits = prev_hits - 1;
-                let state = args.world.get_block_state(args.position);
-                let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
-                let new_dusted = (hits as u8).min(3);
-                if props.dusted != new_dusted {
-                    props.dusted = new_dusted;
-                    args.world.set_block_state(
-                        args.position,
-                        props.to_state_id(args.block),
-                        BlockFlags::NOTIFY_ALL,
-                    );
-                }
+        {
+            let hits = prev_hits - 1;
+            let state = args.world.get_block_state(args.position);
+            let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
+            let new_dusted = (hits as u8).min(3);
+            if props.dusted != new_dusted {
+                props.dusted = new_dusted;
+                args.world.set_block_state(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_ALL,
+                );
             }
         }
 
