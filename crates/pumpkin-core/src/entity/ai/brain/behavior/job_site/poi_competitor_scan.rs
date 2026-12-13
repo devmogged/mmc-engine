@@ -37,8 +37,25 @@ pub fn create() -> OneShot {
             if tick.world.job_site_claimant_count(&pos) <= 1 {
                 return true;
             }
-            let poi_type = tick.world.poi_get_type(&pos.pos);
-            let Some(poi_type) = poi_type else {
+            let self_id = tick.mob.get_entity().entity_id;
+            let has_candidate =
+                tick.state
+                    .get(types::NEAREST_LIVING_ENTITIES)
+                    .is_some_and(|entities| {
+                        entities.iter().any(|entity| {
+                            entity.get_entity().entity_id != self_id
+                                && entity
+                                    .cast_any()
+                                    .downcast_ref::<VillagerEntity>()
+                                    .is_some_and(|nearby| {
+                                        nearby.mob_entity.cached_job_site() == Some(pos)
+                                    })
+                        })
+                    });
+            if !has_candidate {
+                return true;
+            }
+            let Some(poi_type) = tick.world.poi_get_type(&pos.pos) else {
                 return true;
             };
             let competitors = {
@@ -48,7 +65,7 @@ pub fn create() -> OneShot {
                 entities
                     .iter()
                     .filter(|entity| {
-                        if entity.get_entity().entity_id == tick.mob.get_entity().entity_id {
+                        if entity.get_entity().entity_id == self_id {
                             return false;
                         }
                         if !entity

@@ -1,9 +1,12 @@
+use pumpkin_data::BlockStateId;
 use pumpkin_data::{
     Block, BlockState,
     fluid::Fluid,
     tag::{self, Taggable},
 };
-use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{
+    boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
+};
 
 use crate::{
     entity::ai::pathfinder::{
@@ -19,9 +22,99 @@ use std::sync::Arc;
 
 const MAX_RETAINED_COLLISION_CAP: usize = 512;
 
+const PATH_TYPE_LUT_LEN: usize = 32768;
+
+struct PathTypeLut {
+    registry_ptr: usize,
+    overlay_gen: u64,
+    /// 0 = uncomputed, otherwise `(PathType as u8) + 1`.
+    entries: Vec<u8>,
+}
+
+impl PathTypeLut {
+    const fn empty() -> Self {
+        Self {
+            registry_ptr: 0,
+            overlay_gen: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_fresh(&mut self, registry_ptr: usize, overlay_gen: u64) {
+        if self.registry_ptr != registry_ptr || self.overlay_gen != overlay_gen {
+            self.registry_ptr = registry_ptr;
+            self.overlay_gen = overlay_gen;
+            if self.entries.len() == PATH_TYPE_LUT_LEN {
+                self.entries.fill(0);
+            } else {
+                self.entries = vec![0u8; PATH_TYPE_LUT_LEN];
+            }
+        }
+    }
+}
+
+#[inline]
+const fn path_type_from_u8(v: u8) -> PathType {
+    match v {
+        0 => PathType::Blocked,
+        1 => PathType::Open,
+        2 => PathType::Walkable,
+        3 => PathType::WalkableDoor,
+        4 => PathType::Trapdoor,
+        5 => PathType::PowderSnow,
+        6 => PathType::DangerPowderSnow,
+        7 => PathType::Fence,
+        8 => PathType::Lava,
+        9 => PathType::Water,
+        10 => PathType::WaterBorder,
+        11 => PathType::Rail,
+        12 => PathType::UnpassableRail,
+        13 => PathType::DangerFire,
+        14 => PathType::DamageFire,
+        15 => PathType::DangerOther,
+        16 => PathType::DamageOther,
+        17 => PathType::DoorOpen,
+        18 => PathType::DoorWoodClosed,
+        19 => PathType::DoorIronClosed,
+        20 => PathType::Breach,
+        21 => PathType::Leaves,
+        22 => PathType::StickyHoney,
+        23 => PathType::Cocoa,
+        24 => PathType::DamageCautious,
+        25 => PathType::DangerTrapdoor,
+        _ => PathType::BigMobsCloseToDanger,
+    }
+}
+
+#[inline]
+const fn is_neighbor_danger(pt: PathType) -> bool {
+    matches!(
+        pt,
+        PathType::DamageOther
+            | PathType::DamageFire
+            | PathType::Lava
+            | PathType::Water
+            | PathType::DamageCautious
+    )
+}
+
+#[inline]
+const fn map_neighbor_danger(pt: PathType) -> Option<PathType> {
+    match pt {
+        PathType::DamageOther => Some(PathType::DangerOther),
+        PathType::DamageFire | PathType::Lava => Some(PathType::DangerFire),
+        PathType::Water => Some(PathType::WaterBorder),
+        PathType::DamageCautious => Some(PathType::DamageCautious),
+        _ => None,
+    }
+}
+
 thread_local! {
     static COLLISION_CACHE_SCRATCH: RefCell<FxHashMap<[u64; 6], bool>> =
         RefCell::new(FxHashMap::default());
+    static STATE_PATH_TYPE_LUT: RefCell<PathTypeLut> =
+        const { RefCell::new(PathTypeLut::empty()) };
 }
 
 fn take_collision_cache_scratch() -> FxHashMap<[u64; 6], bool> {
@@ -106,10 +199,37 @@ impl PathfindingContext {
         pt
     }
 
+    #[inline]
+    #[must_use]
+    pub fn path_type_for_state(&self, state_id: BlockStateId) -> PathType {
+        let idx = state_id.as_u32() as usize;
+        if idx >= PATH_TYPE_LUT_LEN {
+            return self.compute_path_type_from_state_id(state_id);
+        }
+        let registry_ptr = std::ptr::from_ref(self.world.block_registry.as_ref()) as usize;
+        let overlay_gen = pumpkin_data::tag_overlay::generation();
+        STATE_PATH_TYPE_LUT.with(|cell| {
+            let mut lut = cell.borrow_mut();
+            lut.ensure_fresh(registry_ptr, overlay_gen);
+            let cached = lut.entries[idx];
+            if cached != 0 {
+                return path_type_from_u8(cached - 1);
+            }
+            let pt = self.compute_path_type_from_state_id(state_id);
+            lut.entries[idx] = (pt as u8) + 1;
+            pt
+        })
+    }
+
     #[must_use]
     pub fn compute_path_type_from_state(&self, pos: Vector3<i32>) -> PathType {
         let block_pos = pos.as_blockpos();
         let state_id = self.world.get_block_state_id(&block_pos);
+        self.path_type_for_state(state_id)
+    }
+
+    #[must_use]
+    fn compute_path_type_from_state_id(&self, state_id: BlockStateId) -> PathType {
         let block = Block::from_state_id(state_id);
         let state = BlockState::from_id(state_id);
 
@@ -197,7 +317,11 @@ impl PathfindingContext {
             };
         }
 
-        if !self.is_pathfindable(&block_pos, PathComputationType::Land) {
+        if !self
+            .world
+            .block_registry
+            .is_pathfindable(block, state, PathComputationType::Land)
+        {
             return PathType::Blocked;
         }
 
@@ -235,6 +359,67 @@ impl PathfindingContext {
         pos: Vector3<i32>,
         fallback: PathType,
     ) -> PathType {
+        let rx = pos.x & 15;
+        let rz = pos.z & 15;
+        if (1..=14).contains(&rx) && (1..=14).contains(&rz) {
+            let chunk_coord = Vector2::new(pos.x >> 4, pos.z >> 4);
+            if let Some(result) = self.world.with_cached_chunk(&chunk_coord, |chunk| {
+                let min_y = chunk.section.min_y;
+                let sections = chunk
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let y_lo = pos.y - 1;
+                let y_hi = pos.y + 1;
+                if y_lo >= min_y {
+                    let s_lo = ((y_lo - min_y) >> 4) as usize;
+                    let s_hi = ((y_hi - min_y) >> 4) as usize;
+                    if s_lo == s_hi {
+                        let Some(section) = sections.get(s_lo) else {
+                            return fallback;
+                        };
+                        if !section.any_palette_entry(|sid| {
+                            is_neighbor_danger(self.path_type_for_state(sid))
+                        }) {
+                            return fallback;
+                        }
+                    }
+                }
+                for dy in -1..=1i32 {
+                    let y = pos.y + dy;
+                    if y < min_y {
+                        continue;
+                    }
+                    let sec_idx = ((y - min_y) >> 4) as usize;
+                    let Some(section) = sections.get(sec_idx) else {
+                        continue;
+                    };
+                    if !section
+                        .any_palette_entry(|sid| is_neighbor_danger(self.path_type_for_state(sid)))
+                    {
+                        continue;
+                    }
+                    let ry = ((y - min_y) & 15) as usize;
+                    for dx in -1..=1i32 {
+                        for dz in -1..=1i32 {
+                            if dx == 0 && dz == 0 {
+                                continue;
+                            }
+                            let sid = section.get((rx + dx) as usize, ry, (rz + dz) as usize);
+                            if let Some(danger) = map_neighbor_danger(self.path_type_for_state(sid))
+                            {
+                                return danger;
+                            }
+                        }
+                    }
+                }
+                fallback
+            }) {
+                return result;
+            }
+        }
+
         for dy in -1..=1i32 {
             for dx in -1..=1i32 {
                 for dz in -1..=1i32 {
@@ -248,17 +433,8 @@ impl PathfindingContext {
                         pos.z + dz,
                     ));
 
-                    if neighbor_type == PathType::DamageOther {
-                        return PathType::DangerOther;
-                    }
-                    if neighbor_type == PathType::DamageFire || neighbor_type == PathType::Lava {
-                        return PathType::DangerFire;
-                    }
-                    if neighbor_type == PathType::Water {
-                        return PathType::WaterBorder;
-                    }
-                    if neighbor_type == PathType::DamageCautious {
-                        return PathType::DamageCautious;
+                    if let Some(danger) = map_neighbor_danger(neighbor_type) {
+                        return danger;
                     }
                 }
             }

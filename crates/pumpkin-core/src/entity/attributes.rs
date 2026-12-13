@@ -506,6 +506,7 @@ use std::sync::{LockResult, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 /// Lazy, lock-free-on-unmodified-reads attribute storage for `LivingEntity`.
 pub struct LazyAttributes {
     defaults: &'static [(Attributes, f64)],
+    default_mask: u64,
     initialized: AtomicBool,
     dirty: AtomicBool,
     inner: RwLock<FxHashMap<u8, AttributeInstance>>,
@@ -514,8 +515,15 @@ pub struct LazyAttributes {
 impl LazyAttributes {
     #[must_use]
     pub fn new(defaults: &'static [(Attributes, f64)]) -> Self {
+        let mut default_mask = 0u64;
+        for (attr, _) in defaults {
+            if attr.id < 64 {
+                default_mask |= 1u64 << attr.id;
+            }
+        }
         Self {
             defaults,
+            default_mask,
             initialized: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             inner: RwLock::new(FxHashMap::default()),
@@ -525,6 +533,9 @@ impl LazyAttributes {
     #[inline]
     #[must_use]
     pub fn default_base(&self, attribute: &Attributes) -> f64 {
+        if attribute.id < 64 && (self.default_mask & (1u64 << attribute.id)) == 0 {
+            return attribute.default_value;
+        }
         self.defaults
             .iter()
             .find(|a| a.0.id == attribute.id)

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::tag::{RegistryKey, get_tag_ids};
 
@@ -19,6 +19,28 @@ struct Overlay {
 
 static HAS_ADDED: AtomicBool = AtomicBool::new(false);
 static HAS_REMOVED: AtomicBool = AtomicBool::new(false);
+static ADDED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
+static REMOVED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
+static OVERLAY_GEN: AtomicU64 = AtomicU64::new(0);
+const BITSET_WORDS: usize = 64; // covers IDs 0..4096
+const BITSET_LIMIT: u16 = (BITSET_WORDS * 64) as u16;
+static BLOCK_ADDED_BITS: [AtomicU64; BITSET_WORDS] = [const { AtomicU64::new(0) }; BITSET_WORDS];
+static ITEM_ADDED_BITS: [AtomicU64; BITSET_WORDS] = [const { AtomicU64::new(0) }; BITSET_WORDS];
+static BLOCK_ADDED_OVERFLOW: AtomicBool = AtomicBool::new(false);
+static ITEM_ADDED_OVERFLOW: AtomicBool = AtomicBool::new(false);
+
+/// Monotonic generation bumped on every overlay update, for derived caches.
+#[must_use]
+#[inline]
+pub fn generation() -> u64 {
+    OVERLAY_GEN.load(Ordering::Acquire)
+}
+
+#[inline]
+const fn key_bit(key: RegistryKey) -> u32 {
+    let idx = key as u32;
+    if idx < 32 { 1u32 << idx } else { 0 }
+}
 static EXTRA: RwLock<Option<Overlay>> = RwLock::new(None);
 static ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
 static ENCHANTMENT_SUPPORT: RwLock<Option<HashMap<String, HashMap<String, bool>>>> =
@@ -211,6 +233,40 @@ pub fn set_with_removals(
     tag_to_id.shrink_to_fit();
     let has_added = !memberships.is_empty();
     let has_removed = !removed.is_empty();
+    let mut added_key_mask = 0u32;
+    let mut removed_key_mask = 0u32;
+    let mut block_bits = [0u64; BITSET_WORDS];
+    let mut item_bits = [0u64; BITSET_WORDS];
+    let mut block_overflow = false;
+    let mut item_overflow = false;
+    for &(key, id) in memberships.keys() {
+        added_key_mask |= key_bit(key);
+        match key {
+            RegistryKey::Block => {
+                if id < BITSET_LIMIT {
+                    block_bits[(id >> 6) as usize] |= 1u64 << (id & 63);
+                } else {
+                    block_overflow = true;
+                }
+            }
+            RegistryKey::Item => {
+                if id < BITSET_LIMIT {
+                    item_bits[(id >> 6) as usize] |= 1u64 << (id & 63);
+                } else {
+                    item_overflow = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    for &(key, _) in removed.keys() {
+        removed_key_mask |= key_bit(key);
+    }
+    // Conservatively route concurrent readers through EXTRA.read() while swapping.
+    BLOCK_ADDED_OVERFLOW.store(true, Ordering::Release);
+    ITEM_ADDED_OVERFLOW.store(true, Ordering::Release);
+    ADDED_KEY_MASK.store(u32::MAX, Ordering::Release);
+    REMOVED_KEY_MASK.store(u32::MAX, Ordering::Release);
     *EXTRA
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Overlay {
@@ -219,14 +275,29 @@ pub fn set_with_removals(
         block_tags,
         removed,
     });
+    for (slot, bits) in BLOCK_ADDED_BITS.iter().zip(block_bits) {
+        slot.store(bits, Ordering::Relaxed);
+    }
+    for (slot, bits) in ITEM_ADDED_BITS.iter().zip(item_bits) {
+        slot.store(bits, Ordering::Relaxed);
+    }
+    BLOCK_ADDED_OVERFLOW.store(block_overflow, Ordering::Release);
+    ITEM_ADDED_OVERFLOW.store(item_overflow, Ordering::Release);
+    ADDED_KEY_MASK.store(added_key_mask, Ordering::Release);
+    REMOVED_KEY_MASK.store(removed_key_mask, Ordering::Release);
     HAS_ADDED.store(has_added, Ordering::Release);
     HAS_REMOVED.store(has_removed, Ordering::Release);
+    OVERLAY_GEN.fetch_add(1, Ordering::Release);
 }
 
 /// Whether a datapack removed a generated membership.
 #[must_use]
 pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
     if !HAS_REMOVED.load(Ordering::Acquire) {
+        return false;
+    }
+    let bit = key_bit(key);
+    if bit != 0 && (REMOVED_KEY_MASK.load(Ordering::Acquire) & bit) == 0 {
         return false;
     }
     EXTRA
@@ -246,6 +317,31 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
 pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
     if !HAS_ADDED.load(Ordering::Acquire) {
         return false;
+    }
+    let bit = key_bit(key);
+    if bit != 0 && (ADDED_KEY_MASK.load(Ordering::Acquire) & bit) == 0 {
+        return false;
+    }
+    match key {
+        RegistryKey::Block
+            if id < BITSET_LIMIT
+                && !BLOCK_ADDED_OVERFLOW.load(Ordering::Acquire)
+                && (BLOCK_ADDED_BITS[(id >> 6) as usize].load(Ordering::Relaxed)
+                    & (1u64 << (id & 63)))
+                    == 0 =>
+        {
+            return false;
+        }
+        RegistryKey::Item
+            if id < BITSET_LIMIT
+                && !ITEM_ADDED_OVERFLOW.load(Ordering::Acquire)
+                && (ITEM_ADDED_BITS[(id >> 6) as usize].load(Ordering::Relaxed)
+                    & (1u64 << (id & 63)))
+                    == 0 =>
+        {
+            return false;
+        }
+        _ => {}
     }
     EXTRA
         .read()

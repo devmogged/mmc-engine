@@ -115,7 +115,7 @@ impl PathTypeCache {
 
     fn insert_internal(&mut self, pos: Vector3<i32>, key: i64, index: usize, path_type: PathType) {
         let entry = &mut self.entries[index];
-        if entry.stamp != self.generation || entry.key != key {
+        if entry.stamp != self.generation || entry.key == key {
             entry.key = key;
             entry.stamp = self.generation;
             entry.path_type = path_type;
