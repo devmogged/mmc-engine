@@ -461,7 +461,7 @@ pub struct VillagerEntity {
     pub last_traded_player: std::sync::Mutex<Option<Uuid>>,
     pub trading_player: std::sync::Mutex<Option<(Uuid, u8)>>,
     pub is_trading: AtomicBool,
-    pub self_weak: std::sync::Mutex<Option<Weak<Self>>>,
+    pub self_weak: Weak<Self>,
 }
 
 impl VillagerEntity {
@@ -513,7 +513,7 @@ impl VillagerEntity {
         let villager_data = VillagerData::new(VillagerType::Plains, VillagerProfession::None, 1);
         let inventory = std::sync::Mutex::new(Vec::new());
 
-        let villager = Self {
+        let mob_arc = Arc::new_cyclic(|self_weak| Self {
             mob_entity,
             ageable_data: AgeableData::default(),
             villager_data_finalized: AtomicBool::new(false),
@@ -535,13 +535,8 @@ impl VillagerEntity {
             last_traded_player: std::sync::Mutex::new(None),
             trading_player: std::sync::Mutex::new(None),
             is_trading: AtomicBool::new(false),
-            self_weak: std::sync::Mutex::new(None),
-        };
-        let mob_arc = Arc::new(villager);
-        *mob_arc
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&mob_arc));
+            self_weak: self_weak.clone(),
+        });
         // Send initial metadata
         let bedrock_metadata = Self::bedrock_metadata(villager_data, 0);
         mob_arc
@@ -1187,12 +1182,7 @@ impl VillagerEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some()
-            && let Some(villager) = self
-                .self_weak
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .and_then(Weak::upgrade)
+            && let Some(villager) = self.self_weak.upgrade()
         {
             villager.resend_offers_to_trading_player();
         }
@@ -1572,11 +1562,7 @@ impl ScreenHandlerFactory for VillagerEntity {
         player_inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let self_weak = self
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()?;
+        let self_weak = self.self_weak.clone();
         let server_player = player.as_any().downcast_ref::<Player>();
         let player_uuid =
             server_player.map_or_else(uuid::Uuid::nil, |p| p.get_entity().entity_uuid);
@@ -2268,13 +2254,7 @@ impl Mob for VillagerEntity {
             return true;
         }
 
-        let villager = self
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade);
-        if let Some(villager) = villager {
+        if let Some(villager) = self.self_weak.upgrade() {
             villager.open_trading_screen(player);
         }
 

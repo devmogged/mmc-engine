@@ -37,20 +37,19 @@ impl super::Phase for CirclingPhase {
                 let i = dragon.find_closest_node();
                 let mut j = i as i32;
 
-                let mut clockwise = dragon
-                    .holding_pattern_clockwise
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut clockwise = dragon.holding_pattern_clockwise.load(Ordering::Relaxed);
                 if rand::random_range(0..8) == 0 {
-                    *clockwise = !*clockwise;
+                    clockwise = !clockwise;
+                    dragon
+                        .holding_pattern_clockwise
+                        .store(clockwise, Ordering::Relaxed);
                     j = i as i32 + 6;
                 }
-                if *clockwise {
+                if clockwise {
                     j += 1;
                 } else {
                     j -= 1;
                 }
-                drop(clockwise);
 
                 let world = dragon.mob_entity.living_entity.entity.world.load();
                 let crystals_alive = world.dragon_fight.as_ref().is_some_and(|fight| {

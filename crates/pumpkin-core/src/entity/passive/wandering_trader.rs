@@ -234,7 +234,7 @@ pub struct WanderingTraderEntity {
     pub trading_player: std::sync::Mutex<Option<(Uuid, u8)>>,
     pub is_trading: AtomicBool,
     pub ageable_data: AgeableData,
-    self_weak: std::sync::Mutex<Option<Weak<Self>>>,
+    self_weak: Weak<Self>,
 }
 
 impl WanderingTraderEntity {
@@ -242,7 +242,7 @@ impl WanderingTraderEntity {
     #[must_use]
     pub fn new(entity: Entity) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
-        let trader = Self {
+        let mob_arc = Arc::new_cyclic(|self_weak| Self {
             mob_entity,
             despawn_delay: AtomicI32::new(DEFAULT_DESPAWN_DELAY),
             wander_target: std::sync::Mutex::new(None),
@@ -251,13 +251,8 @@ impl WanderingTraderEntity {
             trading_player: std::sync::Mutex::new(None),
             is_trading: AtomicBool::new(false),
             ageable_data: AgeableData::default(),
-            self_weak: std::sync::Mutex::new(None),
-        };
-        let mob_arc = Arc::new(trader);
-        *mob_arc
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&mob_arc));
+            self_weak: self_weak.clone(),
+        });
 
         let mob_weak: Weak<dyn Mob> = {
             let mob_arc: Arc<dyn Mob> = mob_arc.clone();
@@ -642,11 +637,7 @@ impl ScreenHandlerFactory for WanderingTraderEntity {
         player_inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let self_weak = self
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()?;
+        let self_weak = self.self_weak.clone();
         let server_player = player.as_any().downcast_ref::<Player>();
         let player_uuid =
             server_player.map_or_else(uuid::Uuid::nil, |p| p.get_entity().entity_uuid);
@@ -966,13 +957,7 @@ impl Mob for WanderingTraderEntity {
             return true;
         }
 
-        let trader = self
-            .self_weak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade);
-        if let Some(trader) = trader {
+        if let Some(trader) = self.self_weak.upgrade() {
             trader.open_trading_screen(player);
         }
         true
