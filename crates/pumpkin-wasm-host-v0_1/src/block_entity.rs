@@ -1214,39 +1214,19 @@ impl HostJigsawBlockEntity for PluginHostState {
     }
 
     fn get_name(&mut self, res: Resource<JigsawBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self
-            .get(&res)?
-            .name
-            .try_lock()
-            .ok()
-            .map_or_else(String::new, |g| g.clone()))
+        Ok(self.get(&res)?.try_name())
     }
 
     fn get_target(&mut self, res: Resource<JigsawBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self
-            .get(&res)?
-            .target
-            .try_lock()
-            .ok()
-            .map_or_else(String::new, |g| g.clone()))
+        Ok(self.get(&res)?.try_target())
     }
 
     fn get_pool(&mut self, res: Resource<JigsawBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self
-            .get(&res)?
-            .pool
-            .try_lock()
-            .ok()
-            .map_or_else(String::new, |g| g.clone()))
+        Ok(self.get(&res)?.try_pool())
     }
 
     fn get_final_state(&mut self, res: Resource<JigsawBlockEntity>) -> wasmtime::Result<String> {
-        Ok(self
-            .get(&res)?
-            .final_state
-            .try_lock()
-            .ok()
-            .map_or_else(String::new, |g| g.clone()))
+        Ok(self.get(&res)?.try_final_state())
     }
 
     fn get_selection_priority(

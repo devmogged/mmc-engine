@@ -23,13 +23,17 @@ use crate::world::World;
 
 use super::BlockEntity;
 
+pub struct JigsawBlockData {
+    pub name: String,
+    pub target: String,
+    pub pool: String,
+    pub final_state: String,
+    pub joint: JigsawJointType,
+}
+
 pub struct JigsawBlockEntity {
     pub position: BlockPos,
-    pub name: Mutex<String>,
-    pub target: Mutex<String>,
-    pub pool: Mutex<String>,
-    pub final_state: Mutex<String>,
-    pub joint: Mutex<JigsawJointType>,
+    pub data: Mutex<JigsawBlockData>,
     pub selection_priority: AtomicI32,
     pub placement_priority: AtomicI32,
     pub dirty: AtomicBool,
@@ -53,11 +57,13 @@ impl JigsawBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            name: Mutex::new(Self::EMPTY_ID.to_string()),
-            target: Mutex::new(Self::EMPTY_ID.to_string()),
-            pool: Mutex::new(Self::EMPTY_ID.to_string()),
-            final_state: Mutex::new(Self::DEFAULT_FINAL_STATE.to_string()),
-            joint: Mutex::new(JigsawJointType::Rollable),
+            data: Mutex::new(JigsawBlockData {
+                name: Self::EMPTY_ID.to_string(),
+                target: Self::EMPTY_ID.to_string(),
+                pool: Self::EMPTY_ID.to_string(),
+                final_state: Self::DEFAULT_FINAL_STATE.to_string(),
+                joint: JigsawJointType::Rollable,
+            }),
             selection_priority: AtomicI32::new(Self::DEFAULT_SELECTION_PRIORITY),
             placement_priority: AtomicI32::new(Self::DEFAULT_PLACEMENT_PRIORITY),
             dirty: AtomicBool::new(false),
@@ -74,17 +80,46 @@ impl JigsawBlockEntity {
         }
     }
 
+    #[must_use]
+    pub fn try_name(&self) -> String {
+        self.data
+            .try_lock()
+            .ok()
+            .map_or_else(String::new, |g| g.name.clone())
+    }
+
+    #[must_use]
+    pub fn try_target(&self) -> String {
+        self.data
+            .try_lock()
+            .ok()
+            .map_or_else(String::new, |g| g.target.clone())
+    }
+
+    #[must_use]
+    pub fn try_pool(&self) -> String {
+        self.data
+            .try_lock()
+            .ok()
+            .map_or_else(String::new, |g| g.pool.clone())
+    }
+
+    #[must_use]
+    pub fn try_final_state(&self) -> String {
+        self.data
+            .try_lock()
+            .ok()
+            .map_or_else(String::new, |g| g.final_state.clone())
+    }
+
     pub fn generate(&self, world: &Arc<World>, levels: i32, keep_jigsaws: bool) {
-        let pool = self
-            .pool
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let target = self
-            .target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let (pool, target) = {
+            let data = self
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (data.pool.clone(), data.target.clone())
+        };
 
         let (block, block_state) = world.get_block_and_state(&self.position);
         if !JigsawLikeProperties::handles_block_id(block.id) {
@@ -165,30 +200,27 @@ impl BlockEntity for JigsawBlockEntity {
     where
         Self: Sized,
     {
-        let name = Mutex::new(
-            nbt.get_string(Self::NAME)
+        let data = Mutex::new(JigsawBlockData {
+            name: nbt
+                .get_string(Self::NAME)
                 .unwrap_or(Self::EMPTY_ID)
                 .to_string(),
-        );
-        let target = Mutex::new(
-            nbt.get_string(Self::TARGET)
+            target: nbt
+                .get_string(Self::TARGET)
                 .unwrap_or(Self::EMPTY_ID)
                 .to_string(),
-        );
-        let pool = Mutex::new(
-            nbt.get_string(Self::POOL)
+            pool: nbt
+                .get_string(Self::POOL)
                 .unwrap_or(Self::EMPTY_ID)
                 .to_string(),
-        );
-        let final_state = Mutex::new(
-            nbt.get_string(Self::FINAL_STATE)
+            final_state: nbt
+                .get_string(Self::FINAL_STATE)
                 .unwrap_or(Self::DEFAULT_FINAL_STATE)
                 .to_string(),
-        );
-        let joint = Mutex::new(
-            nbt.get_string(Self::JOINT)
+            joint: nbt
+                .get_string(Self::JOINT)
                 .map_or(JigsawJointType::Rollable, JigsawJointType::from_str),
-        );
+        });
         let selection_priority = AtomicI32::new(
             nbt.get_int(Self::SELECTION_PRIORITY)
                 .unwrap_or(Self::DEFAULT_SELECTION_PRIORITY),
@@ -200,11 +232,7 @@ impl BlockEntity for JigsawBlockEntity {
 
         Self {
             position,
-            name,
-            target,
-            pool,
-            final_state,
-            joint,
+            data,
             selection_priority,
             placement_priority,
             dirty: AtomicBool::new(false),
@@ -212,20 +240,12 @@ impl BlockEntity for JigsawBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(name) = self.name.lock() {
-            nbt.put_string(Self::NAME, name.clone());
-        }
-        if let Ok(target) = self.target.lock() {
-            nbt.put_string(Self::TARGET, target.clone());
-        }
-        if let Ok(pool) = self.pool.lock() {
-            nbt.put_string(Self::POOL, pool.clone());
-        }
-        if let Ok(final_state) = self.final_state.lock() {
-            nbt.put_string(Self::FINAL_STATE, final_state.clone());
-        }
-        if let Ok(joint) = self.joint.lock() {
-            nbt.put_string(Self::JOINT, joint.as_str().to_string());
+        if let Ok(data) = self.data.lock() {
+            nbt.put_string(Self::NAME, data.name.clone());
+            nbt.put_string(Self::TARGET, data.target.clone());
+            nbt.put_string(Self::POOL, data.pool.clone());
+            nbt.put_string(Self::FINAL_STATE, data.final_state.clone());
+            nbt.put_string(Self::JOINT, data.joint.as_str().to_string());
         }
         nbt.put_int(
             Self::PLACEMENT_PRIORITY,
@@ -239,12 +259,14 @@ impl BlockEntity for JigsawBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_string(Self::NAME, self.name.try_lock().ok()?.clone());
-        nbt.put_string(Self::TARGET, self.target.try_lock().ok()?.clone());
-        nbt.put_string(Self::POOL, self.pool.try_lock().ok()?.clone());
-        nbt.put_string(Self::FINAL_STATE, self.final_state.try_lock().ok()?.clone());
-        let joint = *self.joint.try_lock().ok()?;
-        nbt.put_string(Self::JOINT, joint.as_str().to_string());
+        {
+            let data = self.data.try_lock().ok()?;
+            nbt.put_string(Self::NAME, data.name.clone());
+            nbt.put_string(Self::TARGET, data.target.clone());
+            nbt.put_string(Self::POOL, data.pool.clone());
+            nbt.put_string(Self::FINAL_STATE, data.final_state.clone());
+            nbt.put_string(Self::JOINT, data.joint.as_str().to_string());
+        }
         nbt.put_int(
             Self::PLACEMENT_PRIORITY,
             self.placement_priority.load(Ordering::SeqCst),
