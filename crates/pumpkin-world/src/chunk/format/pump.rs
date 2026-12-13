@@ -67,8 +67,8 @@ const fn sector_count(byte_len: u32) -> u32 {
 /// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
 /// is updated at offset 0, so a crash at any point leaves every chunk readable in either its old
 /// or its new version.
-const V3_CACHE_MAX_GROUPS: usize = 2;
-const V3_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const V3_CACHE_MAX_GROUPS: usize = 1;
+const V3_CACHE_MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Default)]
 struct V3GroupCache {
@@ -101,6 +101,10 @@ impl V3GroupCache {
             self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
         }
         let bytes: usize = chunks.values().map(|(_, b)| b.len()).sum();
+        if bytes > V3_CACHE_MAX_BYTES {
+            self.clear();
+            return;
+        }
         while !self.entries.is_empty()
             && (self.entries.len() >= V3_CACHE_MAX_GROUPS
                 || self.total_bytes.saturating_add(bytes) > V3_CACHE_MAX_BYTES)
@@ -462,7 +466,9 @@ impl PumpFile {
             .clear();
         self.v2_chunks = OnceLock::new();
         self.staged.clear();
+        self.staged.shrink_to_fit();
         self.v2_deleted.clear();
+        self.v2_deleted.shrink_to_fit();
         self.unsynced = !sync;
         Ok(())
     }
