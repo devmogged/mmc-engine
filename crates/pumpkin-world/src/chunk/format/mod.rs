@@ -1752,9 +1752,10 @@ impl LightContainer {
         if let Some(level) = Self::uniform_level(&data) {
             return Self::Uniform(level);
         }
-        let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
-        boxed.copy_from_slice(&data);
-        Self::Full(boxed)
+        match Box::<[u8; Self::ARRAY_SIZE]>::try_from(data) {
+            Ok(boxed) => Self::Full(boxed),
+            Err(data) => Self::from_bytes(&data),
+        }
     }
 
     fn from_bytes(data: &[u8]) -> Self {
