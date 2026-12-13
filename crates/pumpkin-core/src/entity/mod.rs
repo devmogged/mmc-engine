@@ -2729,7 +2729,7 @@ impl Entity {
     #[must_use]
     pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
         let Some(passengers_lock) = self.passengers_if_present() else {
-            return true;
+            return Vec::new();
         };
         let Ok(passengers) = passengers_lock.try_lock() else {
             return Vec::new();
@@ -3945,7 +3945,7 @@ impl Entity {
             }
         }
         let Some(regions_lock) = self.multipart_regions_if_present() else {
-            return false;
+            return visit(&[], self.last_pos.load());
         };
         let regions = regions_lock
             .read()

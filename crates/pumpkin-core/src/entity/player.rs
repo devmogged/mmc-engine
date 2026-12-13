@@ -6191,7 +6191,7 @@ impl Player {
         use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
         let entity = target.get_entity();
         let Some(regions_lock) = entity.multipart_regions_if_present() else {
-            return None;
+            return;
         };
         let regions = regions_lock
             .read()
