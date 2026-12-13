@@ -73,8 +73,8 @@ impl ToFromWasmEvent for ChunkLoad {
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         let world = consume_world(state, &data.target_world);
-        let chunk_data =
-            pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z, 24, -64);
+        let mut chunk_data = pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z);
+        chunk_data.status = pumpkin_data::chunk::ChunkStatus::Empty;
         Self {
             world,
             chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
@@ -106,8 +106,8 @@ impl ToFromWasmEvent for ChunkSave {
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         let world = consume_world(state, &data.target_world);
-        let chunk_data =
-            pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z, 24, -64);
+        let mut chunk_data = pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z);
+        chunk_data.status = pumpkin_data::chunk::ChunkStatus::Empty;
         Self {
             world,
             chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
@@ -134,8 +134,8 @@ impl ToFromWasmEvent for ChunkSend {
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         let world = consume_world(state, &data.target_world);
-        let chunk_data =
-            pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z, 24, -64);
+        let mut chunk_data = pumpkin_world::chunk::ChunkData::empty(data.chunk_x, data.chunk_z);
+        chunk_data.status = pumpkin_data::chunk::ChunkStatus::Empty;
         Self {
             world,
             chunk: Arc::new(chunk_data),
