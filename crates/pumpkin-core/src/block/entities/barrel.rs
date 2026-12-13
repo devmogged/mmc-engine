@@ -34,8 +34,8 @@ pub struct BarrelBlockEntity {
     viewers: ViewerCountTracker,
     // Closing a vanilla barrel must update its OPEN blockstate before an
     // immediate save/stop, not wait for a subsequent block-entity tick.
+    // Holding this lock also serializes viewer transitions with immediate closes.
     viewer_world: Mutex<Weak<World>>,
-    viewer_update: Mutex<()>,
     pub metadata: super::ContainerMetadata,
 }
 
@@ -61,7 +61,6 @@ impl BlockEntity for BarrelBlockEntity {
             loot_table: super::loot_table::LootTableSlot::from_nbt(nbt),
             viewers: ViewerCountTracker::new(),
             viewer_world: Mutex::new(Weak::new()),
-            viewer_update: Mutex::new(()),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -138,14 +137,11 @@ impl BlockEntity for BarrelBlockEntity {
     fn tick(&self, world: &Arc<World>) {
         // Serialize viewer transitions with immediate inventory closes. A
         // tick must never finish its OPEN callback after a CLOSE callback.
-        let _update = self
-            .viewer_update
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *self
+        let mut viewer_world = self
             .viewer_world
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(world);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *viewer_world = Arc::downgrade(world);
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);
     }
@@ -245,7 +241,6 @@ impl BarrelBlockEntity {
             loot_table: super::loot_table::LootTableSlot::new(),
             viewers: ViewerCountTracker::new(),
             viewer_world: Mutex::new(Weak::new()),
-            viewer_update: Mutex::new(()),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -366,16 +361,12 @@ impl Inventory for BarrelBlockEntity {
     }
 
     fn on_close(&self) {
-        let _update = self
-            .viewer_update
+        let viewer_world = self
+            .viewer_world
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.viewers.close_container();
-        let world = self
-            .viewer_world
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .upgrade();
+        let world = viewer_world.upgrade();
         if let Some(world) = world {
             self.viewers
                 .update_viewer_count::<Self>(self, &world, &self.position);

@@ -5,7 +5,7 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock, Weak};
 use std::{array::from_fn, sync::Arc};
 
@@ -25,41 +25,67 @@ pub struct ShulkerBoxBlockEntity {
 
     // Viewer
     pub viewers: ViewerCountTracker,
-    support_animation: Mutex<SupportAnimation>,
+    support_animation: AtomicSupportAnimation,
     pub metadata: super::ContainerMetadata,
 }
 
-#[derive(Default)]
-struct SupportAnimation {
-    progress: f32,
-    opening: bool,
-    closed: bool,
-}
+/// Lock-free packed shulker support animation state:
+/// bits 0..32 = `progress: f32` bits, bit 32 = `opening`, bit 33 = `closed`.
+struct AtomicSupportAnimation(AtomicU64);
 
-impl SupportAnimation {
-    fn new() -> Self {
-        Self {
-            closed: true,
-            ..Self::default()
-        }
+impl AtomicSupportAnimation {
+    const OPENING_BIT: u64 = 1 << 32;
+    const CLOSED_BIT: u64 = 1 << 33;
+
+    const fn pack(progress: f32, opening: bool, closed: bool) -> u64 {
+        (progress.to_bits() as u64)
+            | (if opening { Self::OPENING_BIT } else { 0 })
+            | (if closed { Self::CLOSED_BIT } else { 0 })
     }
 
-    const fn event(&mut self, count: u8) {
+    const fn new() -> Self {
+        Self(AtomicU64::new(Self::pack(0.0, false, true)))
+    }
+
+    fn is_closed(&self) -> bool {
+        (self.0.load(Ordering::Relaxed) & Self::CLOSED_BIT) != 0
+    }
+
+    fn event(&self, count: u8) {
         if count == 0 || count == 1 {
-            self.opening = count == 1;
-            self.closed = false;
+            let opening = count == 1;
+            let _ = self
+                .0
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                    let progress = f32::from_bits(bits as u32);
+                    Some(Self::pack(progress, opening, false))
+                });
         }
     }
 
-    fn tick(&mut self) {
-        if self.closed {
-            return;
-        }
-        if self.opening {
-            self.progress = (self.progress + 0.1).min(1.0);
-        } else {
-            self.progress = (self.progress - 0.1).max(0.0);
-            self.closed = self.progress == 0.0;
+    fn tick(&self) {
+        let mut bits = self.0.load(Ordering::Relaxed);
+        loop {
+            if (bits & Self::CLOSED_BIT) != 0 {
+                return;
+            }
+            let mut progress = f32::from_bits(bits as u32);
+            let opening = (bits & Self::OPENING_BIT) != 0;
+            let closed = if opening {
+                progress = (progress + 0.1).min(1.0);
+                false
+            } else {
+                progress = (progress - 0.1).max(0.0);
+                progress == 0.0
+            };
+            let next = Self::pack(progress, opening, closed);
+            match self
+                .0
+                .compare_exchange_weak(bits, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return,
+                Err(actual) => bits = actual,
+            }
         }
     }
 }
@@ -86,7 +112,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             loot_table: super::loot_table::LootTableSlot::from_nbt(nbt),
             world: Mutex::new(Weak::new()),
             viewers: ViewerCountTracker::new(),
-            support_animation: Mutex::new(SupportAnimation::new()),
+            support_animation: AtomicSupportAnimation::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -135,20 +161,13 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         self.is_comparator_dirty()
             || self.viewers.current.load(Ordering::Relaxed)
                 != self.viewers.old.load(Ordering::Relaxed)
-            || !self
-                .support_animation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .closed
+            || !self.support_animation.is_closed()
     }
 
     fn tick(&self, world: &Arc<World>) {
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);
-        self.support_animation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick();
+        self.support_animation.tick();
     }
 
     fn on_block_replaced(self: Arc<Self>, _world: &Arc<World>, _position: &BlockPos) {
@@ -302,7 +321,7 @@ impl ShulkerBoxBlockEntity {
             loot_table: super::loot_table::LootTableSlot::new(),
             world: Mutex::new(Weak::new()),
             viewers: ViewerCountTracker::new(),
-            support_animation: Mutex::new(SupportAnimation::new()),
+            support_animation: AtomicSupportAnimation::new(),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -315,18 +334,12 @@ impl ShulkerBoxBlockEntity {
     /// Server-side support geometry changes at the opening event and only returns
     /// to a full cube after the closing animation finishes.
     pub fn support_animation_event(&self, count: u8) {
-        self.support_animation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .event(count);
+        self.support_animation.event(count);
     }
 
     #[must_use]
     pub fn is_closed_for_support(&self) -> bool {
-        self.support_animation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closed
+        self.support_animation.is_closed()
     }
 
     fn play_sound(world: &World, position: &BlockPos, viewer_count: i32) {

@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crossbeam::atomic::AtomicCell;
 use pumpkin_data::Block;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
@@ -7,8 +8,8 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use pumpkin_util::random::{RandomGenerator, RandomImpl};
 use pumpkin_world::world::BlockFlags;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use crate::world::World;
 
@@ -17,7 +18,7 @@ pub struct EndGatewayBlockEntity {
     pub age: AtomicI64,
     pub teleport_cooldown: AtomicI32,
     pub exact_teleport: AtomicBool,
-    pub exit_portal: Mutex<Option<BlockPos>>,
+    pub exit_portal: AtomicCell<Option<BlockPos>>,
     destination_load: tokio::sync::Mutex<()>,
 }
 
@@ -55,7 +56,7 @@ impl BlockEntity for EndGatewayBlockEntity {
             age: AtomicI64::new(age),
             teleport_cooldown: AtomicI32::new(0),
             exact_teleport: AtomicBool::new(exact_teleport),
-            exit_portal: Mutex::new(exit_portal),
+            exit_portal: AtomicCell::new(exit_portal),
             destination_load: tokio::sync::Mutex::const_new(()),
         }
     }
@@ -65,9 +66,7 @@ impl BlockEntity for EndGatewayBlockEntity {
         if self.exact_teleport.load(Ordering::Relaxed) {
             nbt.put_bool("ExactTeleport", true);
         }
-        if let Ok(exit_portal) = self.exit_portal.lock()
-            && let Some(exit) = exit_portal.as_ref()
-        {
+        if let Some(exit) = self.exit_portal.load() {
             nbt.put(
                 "exit_portal",
                 pumpkin_nbt::tag::NbtTag::IntArray(vec![exit.0.x, exit.0.y, exit.0.z]),
@@ -81,9 +80,7 @@ impl BlockEntity for EndGatewayBlockEntity {
         if self.exact_teleport.load(Ordering::Relaxed) {
             nbt.put_bool("ExactTeleport", true);
         }
-        if let Ok(exit_portal) = self.exit_portal.try_lock()
-            && let Some(ref exit) = *exit_portal
-        {
+        if let Some(exit) = self.exit_portal.load() {
             nbt.put(
                 "exit_portal",
                 pumpkin_nbt::tag::NbtTag::IntArray(vec![exit.0.x, exit.0.y, exit.0.z]),
@@ -112,7 +109,7 @@ impl BlockEntity for EndGatewayBlockEntity {
     ) -> Option<NbtCompound> {
         let age = self.age.load(Ordering::Relaxed);
         let exact = self.exact_teleport.load(Ordering::Relaxed);
-        let exit = self.exit_portal.try_lock().ok().and_then(|g| *g);
+        let exit = self.exit_portal.load();
         let mut builder =
             super::bedrock::BedrockBlockActorBuilder::new("EndGateway", self.position)
                 .movable(false)
@@ -154,7 +151,7 @@ impl EndGatewayBlockEntity {
             age: AtomicI64::new(0),
             teleport_cooldown: AtomicI32::new(0),
             exact_teleport: AtomicBool::new(false),
-            exit_portal: Mutex::new(None),
+            exit_portal: AtomicCell::new(None),
             destination_load: tokio::sync::Mutex::const_new(()),
         }
     }
@@ -206,9 +203,7 @@ impl EndGatewayBlockEntity {
 
     pub fn set_exit_position(&self, exact_position: BlockPos, exact: bool) {
         self.exact_teleport.store(exact, Ordering::Relaxed);
-        if let Ok(mut exit) = self.exit_portal.lock() {
-            *exit = Some(exact_position);
-        }
+        self.exit_portal.store(Some(exact_position));
     }
 
     #[must_use]
@@ -218,7 +213,7 @@ impl EndGatewayBlockEntity {
         portal_entry_pos: BlockPos,
     ) -> Option<Vector3<f64>> {
         let _load = self.destination_load.lock().await;
-        let exit_portal_opt = self.exit_portal.lock().ok().and_then(|opt| *opt);
+        let exit_portal_opt = self.exit_portal.load();
         if exit_portal_opt.is_none()
             && current_level.dimension == pumpkin_data::dimension::Dimension::THE_END
         {
@@ -244,7 +239,7 @@ impl EndGatewayBlockEntity {
             current_level.update_block_entity(&block_entity);
         }
 
-        let exit_portal = self.exit_portal.lock().ok().and_then(|opt| *opt)?;
+        let exit_portal = self.exit_portal.load()?;
         let exact = self.exact_teleport.load(Ordering::Relaxed);
         let search_radius = if exact { 0 } else { 5 };
         Self::load_chunks_around(current_level, exit_portal, search_radius).await;
@@ -478,7 +473,7 @@ impl EndGatewayBlockEntity {
                             BlockFlags::NOTIFY_LISTENERS,
                         );
                         let return_gateway = Arc::new(Self {
-                            exit_portal: Mutex::new(Some(exit_pos)),
+                            exit_portal: AtomicCell::new(Some(exit_pos)),
                             ..Self::new(target)
                         });
                         world.add_block_entity(return_gateway);
