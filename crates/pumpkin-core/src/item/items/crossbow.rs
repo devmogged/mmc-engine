@@ -190,7 +190,9 @@ impl CrossbowItem {
 
     fn use_duration(stack: &ItemStack) -> i32 {
         if super::ranged_profile::get(stack.item.id).is_some() {
-            Self::charge_time(stack).saturating_add(3)
+            // Charging changes the held stack, but the hand stays active until
+            // release. Expiring it at full charge turns a held key into a second use.
+            Self::USE_DURATION.max(Self::charge_time(stack).saturating_add(3))
         } else {
             Self::USE_DURATION
         }

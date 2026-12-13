@@ -67,9 +67,9 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     view.set_data_component(ItemModelImpl {
         id: Cow::Borrowed(entry.item.registry_key),
     });
-    // A native display name is only a fallback. A synthetic custom name
-    // would take precedence over an explicit item-name component on the client.
-    let has_item_name_override = stack
+    // Check the merged view so a synthetic custom name cannot mask either
+    // a registered item name or a name supplied by this particular stack.
+    let has_item_name_override = view
         .patch
         .iter()
         .any(|(id, value)| *id == DataComponent::ItemName && value.is_some());
