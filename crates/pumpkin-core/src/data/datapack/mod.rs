@@ -2298,7 +2298,110 @@ fn load_pack_contents(
     }
     let data_dir = pack_path.join("data");
     let mut counts = PackContentCounts::default();
-    prefetch_json(&data_dir);
+    let bundle = load_pack_json_bundle(pack_path, &data_dir);
+    let mut recipe_entries: Vec<(&str, &str, &str)> = Vec::new();
+    let mut loot_table_entries: Vec<(&str, &str, &str)> = Vec::new();
+    let mut advancement_entries: Vec<(&str, &str, &str)> = Vec::new();
+    let mut predicate_map: HashMap<(&str, &str), &str> = HashMap::new();
+    let mut remaining_prefetched: HashMap<PathBuf, String> = HashMap::new();
+    for entry in &bundle.entries {
+        let (rel, content) = bundle.entry_strs(entry);
+        let mut parts = rel.splitn(3, '/');
+        if let (Some(ns), Some(cat), Some(rest)) = (parts.next(), parts.next(), parts.next()) {
+            let stem = strip_json_ext(rest);
+            match cat {
+                "recipe" | "recipes" => {
+                    recipe_entries.push((ns, stem, content));
+                    continue;
+                }
+                "loot_table" | "loot_tables" => {
+                    loot_table_entries.push((ns, stem, content));
+                    continue;
+                }
+                "advancement" | "advancements" => {
+                    advancement_entries.push((ns, stem, content));
+                    continue;
+                }
+                "predicate" => {
+                    predicate_map.insert((ns, stem), content);
+                }
+                _ => {}
+            }
+        }
+        remaining_prefetched.insert(data_dir.join(rel), content.to_owned());
+    }
+    *PREFETCHED_JSON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(remaining_prefetched);
+
+    if !recipe_entries.is_empty() {
+        let parsed: Vec<DynamicRecipe> = recipe_entries
+            .par_iter()
+            .filter_map(|&(ns, stem, content)| recipe_loader::parse_recipe(ns, stem, content))
+            .collect();
+        counts.recipes += parsed.len();
+        acc.recipes.extend(parsed);
+    }
+
+    if !loot_table_entries.is_empty() {
+        let parsed: Vec<(String, Arc<DynamicLootTable>)> = loot_table_entries
+            .par_iter()
+            .filter_map(|&(ns, stem, content)| {
+                let table = pumpkin_util::loot_table::parser::parse_loot_table_with_predicates(
+                    content,
+                    &|name| {
+                        let id = pumpkin_util::identifier::Identifier::parse(name).ok()?;
+                        let (p_ns, p_path) = (id.namespace(), id.path());
+                        if !Path::new(p_ns)
+                            .components()
+                            .chain(Path::new(p_path).components())
+                            .all(|part| matches!(part, std::path::Component::Normal(_)))
+                        {
+                            return None;
+                        }
+                        predicate_map
+                            .get(&(p_ns, p_path))
+                            .and_then(|json| serde_json::from_str(json).ok())
+                            .or_else(|| {
+                                pumpkin_data::loot_table::get_loot_predicate(&format!(
+                                    "{p_ns}:{p_path}"
+                                ))
+                                .cloned()
+                            })
+                    },
+                )?;
+                Some((format!("{ns}:{stem}"), Arc::new(table)))
+            })
+            .collect();
+        let before = acc.loot_tables.len();
+        for (id, table) in parsed {
+            acc.loot_tables.insert(id, table);
+        }
+        counts.loot_tables += acc.loot_tables.len() - before;
+    }
+
+    if !advancement_entries.is_empty() {
+        let parsed: Vec<(String, advancement_loader::DynamicAdvancementDefinition)> =
+            advancement_entries
+                .par_iter()
+                .filter_map(|&(ns, stem, content)| {
+                    let adv_id = format!("{ns}:{stem}");
+                    let def = advancement_loader::parse_advancement_definition(
+                        adv_id.clone(),
+                        content.to_owned(),
+                    );
+                    if def.is_none() {
+                        warn!("Failed to parse advancement JSON at {ns}/advancement/{stem}.json");
+                    }
+                    def.map(|d| (adv_id, d))
+                })
+                .collect();
+        let before = acc.advancements.len();
+        for (id, def) in parsed {
+            acc.advancements.insert(id, def);
+        }
+        counts.advancements += acc.advancements.len() - before;
+    }
 
     if data_dir.is_dir()
         && let Ok(ns_entries) = fs::read_dir(&data_dir)
@@ -2311,19 +2414,6 @@ fn load_pack_contents(
             let namespace = ns_entry.file_name().to_string_lossy().to_string();
             // One listing answers every subfolder probe below; a stat per probe dominated pack loading.
             let subdirs = child_dirs(&ns_path);
-
-            // Load recipes
-            for recipe_sub in ["recipe", "recipes"] {
-                let recipe_dir = ns_path.join(recipe_sub);
-                if subdirs.contains(recipe_sub) {
-                    load_recipes_from_dir(
-                        &namespace,
-                        &recipe_dir,
-                        acc.recipes,
-                        &mut counts.recipes,
-                    );
-                }
-            }
 
             // Load functions
             for fn_sub in ["function", "functions"] {
@@ -2390,30 +2480,6 @@ fn load_pack_contents(
                             &provider_dir,
                             acc.context_float_providers,
                         );
-                }
-            }
-
-            // Load loot tables
-            for lt_sub in ["loot_table", "loot_tables"] {
-                let lt_dir = ns_path.join(lt_sub);
-                if subdirs.contains(lt_sub) {
-                    counts.loot_tables += loot_table_loader::load_loot_tables_from_dir(
-                        &namespace,
-                        &lt_dir,
-                        acc.loot_tables,
-                    );
-                }
-            }
-
-            // Load advancements
-            for adv_sub in ["advancement", "advancements"] {
-                let adv_dir = ns_path.join(adv_sub);
-                if subdirs.contains(adv_sub) {
-                    counts.advancements += advancement_loader::load_advancements_from_dir(
-                        &namespace,
-                        &adv_dir,
-                        acc.advancements,
-                    );
                 }
             }
 
@@ -2626,9 +2692,123 @@ fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
     Ok(json)
 }
 
-/// Reads every JSON file below `data_dir` in parallel. A modded pack has thousands of small
-/// files, and opening them one at a time dominated pack loading.
-fn prefetch_json(data_dir: &Path) {
+const JSON_BUNDLE_MAGIC: &[u8; 8] = b"MMDPBN01";
+const JSON_BUNDLE_FILE: &str = ".datapack-json-bundle-v1";
+
+struct BundleEntry {
+    rel_start: usize,
+    rel_end: usize,
+    content_start: usize,
+    content_end: usize,
+}
+
+struct PackJsonBundle {
+    raw: Vec<u8>,
+    entries: Vec<BundleEntry>,
+}
+
+impl PackJsonBundle {
+    const fn empty() -> Self {
+        Self {
+            raw: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn entry_strs(&self, entry: &BundleEntry) -> (&str, &str) {
+        // Every slice was validated as UTF-8 when the bundle was parsed or built.
+        let rel = std::str::from_utf8(&self.raw[entry.rel_start..entry.rel_end]).unwrap_or("");
+        let content =
+            std::str::from_utf8(&self.raw[entry.content_start..entry.content_end]).unwrap_or("");
+        (rel, content)
+    }
+
+    fn decode(raw: Vec<u8>) -> Option<Self> {
+        if raw.len() < 12 || &raw[..8] != JSON_BUNDLE_MAGIC {
+            return None;
+        }
+        let count = u32::from_le_bytes(raw[8..12].try_into().ok()?) as usize;
+        let mut entries = Vec::with_capacity(count);
+        let mut cursor = 12usize;
+        for _ in 0..count {
+            let rel_len =
+                u32::from_le_bytes(raw.get(cursor..cursor + 4)?.try_into().ok()?) as usize;
+            cursor += 4;
+            let rel_start = cursor;
+            let rel_end = cursor.checked_add(rel_len)?;
+            std::str::from_utf8(raw.get(rel_start..rel_end)?).ok()?;
+            cursor = rel_end;
+
+            let content_len =
+                u32::from_le_bytes(raw.get(cursor..cursor + 4)?.try_into().ok()?) as usize;
+            cursor += 4;
+            let content_start = cursor;
+            let content_end = cursor.checked_add(content_len)?;
+            std::str::from_utf8(raw.get(content_start..content_end)?).ok()?;
+            cursor = content_end;
+
+            entries.push(BundleEntry {
+                rel_start,
+                rel_end,
+                content_start,
+                content_end,
+            });
+        }
+        if cursor != raw.len() {
+            return None;
+        }
+        Some(Self { raw, entries })
+    }
+
+    fn build_from_pairs(pairs: &[(String, String)]) -> Self {
+        let total_bytes: usize = 12
+            + pairs
+                .iter()
+                .map(|(rel, content)| 8 + rel.len() + content.len())
+                .sum::<usize>();
+        let mut raw = Vec::with_capacity(total_bytes);
+        raw.extend_from_slice(JSON_BUNDLE_MAGIC);
+        raw.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+        let mut entries = Vec::with_capacity(pairs.len());
+        for (rel, content) in pairs {
+            raw.extend_from_slice(&(rel.len() as u32).to_le_bytes());
+            let rel_start = raw.len();
+            raw.extend_from_slice(rel.as_bytes());
+            let rel_end = raw.len();
+            raw.extend_from_slice(&(content.len() as u32).to_le_bytes());
+            let content_start = raw.len();
+            raw.extend_from_slice(content.as_bytes());
+            let content_end = raw.len();
+            entries.push(BundleEntry {
+                rel_start,
+                rel_end,
+                content_start,
+                content_end,
+            });
+        }
+        Self { raw, entries }
+    }
+}
+
+fn strip_json_ext(path: &str) -> &str {
+    if path.len() >= 5 && path[path.len() - 5..].eq_ignore_ascii_case(".json") {
+        &path[..path.len() - 5]
+    } else {
+        path
+    }
+}
+
+fn is_content_addressed_pack(pack_path: &Path) -> bool {
+    pack_path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == ".cache")
+}
+
+/// Reads every JSON file below `data_dir` into a contiguous [`PackJsonBundle`].
+/// Content-addressed mod cache directories (`mods/.cache/<id>-<hash>`) persist a single binary
+/// bundle next to `data/` so warm boots read one file instead of thousands of small JSON files.
+fn load_pack_json_bundle(pack_path: &Path, data_dir: &Path) -> PackJsonBundle {
     fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -2646,18 +2826,44 @@ fn prefetch_json(data_dir: &Path) {
             }
         }
     }
+
+    let addressed = is_content_addressed_pack(pack_path);
+    let bundle_path = pack_path.join(JSON_BUNDLE_FILE);
+    if addressed
+        && let Ok(raw) = fs::read(&bundle_path)
+        && let Some(bundle) = PackJsonBundle::decode(raw)
+    {
+        return bundle;
+    }
+    if !data_dir.is_dir() {
+        return PackJsonBundle::empty();
+    }
+
     let mut files = Vec::new();
     collect(data_dir, &mut files);
-    let read = files
+    let mut pairs: Vec<(String, String)> = files
         .into_par_iter()
         .filter_map(|path| {
-            let json = fs::read_to_string(&path).ok()?;
-            Some((path, json))
+            let rel = path
+                .strip_prefix(data_dir)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let mut json = fs::read_to_string(&path).ok()?;
+            strip_json_bom(&mut json);
+            Some((rel, json))
         })
         .collect();
-    *PREFETCHED_JSON
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read);
+    pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+    let bundle = PackJsonBundle::build_from_pairs(&pairs);
+    if addressed {
+        let tmp_path = pack_path.join(format!("{JSON_BUNDLE_FILE}.tmp.{}", std::process::id()));
+        if fs::write(&tmp_path, &bundle.raw).is_ok() {
+            let _ = fs::rename(&tmp_path, &bundle_path);
+        }
+    }
+    bundle
 }
 
 // Gson's `JsonReader` skips one leading byte order mark.
@@ -3175,48 +3381,39 @@ fn resolve_recipe_overrides(recipes: Vec<DynamicRecipe>) -> Vec<DynamicRecipe> {
     resolved
 }
 
-fn load_recipes_recursive(
-    namespace: &str,
-    base_dir: &Path,
-    current_dir: &Path,
-    all_recipes: &mut Vec<DynamicRecipe>,
-    count: &mut usize,
-) {
-    let Ok(entries) = fs::read_dir(current_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry_is_dir(&entry) {
-            load_recipes_recursive(namespace, base_dir, &path, all_recipes, count);
-        } else if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
-            let Ok(relative_path) = path.strip_prefix(base_dir) else {
-                continue;
-            };
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
 
-            let recipe_name = relative_path
-                .with_extension("")
-                .to_string_lossy()
-                .replace('\\', "/");
+    #[test]
+    fn pack_json_bundle_round_trip_and_corrupt_rejection() {
+        let pairs = vec![
+            (
+                "create/recipe/shaft.json".to_string(),
+                r#"{"type":"minecraft:crafting_shaped"}"#.to_string(),
+            ),
+            (
+                "create/loot_table/blocks/shaft.json".to_string(),
+                r#"{"pools":[]}"#.to_string(),
+            ),
+        ];
+        let bundle = PackJsonBundle::build_from_pairs(&pairs);
+        let decoded = PackJsonBundle::decode(bundle.raw.clone()).expect("valid bundle decodes");
+        assert_eq!(decoded.entries.len(), 2);
+        assert_eq!(
+            decoded.entry_strs(&decoded.entries[0]),
+            (pairs[0].0.as_str(), pairs[0].1.as_str())
+        );
+        assert_eq!(
+            decoded.entry_strs(&decoded.entries[1]),
+            (pairs[1].0.as_str(), pairs[1].1.as_str())
+        );
 
-            if let Ok(content) = read_json_file(&path)
-                && let Some(recipe) = recipe_loader::parse_recipe(namespace, &recipe_name, &content)
-            {
-                all_recipes.push(recipe);
-                *count += 1;
-            }
-        }
+        let mut bad_magic = bundle.raw.clone();
+        bad_magic[0] ^= 0xff;
+        assert!(PackJsonBundle::decode(bad_magic).is_none());
+
+        let truncated = bundle.raw[..bundle.raw.len() - 3].to_vec();
+        assert!(PackJsonBundle::decode(truncated).is_none());
     }
-}
-
-fn load_recipes_from_dir(
-    namespace: &str,
-    dir: &Path,
-    all_recipes: &mut Vec<DynamicRecipe>,
-    count: &mut usize,
-) {
-    load_recipes_recursive(namespace, dir, dir, all_recipes, count);
 }
