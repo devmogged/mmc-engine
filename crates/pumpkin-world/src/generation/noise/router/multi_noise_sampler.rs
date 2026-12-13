@@ -47,6 +47,17 @@ impl SampledParameter {
     }
 }
 
+pub(crate) struct Column2DWithDepth<'a> {
+    pub size_x: usize,
+    pub size_y: usize,
+    pub size_z: usize,
+    /// Five 2D/constant parameters per `(x, z)` column (`col_idx = x + z * size_x`):
+    /// `[temperature, humidity, continentalness, erosion, weirdness]`.
+    pub cols: [[i64; 5]; 16],
+    /// Contiguous 3D depth values indexed by `y + (x + z * size_x) * size_y`.
+    pub depth: &'a [f32],
+}
+
 pub struct MultiNoiseSampler<'a> {
     temperature: usize,
     humidity: usize,
@@ -135,6 +146,61 @@ impl<'a> MultiNoiseSampler<'a> {
 
         self.volume = Some(volume);
         self.buffers = Some(buffers);
+    }
+
+    #[must_use]
+    pub(crate) fn column_2d_with_depth(
+        &self,
+        start_biome_x: i32,
+        start_biome_z: i32,
+        min_biome_y: i32,
+        biomes_per_section: usize,
+        total_y: usize,
+    ) -> Option<Column2DWithDepth<'_>> {
+        let volume = self.volume.as_ref()?;
+        let buffers = self.buffers.as_ref()?;
+        let step = biome_coords::to_block(1);
+        if volume.size_x != biomes_per_section
+            || volume.size_z != biomes_per_section
+            || volume.size_y != total_y
+            || volume.size_x * volume.size_z > 16
+            || volume.step_block_x != step
+            || volume.step_block_y != step
+            || volume.step_block_z != step
+            || volume.min_block_x != biome_coords::to_block(start_biome_x)
+            || volume.min_block_z != biome_coords::to_block(start_biome_z)
+            || volume.min_block_y != biome_coords::to_block(min_biome_y)
+        {
+            return None;
+        }
+        let SampledParameter::Volume3D(depth_buf) = &buffers[4] else {
+            return None;
+        };
+        let get_2d = |param: &SampledParameter, col: usize| -> Option<i64> {
+            match param {
+                SampledParameter::Constant(v) => Some(*v),
+                SampledParameter::Column2D(cols) => Some(cols[col]),
+                SampledParameter::Volume3D(_) => None,
+            }
+        };
+        let cols_len = volume.size_x * volume.size_z;
+        let mut cols = [[0i64; 5]; 16];
+        for (col_idx, col) in cols.iter_mut().take(cols_len).enumerate() {
+            *col = [
+                get_2d(&buffers[0], col_idx)?,
+                get_2d(&buffers[1], col_idx)?,
+                get_2d(&buffers[2], col_idx)?,
+                get_2d(&buffers[3], col_idx)?,
+                get_2d(&buffers[5], col_idx)?,
+            ];
+        }
+        Some(Column2DWithDepth {
+            size_x: volume.size_x,
+            size_y: volume.size_y,
+            size_z: volume.size_z,
+            cols,
+            depth: depth_buf,
+        })
     }
 
     pub fn sample(&mut self, biome_x: i32, biome_y: i32, biome_z: i32) -> NoiseValuePoint {
