@@ -179,8 +179,8 @@ impl InteractionEntity {
             actor.pos.load(),
             &EntityType::INTERACTION,
         ));
-        carrier.width.store(0.0_f32.to_bits(), Ordering::Relaxed);
-        carrier.height.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        carrier.width.store(0.0f32.to_bits(), Ordering::Relaxed);
+        carrier.height.store(0.0f32.to_bits(), Ordering::Relaxed);
         let mut nbt = NbtCompound::new();
         carrier.write_nbt(&mut nbt);
         let mut use_record = NbtCompound::new();

@@ -26,9 +26,9 @@ impl MetadataSerializer for Vector3fSerializer {
         writer: &mut impl std::io::Write,
         _version: &pumpkin_util::version::JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        writer.write_f32(self.0)?;
-        writer.write_f32(self.1)?;
-        writer.write_f32(self.2)
+        writer.writef32(self.0)?;
+        writer.writef32(self.1)?;
+        writer.writef32(self.2)
     }
 }
 
@@ -41,10 +41,10 @@ impl MetadataSerializer for QuaternionfSerializer {
         writer: &mut impl std::io::Write,
         _version: &pumpkin_util::version::JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        writer.write_f32(self.0)?;
-        writer.write_f32(self.1)?;
-        writer.write_f32(self.2)?;
-        writer.write_f32(self.3)
+        writer.writef32(self.0)?;
+        writer.writef32(self.1)?;
+        writer.writef32(self.2)?;
+        writer.writef32(self.3)
     }
 }
 
@@ -91,11 +91,11 @@ impl DisplayEntity {
             interpolation_start_delta_ticks: AtomicI32::new(0),
             interpolation_duration: AtomicI32::new(0),
             teleport_duration: AtomicI32::new(0),
-            view_range: AtomicU32::new(1.0_f32.to_bits()),
-            shadow_radius: AtomicU32::new(0.0_f32.to_bits()),
-            shadow_strength: AtomicU32::new(1.0_f32.to_bits()),
-            width: AtomicU32::new(0.0_f32.to_bits()),
-            height: AtomicU32::new(0.0_f32.to_bits()),
+            view_range: AtomicU32::new(1.0f32.to_bits()),
+            shadow_radius: AtomicU32::new(0.0f32.to_bits()),
+            shadow_strength: AtomicU32::new(1.0f32.to_bits()),
+            width: AtomicU32::new(0.0f32.to_bits()),
+            height: AtomicU32::new(0.0f32.to_bits()),
             glow_color_override: AtomicI32::new(-1),
             billboard: AtomicU8::new(0),
             brightness: AtomicI32::new(-1),
@@ -407,7 +407,6 @@ impl DisplayEntity {
         );
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn write_display_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_int(
             "interpolation_duration",
@@ -489,7 +488,6 @@ impl DisplayEntity {
         nbt.put("transformation", NbtTag::Compound(transform));
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn read_display_nbt(&self, nbt: &NbtCompound) {
         if let Some(dur) = nbt.get_int("interpolation_duration") {
             self.interpolation_duration.store(dur, Ordering::Relaxed);
