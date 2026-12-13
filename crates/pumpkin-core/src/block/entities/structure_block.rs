@@ -667,15 +667,14 @@ impl BlockEntity for StructureBlockBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        {
-            let text = self.text.try_lock().ok()?;
-            nbt.put_string("name", text.name.clone());
-            nbt.put_string("author", text.author.clone());
-            nbt.put_string("metadata", text.metadata.clone());
-            nbt.put_string("rotation", text.rotation.clone());
-            nbt.put_string("mirror", text.mirror.clone());
-            nbt.put_string("mode", text.mode.clone());
-        }
+        let text = self.text.try_lock().ok()?;
+        nbt.put_string("name", text.name.clone());
+        nbt.put_string("author", text.author.clone());
+        nbt.put_string("metadata", text.metadata.clone());
+        nbt.put_string("rotation", text.rotation.clone());
+        nbt.put_string("mirror", text.mirror.clone());
+        nbt.put_string("mode", text.mode.clone());
+        drop(text);
         nbt.put_int("posX", self.pos_x.load(Ordering::Relaxed));
         nbt.put_int("posY", self.pos_y.load(Ordering::Relaxed));
         nbt.put_int("posZ", self.pos_z.load(Ordering::Relaxed));
