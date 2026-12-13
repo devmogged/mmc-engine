@@ -12,40 +12,13 @@ use crate::screen_handler::{
 use crate::slot::{NormalSlot, Slot};
 use crate::window_property::PropertyDelegate;
 
-use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::DataComponentImpl;
-use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::recipes::RECIPES_STONECUTTING;
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_protocol::codec::recipe::DynamicRecipe;
+pub use pumpkin_protocol::codec::recipe::StonecutterRecipeChoice;
+use pumpkin_protocol::codec::recipe::stonecutting_recipes;
 use pumpkin_protocol::java::server::play::SlotActionType;
-
-pub struct StonecutterRecipeChoice {
-    pub result_id: String,
-    pub count: u8,
-    pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
-}
-
-impl StonecutterRecipeChoice {
-    #[must_use]
-    pub fn assemble(&self) -> ItemStack {
-        let key = self
-            .result_id
-            .strip_prefix("minecraft:")
-            .unwrap_or(&self.result_id);
-        let Some(item) = Item::from_registry_key(key) else {
-            return ItemStack::EMPTY.clone();
-        };
-        let mut stack = ItemStack::new(self.count, item);
-        for (component, value) in self.components {
-            stack.patch.push((*component, Some(value.clone_dyn())));
-        }
-        stack
-    }
-}
 
 #[must_use]
 pub fn get_stonecutter_recipes(
@@ -55,36 +28,12 @@ pub fn get_stonecutter_recipes(
     if input.is_empty() {
         return Vec::new();
     }
-    let item = input.item;
-    let mut results = Vec::new();
     let blocked = provider.and_then(RecipeProvider::blocked_vanilla_recipes);
-    for r in RECIPES_STONECUTTING {
-        if blocked
-            .as_ref()
-            .is_none_or(|ids| !ids.contains(r.recipe_id))
-            && r.ingredient.match_item(item)
-        {
-            results.push(StonecutterRecipeChoice {
-                result_id: r.result.id.to_string(),
-                count: r.result.count,
-                components: r.result.components,
-            });
-        }
-    }
-    if let Some(provider) = provider {
-        for dynamic in provider.get_dynamic_recipes().iter() {
-            if let DynamicRecipe::Stonecutting(r) = dynamic
-                && r.ingredient.match_item(item)
-            {
-                results.push(StonecutterRecipeChoice {
-                    result_id: r.result.item_id.to_string(),
-                    count: r.result.count,
-                    components: &[],
-                });
-            }
-        }
-    }
-    results
+    let dynamic = provider.map(RecipeProvider::get_dynamic_recipes);
+    stonecutting_recipes(dynamic.as_deref().unwrap_or_default(), blocked.as_deref())
+        .filter(|recipe| recipe.matches(input.item))
+        .map(|recipe| recipe.result())
+        .collect()
 }
 
 pub struct StonecutterState {

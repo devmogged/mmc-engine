@@ -7307,6 +7307,12 @@ impl World {
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
+            if java_client.version.load() == JavaMinecraftVersion::V_26_3
+                && let Some(inputs) = server.recipe_manager.java_inputs()
+                && let Ok(data) = java_client.serialize_packet(&inputs.packet())
+            {
+                java_client.send_packet_now(data).await;
+            }
             let settings_packet = CRecipeBookSettings::default_closed();
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;

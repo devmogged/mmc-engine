@@ -1100,7 +1100,10 @@ impl Server {
         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
         let blocked = self.recipe_manager.blocked_vanilla_recipes();
         for player in self.get_all_players() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+            player.reload_recipe_inputs(self);
+            if self.advanced_config.recipe.send_recipes
+                && let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
+            {
                 let add_packet = pumpkin_protocol::java::client::play::CRecipeBookAdd::new(
                     true,
                     &dynamic_recipes,

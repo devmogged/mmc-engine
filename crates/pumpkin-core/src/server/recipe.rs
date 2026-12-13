@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -18,6 +18,7 @@ use pumpkin_data::{
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 pub use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::codec::recipe::{OwnedCookingRecipe, OwnedCookingRecipeType};
+use pumpkin_protocol::java::client::play::JavaRecipeInputs;
 
 use crate::world::World;
 
@@ -69,6 +70,7 @@ pub struct RecipeManager {
     dynamic_recipes: RwLock<Option<Arc<[DynamicRecipe]>>>,
     blocked_vanilla_recipes: RwLock<Option<Arc<HashSet<&'static str>>>>,
     revision: AtomicU64,
+    java_inputs: Mutex<Option<(u64, Arc<JavaRecipeInputs>)>>,
 }
 
 impl Default for RecipeManager {
@@ -84,6 +86,33 @@ impl RecipeManager {
             dynamic_recipes: RwLock::new(None),
             blocked_vanilla_recipes: RwLock::new(None),
             revision: AtomicU64::new(1),
+            java_inputs: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn java_inputs(&self) -> Option<Arc<JavaRecipeInputs>> {
+        let mut cached = self
+            .java_inputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let revision = self.revision.load(Ordering::Acquire);
+        if let Some((stamp, inputs)) = cached.as_ref()
+            && *stamp == revision
+        {
+            return Some(Arc::clone(inputs));
+        }
+        let dynamic = self.get_dynamic_recipes_internal();
+        let blocked = self.blocked_vanilla_recipes();
+        match JavaRecipeInputs::prepare(&dynamic, blocked.as_deref()) {
+            Ok(inputs) => {
+                let inputs = Arc::new(inputs);
+                *cached = Some((revision, Arc::clone(&inputs)));
+                Some(inputs)
+            }
+            Err(err) => {
+                tracing::warn!("Failed to encode Java recipe inputs: {err}");
+                None
+            }
         }
     }
 
