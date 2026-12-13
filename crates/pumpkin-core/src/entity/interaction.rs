@@ -48,6 +48,8 @@ struct InteractionActions {
     interaction: Option<PlayerAction>,
 }
 
+type RiderInputSlot = OnceLock<Box<Mutex<Option<(i32, i64, i32)>>>>;
+
 pub struct InteractionEntity {
     pub entity: Entity,
     width: AtomicU32,
@@ -61,7 +63,7 @@ pub struct InteractionEntity {
     passenger_limit: AtomicUsize,
     projectile: OnceLock<ProjectileOwner>,
     arrow: AtomicBool,
-    rider_input: OnceLock<Box<Mutex<Option<(i32, i64, i32)>>>>,
+    rider_input: RiderInputSlot,
     consumption: OnceLock<Box<QueuedConsumption>>,
 }
 
