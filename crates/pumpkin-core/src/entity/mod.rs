@@ -2302,6 +2302,21 @@ impl Entity {
         &self.cold_or_init().custom_data
     }
 
+    fn replace_custom_data(&self, persisted: NbtCompound) {
+        if !persisted.is_empty() {
+            *self
+                .custom_data()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = persisted;
+        } else if let Some(custom_data_lock) = self.custom_data_if_present() {
+            custom_data_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .child_tags
+                .clear();
+        }
+    }
+
     /// Returns the entity's persistent custom data lock if cold storage was initialized.
     #[inline]
     pub fn custom_data_if_present(&self) -> Option<&std::sync::Mutex<NbtCompound>> {
@@ -8690,19 +8705,7 @@ impl Entity {
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
 
-        let persisted = Self::persisted_custom_data(nbt);
-        if !persisted.is_empty() {
-            *self
-                .custom_data()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = persisted;
-        } else if let Some(custom_data_lock) = self.custom_data_if_present() {
-            custom_data_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .child_tags
-                .clear();
-        }
+        self.replace_custom_data(Self::persisted_custom_data(nbt));
 
         if let Some(tag_list) = nbt.get_list("Tags") {
             if tag_list.is_empty() {
