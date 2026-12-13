@@ -1,4 +1,3 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
@@ -70,7 +69,8 @@ pub struct EvokerEntity {
     pub raider_data: RaiderData,
     spell_casting_tick_count: AtomicI32,
     current_spell: AtomicU8,
-    wololo_target_id: Arc<Mutex<Option<i32>>>,
+    /// Entity ID of the blue sheep targeted by Wololo, or `-1` when none.
+    wololo_target_id: AtomicI32,
 }
 
 impl EvokerEntity {
@@ -81,7 +81,7 @@ impl EvokerEntity {
             raider_data: RaiderData::default(),
             spell_casting_tick_count: AtomicI32::new(0),
             current_spell: AtomicU8::new(IllagerSpell::None as u8),
-            wololo_target_id: Arc::new(Mutex::new(None)),
+            wololo_target_id: AtomicI32::new(-1),
         };
         let mob_arc = Arc::new(evoker);
         let mob_weak: Weak<Self> = Arc::downgrade(&mob_arc);
@@ -538,11 +538,9 @@ impl Goal for EvokerWololoSpellGoal {
             {
                 // Blue color is 11 in Minecraft
                 if sheep.get_color() == 11 {
-                    *evoker
+                    evoker
                         .wololo_target_id
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(cand.get_entity().entity_id);
+                        .store(cand.get_entity().entity_id, Ordering::Relaxed);
                     return true;
                 }
             }
@@ -577,10 +575,7 @@ impl Goal for EvokerWololoSpellGoal {
 
     fn stop(&mut self, _mob: &dyn Mob) {
         if let Some(evoker) = self.evoker.upgrade() {
-            *evoker
-                .wololo_target_id
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            evoker.wololo_target_id.store(-1, Ordering::Relaxed);
         }
     }
 
@@ -593,13 +588,10 @@ impl Goal for EvokerWololoSpellGoal {
             let evoker_ent = &evoker.mob_entity.living_entity.entity;
             evoker_ent.play_sound(Sound::EntityEvokerCastSpell);
 
-            let target_id = *evoker
-                .wololo_target_id
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(target_id) = target_id else {
+            let target_id = evoker.wololo_target_id.load(Ordering::Relaxed);
+            if target_id < 0 {
                 return;
-            };
+            }
 
             let world = evoker_ent.world.load();
             let bb = evoker_ent.bounding_box.load().expand(16.0, 4.0, 16.0);

@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
@@ -49,6 +49,14 @@ pub enum PiglinActivity {
     Celebrate,
 }
 
+#[derive(Default)]
+struct PiglinState {
+    inventory: Vec<ItemStack>,
+    admiring_item: Option<ItemStack>,
+    nearest_wanted_item: Option<Weak<dyn EntityBase>>,
+    nearest_visible_player: Option<Weak<Player>>,
+}
+
 pub struct PiglinEntity {
     pub mob_entity: MobEntity,
     pub immune_to_zombification: AtomicBool,
@@ -57,7 +65,6 @@ pub struct PiglinEntity {
     pub cannot_hunt: AtomicBool,
     pub is_charging_crossbow: AtomicBool,
     pub is_dancing: AtomicBool,
-    pub inventory: Mutex<Vec<ItemStack>>,
     pub admire_timer: AtomicI32,
     pub admiring_disabled_timer: AtomicI32,
     pub eat_cooldown_timer: AtomicI32,
@@ -65,9 +72,7 @@ pub struct PiglinEntity {
     pub hunt_cooldown_timer: AtomicI32,
     pub disable_walk_to_admire_timer: AtomicI32,
     pub time_trying_to_reach_item: AtomicI32,
-    pub admiring_item: Mutex<Option<ItemStack>>,
-    pub nearest_wanted_item: Mutex<Option<Weak<dyn EntityBase>>>,
-    pub nearest_visible_player: Mutex<Option<Weak<Player>>>,
+    state: OnceLock<Box<Mutex<PiglinState>>>,
     pub near_repellent: AtomicBool,
     pub activity: AtomicCell<PiglinActivity>,
 }
@@ -88,7 +93,6 @@ impl PiglinEntity {
             cannot_hunt: AtomicBool::new(false),
             is_charging_crossbow: AtomicBool::new(false),
             is_dancing: AtomicBool::new(false),
-            inventory: Mutex::new(Vec::new()),
             admire_timer: AtomicI32::new(0),
             admiring_disabled_timer: AtomicI32::new(0),
             eat_cooldown_timer: AtomicI32::new(0),
@@ -96,9 +100,7 @@ impl PiglinEntity {
             hunt_cooldown_timer: AtomicI32::new(0),
             disable_walk_to_admire_timer: AtomicI32::new(0),
             time_trying_to_reach_item: AtomicI32::new(-1),
-            admiring_item: Mutex::new(None),
-            nearest_wanted_item: Mutex::new(None),
-            nearest_visible_player: Mutex::new(None),
+            state: OnceLock::new(),
             near_repellent: AtomicBool::new(false),
             activity: AtomicCell::new(PiglinActivity::Idle),
         };
@@ -330,12 +332,20 @@ impl PiglinEntity {
         !self.off_hand_item().is_empty()
     }
 
+    fn state_or_init(&self) -> &Mutex<PiglinState> {
+        self.state
+            .get_or_init(|| Box::new(Mutex::new(PiglinState::default())))
+    }
+
     #[must_use]
     pub fn can_add_to_inventory(&self, item: &ItemStack) -> bool {
-        let inv = self
-            .inventory
+        let Some(state) = self.state.get() else {
+            return true;
+        };
+        let guard = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inv = &guard.inventory;
         inv.len() < Self::INVENTORY_SIZE
             || inv.iter().any(|slot| {
                 slot.are_items_and_components_equal(item)
@@ -347,10 +357,11 @@ impl PiglinEntity {
         if item.is_empty() {
             return None;
         }
-        let mut inv = self
-            .inventory
+        let mut guard = self
+            .state_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inv = &mut guard.inventory;
         let mut remaining = item;
         for slot in inv.iter_mut() {
             if !slot.are_items_and_components_equal(&remaining) {
@@ -400,10 +411,10 @@ impl PiglinEntity {
                 .spawn_at_location(self.off_hand_item());
         }
         let keep_loaded = !PiglinAi::is_barter_currency(&item);
-        *self
-            .admiring_item
+        self.state_or_init()
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(item.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admiring_item = Some(item.clone());
         self.mob_entity
             .set_item_slot_and_drop_when_killed(&EquipmentSlot::OFF_HAND, item);
         if keep_loaded {
@@ -448,9 +459,11 @@ impl PiglinEntity {
     #[must_use]
     pub fn nearest_wanted_item(&self) -> Option<Arc<dyn EntityBase>> {
         let item = self
-            .nearest_wanted_item
+            .state
+            .get()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .nearest_wanted_item
             .as_ref()
             .and_then(Weak::upgrade);
         item.filter(|item| item.get_entity().is_alive())
@@ -459,9 +472,11 @@ impl PiglinEntity {
     #[must_use]
     pub fn nearest_visible_player(&self) -> Option<Arc<Player>> {
         let player = self
-            .nearest_visible_player
+            .state
+            .get()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .nearest_visible_player
             .as_ref()
             .and_then(Weak::upgrade);
         player.filter(|player| player.get_entity().is_alive())
@@ -529,11 +544,13 @@ impl PiglinEntity {
             None
         };
 
-        *self
-            .nearest_wanted_item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nearest.as_ref().map(Arc::downgrade);
+        let weak = nearest.as_ref().map(Arc::downgrade);
+        if weak.is_some() || self.state.get().is_some() {
+            self.state_or_init()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .nearest_wanted_item = weak;
+        }
     }
 
     fn refresh_nearest_visible_player(&self) {
@@ -562,11 +579,13 @@ impl PiglinEntity {
             .into_iter()
             .find(|player| PiglinAi::is_entity_targetable(self, player));
 
-        *self
-            .nearest_visible_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nearest.as_ref().map(Arc::downgrade);
+        let weak = nearest.as_ref().map(Arc::downgrade);
+        if weak.is_some() || self.state.get().is_some() {
+            self.state_or_init()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .nearest_visible_player = weak;
+        }
     }
 
     fn refresh_nearest_repellent(&self) {
@@ -708,10 +727,13 @@ impl PiglinEntity {
         let item = self
             .mob_entity
             .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::EMPTY.clone());
-        self.admiring_item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        if let Some(state) = self.state.get() {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .admiring_item
+                .take();
+        }
 
         if self.is_adult() {
             let is_barter = PiglinAi::is_barter_currency(&item);
@@ -775,18 +797,23 @@ impl PiglinEntity {
                 .spawn_at_location(self.off_hand_item());
             self.mob_entity
                 .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::EMPTY.clone());
-            self.admiring_item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            if let Some(state) = self.state.get() {
+                state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .admiring_item
+                    .take();
+            }
         }
     }
 
     pub fn drop_inventory(&self) {
-        let items = self
-            .inventory
+        let Some(state) = self.state.get() else {
+            return;
+        };
+        let items = state
             .try_lock()
-            .map_or_else(|_| Vec::new(), |mut inv| std::mem::take(&mut *inv));
+            .map_or_else(|_| Vec::new(), |mut s| std::mem::take(&mut s.inventory));
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
         let pos = entity.pos.load();
@@ -978,19 +1005,20 @@ impl Mob for PiglinEntity {
             nbt.put_bool("IsDancing", true);
         }
 
-        let inv = self
-            .inventory
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !inv.is_empty() {
-            let mut items_tag = Vec::new();
-            for item in inv.iter() {
-                if let Some(item_nbt) = item.to_nbt() {
-                    items_tag.push(NbtTag::Compound(item_nbt));
+        if let Some(state) = self.state.get() {
+            let guard = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.inventory.is_empty() {
+                let mut items_tag = Vec::new();
+                for item in &guard.inventory {
+                    if let Some(item_nbt) = item.to_nbt() {
+                        items_tag.push(NbtTag::Compound(item_nbt));
+                    }
                 }
-            }
-            if !items_tag.is_empty() {
-                nbt.put_list("Inventory", items_tag);
+                if !items_tag.is_empty() {
+                    nbt.put_list("Inventory", items_tag);
+                }
             }
         }
     }
@@ -1015,17 +1043,19 @@ impl Mob for PiglinEntity {
         if let Some(dancing) = nbt.get_bool("IsDancing") {
             self.set_dancing(dancing);
         }
-        if let Some(inv_list) = nbt.get_list("Inventory") {
-            let mut inv = self
-                .inventory
+        if let Some(inv_list) = nbt.get_list("Inventory")
+            && (!inv_list.is_empty() || self.state.get().is_some())
+        {
+            let mut guard = self
+                .state_or_init()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inv.clear();
+            guard.inventory.clear();
             for tag in inv_list {
                 if let Some(compound) = tag.extract_compound()
                     && let Some(stack) = ItemStack::read_item_stack(compound)
                 {
-                    inv.push(stack);
+                    guard.inventory.push(stack);
                 }
             }
         }
