@@ -3,6 +3,7 @@
 use super::{
     Arc, Block, BlockFlags, BlockPos, BlockStateId, NbtCompound, World, border::Worldborder,
 };
+use crate::block::blocks::chests::{chest_properties, registered_chest_template};
 use crate::block::entities::{
     BlockEntity, barrel::BarrelBlockEntity, brushable_block::BrushableBlockBlockEntity,
     chest::ChestBlockEntity, content::ContentBlockEntity, decorated_pot::DecoratedPotBlockEntity,
@@ -48,17 +49,29 @@ pub fn install(hook: Hook) -> bool {
     HOOK.set(hook).is_ok()
 }
 
+// A chest-shaped carrier alone does not guarantee native inventory semantics.
+// Keep the source ID for the proposal and read only the properties via its template.
+fn single_chest_entity(state: BlockStateId) -> Option<&'static str> {
+    let block = state.to_block();
+    let template = if state.is_vanilla() {
+        ChestLikeProperties::handles_block_id(block.id).then_some(block)?
+    } else {
+        registered_chest_template(block)?
+    };
+    if chest_properties(state).r#type != ChestType::Single {
+        return None;
+    }
+    Some(if template == &Block::TRAPPED_CHEST {
+        TrappedChestBlockEntity::ID
+    } else {
+        ChestBlockEntity::ID
+    })
+}
+
 fn supported(state: BlockStateId, nbt: &NbtCompound) -> bool {
     let block = state.to_block();
-    let expected_id = if ChestLikeProperties::handles_block_id(block.id) {
-        if ChestLikeProperties::from_state_id(state).r#type != ChestType::Single {
-            return false;
-        }
-        if block == &Block::TRAPPED_CHEST {
-            TrappedChestBlockEntity::ID
-        } else {
-            ChestBlockEntity::ID
-        }
+    let expected_id = if let Some(id) = single_chest_entity(state) {
+        id
     } else if block == &Block::BARREL {
         BarrelBlockEntity::ID
     } else if block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
@@ -381,8 +394,7 @@ fn populated_family(state: BlockStateId) -> bool {
     let block = state.to_block();
     block == &Block::BARREL
         || block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
-        || (ChestLikeProperties::handles_block_id(block.id)
-            && ChestLikeProperties::from_state_id(state).r#type == ChestType::Single)
+        || single_chest_entity(state).is_some()
 }
 
 fn has_populated_slots(snapshot: &NbtCompound) -> bool {
