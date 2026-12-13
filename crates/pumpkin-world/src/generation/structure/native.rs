@@ -311,7 +311,7 @@ impl Region<'_> {
         let last_quart = ((max_y - bottom) / 16 + 1) * 4;
         let biome_height = height as usize / 4;
         // Each X slice stores four contiguous Z cells per quart Y.
-        for column in chunk.flat_biome_map.chunks_exact_mut(biome_height * 4) {
+        for column in chunk.ensure_biome_map().chunks_exact_mut(biome_height * 4) {
             column[first_quart as usize * 4..last_quart as usize * 4].fill(biome.id);
         }
         true

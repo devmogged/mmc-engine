@@ -362,10 +362,7 @@ impl CommandExecutor for PlaceStructureExecutor {
                         // Seed heightmaps and fill below-surface with stone so
                         // pieces that carve through solid terrain have material
                         let ground = surface_y as i16;
-                        chunk.flat_surface_height_map = [ground; 256];
-                        chunk.flat_ocean_floor_height_map = [ground; 256];
-                        chunk.flat_motion_blocking_height_map = [ground; 256];
-                        chunk.flat_motion_blocking_no_leaves_height_map = [ground; 256];
+                        chunk.fill_heightmaps(ground);
 
                         for x in 0..CHUNK_DIM {
                             for z in 0..CHUNK_DIM {
@@ -482,10 +479,7 @@ impl CommandExecutor for PlaceFeatureExecutor {
         let surface_y = ground_y(block_pos.0.y, chunk_min_y, chunk_height);
 
         let ground = surface_y as i16;
-        chunk.flat_surface_height_map = [ground; 256];
-        chunk.flat_ocean_floor_height_map = [ground; 256];
-        chunk.flat_motion_blocking_height_map = [ground; 256];
-        chunk.flat_motion_blocking_no_leaves_height_map = [ground; 256];
+        chunk.fill_heightmaps(ground);
 
         // Feature generation runs against a synthetic solid terrain, not the
         // live chunk. Features that depend on existing air, caves, or fluids

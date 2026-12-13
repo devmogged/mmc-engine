@@ -38,7 +38,7 @@ use super::{
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
 use crate::chunk::palette::BlockPalette;
-use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkLight, LightUpdateSections};
+use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkLight};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::noise::aquifer_sampler::{FluidLevel, FluidLevelSamplerImpl};
@@ -783,6 +783,35 @@ impl GenerationBlockMap {
     }
 }
 
+/// Lazily allocated per-column heightmaps for a [`ProtoChunk`] (3 KiB).
+///
+/// Kept out of inline `ProtoChunk` storage so border chunks parked at early stages
+/// (`Empty`, `StructureStart`, `StructureReferences`, `Biomes`) pay zero heightmap RAM.
+pub struct ProtoHeightmaps {
+    pub surface: [i16; CHUNK_AREA],
+    pub ocean_floor: [i16; CHUNK_AREA],
+    pub surface_wg: [i16; CHUNK_AREA],
+    pub ocean_floor_wg: [i16; CHUNK_AREA],
+    pub motion_blocking: [i16; CHUNK_AREA],
+    pub motion_blocking_no_leaves: [i16; CHUNK_AREA],
+}
+
+impl ProtoHeightmaps {
+    #[must_use]
+    pub fn new(bottom_y: i8) -> Self {
+        let default_heightmap = [(i16::from(bottom_y)) - 1; CHUNK_AREA];
+        let unprimed_wg_heightmap = [i16::MIN; CHUNK_AREA];
+        Self {
+            surface: default_heightmap,
+            ocean_floor: default_heightmap,
+            surface_wg: unprimed_wg_heightmap,
+            ocean_floor_wg: unprimed_wg_heightmap,
+            motion_blocking: default_heightmap,
+            motion_blocking_no_leaves: default_heightmap,
+        }
+    }
+}
+
 pub struct ProtoChunk {
     pub x: i32,
     pub z: i32,
@@ -791,12 +820,8 @@ pub struct ProtoChunk {
     pub(crate) world_seed: u64,
     pub(crate) flat_block_map: GenerationBlockMap,
     pub flat_biome_map: Box<[u8]>,
-    pub flat_surface_height_map: [i16; CHUNK_AREA],
-    pub flat_ocean_floor_height_map: [i16; CHUNK_AREA],
-    pub flat_surface_wg_height_map: [i16; CHUNK_AREA],
-    pub flat_ocean_floor_wg_height_map: [i16; CHUNK_AREA],
-    pub flat_motion_blocking_height_map: [i16; CHUNK_AREA],
-    pub flat_motion_blocking_no_leaves_height_map: [i16; CHUNK_AREA],
+    pub heightmaps: Option<Box<ProtoHeightmaps>>,
+
     pub(crate) structure_starts: FxHashMap<StructureKeys, StructureInstance>,
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
     // Set only while the named structure writes into this fresh center chunk.
@@ -893,8 +918,6 @@ impl ProtoChunk {
         let dimension = generator.dimension();
         let height = dimension.height as u16;
         let bottom_y = dimension.min_y as i8;
-        let section_count = (height as usize) / 16;
-
         let (generation_height, generation_bottom_y, sea_level) = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => {
                 let shape = noise_gen
@@ -914,8 +937,6 @@ impl ProtoChunk {
         };
         let biome_mixer_seed = generator.biome_mixer_seed();
 
-        let default_heightmap = [(bottom_y as i16) - 1; CHUNK_AREA];
-        let unprimed_wg_heightmap = [i16::MIN; CHUNK_AREA];
         Self {
             x,
             z,
@@ -923,19 +944,8 @@ impl ProtoChunk {
             biome_mixer_seed,
             world_seed: generator.seed(),
             flat_block_map: GenerationBlockMap::new(),
-            flat_biome_map: vec![
-                Biome::PLAINS.id;
-                biome_coords::from_block(CHUNK_DIM as i32) as usize
-                    * biome_coords::from_block(CHUNK_DIM as i32) as usize
-                    * biome_coords::from_block(height as i32) as usize
-            ]
-            .into_boxed_slice(),
-            flat_surface_height_map: default_heightmap,
-            flat_ocean_floor_height_map: default_heightmap,
-            flat_surface_wg_height_map: unprimed_wg_heightmap,
-            flat_ocean_floor_wg_height_map: unprimed_wg_heightmap,
-            flat_motion_blocking_height_map: default_heightmap,
-            flat_motion_blocking_no_leaves_height_map: default_heightmap,
+            flat_biome_map: Box::new([]),
+            heightmaps: None,
             structure_starts: FxHashMap::default(),
             structure_references: Vec::new(),
             structure_replacements: None,
@@ -946,15 +956,8 @@ impl ProtoChunk {
             generation_bottom_y,
             sea_level,
             stage: StagedChunkEnum::Empty,
-            light: ChunkLight {
-                sky_light: (0..section_count)
-                    .map(|_| LightContainer::new_empty(0))
-                    .collect(),
-                block_light: (0..section_count)
-                    .map(|_| LightContainer::new_empty(0))
-                    .collect(),
-                pending_updates: LightUpdateSections::default(),
-            },
+            light: ChunkLight::default(),
+
             blending_data: None,
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
@@ -964,6 +967,43 @@ impl ProtoChunk {
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
+    }
+
+    /// Allocates `flat_biome_map` on demand if still empty.
+    pub fn ensure_biome_map(&mut self) -> &mut [u8] {
+        if self.flat_biome_map.is_empty() {
+            let len = biome_coords::from_block(CHUNK_DIM as i32) as usize
+                * biome_coords::from_block(CHUNK_DIM as i32) as usize
+                * biome_coords::from_block(self.height as i32) as usize;
+            self.flat_biome_map = vec![Biome::PLAINS.id; len].into_boxed_slice();
+        }
+        &mut self.flat_biome_map
+    }
+
+    /// Allocates `light` section arrays on demand if still empty.
+    pub(crate) fn ensure_light_initialized(&mut self) {
+        if self.light.sky_light.is_empty() {
+            let section_count = (self.height as usize) / 16;
+            self.light.sky_light = (0..section_count)
+                .map(|_| LightContainer::new_empty(0))
+                .collect();
+            self.light.block_light = (0..section_count)
+                .map(|_| LightContainer::new_empty(0))
+                .collect();
+        }
+    }
+
+    /// Allocates `heightmaps` on demand and returns a mutable reference.
+    #[inline]
+    pub fn heightmaps_mut(&mut self) -> &mut ProtoHeightmaps {
+        let bottom_y = self.bottom_y;
+        self.heightmaps
+            .get_or_insert_with(|| Box::new(ProtoHeightmaps::new(bottom_y)))
+    }
+
+    #[inline]
+    const fn default_height_y(&self) -> i16 {
+        (self.bottom_y as i16) - 1
     }
 
     #[must_use]
@@ -1063,7 +1103,7 @@ impl ProtoChunk {
                                 biome_y_idx as i32,
                                 z as i32,
                             );
-                            proto_chunk.flat_biome_map[index] = biome_id;
+                            proto_chunk.ensure_biome_map()[index] = biome_id;
                         }
                     }
                 }
@@ -1074,30 +1114,30 @@ impl ProtoChunk {
 
         let populated_height = (proto_chunk.flat_block_map.len() / CHUNK_AREA) as i32;
         let bottom_y = i32::from(proto_chunk.bottom_y());
+        let mut hm = Box::new(ProtoHeightmaps::new(proto_chunk.bottom_y));
         for z in 0..16 {
             for x in 0..16 {
                 let index = Self::local_position_to_height_map_index(x, z);
 
-                proto_chunk.flat_motion_blocking_height_map[index] = heightmap_data.get(
+                hm.motion_blocking[index] = heightmap_data.get(
                     ChunkHeightmapType::MotionBlocking,
                     x,
                     z,
                     section_data.min_y,
                 ) as i16;
 
-                proto_chunk.flat_motion_blocking_no_leaves_height_map[index] = heightmap_data.get(
+                hm.motion_blocking_no_leaves[index] = heightmap_data.get(
                     ChunkHeightmapType::MotionBlockingNoLeaves,
                     x,
                     z,
                     section_data.min_y,
-                )
-                    as i16;
+                ) as i16;
 
                 let surface_height =
                     heightmap_data.get(ChunkHeightmapType::WorldSurface, x, z, section_data.min_y)
                         as i16;
-                proto_chunk.flat_surface_height_map[index] = surface_height;
-                proto_chunk.flat_surface_wg_height_map[index] = surface_height;
+                hm.surface[index] = surface_height;
+                hm.surface_wg[index] = surface_height;
 
                 // The ocean floor heightmap is not saved, so take the highest block that
                 // blocks movement.
@@ -1115,12 +1155,12 @@ impl ProtoChunk {
                     !state.is_air() && blocks_movement(state, BlockId::from_state_id(state_id))
                 });
                 if let Some(local_y) = ocean_floor {
-                    proto_chunk.flat_ocean_floor_height_map[index] = (bottom_y + local_y) as i16;
+                    hm.ocean_floor[index] = (bottom_y + local_y) as i16;
                 }
-                proto_chunk.flat_ocean_floor_wg_height_map[index] =
-                    proto_chunk.flat_ocean_floor_height_map[index];
+                hm.ocean_floor_wg[index] = hm.ocean_floor[index];
             }
         }
+        proto_chunk.heightmaps = Some(hm);
 
         let saved_stage = StagedChunkEnum::from(chunk_data.status);
         proto_chunk.stage = saved_stage;
@@ -1255,12 +1295,17 @@ impl ProtoChunk {
         y: i16,
         block_state: &BlockState,
     ) {
-        if y < self.flat_ocean_floor_height_map[hm_index]
-            .min(self.flat_motion_blocking_no_leaves_height_map[hm_index])
-        {
+        let is_not_air = !block_state.is_air();
+        if !is_not_air && self.heightmaps.is_none() {
             return;
         }
-        let is_not_air = !block_state.is_air();
+        let bottom_y = self.bottom_y;
+        let hm = self
+            .heightmaps
+            .get_or_insert_with(|| Box::new(ProtoHeightmaps::new(bottom_y)));
+        if y < hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index]) {
+            return;
+        }
         let (is_ocean_floor, is_liquid, is_leaves) = if is_not_air {
             let block = BlockId::from_state_id(block_state.id);
             (
@@ -1274,40 +1319,39 @@ impl ProtoChunk {
         let motion_blocking = is_ocean_floor || is_liquid;
         let motion_blocking_no_leaves = motion_blocking && !is_leaves;
 
-        if is_not_air && y > self.flat_surface_height_map[hm_index] {
-            self.flat_surface_height_map[hm_index] = y;
+        if is_not_air && y > hm.surface[hm_index] {
+            hm.surface[hm_index] = y;
         }
-        if is_ocean_floor && y > self.flat_ocean_floor_height_map[hm_index] {
-            self.flat_ocean_floor_height_map[hm_index] = y;
+        if is_ocean_floor && y > hm.ocean_floor[hm_index] {
+            hm.ocean_floor[hm_index] = y;
         }
-        if motion_blocking && y > self.flat_motion_blocking_height_map[hm_index] {
-            self.flat_motion_blocking_height_map[hm_index] = y;
+        if motion_blocking && y > hm.motion_blocking[hm_index] {
+            hm.motion_blocking[hm_index] = y;
         }
-        if motion_blocking_no_leaves && y > self.flat_motion_blocking_no_leaves_height_map[hm_index]
-        {
-            self.flat_motion_blocking_no_leaves_height_map[hm_index] = y;
+        if motion_blocking_no_leaves && y > hm.motion_blocking_no_leaves[hm_index] {
+            hm.motion_blocking_no_leaves[hm_index] = y;
         }
 
-        let mut lower_surface = !is_not_air && y == self.flat_surface_height_map[hm_index];
-        let mut lower_ocean = !is_ocean_floor && y == self.flat_ocean_floor_height_map[hm_index];
-        let mut lower_mb = !motion_blocking && y == self.flat_motion_blocking_height_map[hm_index];
-        let mut lower_mb_no_leaves = !motion_blocking_no_leaves
-            && y == self.flat_motion_blocking_no_leaves_height_map[hm_index];
+        let mut lower_surface = !is_not_air && y == hm.surface[hm_index];
+        let mut lower_ocean = !is_ocean_floor && y == hm.ocean_floor[hm_index];
+        let mut lower_mb = !motion_blocking && y == hm.motion_blocking[hm_index];
+        let mut lower_mb_no_leaves =
+            !motion_blocking_no_leaves && y == hm.motion_blocking_no_leaves[hm_index];
 
         if lower_surface || lower_ocean || lower_mb || lower_mb_no_leaves {
-            let bottom_y = self.bottom_y() as i32;
-            let default_y = (bottom_y - 1) as i16;
+            let bottom_y_i32 = i32::from(bottom_y);
+            let default_y = (bottom_y_i32 - 1) as i16;
             if lower_surface {
-                self.flat_surface_height_map[hm_index] = default_y;
+                hm.surface[hm_index] = default_y;
             }
             if lower_ocean {
-                self.flat_ocean_floor_height_map[hm_index] = default_y;
+                hm.ocean_floor[hm_index] = default_y;
             }
             if lower_mb {
-                self.flat_motion_blocking_height_map[hm_index] = default_y;
+                hm.motion_blocking[hm_index] = default_y;
             }
             if lower_mb_no_leaves {
-                self.flat_motion_blocking_no_leaves_height_map[hm_index] = default_y;
+                hm.motion_blocking_no_leaves[hm_index] = default_y;
             }
 
             for scan_local_y in (0..local_y).rev() {
@@ -1322,24 +1366,24 @@ impl ProtoChunk {
                 if state.is_air() {
                     continue;
                 }
-                let scan_y = (bottom_y + scan_local_y) as i16;
+                let scan_y = (bottom_y_i32 + scan_local_y) as i16;
                 if lower_surface {
-                    self.flat_surface_height_map[hm_index] = scan_y;
+                    hm.surface[hm_index] = scan_y;
                     lower_surface = false;
                 }
                 let block = BlockId::from_state_id(state_id);
                 let bm = blocks_movement(state, block);
                 if lower_ocean && bm {
-                    self.flat_ocean_floor_height_map[hm_index] = scan_y;
+                    hm.ocean_floor[hm_index] = scan_y;
                     lower_ocean = false;
                 }
                 let mb = bm || state.is_liquid();
                 if lower_mb && mb {
-                    self.flat_motion_blocking_height_map[hm_index] = scan_y;
+                    hm.motion_blocking[hm_index] = scan_y;
                     lower_mb = false;
                 }
                 if lower_mb_no_leaves && mb && !block.has_tag(tag::Block::MINECRAFT_LEAVES) {
-                    self.flat_motion_blocking_no_leaves_height_map[hm_index] = scan_y;
+                    hm.motion_blocking_no_leaves[hm_index] = scan_y;
                     lower_mb_no_leaves = false;
                 }
                 if !(lower_surface || lower_ocean || lower_mb || lower_mb_no_leaves) {
@@ -1350,7 +1394,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
-    pub const fn get_top_y(&self, heightmap: &HeightMap, x: i32, z: i32) -> i32 {
+    pub fn get_top_y(&self, heightmap: &HeightMap, x: i32, z: i32) -> i32 {
         match heightmap {
             HeightMap::WorldSurfaceWg => self.top_block_wg_height_exclusive(x, z),
             HeightMap::WorldSurface => self.top_block_height_exclusive(x, z),
@@ -1368,11 +1412,15 @@ impl ProtoChunk {
         let max_populated_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
         let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
         let default_y = (self.bottom_y() as i32 - 1) as i16;
+        let raw_bottom_y = self.bottom_y;
+        let hm = self
+            .heightmaps
+            .get_or_insert_with(|| Box::new(ProtoHeightmaps::new(raw_bottom_y)));
 
         for lx in 0..16 {
             for lz in 0..16 {
                 let index = Self::local_position_to_height_map_index(lx, lz);
-                let prev_surface = self.flat_surface_height_map[index];
+                let prev_surface = hm.surface[index];
                 let col_top_y = if prev_surface == i16::MIN {
                     top_y
                 } else {
@@ -1383,10 +1431,10 @@ impl ProtoChunk {
                 let mut motion_blocking_found = false;
                 let mut motion_blocking_no_leaves_found = false;
 
-                self.flat_surface_height_map[index] = default_y;
-                self.flat_ocean_floor_height_map[index] = default_y;
-                self.flat_motion_blocking_height_map[index] = default_y;
-                self.flat_motion_blocking_no_leaves_height_map[index] = default_y;
+                hm.surface[index] = default_y;
+                hm.ocean_floor[index] = default_y;
+                hm.motion_blocking[index] = default_y;
+                hm.motion_blocking_no_leaves[index] = default_y;
 
                 for y in (bottom_y..=col_top_y).rev() {
                     let block_index = Self::local_pos_to_block_index(lx, y - bottom_y, lz);
@@ -1399,25 +1447,25 @@ impl ProtoChunk {
                     let state = state_id.to_state();
                     if !state.is_air() {
                         if !surface_found {
-                            self.flat_surface_height_map[index] = y as i16;
+                            hm.surface[index] = y as i16;
                             surface_found = true;
                         }
                         let block = BlockId::from_state_id(state_id);
                         let blocks_movement = blocks_movement(state, block);
                         if blocks_movement && !ocean_floor_found {
-                            self.flat_ocean_floor_height_map[index] = y as i16;
+                            hm.ocean_floor[index] = y as i16;
                             ocean_floor_found = true;
                         }
                         let is_liquid = state.is_liquid();
                         if (blocks_movement || is_liquid) && !motion_blocking_found {
-                            self.flat_motion_blocking_height_map[index] = y as i16;
+                            hm.motion_blocking[index] = y as i16;
                             motion_blocking_found = true;
                         }
                         if (blocks_movement || is_liquid)
                             && !block.has_tag(tag::Block::MINECRAFT_LEAVES)
                             && !motion_blocking_no_leaves_found
                         {
-                            self.flat_motion_blocking_no_leaves_height_map[index] = y as i16;
+                            hm.motion_blocking_no_leaves[index] = y as i16;
                             motion_blocking_no_leaves_found = true;
                         }
                     }
@@ -1434,49 +1482,81 @@ impl ProtoChunk {
     }
 
     #[inline]
-    pub const fn snapshot_wg_heightmaps(&mut self) {
-        self.flat_surface_wg_height_map = self.flat_surface_height_map;
-        self.flat_ocean_floor_wg_height_map = self.flat_ocean_floor_height_map;
+    /// Sets the four non-WG heightmaps to a uniform `height` across all 256 columns.
+    pub fn fill_heightmaps(&mut self, height: i16) {
+        let hm = self.heightmaps_mut();
+        hm.surface = [height; CHUNK_AREA];
+        hm.ocean_floor = [height; CHUNK_AREA];
+        hm.motion_blocking = [height; CHUNK_AREA];
+        hm.motion_blocking_no_leaves = [height; CHUNK_AREA];
+    }
+
+    pub fn snapshot_wg_heightmaps(&mut self) {
+        let hm = self.heightmaps_mut();
+        hm.surface_wg = hm.surface;
+        hm.ocean_floor_wg = hm.ocean_floor;
     }
 
     #[must_use]
-    pub const fn top_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
+    pub fn top_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let index = Self::local_position_to_height_map_index(x & 15, z & 15);
-        self.flat_surface_height_map[index] as i32 + 1
+        let h = self
+            .heightmaps
+            .as_deref()
+            .map_or(self.default_height_y(), |hm| hm.surface[index]);
+        i32::from(h) + 1
     }
 
     #[must_use]
-    pub const fn top_block_wg_height_exclusive(&self, x: i32, z: i32) -> i32 {
+    pub fn top_block_wg_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let index = Self::local_position_to_height_map_index(x & 15, z & 15);
-        self.flat_surface_wg_height_map[index] as i32 + 1
+        let h = self
+            .heightmaps
+            .as_deref()
+            .map_or(i16::MIN, |hm| hm.surface_wg[index]);
+        i32::from(h) + 1
     }
 
     #[must_use]
-    pub const fn ocean_floor_height_exclusive(&self, x: i32, z: i32) -> i32 {
+    pub fn ocean_floor_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let index = Self::local_position_to_height_map_index(x & 15, z & 15);
-        self.flat_ocean_floor_height_map[index] as i32 + 1
+        let h = self
+            .heightmaps
+            .as_deref()
+            .map_or(self.default_height_y(), |hm| hm.ocean_floor[index]);
+        i32::from(h) + 1
     }
 
     #[must_use]
-    pub const fn ocean_floor_wg_height_exclusive(&self, x: i32, z: i32) -> i32 {
+    pub fn ocean_floor_wg_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let index = Self::local_position_to_height_map_index(x & 15, z & 15);
-        self.flat_ocean_floor_wg_height_map[index] as i32 + 1
+        let h = self
+            .heightmaps
+            .as_deref()
+            .map_or(i16::MIN, |hm| hm.ocean_floor_wg[index]);
+        i32::from(h) + 1
     }
 
     #[must_use]
-    pub const fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
+    pub fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let index = Self::local_position_to_height_map_index(x & 15, z & 15);
-        self.flat_motion_blocking_height_map[index] as i32 + 1
+        let h = self
+            .heightmaps
+            .as_deref()
+            .map_or(self.default_height_y(), |hm| hm.motion_blocking[index]);
+        i32::from(h) + 1
     }
 
     #[must_use]
-    pub const fn top_motion_blocking_block_no_leaves_height_exclusive(
-        &self,
-        x: i32,
-        z: i32,
-    ) -> i32 {
+    pub fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let index = Self::local_position_to_height_map_index(x & 15, z & 15);
-        self.flat_motion_blocking_no_leaves_height_map[index] as i32 + 1
+        let h = self
+            .heightmaps
+            .as_deref()
+            .map_or(self.default_height_y(), |hm| {
+                hm.motion_blocking_no_leaves[index]
+            });
+        i32::from(h) + 1
     }
 
     #[inline]
@@ -1610,7 +1690,10 @@ impl ProtoChunk {
             y - biome_coords::from_block(self.bottom_y() as i32),
             z & 3,
         );
-        self.flat_biome_map[index]
+        self.flat_biome_map
+            .get(index)
+            .copied()
+            .unwrap_or(Biome::PLAINS.id)
     }
 
     pub fn step_to_biomes(&mut self, generator: &super::generator::VanillaGenerator) {
@@ -1847,11 +1930,11 @@ impl ProtoChunk {
 
         match generator.biome_supplier {
             crate::biome::ActiveBiomeSupplier::Fixed(fixed) => {
-                self.flat_biome_map.fill(fixed.biome.id);
+                self.ensure_biome_map().fill(fixed.biome.id);
             }
             crate::biome::ActiveBiomeSupplier::End(end) => {
                 let biome = end.biome(start_biome_x, 0, start_biome_z, multi_noise_sampler);
-                self.flat_biome_map.fill(biome.id);
+                self.ensure_biome_map().fill(biome.id);
             }
             crate::biome::ActiveBiomeSupplier::MultiNoise(multi) => {
                 self.populate_biome_volume(&multi, multi_noise_sampler, true);
@@ -1896,6 +1979,7 @@ impl ProtoChunk {
             ));
         }
 
+        self.ensure_biome_map();
         let biomes_per_section = biome_coords::from_block(CHUNK_DIM as i32);
         for i in bottom_section..=top_section {
             let start_block_y = section_coords::section_to_block(i);
@@ -2336,7 +2420,10 @@ impl ProtoChunk {
         for chunk_x in center_x - 1..=center_x + 1 {
             for chunk_z in center_z - 1..=center_z + 1 {
                 if let Some(chunk) = cache.get_chunk_mut(chunk_x, chunk_z)
-                    && chunk.flat_surface_wg_height_map[0] == i16::MIN
+                    && chunk
+                        .heightmaps
+                        .as_deref()
+                        .is_none_or(|hm| hm.surface_wg[0] == i16::MIN)
                 {
                     chunk.prime_heightmaps();
                     chunk.snapshot_wg_heightmaps();

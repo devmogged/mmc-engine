@@ -72,7 +72,7 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
             let mut proto = load_proto_chunk(&chunk, level);
 
             // Clear all lighting data
-            let section_count = proto.light.sky_light.len();
+            let section_count = (proto.height() as usize) / 16;
             proto.light.sky_light = (0..section_count)
                 .map(|_| LightContainer::new_empty(15))
                 .collect();

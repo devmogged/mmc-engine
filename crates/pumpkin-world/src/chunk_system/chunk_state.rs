@@ -243,19 +243,21 @@ impl Chunk {
         for x in 0..16 {
             for z in 0..16 {
                 let source_index = x * 16 + z;
+                let default_h = i16::from(proto_chunk.bottom_y()) - 1;
+                let (ws, mb, mbnl) = proto_chunk.heightmaps.as_deref().map_or(
+                    (default_h, default_h, default_h),
+                    |hm| {
+                        (
+                            hm.surface[source_index],
+                            hm.motion_blocking[source_index],
+                            hm.motion_blocking_no_leaves[source_index],
+                        )
+                    },
+                );
                 for (heightmap_type, height) in [
-                    (
-                        ChunkHeightmapType::WorldSurface,
-                        proto_chunk.flat_surface_height_map[source_index],
-                    ),
-                    (
-                        ChunkHeightmapType::MotionBlocking,
-                        proto_chunk.flat_motion_blocking_height_map[source_index],
-                    ),
-                    (
-                        ChunkHeightmapType::MotionBlockingNoLeaves,
-                        proto_chunk.flat_motion_blocking_no_leaves_height_map[source_index],
-                    ),
+                    (ChunkHeightmapType::WorldSurface, ws),
+                    (ChunkHeightmapType::MotionBlocking, mb),
+                    (ChunkHeightmapType::MotionBlockingNoLeaves, mbnl),
                 ] {
                     heightmaps.set(heightmap_type, x as i32, z as i32, i32::from(height), min_y);
                 }
@@ -332,6 +334,8 @@ impl Chunk {
         // Move the light data instead of cloning it
         // By taking ownership of proto_chunk, we can move the light data directly
         // This prevents keeping duplicate lighting data in memory
+        let mut proto_chunk = proto_chunk;
+        proto_chunk.ensure_light_initialized();
         let mut light_data = proto_chunk.light;
         for section in light_data
             .sky_light
