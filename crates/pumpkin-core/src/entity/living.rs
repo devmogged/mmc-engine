@@ -903,6 +903,11 @@ impl LivingEntity {
         self.hurt_cooldown.load(Relaxed) > HURT_DURATION
     }
 
+    fn damage_cooldown_applies(&self, damage_type: &DamageType) -> bool {
+        self.was_hurt_recently()
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
+    }
+
     pub fn get_last_hurt_by_mob_timestamp(&self) -> i32 {
         if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
             return 0;
@@ -4399,10 +4404,14 @@ impl LivingEntity {
             wear: durability_damage,
             secondary,
         } = resolution;
-        if let Some(ref block_sound) = blocks_attacks.block_sound {
-            world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
+        // LivingEntity.hurtServer applies wear before the cooldown check, but
+        // only calls BlocksAttacks.onBlocked for a full hit.
+        if !self.damage_cooldown_applies(damage_type) {
+            if let Some(ref block_sound) = blocks_attacks.block_sound {
+                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
+            }
+            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
         }
-        world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
 
         if let Some(player) = caller.get_player()
             && damage_blocked < f32::MAX
@@ -5515,9 +5524,7 @@ impl LivingEntity {
         // Vanilla `hurtServer` damage cooldown, on the damage before armor: within it only
         // the part above the last hit lands
         let last_damage = self.last_damage_taken.load();
-        let (incoming, took_full_damage) = if self.hurt_cooldown.load(Relaxed) > 10
-            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
-        {
+        let (incoming, took_full_damage) = if self.damage_cooldown_applies(&damage_type) {
             if amount <= last_damage {
                 return false;
             }
