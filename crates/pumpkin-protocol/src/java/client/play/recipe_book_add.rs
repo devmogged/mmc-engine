@@ -173,7 +173,14 @@ fn write_item_stack_slot_display(
 ) -> Result<(), WritingError> {
     let static_item = Item::from_id(item.id)
         .ok_or_else(|| WritingError::Message(format!("item id {} must exist", item.id)))?;
-    let stack = ItemStack::new(count, static_item);
+    write_stack_display(write, ItemStack::new(count, static_item), version)
+}
+
+pub(super) fn write_stack_display(
+    write: &mut impl Write,
+    stack: ItemStack,
+    version: JavaMinecraftVersion,
+) -> Result<(), WritingError> {
     // A result without an `id` lowers to air, which vanilla rejects as an item stack
     if stack.is_empty() {
         return write_empty_slot_display(write, version);
@@ -288,13 +295,25 @@ fn write_ingredient_slot_display(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum IngredientView {
+    Carrier,
+    VanillaOnly,
+}
+
 /// The client-side item IDs an ingredient accepts, or `None` when it cannot be expressed.
 ///
 /// Vanilla's `Ingredient` rejects empty sets and air, and a named tag reference only decodes
 /// when the client holds that tag, so requirements are always sent as direct item lists.
-fn client_item_ids(items: impl IntoIterator<Item = &'static Item>) -> Option<Vec<i32>> {
+fn client_item_ids(
+    items: impl IntoIterator<Item = &'static Item>,
+    view: IngredientView,
+) -> Option<Vec<i32>> {
     let mut ids = Vec::new();
     for item in items {
+        if matches!(view, IngredientView::VanillaOnly) && item.id >= Item::VANILLA_COUNT {
+            continue;
+        }
         let id = i32::from(item.vanilla_view().id);
         if id != i32::from(Item::AIR.id) && !ids.contains(&id) {
             ids.push(id);
@@ -303,19 +322,22 @@ fn client_item_ids(items: impl IntoIterator<Item = &'static Item>) -> Option<Vec
     (!ids.is_empty()).then_some(ids)
 }
 
-fn registry_item(id: &str) -> Option<&'static Item> {
+pub(super) fn registry_item(id: &str) -> Option<&'static Item> {
     Item::from_registry_key(id.strip_prefix("minecraft:").unwrap_or(id))
 }
 
-fn ingredient_requirement(
+pub(super) fn ingredient_requirement(
     ingredient: &RecipeIngredientTypes,
     version: JavaMinecraftVersion,
+    view: IngredientView,
 ) -> Option<Vec<i32>> {
     match ingredient {
-        RecipeIngredientTypes::Simple(id) => client_item_ids(registry_item(id)),
-        RecipeIngredientTypes::Tagged(tag) => client_item_ids(resolve_item_tag(tag, version)?),
+        RecipeIngredientTypes::Simple(id) => client_item_ids(registry_item(id), view),
+        RecipeIngredientTypes::Tagged(tag) => {
+            client_item_ids(resolve_item_tag(tag, version)?, view)
+        }
         RecipeIngredientTypes::OneOf(ids) => {
-            client_item_ids(ids.iter().filter_map(|id| registry_item(id)))
+            client_item_ids(ids.iter().filter_map(|id| registry_item(id)), view)
         }
     }
 }
@@ -334,11 +356,16 @@ fn write_requirements(
     write.write_bool(true)?;
     write.write_var_int(&VarInt(requirements.len() as i32))?;
     for ids in requirements {
-        // `ByteBufCodecs.holderSet`: VarInt(n + 1) then n registry IDs.
-        write.write_var_int(&VarInt(ids.len() as i32 + 1))?;
-        for id in ids {
-            write.write_var_int(&VarInt(id))?;
-        }
+        write_holder_set(write, &ids)?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_holder_set(write: &mut impl Write, ids: &[i32]) -> Result<(), WritingError> {
+    // `ByteBufCodecs.holderSet`: VarInt(n + 1) then n registry IDs.
+    write.write_var_int(&VarInt(ids.len() as i32 + 1))?;
+    for &id in ids {
+        write.write_var_int(&VarInt(id))?;
     }
     Ok(())
 }
@@ -350,7 +377,7 @@ fn write_crafting_requirements(
 ) -> Result<(), WritingError> {
     let requirements = slots
         .iter()
-        .map(|slot| ingredient_requirement(slot, version))
+        .map(|slot| ingredient_requirement(slot, version, IngredientView::Carrier))
         .collect();
     write_requirements(write, requirements)
 }
@@ -908,19 +935,20 @@ fn write_dynamic_ingredient_slot_display(
     Ok(())
 }
 
-fn dynamic_ingredient_requirement(
+pub(super) fn dynamic_ingredient_requirement(
     ingredient: &crate::codec::recipe::OwnedRecipeIngredient,
     version: JavaMinecraftVersion,
+    view: IngredientView,
 ) -> Option<Vec<i32>> {
     match ingredient {
         crate::codec::recipe::OwnedRecipeIngredient::Simple(id) => {
-            client_item_ids(registry_item(id))
+            client_item_ids(registry_item(id), view)
         }
         crate::codec::recipe::OwnedRecipeIngredient::Tagged(tag) => {
-            client_item_ids(resolve_item_tag(tag, version)?)
+            client_item_ids(resolve_item_tag(tag, version)?, view)
         }
         crate::codec::recipe::OwnedRecipeIngredient::OneOf(ids) => {
-            client_item_ids(ids.iter().filter_map(|id| registry_item(id)))
+            client_item_ids(ids.iter().filter_map(|id| registry_item(id)), view)
         }
     }
 }
@@ -932,7 +960,7 @@ fn write_dynamic_requirements<'a>(
 ) -> Result<(), WritingError> {
     let requirements = slots
         .into_iter()
-        .map(|slot| dynamic_ingredient_requirement(slot, version))
+        .map(|slot| dynamic_ingredient_requirement(slot, version, IngredientView::Carrier))
         .collect();
     write_requirements(write, requirements)
 }

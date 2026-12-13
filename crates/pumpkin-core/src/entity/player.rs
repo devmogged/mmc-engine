@@ -3,6 +3,7 @@ pub mod client_move;
 pub mod client_push;
 pub mod connectionless_actor;
 pub mod mining_overflow;
+mod recipe_sync;
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
@@ -8376,6 +8377,11 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wt = handler.window_type();
+            if recipe_sync::custom_input(&*handler).is_some()
+                && let Some(server) = self.world().server.upgrade()
+            {
+                self.queue_recipe_inputs(&server, None);
+            }
             handler.on_closed(self);
             wt
         };
@@ -9098,6 +9104,7 @@ impl Player {
                 .revision
                 .load(Ordering::Relaxed) as i32);
 
+        let previous_input = recipe_sync::custom_input(&*screen_handler);
         screen_handler.disable_sync();
         if RECIPE_TAKEN_HOOK.get().is_some() {
             let _ = TAKEN_RECIPES.with(|taken| taken.replace(Some(Vec::new())));
@@ -9117,7 +9124,9 @@ impl Player {
         screen_handler.set_received_cursor_hash(packet.carried_item);
         screen_handler.enable_sync();
 
-        if not_in_sync {
+        let refresh_choices = previous_input != recipe_sync::custom_input(&*screen_handler)
+            && self.refresh_stonecutter(&*screen_handler);
+        if not_in_sync || refresh_choices {
             screen_handler.update_to_client();
         } else {
             screen_handler.send_content_updates();

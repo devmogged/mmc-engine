@@ -1,8 +1,11 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::DataComponentImpl;
 use pumpkin_data::item::Item;
-use pumpkin_data::recipes::RecipeCategoryTypes;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::recipes::{RECIPES_STONECUTTING, RecipeCategoryTypes, StonecutterRecipe};
 use pumpkin_data::tag::Taggable;
 
 static RECIPE_STR_INTERNER: OnceLock<Mutex<HashSet<Arc<str>>>> = OnceLock::new();
@@ -126,6 +129,76 @@ pub struct OwnedStonecutterRecipe {
     pub group: Option<Arc<str>>,
     pub ingredient: OwnedRecipeIngredient,
     pub result: OwnedRecipeResult,
+}
+
+pub enum StonecuttingRecipe<'a> {
+    Vanilla(&'static StonecutterRecipe),
+    Dynamic(&'a OwnedStonecutterRecipe),
+}
+
+/// The menu sends a button index, so the client and server must filter the same ordered list.
+pub fn stonecutting_recipes<'a, S: std::hash::BuildHasher>(
+    dynamic: &'a [DynamicRecipe],
+    blocked: Option<&'a HashSet<&'static str, S>>,
+) -> impl Iterator<Item = StonecuttingRecipe<'a>> {
+    RECIPES_STONECUTTING
+        .into_iter()
+        .filter(move |r| blocked.is_none_or(|ids| !ids.contains(r.recipe_id)))
+        .map(StonecuttingRecipe::Vanilla)
+        .chain(dynamic.iter().filter_map(|recipe| match recipe {
+            DynamicRecipe::Stonecutting(r) => Some(StonecuttingRecipe::Dynamic(r)),
+            _ => None,
+        }))
+}
+
+impl StonecuttingRecipe<'_> {
+    #[must_use]
+    pub fn matches(&self, item: &Item) -> bool {
+        match self {
+            Self::Vanilla(r) => r.ingredient.match_item(item),
+            Self::Dynamic(r) => r.ingredient.match_item(item),
+        }
+    }
+
+    #[must_use]
+    pub fn result(&self) -> StonecutterRecipeChoice {
+        match self {
+            Self::Vanilla(r) => StonecutterRecipeChoice {
+                result_id: r.result.id.to_string(),
+                count: r.result.count,
+                components: r.result.components,
+            },
+            Self::Dynamic(r) => StonecutterRecipeChoice {
+                result_id: r.result.item_id.to_string(),
+                count: r.result.count,
+                components: &[],
+            },
+        }
+    }
+}
+
+pub struct StonecutterRecipeChoice {
+    pub result_id: String,
+    pub count: u8,
+    pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
+}
+
+impl StonecutterRecipeChoice {
+    #[must_use]
+    pub fn assemble(&self) -> ItemStack {
+        let key = self
+            .result_id
+            .strip_prefix("minecraft:")
+            .unwrap_or(&self.result_id);
+        let Some(item) = Item::from_registry_key(key) else {
+            return ItemStack::EMPTY.clone();
+        };
+        let mut stack = ItemStack::new(self.count, item);
+        for (component, value) in self.components {
+            stack.patch.push((*component, Some(value.clone_dyn())));
+        }
+        stack
+    }
 }
 
 #[derive(Clone, Debug)]
