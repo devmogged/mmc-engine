@@ -20,24 +20,18 @@ impl super::Phase for SitBreathingPhase {
     }
 
     fn tick(&self, dragon: &EnderDragonEntity) {
-        let mut timer = dragon
+        let timer_val = dragon
             .breathing_timer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *timer += 1;
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
 
-        if *timer > 100 {
-            *timer = 0;
-            drop(timer);
+        if timer_val > 100 {
+            dragon
+                .breathing_timer
+                .store(0, std::sync::atomic::Ordering::Relaxed);
             dragon.set_phase(EnderDragonPhase::SitAttacking);
             return;
         }
-        drop(timer);
-
-        let timer_val = *dragon
-            .breathing_timer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if timer_val == 1 {
             let entity = &dragon.mob_entity.living_entity.entity;
             let pos = entity.pos.load();

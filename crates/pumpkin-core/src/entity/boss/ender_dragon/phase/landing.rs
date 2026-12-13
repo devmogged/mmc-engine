@@ -17,13 +17,11 @@ impl super::Phase for LandingPhase {
 
     fn tick(&self, dragon: &EnderDragonEntity) {
         dragon.set_phase(EnderDragonPhase::SitAttacking);
-        *dragon
+        dragon
             .ticks_sitting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-        *dragon
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        dragon
             .sit_attack_timer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }

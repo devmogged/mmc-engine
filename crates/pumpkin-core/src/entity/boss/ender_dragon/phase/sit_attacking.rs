@@ -16,33 +16,29 @@ impl super::Phase for SitAttackingPhase {
     }
 
     fn tick(&self, dragon: &EnderDragonEntity) {
-        let mut timer = dragon
+        let timer = dragon
             .sit_attack_timer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *timer += 1;
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
 
-        if *timer > 40 {
-            *timer = 0;
+        if timer > 40 {
+            dragon
+                .sit_attack_timer
+                .store(0, std::sync::atomic::Ordering::Relaxed);
             let should_breathe = rand::random_bool(0.5);
-            let should_take_off = *dragon
+            let should_take_off = dragon
                 .ticks_sitting
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .load(std::sync::atomic::Ordering::Relaxed)
                 > 200;
-            drop(timer);
 
             if should_breathe {
                 dragon.set_phase(EnderDragonPhase::SitBreathing);
-                *dragon
+                dragon
                     .breathing_timer
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
             } else if should_take_off {
                 dragon.set_phase(EnderDragonPhase::TakingOff);
             }
-        } else {
-            drop(timer);
         }
     }
 }

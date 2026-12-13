@@ -17,10 +17,9 @@ impl super::Phase for StrafingPhase {
     }
 
     fn begin(&self, dragon: &EnderDragonEntity) {
-        *dragon
+        dragon
             .fireball_charge
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         *dragon
             .target_location
             .lock()
@@ -120,11 +119,10 @@ impl super::Phase for StrafingPhase {
         let dragon_entity = &dragon.mob_entity.living_entity.entity;
         if player_pos.distance_squared(pos) < 4096.0 {
             if dragon_entity.has_line_of_sight(player.get_entity()) {
-                let mut charge = dragon
+                let charge = dragon
                     .fireball_charge
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *charge += 1;
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
 
                 let aim_diff = Vector3::new(player_pos.x - pos.x, 0.0, player_pos.z - pos.z);
                 let aim = if aim_diff.length_squared() > 1e-6 {
@@ -148,9 +146,10 @@ impl super::Phase for StrafingPhase {
                 let dot = dir_norm.dot(&aim).clamp(-1.0, 1.0);
                 let angle_degs = dot.acos().to_degrees() + 0.5;
 
-                if *charge >= 5 && (0.0..10.0).contains(&angle_degs) {
-                    *charge = 0;
-                    drop(charge);
+                if charge >= 5 && (0.0..10.0).contains(&angle_degs) {
+                    dragon
+                        .fireball_charge
+                        .store(0, std::sync::atomic::Ordering::Relaxed);
 
                     let view_vec = dragon_entity.rotation();
                     let head = &dragon.parts[0].entity;
@@ -194,21 +193,23 @@ impl super::Phase for StrafingPhase {
                     dragon.set_phase(EnderDragonPhase::Circling);
                 }
             } else {
-                let mut charge = dragon
+                let charge = dragon
                     .fireball_charge
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *charge > 0 {
-                    *charge -= 1;
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if charge > 0 {
+                    dragon
+                        .fireball_charge
+                        .store(charge - 1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         } else {
-            let mut charge = dragon
+            let charge = dragon
                 .fireball_charge
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *charge > 0 {
-                *charge -= 1;
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if charge > 0 {
+                dragon
+                    .fireball_charge
+                    .store(charge - 1, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }

@@ -12,7 +12,7 @@ use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::entity::{
@@ -225,35 +225,35 @@ pub struct EnderDragonEntity {
     pub parts: [Arc<EnderDragonPart>; PART_COUNT],
 
     pub flight_history: Mutex<DragonFlightHistory>,
-    pub flap_time: Mutex<f32>,
-    pub o_flap_time: Mutex<f32>,
+    pub flap_time: AtomicU32,
+    pub o_flap_time: AtomicU32,
 
-    pub in_wall: Mutex<bool>,
-    pub dragon_death_time: Mutex<i32>,
+    pub in_wall: AtomicBool,
+    pub dragon_death_time: AtomicI32,
     pub(crate) rematch: AtomicBool,
-    pub sitting_damage_received: Mutex<f32>,
+    pub sitting_damage_received: AtomicU32,
 
-    pub nodes_initialized: Mutex<bool>,
+    pub nodes_initialized: AtomicBool,
 
     pub fight_origin: Mutex<BlockPos>,
 
     pub phase_manager: PhaseManager,
     pub phase: Mutex<EnderDragonPhase>,
-    pub growl_time: Mutex<i32>,
-    pub yaw_rot_accel: Mutex<f32>,
-    pub holding_pattern_clockwise: Mutex<bool>,
+    pub growl_time: AtomicI32,
+    pub yaw_rot_accel: AtomicU32,
+    pub holding_pattern_clockwise: AtomicBool,
     pub target_location: Mutex<Option<Vector3<f64>>>,
-    pub fireball_charge: Mutex<i32>,
+    pub fireball_charge: AtomicI32,
 
     pub nodes: Mutex<[Option<DragonNode>; NODE_COUNT]>,
     pub path: Mutex<Vec<usize>>,
-    pub target_node: Mutex<usize>,
+    pub target_node: AtomicUsize,
 
     pub strafe_target: Mutex<Option<Vector3<f64>>>,
     pub target_player: Mutex<Option<uuid::Uuid>>,
-    pub ticks_sitting: Mutex<i32>,
-    pub sit_attack_timer: Mutex<i32>,
-    pub breathing_timer: Mutex<i32>,
+    pub ticks_sitting: AtomicI32,
+    pub sit_attack_timer: AtomicI32,
+    pub breathing_timer: AtomicI32,
 }
 
 impl EnderDragonEntity {
@@ -293,42 +293,40 @@ impl EnderDragonEntity {
             mob_entity,
             parts,
             flight_history: Mutex::new(DragonFlightHistory::default()),
-            flap_time: Mutex::new(0.0),
-            o_flap_time: Mutex::new(0.0),
-            in_wall: Mutex::new(false),
-            dragon_death_time: Mutex::new(0),
+            flap_time: AtomicU32::new(0.0f32.to_bits()),
+            o_flap_time: AtomicU32::new(0.0f32.to_bits()),
+            in_wall: AtomicBool::new(false),
+            dragon_death_time: AtomicI32::new(0),
             rematch: AtomicBool::new(false),
-            sitting_damage_received: Mutex::new(0.0),
-            nodes_initialized: Mutex::new(false),
+            sitting_damage_received: AtomicU32::new(0.0f32.to_bits()),
+            nodes_initialized: AtomicBool::new(false),
             fight_origin: Mutex::new(BlockPos::new(0, 128, 0)),
             phase_manager: PhaseManager::new(),
             phase: Mutex::new(EnderDragonPhase::Circling),
-            growl_time: Mutex::new(GROWL_COOLDOWN_BASE),
-            yaw_rot_accel: Mutex::new(0.0),
-            holding_pattern_clockwise: Mutex::new(true),
+            growl_time: AtomicI32::new(GROWL_COOLDOWN_BASE),
+            yaw_rot_accel: AtomicU32::new(0.0f32.to_bits()),
+            holding_pattern_clockwise: AtomicBool::new(true),
             target_location: Mutex::new(None),
-            fireball_charge: Mutex::new(0),
+            fireball_charge: AtomicI32::new(0),
             nodes: Mutex::new([None; NODE_COUNT]),
             path: Mutex::new(Vec::new()),
-            target_node: Mutex::new(0),
+            target_node: AtomicUsize::new(0),
             strafe_target: Mutex::new(None),
             target_player: Mutex::new(None),
-            ticks_sitting: Mutex::new(0),
-            sit_attack_timer: Mutex::new(0),
-            breathing_timer: Mutex::new(0),
+            ticks_sitting: AtomicI32::new(0),
+            sit_attack_timer: AtomicI32::new(0),
+            breathing_timer: AtomicI32::new(0),
         });
         dragon.tick_parts();
         dragon
     }
 
     pub fn set_fight_origin(&self, pos: BlockPos) {
-        if let (Ok(mut initialized), Ok(mut origin)) = (
-            self.nodes_initialized.try_lock(),
-            self.fight_origin.try_lock(),
-        ) && *origin != pos
+        if let Ok(mut origin) = self.fight_origin.try_lock()
+            && *origin != pos
         {
             *origin = pos;
-            *initialized = false;
+            self.nodes_initialized.store(false, Ordering::Release);
         }
     }
 
@@ -355,16 +353,12 @@ impl EnderDragonEntity {
     }
 
     fn ensure_nodes_initialized(&self) {
-        let mut initialized = self
-            .nodes_initialized
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *initialized {
+        if self.nodes_initialized.load(Ordering::Acquire) {
             return;
         }
 
         let world = self.mob_entity.living_entity.entity.world.load();
-        let fight_origin = self
+        let fight_origin = *self
             .fight_origin
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -373,6 +367,9 @@ impl EnderDragonEntity {
             .nodes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.nodes_initialized.load(Ordering::Acquire) {
+            return;
+        }
         for i in 0..NODE_COUNT {
             let mut y_adjustment = 5;
             let node_x;
@@ -410,15 +407,12 @@ impl EnderDragonEntity {
         let new_path = find_path(&nodes, nearest, dest, None);
         drop(nodes);
 
-        *self
-            .target_node
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = dest;
+        self.target_node.store(dest, Ordering::Relaxed);
         *self
             .path
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = new_path;
-        *initialized = true;
+        self.nodes_initialized.store(true, Ordering::Release);
     }
 
     pub fn find_closest_node(&self) -> usize {
@@ -531,13 +525,12 @@ impl EnderDragonEntity {
             }
             y_rot_d = y_rot_d.clamp(-50.0, 50.0);
 
-            let mut y_rot_a = self
-                .yaw_rot_accel
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *y_rot_a *= 0.8;
-            *y_rot_a += y_rot_d * turn_speed;
-            entity.yaw.store(yaw + *y_rot_a * 0.1);
+            let mut y_rot_a = f32::from_bits(self.yaw_rot_accel.load(Ordering::Relaxed));
+            y_rot_a *= 0.8;
+            y_rot_a += y_rot_d * turn_speed;
+            self.yaw_rot_accel
+                .store(y_rot_a.to_bits(), Ordering::Relaxed);
+            entity.yaw.store(yaw + y_rot_a * 0.1);
         }
 
         let span = (2.0 / (dist_sq + 1.0)) as f32;
@@ -566,30 +559,20 @@ impl EnderDragonEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_sitting();
-        let in_wall = *self
-            .in_wall
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut flap = self
-            .flap_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut o_flap = self
-            .o_flap_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        *o_flap = *flap;
-        *flap += if sitting {
+        let in_wall = self.in_wall.load(Ordering::Relaxed);
+        let mut flap = f32::from_bits(self.flap_time.load(Ordering::Relaxed));
+        self.o_flap_time.store(flap.to_bits(), Ordering::Relaxed);
+        flap += if sitting {
             0.1
         } else if in_wall {
             FLAP_SPEED * 0.5
         } else {
             FLAP_SPEED
         };
-        if *flap > std::f32::consts::TAU {
-            *flap -= std::f32::consts::TAU;
+        if flap > std::f32::consts::TAU {
+            flap -= std::f32::consts::TAU;
         }
+        self.flap_time.store(flap.to_bits(), Ordering::Relaxed);
     }
 
     fn tick_growl(&self) {
@@ -601,15 +584,13 @@ impl EnderDragonEntity {
         {
             return;
         }
-        let mut t = self
-            .growl_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *t > 0 {
-            *t -= 1;
+        let t = self.growl_time.load(Ordering::Relaxed);
+        let next = if t > 0 {
+            t - 1
         } else {
-            *t = GROWL_COOLDOWN_BASE + rand::random_range(0..100);
-        }
+            GROWL_COOLDOWN_BASE + rand::random_range(0..100)
+        };
+        self.growl_time.store(next, Ordering::Relaxed);
     }
 
     fn find_nearest_player(&self) -> Option<Arc<Player>> {
@@ -778,10 +759,7 @@ impl EnderDragonEntity {
             p5.y - p0.y
         };
 
-        let yaw_accel = *self
-            .yaw_rot_accel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let yaw_accel = f32::from_bits(self.yaw_rot_accel.load(Ordering::Relaxed));
         let rot2 = (yaw - yaw_accel * 0.01) * (std::f32::consts::PI / 180.0);
         let ss2 = rot2.sin() as f64;
         let cc2 = rot2.cos() as f64;
@@ -872,10 +850,7 @@ impl EnderDragonEntity {
         let phase = self.phase_manager.get_phase(phase_type);
 
         if phase_type.is_sitting() {
-            *self
-                .ticks_sitting
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            self.ticks_sitting.fetch_add(1, Ordering::Relaxed);
         } else if phase_type != EnderDragonPhase::Dying {
             self.handle_player_collisions();
             self.tick_block_breaking();
@@ -900,14 +875,7 @@ impl EnderDragonEntity {
     }
 
     fn tick_death(&self) {
-        let death_time = {
-            let mut time = self
-                .dragon_death_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *time += 1;
-            *time
-        };
+        let death_time = self.dragon_death_time.fetch_add(1, Ordering::Relaxed) + 1;
         let entity = self.get_entity();
         let world = entity.world.load();
         let pos = entity.pos.load();
@@ -1025,16 +993,26 @@ impl EnderDragonEntity {
                 && self.current_phase().is_sitting()
             {
                 let takeoff = {
-                    let mut damage = self
-                        .sitting_damage_received
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *damage += before - living.health.load();
-                    if *damage > living.get_max_health() * 0.25 {
-                        *damage = 0.0;
-                        true
-                    } else {
-                        false
+                    let delta = before - living.health.load();
+                    let threshold = living.get_max_health() * 0.25;
+                    let mut current =
+                        f32::from_bits(self.sitting_damage_received.load(Ordering::Relaxed));
+                    loop {
+                        let next = current + delta;
+                        let (stored, triggered) = if next > threshold {
+                            (0.0f32, true)
+                        } else {
+                            (next, false)
+                        };
+                        match self.sitting_damage_received.compare_exchange_weak(
+                            current.to_bits(),
+                            stored.to_bits(),
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        ) {
+                            Ok(_) => break triggered,
+                            Err(bits) => current = f32::from_bits(bits),
+                        }
                     }
                 };
                 if takeoff && living.is_alive() {
@@ -1110,17 +1088,11 @@ impl Mob for EnderDragonEntity {
         }
         nbt.put_int(
             "DragonDeathTime",
-            *self
-                .dragon_death_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            self.dragon_death_time.load(Ordering::Relaxed),
         );
         nbt.put_float(
             "sitting_damage_received",
-            *self
-                .sitting_damage_received
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            f32::from_bits(self.sitting_damage_received.load(Ordering::Relaxed)),
         );
     }
 
@@ -1135,16 +1107,16 @@ impl Mob for EnderDragonEntity {
         {
             self.set_phase(phase);
         }
-        *self
-            .dragon_death_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nbt.get_int("DragonDeathTime").unwrap_or(0);
-        *self
-            .sitting_damage_received
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nbt.get_float("sitting_damage_received").unwrap_or(0.0);
+        self.dragon_death_time.store(
+            nbt.get_int("DragonDeathTime").unwrap_or(0),
+            Ordering::Relaxed,
+        );
+        self.sitting_damage_received.store(
+            nbt.get_float("sitting_damage_received")
+                .unwrap_or(0.0)
+                .to_bits(),
+            Ordering::Relaxed,
+        );
     }
 
     fn get_mob_gravity(&self) -> f64 {
