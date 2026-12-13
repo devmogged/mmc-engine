@@ -7,8 +7,11 @@ use pumpkin_nbt::compound::NbtCompound;
 /// Keeps player-placed and already-unpacked containers free of an inline
 /// `Mutex<Option<String>>` + `i64` (~72-104 B -> 16 B), and makes `has_loot_table()`
 /// and `write_nbt()` lock-free when no loot table is present.
+type LootTableEntry = (String, i64);
+type LootTableInner = Mutex<Option<LootTableEntry>>;
+
 #[derive(Default)]
-pub struct LootTableSlot(OnceLock<Box<Mutex<Option<(String, i64)>>>>);
+pub struct LootTableSlot(OnceLock<Box<LootTableInner>>);
 
 impl LootTableSlot {
     #[must_use]
