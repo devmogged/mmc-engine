@@ -908,8 +908,16 @@ pub fn build() -> TokenStream {
         use std::sync::LazyLock;
 
         /// Zero-cost `Copy` view over a lazily decoded `&'static [T]` slice.
-        #[derive(Clone, Copy)]
         pub struct LazySlice<T: 'static>(fn() -> &'static [T]);
+
+        impl<T: 'static> Clone for LazySlice<T> {
+            #[inline]
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
+
+        impl<T: 'static> Copy for LazySlice<T> {}
 
         impl<T: 'static> std::ops::Deref for LazySlice<T> {
             type Target = [T];
