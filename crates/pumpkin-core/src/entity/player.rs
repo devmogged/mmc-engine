@@ -1914,7 +1914,7 @@ impl Player {
         }
 
         let base_damage = if is_spin_attack {
-            f64::from(self.living_entity.auto_spin_attack_dmg.load())
+            f64::from(self.living_entity.auto_spin_attack_dmg())
         } else {
             self.living_entity
                 .get_attribute_value(&Attributes::ATTACK_DAMAGE)
