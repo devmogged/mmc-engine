@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -39,13 +39,9 @@ impl BrushableBlock {
             && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
             && BrushableBlockBlockEntity::begin_vanilla_use(world, &be)
         {
-            let mut hits = brush_be
-                .hits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *hits += 1;
+            let hits = brush_be.hits.fetch_add(1, Ordering::AcqRel) + 1;
 
-            if *hits >= 4 {
+            if hits >= 4 {
                 let item = brush_be
                     .item
                     .lock()
@@ -71,7 +67,7 @@ impl BrushableBlock {
 
                 world.play_sound(sound, SoundCategory::Blocks, &pos.to_f64());
             } else {
-                props.dusted = (*hits as u8).min(3);
+                props.dusted = (hits as u8).min(3);
                 world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
 
                 let sound = if is_gravel {
@@ -108,24 +104,23 @@ impl BlockBehaviour for BrushableBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         if let Some(be) = args.world.get_block_entity(args.position)
             && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
-        {
-            let mut hits = brush_be
+            && let Ok(prev) = brush_be
                 .hits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *hits > 0 {
-                *hits -= 1;
-                let state = args.world.get_block_state(args.position);
-                let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
-                let new_dusted = (*hits as u8).min(3);
-                if props.dusted != new_dusted {
-                    props.dusted = new_dusted;
-                    args.world.set_block_state(
-                        args.position,
-                        props.to_state_id(args.block),
-                        BlockFlags::NOTIFY_ALL,
-                    );
-                }
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |h| {
+                    (h > 0).then_some(h - 1)
+                })
+        {
+            let hits = prev - 1;
+            let state = args.world.get_block_state(args.position);
+            let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
+            let new_dusted = (hits as u8).min(3);
+            if props.dusted != new_dusted {
+                props.dusted = new_dusted;
+                args.world.set_block_state(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_ALL,
+                );
             }
         }
 

@@ -6,13 +6,18 @@ use crate::world::{
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::{Arc, Mutex, atomic::AtomicU8};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicI32, AtomicU8, Ordering},
+};
+
+const NO_HIT_DIRECTION: u8 = u8::MAX;
 
 pub struct BrushableBlockBlockEntity {
     pub position: BlockPos,
     pub item: Mutex<Option<ItemStack>>,
-    pub hits: Mutex<i32>,
-    pub hit_direction: Mutex<Option<u8>>,
+    pub hits: AtomicI32,
+    hit_direction: AtomicU8,
     pub loot_table: super::loot_table::LootTableSlot,
     pub(crate) inventory_access: AtomicU8,
 }
@@ -41,8 +46,8 @@ impl BlockEntity for BrushableBlockBlockEntity {
         Self {
             position,
             item: Mutex::new(item),
-            hits: Mutex::new(hits),
-            hit_direction: Mutex::new(hit_direction),
+            hits: AtomicI32::new(hits),
+            hit_direction: AtomicU8::new(hit_direction.unwrap_or(NO_HIT_DIRECTION)),
             loot_table: super::loot_table::LootTableSlot::from_nbt(nbt),
             inventory_access: AtomicU8::new(0),
         }
@@ -56,14 +61,11 @@ impl BlockEntity for BrushableBlockBlockEntity {
         {
             nbt.put_compound("item", it_nbt);
         }
-        if let Ok(hits) = self.hits.lock()
-            && *hits != 0
-        {
-            nbt.put_int("hits", *hits);
+        let hits = self.hits.load(Ordering::Relaxed);
+        if hits != 0 {
+            nbt.put_int("hits", hits);
         }
-        if let Ok(direction) = self.hit_direction.lock()
-            && let Some(dir) = *direction
-        {
+        if let Some(dir) = self.hit_direction() {
             nbt.put_byte("hit_direction", dir as i8);
         }
     }
@@ -76,9 +78,7 @@ impl BlockEntity for BrushableBlockBlockEntity {
         {
             nbt.put_compound("item", it_nbt);
         }
-        if let Ok(direction) = self.hit_direction.try_lock()
-            && let Some(dir) = *direction
-        {
+        if let Some(dir) = self.hit_direction() {
             nbt.put_byte("hit_direction", dir as i8);
         }
         Some(nbt)
@@ -100,11 +100,22 @@ impl BrushableBlockBlockEntity {
         Self {
             position,
             item: Mutex::new(None),
-            hits: Mutex::new(0),
-            hit_direction: Mutex::new(None),
+            hits: AtomicI32::new(0),
+            hit_direction: AtomicU8::new(NO_HIT_DIRECTION),
             loot_table: super::loot_table::LootTableSlot::new(),
             inventory_access: AtomicU8::new(0),
         }
+    }
+
+    #[must_use]
+    pub fn hit_direction(&self) -> Option<u8> {
+        let raw = self.hit_direction.load(Ordering::Relaxed);
+        (raw != NO_HIT_DIRECTION).then_some(raw)
+    }
+
+    pub fn set_hit_direction(&self, direction: Option<u8>) {
+        self.hit_direction
+            .store(direction.unwrap_or(NO_HIT_DIRECTION), Ordering::Relaxed);
     }
 
     pub(crate) fn begin_vanilla_use(world: &World, entity: &Arc<dyn BlockEntity>) -> bool {
