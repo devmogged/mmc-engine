@@ -640,7 +640,7 @@ pub fn get_loot_table(key: &str) -> Option<LootTableHandle> {
     };
     pumpkin_data::loot_table::get_loot_table(key)
         .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))
-        .map(|table| LootTableHandle::Static(table).named(full_key))
+        .map(|table| LootTableHandle::Dynamic(table).named(full_key))
 }
 
 #[must_use]
