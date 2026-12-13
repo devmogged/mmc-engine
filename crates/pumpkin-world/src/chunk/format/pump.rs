@@ -134,15 +134,6 @@ impl V3GroupCache {
     }
 }
 
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) -> std::io::Result<()> {
-    File::open(dir)?.sync_all()
-}
-#[cfg(not(unix))]
-fn sync_parent_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 pub struct PumpFile {
     path: PathBuf,
     region: Vector2<i32>,
@@ -452,8 +443,9 @@ impl PumpFile {
             sync_file(temp.as_file())?;
         }
         let persisted = temp.persist(&self.path).map_err(|e| e.error)?;
+        #[cfg(unix)]
         if sync {
-            sync_parent_dir(parent)?;
+            File::open(parent)?.sync_all()?;
         }
         self.file = Some(persisted);
         self.file_len = cursor;
