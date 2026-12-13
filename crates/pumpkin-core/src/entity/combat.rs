@@ -442,9 +442,6 @@ pub struct CombatEntry {
     pub damage: f32,
     pub fall_location: Option<FallLocation>,
     pub fall_distance: f64,
-    pub timestamp: i64,
-    pub source_id: Option<i32>,
-    pub attacker_id: Option<i32>,
     pub attacker_name: Option<pumpkin_util::text::TextComponent>,
     pub attacker_item_name: Option<pumpkin_util::text::TextComponent>,
     pub attacker_is_living: bool,
@@ -455,8 +452,6 @@ pub struct CombatEntry {
 pub struct CombatTracker {
     entries: Vec<CombatEntry>,
     last_damage_time: i64,
-    combat_start_time: i64,
-    combat_end_time: i64,
     in_combat: bool,
     taking_damage: bool,
 }
@@ -482,7 +477,6 @@ impl CombatTracker {
         self.recheck_status(current_tick, is_alive);
 
         let attacker = cause.or(source);
-        let attacker_id = attacker.map(|e| e.get_entity().entity_id);
         let attacker_name = attacker.map(death_name);
         let attacker_is_living = attacker.is_some_and(|e| e.get_living_entity().is_some());
         let attacker_is_player = attacker.is_some_and(|e| {
@@ -525,9 +519,6 @@ impl CombatTracker {
             damage,
             fall_location: Some(fall_location),
             fall_distance,
-            timestamp: current_tick,
-            source_id: source.map(|e| e.get_entity().entity_id),
-            attacker_id,
             attacker_name,
             attacker_item_name,
             attacker_is_living,
@@ -540,8 +531,6 @@ impl CombatTracker {
 
         if !self.in_combat && is_alive && attacker_is_living {
             self.in_combat = true;
-            self.combat_start_time = current_tick;
-            self.combat_end_time = self.combat_start_time;
         }
     }
 
@@ -554,28 +543,8 @@ impl CombatTracker {
         if self.taking_damage && (!is_alive || current_tick - self.last_damage_time > reset) {
             self.taking_damage = false;
             self.in_combat = false;
-            self.combat_end_time = current_tick;
             self.entries.clear();
         }
-    }
-
-    #[must_use]
-    pub const fn get_combat_duration(&self, current_tick: i64) -> i64 {
-        if self.in_combat {
-            current_tick - self.combat_start_time
-        } else {
-            self.combat_end_time - self.combat_start_time
-        }
-    }
-
-    #[must_use]
-    pub const fn is_in_combat(&self) -> bool {
-        self.in_combat
-    }
-
-    #[must_use]
-    pub fn has_player_attacker(&self) -> bool {
-        self.entries.iter().any(|e| e.attacker_is_player)
     }
 
     #[must_use]
