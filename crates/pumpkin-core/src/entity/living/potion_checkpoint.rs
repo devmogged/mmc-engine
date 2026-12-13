@@ -514,14 +514,21 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = active_effects;
         let hidden_effects = self
-            .hidden_effects
+            .cold
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        *shadow
-            .hidden_effects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = hidden_effects;
+            .as_deref()
+            .map(|cold| cold.hidden_effects.clone());
+        if let Some(hidden_effects) = hidden_effects
+            && !hidden_effects.is_empty()
+        {
+            shadow
+                .cold
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(Box::default)
+                .hidden_effects = hidden_effects;
+        }
         *shadow
             .attributes
             .write()
@@ -639,13 +646,21 @@ impl LivingEntity {
             .active_effects
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
-        *self
-            .hidden_effects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = shadow
-            .hidden_effects
+        let shadow_hidden = shadow
+            .cold
             .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|cold| cold.hidden_effects)
+            .unwrap_or_default();
+        let mut self_cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        if shadow_hidden.is_empty() {
+            if let Some(cold) = self_cold.as_deref_mut() {
+                cold.hidden_effects.clear();
+            }
+        } else {
+            self_cold.get_or_insert_with(Box::default).hidden_effects = shadow_hidden;
+        }
+        drop(self_cold);
         let mut attributes = vec![Attributes::MAX_ABSORPTION];
         for update in updates {
             let kind = match update {
@@ -852,11 +867,14 @@ impl PreparedConsumption {
 
     fn remove(&mut self, effect: &'static StatusEffect) {
         let shadow = &self.shadow;
-        shadow
-            .hidden_effects
+        if let Some(cold) = shadow
+            .cold
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(effect);
+            .as_deref_mut()
+        {
+            cold.hidden_effects.remove(effect);
+        }
         if shadow
             .active_effects
             .lock()

@@ -1895,11 +1895,7 @@ impl Player {
 
         let is_spin_attack = self.living_entity.is_auto_spin_attack();
         let spin_weapon = if is_spin_attack {
-            self.living_entity
-                .auto_spin_attack_item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
+            self.living_entity.auto_spin_attack_item_stack()
         } else {
             None
         };

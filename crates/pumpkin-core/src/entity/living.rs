@@ -247,6 +247,11 @@ pub(super) struct ColdLivingState {
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
     equipment_attribute_modifier_ids: FxHashMap<EquipmentSlot, Vec<(u8, String)>>,
+    recent_kinetic_enemies: FxHashMap<i32, i32>,
+    /// Effects queued behind the active one of the same type, nearest first.
+    /// Lock `cold` after `active_effects`.
+    pub(super) hidden_effects: FxHashMap<&'static StatusEffect, Vec<Effect>>,
+    auto_spin_attack_item_stack: Option<(ItemStack, Option<EquipmentSlot>)>,
 }
 
 /// Represents a living entity within the game world.
@@ -278,7 +283,6 @@ pub struct LivingEntity {
     pub content_block_use: AtomicCell<Option<(BlockPos, u32)>>,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
-    pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
     pub death_time: AtomicU8,
     /// Cold per-mob state (delayed death loot, last damage type, equipment attribute modifier ids)
     /// allocated lazily on first write to keep `LivingEntity` compact.
@@ -288,8 +292,6 @@ pub struct LivingEntity {
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
-    /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
-    pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
     pub movement_input: AtomicCell<Vector3<f64>>,
@@ -340,7 +342,6 @@ pub struct LivingEntity {
     /// Vanilla `autoSpinAttackTicks`, `autoSpinAttackDmg`, and `autoSpinAttackItemStack`.
     pub auto_spin_attack_ticks: AtomicI32,
     pub auto_spin_attack_dmg: AtomicCell<f32>,
-    pub auto_spin_attack_item_stack: std::sync::Mutex<Option<(ItemStack, Option<EquipmentSlot>)>>,
 
     /// The attributes of the entity
     pub attributes: LazyAttributes,
@@ -459,21 +460,35 @@ impl LivingEntity {
     ) {
         self.auto_spin_attack_ticks.store(activation_ticks, Relaxed);
         self.auto_spin_attack_dmg.store(dmg);
-        *self
-            .auto_spin_attack_item_stack
+        self.cold
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((item_stack, slot));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(Box::default)
+            .auto_spin_attack_item_stack = Some((item_stack, slot));
         self.set_living_flag(Self::USING_RIPTIDE_FLAG, true);
+    }
+
+    #[must_use]
+    pub fn auto_spin_attack_item_stack(&self) -> Option<(ItemStack, Option<EquipmentSlot>)> {
+        self.cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            .and_then(|cold| cold.auto_spin_attack_item_stack.clone())
     }
 
     pub fn stop_auto_spin_attack(&self) {
         self.auto_spin_attack_ticks.store(0, Relaxed);
         self.set_living_flag(Self::USING_RIPTIDE_FLAG, false);
         self.auto_spin_attack_dmg.store(0.0);
-        *self
-            .auto_spin_attack_item_stack
+        if let Some(cold) = self
+            .cold
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref_mut()
+        {
+            cold.auto_spin_attack_item_stack = None;
+        }
     }
 
     /// Vanilla `LivingEntity.checkAutoSpinAttack`.
@@ -687,10 +702,8 @@ impl LivingEntity {
             content_block_use: AtomicCell::new(None),
             item_in_use: std::sync::Mutex::new(None),
             active_hand: std::sync::Mutex::new(None),
-            recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
-            hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
             equipment_slots: default_equipment_slots(),
@@ -718,7 +731,6 @@ impl LivingEntity {
             current_impulse_context_reset_grace_time: AtomicI32::new(0),
             auto_spin_attack_ticks: AtomicI32::new(0),
             auto_spin_attack_dmg: AtomicCell::new(0.0),
-            auto_spin_attack_item_stack: std::sync::Mutex::new(None),
         }
     }
 
@@ -1280,10 +1292,14 @@ impl LivingEntity {
             .active_hand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hand);
-        self.recent_kinetic_enemies
+        if let Some(cold) = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+            .as_deref_mut()
+        {
+            cold.recent_kinetic_enemies.clear();
+        }
         self.set_living_flag(Self::USING_ITEM_FLAG, true);
         self.set_living_flag(Self::OFF_HAND_ACTIVE_FLAG, hand == Hand::Left);
         if is_blocking {
@@ -1380,10 +1396,14 @@ impl LivingEntity {
             .active_hand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.recent_kinetic_enemies
+        if let Some(cold) = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+            .as_deref_mut()
+        {
+            cold.recent_kinetic_enemies.clear();
+        }
         self.item_use_time.store(0, Ordering::Relaxed);
         self.item_use_duration.store(0, Ordering::Relaxed);
         self.content_use_slot.store(u8::MAX, Ordering::Relaxed);
@@ -1393,17 +1413,20 @@ impl LivingEntity {
     }
 
     pub fn was_recently_stabbed(&self, target_id: i32, now: i32, allowed_ticks: i32) -> bool {
-        self.recent_kinetic_enemies
+        self.cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&target_id)
+            .as_deref()
+            .and_then(|cold| cold.recent_kinetic_enemies.get(&target_id))
             .is_some_and(|stabbed_at| now - stabbed_at < allowed_ticks)
     }
 
     pub fn remember_stabbed_entity(&self, target_id: i32, now: i32) {
-        self.recent_kinetic_enemies
+        self.cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(Box::default)
+            .recent_kinetic_enemies
             .insert(target_id, now);
     }
 
@@ -1932,16 +1955,17 @@ impl LivingEntity {
                 added: true,
             };
         };
-        let mut hidden_effects = self
-            .hidden_effects
+        let mut cold_guard = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut chain = vec![current.clone()];
-        chain.extend(
-            hidden_effects
-                .remove(&effect.effect_type)
-                .unwrap_or_default(),
-        );
+        if let Some(existing) = cold_guard
+            .as_deref_mut()
+            .and_then(|cold| cold.hidden_effects.remove(&effect.effect_type))
+        {
+            chain.extend(existing);
+        }
         let changed = update_effect(&mut chain, 0, &effect);
         let mut chain = chain.into_iter();
         if let Some(updated) = chain.next() {
@@ -1949,7 +1973,10 @@ impl LivingEntity {
         }
         let hidden: Vec<_> = chain.collect();
         if !hidden.is_empty() {
-            hidden_effects.insert(effect.effect_type, hidden);
+            cold_guard
+                .get_or_insert_with(Box::default)
+                .hidden_effects
+                .insert(effect.effect_type, hidden);
         }
         MergedEffect {
             active: current.clone(),
@@ -2115,11 +2142,14 @@ impl LivingEntity {
                 .active_effects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut hidden = self
-                .hidden_effects
+            if let Some(cold) = self
+                .cold
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            hidden.remove(&effect_type);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref_mut()
+            {
+                cold.hidden_effects.remove(&effect_type);
+            }
             active.remove(&effect_type).is_some()
         };
 
@@ -3815,6 +3845,28 @@ impl LivingEntity {
         }
     }
 
+    fn tick_hidden_effect(
+        &self,
+        effect_type: &'static StatusEffect,
+        effect: &mut Effect,
+    ) -> Option<Effect> {
+        let mut cold_guard = self
+            .cold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cold = cold_guard.as_deref_mut()?;
+        let hidden = cold.hidden_effects.get_mut(&effect_type)?;
+        hidden.iter_mut().for_each(tick_down_duration);
+        let downgraded = (effect.duration == 0 && !hidden.is_empty()).then(|| {
+            *effect = hidden.remove(0);
+            effect.clone()
+        });
+        if hidden.is_empty() {
+            cold.hidden_effects.remove(&effect_type);
+        }
+        downgraded
+    }
+
     fn tick_effects(&self, caller: Option<&dyn EntityBase>) {
         let effect_types: Vec<&'static StatusEffect> = {
             let Ok(effects) = self.active_effects.try_lock() else {
@@ -3874,7 +3926,7 @@ impl LivingEntity {
                 continue;
             }
 
-            let mut downgraded = None;
+            let downgraded;
             let mut resent = None;
             let mut expired = false;
             {
@@ -3882,24 +3934,11 @@ impl LivingEntity {
                     .active_effects
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut hidden_effects = self
-                    .hidden_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(effect) = effects.get_mut(&effect_type) else {
                     continue;
                 };
                 tick_down_duration(effect);
-                if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
-                    hidden.iter_mut().for_each(tick_down_duration);
-                    if effect.duration == 0 && !hidden.is_empty() {
-                        *effect = hidden.remove(0);
-                        downgraded = Some(effect.clone());
-                    }
-                    if hidden.is_empty() {
-                        hidden_effects.remove(&effect_type);
-                    }
-                }
+                downgraded = self.tick_hidden_effect(effect_type, effect);
                 if !has_remaining_duration(effect) {
                     expired = true;
                 } else if effect.duration % EFFECT_RESEND_INTERVAL == 0 {
@@ -4585,15 +4624,16 @@ impl LivingEntity {
                 .active_effects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let hidden_effects = self
-                .hidden_effects
+            let cold_guard = self
+                .cold
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             effects
                 .values()
                 .map(|effect| {
-                    let hidden = hidden_effects
-                        .get(&effect.effect_type)
+                    let hidden = cold_guard
+                        .as_deref()
+                        .and_then(|cold| cold.hidden_effects.get(&effect.effect_type))
                         .cloned()
                         .unwrap_or_default();
                     (effect.clone(), hidden)
@@ -4629,8 +4669,8 @@ impl LivingEntity {
             .active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut hidden_effects = self
-            .hidden_effects
+        let mut cold_guard = self
+            .cold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let old_custom: Vec<_> = active_effects
@@ -4639,14 +4679,19 @@ impl LivingEntity {
             .filter(|effect| crate::entity::effect::is_custom_effect(effect))
             .collect();
         active_effects.clear();
-        hidden_effects.clear();
+        if let Some(cold) = cold_guard.as_deref_mut() {
+            cold.hidden_effects.clear();
+        }
         for (effect, hidden) in read_effects {
             if !hidden.is_empty() {
-                hidden_effects.insert(effect.effect_type, hidden);
+                cold_guard
+                    .get_or_insert_with(Box::default)
+                    .hidden_effects
+                    .insert(effect.effect_type, hidden);
             }
             active_effects.insert(effect.effect_type, effect);
         }
-        drop(hidden_effects);
+        drop(cold_guard);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
         let restored_custom: Vec<_> = active_effects
