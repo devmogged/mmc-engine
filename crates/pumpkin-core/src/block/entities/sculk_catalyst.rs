@@ -1,11 +1,11 @@
 use super::BlockEntity;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 pub struct SculkCatalystBlockEntity {
     pub position: BlockPos,
-    pub decay_delay: Mutex<i32>,
+    pub decay_delay: AtomicI32,
 }
 
 impl BlockEntity for SculkCatalystBlockEntity {
@@ -24,19 +24,17 @@ impl BlockEntity for SculkCatalystBlockEntity {
         let decay_delay = nbt.get_int("decay_delay").unwrap_or(0);
         Self {
             position,
-            decay_delay: Mutex::new(decay_delay),
+            decay_delay: AtomicI32::new(decay_delay),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(decay_delay) = self.decay_delay.lock() {
-            nbt.put_int("decay_delay", *decay_delay);
-        }
+        nbt.put_int("decay_delay", self.decay_delay.load(Ordering::Relaxed));
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_int("decay_delay", *self.decay_delay.try_lock().ok()?);
+        nbt.put_int("decay_delay", self.decay_delay.load(Ordering::Relaxed));
         Some(nbt)
     }
 
@@ -51,7 +49,7 @@ impl SculkCatalystBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            decay_delay: Mutex::new(0),
+            decay_delay: AtomicI32::new(0),
         }
     }
 }

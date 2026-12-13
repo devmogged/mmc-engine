@@ -92,10 +92,9 @@ impl SculkShriekerBlock {
             Some(0)
         };
         Self::with_shrieker(world, pos, |shrieker| {
-            *shrieker
+            shrieker
                 .warning_level
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = warning_level.unwrap_or(0);
+                .store(warning_level.unwrap_or(0), Ordering::Relaxed);
             shrieker.shrieking_can_summon.store(
                 warning_level.is_some() && props.can_summon,
                 Ordering::Relaxed,
@@ -117,10 +116,7 @@ impl SculkShriekerBlock {
             shrieker
                 .shrieking_can_summon
                 .store(false, Ordering::Relaxed);
-            *shrieker
-                .warning_level
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            shrieker.warning_level.load(Ordering::Relaxed)
         });
         if let Some(warning_level) = warning_level
             && can_summon

@@ -79,10 +79,9 @@ impl SculkSensorBlock {
                 if let Some(be) = world.get_block_entity(pos)
                     && let Some(sensor_be) = be.as_any().downcast_ref::<SculkSensorBlockEntity>()
                 {
-                    *sensor_be
+                    sensor_be
                         .last_vibration_frequency
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = power as i32;
+                        .store(i32::from(power), std::sync::atomic::Ordering::Relaxed);
                 }
 
                 props.sculk_sensor_phase = SculkSensorPhase::Active;
@@ -118,10 +117,9 @@ impl SculkSensorBlock {
                         .as_any()
                         .downcast_ref::<CalibratedSculkSensorBlockEntity>()
                 {
-                    *cal_be
+                    cal_be
                         .last_vibration_frequency
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = power as i32;
+                        .store(i32::from(power), std::sync::atomic::Ordering::Relaxed);
                 }
 
                 props.sculk_sensor_phase = SculkSensorPhase::Active;
@@ -271,10 +269,9 @@ impl BlockBehaviour for SculkSensorBlock {
         let be = args.world.get_block_entity(args.position)?;
         if let Some(sensor_be) = be.as_any().downcast_ref::<SculkSensorBlockEntity>() {
             return Some(
-                *sensor_be
+                sensor_be
                     .last_vibration_frequency
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) as u8,
+                    .load(std::sync::atomic::Ordering::Relaxed) as u8,
             );
         }
         if let Some(cal_be) = be
@@ -282,10 +279,9 @@ impl BlockBehaviour for SculkSensorBlock {
             .downcast_ref::<CalibratedSculkSensorBlockEntity>()
         {
             return Some(
-                *cal_be
+                cal_be
                     .last_vibration_frequency
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) as u8,
+                    .load(std::sync::atomic::Ordering::Relaxed) as u8,
             );
         }
         None
