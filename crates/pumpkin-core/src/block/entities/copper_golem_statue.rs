@@ -2,16 +2,18 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use super::BlockEntity;
 
 const COMPONENTS: &str = "components";
 const CUSTOM_NAME_COMPONENT: &str = "minecraft:custom_name";
 
+type LazyCustomName = OnceLock<Box<Mutex<Option<TextComponent>>>>;
+
 pub struct CopperGolemStatueBlockEntity {
     pub position: BlockPos,
-    pub custom_name: Mutex<Option<TextComponent>>,
+    custom_name: LazyCustomName,
 }
 
 impl BlockEntity for CopperGolemStatueBlockEntity {
@@ -37,9 +39,13 @@ impl BlockEntity for CopperGolemStatueBlockEntity {
                     .or_else(|| nbt.get_string("CustomName"))
                     .map(|name| TextComponent::text(name.to_string()))
             });
+        let slot = OnceLock::new();
+        if custom_name.is_some() {
+            let _ = slot.set(Box::new(Mutex::new(custom_name)));
+        }
         Self {
             position,
-            custom_name: Mutex::new(custom_name),
+            custom_name: slot,
         }
     }
 
@@ -66,23 +72,31 @@ impl CopperGolemStatueBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            custom_name: Mutex::new(None),
+            custom_name: OnceLock::new(),
         }
     }
 
+    #[must_use]
+    pub fn custom_name(&self) -> Option<TextComponent> {
+        self.custom_name
+            .get()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn set_custom_name(&self, name: Option<TextComponent>) {
-        *self
-            .custom_name
+        if name.is_none() && self.custom_name.get().is_none() {
+            return;
+        }
+        let slot = self.custom_name.get_or_init(|| Box::new(Mutex::new(None)));
+        *slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = name;
     }
 
     fn components_nbt(&self) -> Option<NbtCompound> {
-        let name = self
-            .custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()?;
+        let name = self.custom_name()?;
         let mut components = NbtCompound::new();
         components.put(
             CUSTOM_NAME_COMPONENT,
