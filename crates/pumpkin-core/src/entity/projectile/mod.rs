@@ -526,9 +526,11 @@ pub fn install_controlled_projectile_resume(hook: ControlledProjectileResume) ->
 }
 
 pub fn queue_controlled_projectile_resume(entity: &Entity) {
-    entity
-        .controlled_projectile_resume
-        .store(true, Ordering::Relaxed);
+    entity.set_internal_flag(
+        super::INTERNAL_FLAG_CONTROLLED_PROJECTILE_RESUME,
+        true,
+        Ordering::Relaxed,
+    );
 }
 
 /// Host-controlled carriers receive movement and collision from the host, not
@@ -539,11 +541,13 @@ fn tick_controlled_projectile(projectile: &dyn EntityBase) -> bool {
     if lease < 0 {
         return false;
     }
-    if entity.controlled_projectile_resume.load(Ordering::Relaxed)
-        && entity
-            .controlled_projectile_resume
-            .swap(false, Ordering::Relaxed)
-        && let Some(resume) = CONTROLLED_PROJECTILE_RESUME.get()
+    if entity.internal_flag(
+        super::INTERNAL_FLAG_CONTROLLED_PROJECTILE_RESUME,
+        Ordering::Relaxed,
+    ) && entity.clear_internal_flag(
+        super::INTERNAL_FLAG_CONTROLLED_PROJECTILE_RESUME,
+        Ordering::Relaxed,
+    ) && let Some(resume) = CONTROLLED_PROJECTILE_RESUME.get()
     {
         resume(projectile);
     }

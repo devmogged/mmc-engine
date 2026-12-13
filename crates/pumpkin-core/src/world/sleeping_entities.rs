@@ -127,12 +127,19 @@ impl SleepingEntityScheduler {
         let stripe = World::chunk_block_gen_stripe(chunk_pos.x, chunk_pos.y);
         base.sleep_wake_tick
             .store(sched.wake_tick, Ordering::Relaxed);
-        base.sleep_has_proximity
-            .store(sched.player_proximity.is_some(), Ordering::Relaxed);
+        base.set_internal_flag(
+            crate::entity::INTERNAL_FLAG_SLEEP_HAS_PROXIMITY,
+            sched.player_proximity.is_some(),
+            Ordering::Relaxed,
+        );
         base.sleep_idx
             .store(u32::try_from(idx).unwrap_or(u32::MAX), Ordering::Relaxed);
         base.sleep_start_tick.store(current_tick, Ordering::Release);
-        base.sleeping.store(true, Ordering::Release);
+        base.set_internal_flag(
+            crate::entity::INTERNAL_FLAG_SLEEPING,
+            true,
+            Ordering::Release,
+        );
         self.is_sleeping[idx] = true;
         self.sleeping_count += 1;
         self.stripe_buckets
@@ -402,7 +409,10 @@ impl SleepingEntityScheduler {
                     if wake_tick != u64::MAX {
                         self.wake_heap.push(Reverse((wake_tick, idx)));
                     }
-                    if base.sleep_has_proximity.load(Ordering::Relaxed) {
+                    if base.internal_flag(
+                        crate::entity::INTERNAL_FLAG_SLEEP_HAS_PROXIMITY,
+                        Ordering::Relaxed,
+                    ) {
                         self.add_proximity(idx, base.pos.load());
                     }
                     continue;

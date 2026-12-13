@@ -352,11 +352,14 @@ impl ExperienceOrbEntity {
             || entity.fire_ticks.load(Ordering::Relaxed) > 0
             || entity.has_visual_fire.load(Ordering::Relaxed)
             || (entity.flags.load(Ordering::Relaxed) & 1) != 0
-            || entity.has_portal_manager.load(Ordering::Relaxed)
+            || entity.has_any_internal_flag(
+                super::INTERNAL_FLAG_HAS_PORTAL_MANAGER
+                    | super::INTERNAL_FLAG_HAS_VEHICLE
+                    | super::INTERNAL_FLAG_HAS_PASSENGERS,
+                Ordering::Relaxed,
+            )
             || entity.portal_cooldown.load(Ordering::Relaxed) != 0
             || entity.riding_cooldown.load(Ordering::Relaxed) != 0
-            || entity.has_vehicle_flag.load(Ordering::Relaxed)
-            || entity.has_passengers_flag.load(Ordering::Relaxed)
         {
             return None;
         }

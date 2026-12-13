@@ -808,11 +808,14 @@ impl ItemEntity {
             || entity.fire_ticks.load(Relaxed) > 0
             || entity.has_visual_fire.load(Relaxed)
             || (entity.flags.load(Relaxed) & 1) != 0
-            || entity.has_portal_manager.load(Relaxed)
+            || entity.has_any_internal_flag(
+                super::INTERNAL_FLAG_HAS_PORTAL_MANAGER
+                    | super::INTERNAL_FLAG_HAS_VEHICLE
+                    | super::INTERNAL_FLAG_HAS_PASSENGERS,
+                Relaxed,
+            )
             || entity.portal_cooldown.load(Relaxed) != 0
             || entity.riding_cooldown.load(Relaxed) != 0
-            || entity.has_vehicle_flag.load(Relaxed)
-            || entity.has_passengers_flag.load(Relaxed)
         {
             return None;
         }
