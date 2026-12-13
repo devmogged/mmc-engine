@@ -1,13 +1,20 @@
 use super::BlockEntity;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Default)]
+pub struct SkullData {
+    pub note_block_sound: Option<String>,
+    pub profile: Option<NbtCompound>,
+    pub custom_name: Option<String>,
+}
+
+type SkullDataSlot = OnceLock<Box<Mutex<SkullData>>>;
 
 pub struct SkullBlockEntity {
     pub position: BlockPos,
-    pub note_block_sound: Mutex<Option<String>>,
-    pub profile: Mutex<Option<NbtCompound>>,
-    pub custom_name: Mutex<Option<String>>,
+    data: SkullDataSlot,
 }
 
 impl BlockEntity for SkullBlockEntity {
@@ -29,105 +36,109 @@ impl BlockEntity for SkullBlockEntity {
             .get_string("custom_name")
             .or_else(|| nbt.get_string("CustomName"))
             .map(ToString::to_string);
-        Self {
-            position,
-            note_block_sound: Mutex::new(note_block_sound),
-            profile: Mutex::new(profile),
-            custom_name: Mutex::new(custom_name),
+        let data = OnceLock::new();
+        if note_block_sound.is_some() || profile.is_some() || custom_name.is_some() {
+            let _ = data.set(Box::new(Mutex::new(SkullData {
+                note_block_sound,
+                profile,
+                custom_name,
+            })));
         }
+        Self { position, data }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(sound) = self.note_block_sound.lock()
-            && let Some(sound) = sound.as_ref()
-        {
-            nbt.put_string("note_block_sound", sound.clone());
-        }
-        if let Ok(prof) = self.profile.lock()
-            && let Some(prof) = prof.as_ref()
-        {
-            nbt.put_compound("profile", prof.clone());
-        }
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            nbt.put_string("custom_name", name.clone());
+        let Some(lock) = self.data.get() else {
+            return;
+        };
+        if let Ok(data) = lock.lock() {
+            if let Some(sound) = data.note_block_sound.as_ref() {
+                nbt.put_string("note_block_sound", sound.clone());
+            }
+            if let Some(prof) = data.profile.as_ref() {
+                nbt.put_compound("profile", prof.clone());
+            }
+            if let Some(name) = data.custom_name.as_ref() {
+                nbt.put_string("custom_name", name.clone());
+            }
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(sound) = self.note_block_sound.try_lock()
-            && let Some(ref sound) = *sound
+        if let Some(lock) = self.data.get()
+            && let Ok(data) = lock.try_lock()
         {
-            nbt.put_string("note_block_sound", sound.clone());
-        }
-        if let Ok(profile) = self.profile.try_lock()
-            && let Some(ref prof) = *profile
-        {
-            nbt.put_compound("profile", prof.clone());
-        }
-        if let Ok(name) = self.custom_name.try_lock()
-            && let Some(ref name) = *name
-        {
-            nbt.put_string("custom_name", name.clone());
+            if let Some(ref sound) = data.note_block_sound {
+                nbt.put_string("note_block_sound", sound.clone());
+            }
+            if let Some(ref prof) = data.profile {
+                nbt.put_compound("profile", prof.clone());
+            }
+            if let Some(ref name) = data.custom_name {
+                nbt.put_string("custom_name", name.clone());
+            }
         }
         Some(nbt)
     }
 
     fn collect_item_components(&self, stack: &mut pumpkin_data::item_stack::ItemStack) {
-        if let Ok(sound) = self.note_block_sound.lock()
-            && let Some(sound) = sound.as_ref()
-        {
-            stack.set_data_component(pumpkin_data::data_component_impl::NoteBlockSoundImpl {
-                sound: sound.clone(),
-            });
-        }
-        if let Ok(prof) = self.profile.lock()
-            && let Some(prof) = prof.as_ref()
-            && let Some(profile) = pumpkin_data::data_component_impl::ProfileImpl::read_data(
-                &pumpkin_nbt::tag::NbtTag::Compound(prof.clone()),
-            )
-        {
-            stack.set_data_component(profile);
-        }
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                name: pumpkin_util::text::TextComponent::text(name.clone()),
-            });
+        let Some(lock) = self.data.get() else {
+            return;
+        };
+        if let Ok(data) = lock.lock() {
+            if let Some(sound) = data.note_block_sound.as_ref() {
+                stack.set_data_component(pumpkin_data::data_component_impl::NoteBlockSoundImpl {
+                    sound: sound.clone(),
+                });
+            }
+            if let Some(prof) = data.profile.as_ref()
+                && let Some(profile) = pumpkin_data::data_component_impl::ProfileImpl::read_data(
+                    &pumpkin_nbt::tag::NbtTag::Compound(prof.clone()),
+                )
+            {
+                stack.set_data_component(profile);
+            }
+            if let Some(name) = data.custom_name.as_ref() {
+                stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
+                    name: pumpkin_util::text::TextComponent::text(name.clone()),
+                });
+            }
         }
     }
 
     fn apply_item_components(&self, stack: &pumpkin_data::item_stack::ItemStack) {
-        if let Some(sound) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::NoteBlockSoundImpl>()
-        {
-            *self
-                .note_block_sound
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sound.sound.clone());
+        let sound = stack
+            .get_data_component::<pumpkin_data::data_component_impl::NoteBlockSoundImpl>()
+            .map(|s| s.sound.clone());
+        let profile = stack
+            .get_data_component::<pumpkin_data::data_component_impl::ProfileImpl>()
+            .and_then(|profile| {
+                use pumpkin_data::data_component_impl::DataComponentImpl;
+                match profile.write_data() {
+                    pumpkin_nbt::tag::NbtTag::Compound(prof) => Some(prof),
+                    _ => None,
+                }
+            });
+        let custom_name = stack
+            .get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
+            .map(|c| c.name.clone().get_text());
+        if sound.is_none() && profile.is_none() && custom_name.is_none() {
+            return;
         }
-        if let Some(profile) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::ProfileImpl>()
-        {
-            use pumpkin_data::data_component_impl::DataComponentImpl;
-            if let pumpkin_nbt::tag::NbtTag::Compound(prof) = profile.write_data() {
-                *self
-                    .profile
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prof);
-            }
+        let mut data = self
+            .data
+            .get_or_init(|| Box::new(Mutex::new(SkullData::default())))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sound) = sound {
+            data.note_block_sound = Some(sound);
         }
-        if let Some(custom_name) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-        {
-            *self
-                .custom_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(custom_name.name.clone().get_text());
+        if let Some(prof) = profile {
+            data.profile = Some(prof);
+        }
+        if let Some(name) = custom_name {
+            data.custom_name = Some(name);
         }
     }
 
@@ -205,9 +216,26 @@ impl SkullBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            note_block_sound: Mutex::new(None),
-            profile: Mutex::new(None),
-            custom_name: Mutex::new(None),
+            data: OnceLock::new(),
         }
+    }
+
+    #[must_use]
+    pub fn note_block_sound(&self) -> Option<String> {
+        self.data.get().and_then(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .note_block_sound
+                .clone()
+        })
+    }
+
+    #[must_use]
+    pub fn try_note_block_sound(&self) -> Option<String> {
+        self.data.get().and_then(|lock| {
+            lock.try_lock()
+                .ok()
+                .and_then(|g| g.note_block_sound.clone())
+        })
     }
 }

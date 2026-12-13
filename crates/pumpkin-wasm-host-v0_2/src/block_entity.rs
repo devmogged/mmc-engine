@@ -831,12 +831,7 @@ impl HostBannerBlockEntity for PluginHostState {
         &mut self,
         res: Resource<BannerBlockEntity>,
     ) -> wasmtime::Result<Option<String>> {
-        Ok(self
-            .get(&res)?
-            .custom_name
-            .try_lock()
-            .ok()
-            .and_then(|g| g.clone()))
+        Ok(self.get(&res)?.try_custom_name())
     }
 
     fn drop(&mut self, rep: Resource<BannerBlockEntity>) -> wasmtime::Result<()> {
@@ -1312,12 +1307,7 @@ impl HostSkullBlockEntity for PluginHostState {
         &mut self,
         res: Resource<SkullBlockEntity>,
     ) -> wasmtime::Result<Option<String>> {
-        Ok(self
-            .get(&res)?
-            .note_block_sound
-            .try_lock()
-            .ok()
-            .and_then(|g| g.clone()))
+        Ok(self.get(&res)?.try_note_block_sound())
     }
 
     fn drop(&mut self, rep: Resource<SkullBlockEntity>) -> wasmtime::Result<()> {
