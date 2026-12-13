@@ -1,5 +1,5 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockState;
@@ -49,10 +49,11 @@ const EQUIPMENT_SLOTS: [EquipmentSlot; 8] = [
 
 pub struct ZombieVillagerEntity {
     pub mob_entity: Arc<ZombieEntityBase>,
-    villager_data: std::sync::Mutex<VillagerData>,
+    /// Packed `(type: u16, profession: u16, level: i32)`.
+    villager_data: AtomicU64,
     villager_data_finalized: AtomicBool,
     /// `Offers` and `Gossips` kept as NBT, so a cure can hand them straight back to the villager.
-    villager_nbt: std::sync::Mutex<NbtCompound>,
+    villager_nbt: OnceLock<Box<std::sync::Mutex<NbtCompound>>>,
     villager_xp: AtomicI32,
     converting: AtomicBool,
     conversion_time: AtomicI32,
@@ -72,9 +73,11 @@ impl ZombieVillagerEntity {
         let mob_entity = ZombieEntityBase::new(entity);
         Arc::new(Self {
             mob_entity,
-            villager_data: std::sync::Mutex::new(Self::initialize_zombie_villager_data()),
+            villager_data: AtomicU64::new(Self::pack_villager_data(
+                Self::initialize_zombie_villager_data(),
+            )),
             villager_data_finalized: AtomicBool::new(false),
-            villager_nbt: std::sync::Mutex::new(NbtCompound::new()),
+            villager_nbt: OnceLock::new(),
             villager_xp: AtomicI32::new(0),
             converting: AtomicBool::new(false),
             conversion_time: AtomicI32::new(0),
@@ -92,26 +95,37 @@ impl ZombieVillagerEntity {
         )
     }
 
+    #[inline]
+    const fn pack_villager_data(data: VillagerData) -> u64 {
+        ((data.r#type.0 as u16 as u64) << 48)
+            | ((data.profession.0 as u16 as u64) << 32)
+            | (data.level.0 as u32 as u64)
+    }
+
+    #[inline]
+    const fn unpack_villager_data(packed: u64) -> VillagerData {
+        VillagerData {
+            r#type: pumpkin_protocol::codec::var_int::VarInt(((packed >> 48) & 0xFFFF) as i32),
+            profession: pumpkin_protocol::codec::var_int::VarInt(((packed >> 32) & 0xFFFF) as i32),
+            level: pumpkin_protocol::codec::var_int::VarInt(packed as u32 as i32),
+        }
+    }
+
     #[must_use]
     pub fn get_villager_data(&self) -> VillagerData {
-        *self
-            .villager_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        Self::unpack_villager_data(self.villager_data.load(Ordering::Relaxed))
     }
 
     /// Changing the profession forgets the trades it carried.
     pub fn set_villager_data(&self, data: VillagerData) {
-        let previous = std::mem::replace(
-            &mut *self
-                .villager_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            data,
+        let previous = Self::unpack_villager_data(
+            self.villager_data
+                .swap(Self::pack_villager_data(data), Ordering::Relaxed),
         );
-        if previous.profession_enum() != data.profession_enum() {
-            self.villager_nbt
-                .lock()
+        if previous.profession_enum() != data.profession_enum()
+            && let Some(nbt) = self.villager_nbt.get()
+        {
+            nbt.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .child_tags
                 .remove("Offers");
@@ -191,10 +205,17 @@ impl ZombieVillagerEntity {
         if let Some(gossips) = nbt.get_list("Gossips") {
             carried.put_list("Gossips", gossips.to_vec());
         }
-        *self
-            .villager_nbt
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = carried;
+        if !carried.child_tags.is_empty() {
+            *self
+                .villager_nbt
+                .get_or_init(|| Box::new(std::sync::Mutex::new(NbtCompound::new())))
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = carried;
+        } else if let Some(existing) = self.villager_nbt.get() {
+            *existing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = carried;
+        }
     }
 
     /// Begins the cure, swapping Weakness for Strength and telling clients to play the cure sound.
@@ -335,9 +356,12 @@ impl ZombieVillagerEntity {
                 villager.set_villager_data_finalized(self.get_villager_data_finalized());
                 let mut nbt = self
                     .villager_nbt
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
+                    .get()
+                    .map_or_else(NbtCompound::new, |nbt| {
+                        nbt.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone()
+                    });
                 nbt.put_int("Xp", self.villager_xp.load(Ordering::Relaxed));
                 villager.set_villager_data(self.get_villager_data());
                 villager.mob_read_nbt(&nbt);
@@ -527,9 +551,8 @@ impl Mob for ZombieVillagerEntity {
 
         nbt.put_compound("VillagerData", self.get_villager_data().write_nbt());
         nbt.put_bool("VillagerDataFinalized", self.get_villager_data_finalized());
-        {
-            let carried = self
-                .villager_nbt
+        if let Some(carried) = self.villager_nbt.get() {
+            let carried = carried
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(offers) = carried.get_compound("Offers") {
