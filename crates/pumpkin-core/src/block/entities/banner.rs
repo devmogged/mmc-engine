@@ -2,12 +2,19 @@ use super::BlockEntity;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Default)]
+pub struct BannerData {
+    pub custom_name: Option<String>,
+    pub patterns: Option<Vec<NbtTag>>,
+}
+
+type BannerDataSlot = OnceLock<Box<Mutex<BannerData>>>;
 
 pub struct BannerBlockEntity {
     pub position: BlockPos,
-    pub custom_name: Mutex<Option<String>>,
-    pub patterns: Mutex<Option<Vec<NbtTag>>>,
+    data: BannerDataSlot,
 }
 
 impl BlockEntity for BannerBlockEntity {
@@ -25,37 +32,41 @@ impl BlockEntity for BannerBlockEntity {
     {
         let custom_name = nbt.get_string("CustomName").map(ToString::to_string);
         let patterns = nbt.get_list("patterns").map(<[_]>::to_vec);
-        Self {
-            position,
-            custom_name: Mutex::new(custom_name),
-            patterns: Mutex::new(patterns),
+        let data = OnceLock::new();
+        if custom_name.is_some() || patterns.is_some() {
+            let _ = data.set(Box::new(Mutex::new(BannerData {
+                custom_name,
+                patterns,
+            })));
         }
+        Self { position, data }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            nbt.put_string("CustomName", name.clone());
-        }
-        if let Ok(pats) = self.patterns.lock()
-            && let Some(pats) = pats.as_ref()
-        {
-            nbt.put_list("patterns", pats.clone());
+        let Some(lock) = self.data.get() else {
+            return;
+        };
+        if let Ok(data) = lock.lock() {
+            if let Some(name) = data.custom_name.as_ref() {
+                nbt.put_string("CustomName", name.clone());
+            }
+            if let Some(pats) = data.patterns.as_ref() {
+                nbt.put_list("patterns", pats.clone());
+            }
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(name) = self.custom_name.try_lock()
-            && let Some(ref name) = *name
+        if let Some(lock) = self.data.get()
+            && let Ok(data) = lock.try_lock()
         {
-            nbt.put_string("CustomName", name.clone());
-        }
-        if let Ok(patterns) = self.patterns.try_lock()
-            && let Some(ref pats) = *patterns
-        {
-            nbt.put_list("patterns", pats.clone());
+            if let Some(ref name) = data.custom_name {
+                nbt.put_string("CustomName", name.clone());
+            }
+            if let Some(ref pats) = data.patterns {
+                nbt.put_list("patterns", pats.clone());
+            }
         }
         Some(nbt)
     }
@@ -67,10 +78,9 @@ impl BlockEntity for BannerBlockEntity {
         let (block, _) = pumpkin_data::BlockState::from_id_with_block(state_id);
         let base_color = banner_base_color_from_block_name(block.name)
             .unwrap_or(pumpkin_data::dye_color::DyeColor::White);
-        let patterns_guard = self.patterns.lock().ok();
-        let patterns = patterns_guard.as_ref().and_then(|p| p.as_deref());
-        let name_guard = self.custom_name.lock().ok();
-        let name = name_guard.as_ref().and_then(|n| n.as_deref());
+        let guard = self.data.get().and_then(|lock| lock.lock().ok());
+        let patterns = guard.as_ref().and_then(|d| d.patterns.as_deref());
+        let name = guard.as_ref().and_then(|d| d.custom_name.as_deref());
 
         Some(build_banner_actor(
             self.position,
@@ -81,45 +91,54 @@ impl BlockEntity for BannerBlockEntity {
     }
 
     fn collect_item_components(&self, stack: &mut pumpkin_data::item_stack::ItemStack) {
-        if let Ok(pats) = self.patterns.lock()
-            && let Some(pats) = pats.as_ref()
-            && !pats.is_empty()
-            && let Some(patterns) = pumpkin_data::data_component_impl::BannerPatternsImpl::read_data(
-                &NbtTag::List(pats.clone()),
-            )
-        {
-            stack.set_data_component(patterns);
-        }
-        if let Ok(name) = self.custom_name.lock()
-            && let Some(name) = name.as_ref()
-        {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                name: pumpkin_util::text::TextComponent::text(name.clone()),
-            });
+        let Some(lock) = self.data.get() else {
+            return;
+        };
+        if let Ok(data) = lock.lock() {
+            if let Some(pats) = data.patterns.as_ref()
+                && !pats.is_empty()
+                && let Some(patterns) =
+                    pumpkin_data::data_component_impl::BannerPatternsImpl::read_data(&NbtTag::List(
+                        pats.clone(),
+                    ))
+            {
+                stack.set_data_component(patterns);
+            }
+            if let Some(name) = data.custom_name.as_ref() {
+                stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
+                    name: pumpkin_util::text::TextComponent::text(name.clone()),
+                });
+            }
         }
     }
 
     fn apply_item_components(&self, stack: &pumpkin_data::item_stack::ItemStack) {
-        if let Some(patterns) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::BannerPatternsImpl>()
-            && !patterns.layers.is_empty()
-        {
-            use pumpkin_data::data_component_impl::DataComponentImpl;
-            if let NbtTag::List(pats) = patterns.write_data() {
-                *self
-                    .patterns
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pats);
-            }
+        let patterns = stack
+            .get_data_component::<pumpkin_data::data_component_impl::BannerPatternsImpl>()
+            .filter(|patterns| !patterns.layers.is_empty())
+            .and_then(|patterns| {
+                use pumpkin_data::data_component_impl::DataComponentImpl;
+                match patterns.write_data() {
+                    NbtTag::List(pats) => Some(pats),
+                    _ => None,
+                }
+            });
+        let custom_name = stack
+            .get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
+            .map(|c| c.name.clone().get_text());
+        if patterns.is_none() && custom_name.is_none() {
+            return;
         }
-        if let Some(custom_name) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-        {
-            *self
-                .custom_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(custom_name.name.clone().get_text());
+        let mut data = self
+            .data
+            .get_or_init(|| Box::new(Mutex::new(BannerData::default())))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pats) = patterns {
+            data.patterns = Some(pats);
+        }
+        if let Some(name) = custom_name {
+            data.custom_name = Some(name);
         }
     }
 
@@ -134,9 +153,15 @@ impl BannerBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
-            custom_name: Mutex::new(None),
-            patterns: Mutex::new(None),
+            data: OnceLock::new(),
         }
+    }
+
+    #[must_use]
+    pub fn try_custom_name(&self) -> Option<String> {
+        self.data
+            .get()
+            .and_then(|lock| lock.try_lock().ok().and_then(|g| g.custom_name.clone()))
     }
 }
 
