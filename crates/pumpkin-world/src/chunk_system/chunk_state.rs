@@ -388,6 +388,11 @@ impl Chunk {
             std::sync::OnceLock::new()
         };
 
+        let cold = ChunkData::init_cold(
+            proto_chunk.post_processing,
+            NbtCompound::new(),
+            structure_spawn_bounds,
+        );
         let chunk = ChunkData {
             light_engine: Mutex::new(light_data),
             light_populated: AtomicBool::new(is_lit),
@@ -398,14 +403,12 @@ impl Chunk {
             dirty: AtomicBool::new(true),
             block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
-            post_processing: Mutex::new(proto_chunk.post_processing),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
             inhabited_time: AtomicU64::new(0),
-            custom_data: Mutex::new(NbtCompound::new()),
             preserved_tags: Mutex::new(preserved_tags),
-            structure_spawn_bounds,
+            cold,
         };
 
         *self = Self::Level(Arc::new(chunk));

@@ -15,7 +15,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use thiserror::Error;
@@ -203,6 +202,14 @@ impl ChunkStructureBounds {
     }
 }
 
+/// Cold, rarely populated per-chunk fields allocated on demand.
+#[derive(Default)]
+pub struct ChunkCold {
+    pub post_processing: std::sync::Mutex<post_processing::PostProcessing>,
+    pub custom_data: std::sync::Mutex<NbtCompound>,
+    pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
+}
+
 // Clone here cause we want to clone a snapshot of the chunk so we don't block writing for too long
 pub struct ChunkData {
     pub section: ChunkSections,
@@ -212,7 +219,6 @@ pub struct ChunkData {
     pub z: i32,
     pub block_ticks: ChunkTickScheduler<&'static Block>,
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
-    pub post_processing: std::sync::Mutex<post_processing::PostProcessing>,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
@@ -220,13 +226,12 @@ pub struct ChunkData {
     pub blending_data: Option<Box<crate::generation::blender::blending_data::BlendingData>>,
     pub dirty: AtomicBool,
     pub inhabited_time: AtomicU64,
-    pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Root tags this server does not model, kept verbatim so a save does not
     /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
     /// `carving_mask` and others; writing the chunk back without them loses
     /// map data that nothing here can regenerate.
     pub preserved_tags: std::sync::Mutex<NbtCompound>,
-    pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
+    pub(crate) cold: std::sync::OnceLock<Box<ChunkCold>>,
 }
 
 pub struct ChunkEntityData {
@@ -248,11 +253,91 @@ pub struct ChunkEntityData {
 ///
 /// A chunk can be:
 /// - Subchunks: 24 separate subchunks are stored.
+/// Inline bitset tracking which chunk sections contain random-ticking blocks or fluids.
+/// Sections `0..64` live inline in `lo` with zero heap allocations; worlds taller than
+/// 1,024 blocks spill into `overflow`.
+pub struct RandomTickMask {
+    lo: AtomicU64,
+    overflow: Option<Box<[AtomicU64]>>,
+}
+
+impl RandomTickMask {
+    #[must_use]
+    pub fn new(section_count: usize) -> Self {
+        let extra_words = section_count.saturating_sub(64).div_ceil(64);
+        let overflow = if extra_words > 0 {
+            Some(
+                (0..extra_words)
+                    .map(|_| AtomicU64::new(0))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        } else {
+            None
+        };
+        Self {
+            lo: AtomicU64::new(0),
+            overflow,
+        }
+    }
+
+    #[inline]
+    fn set_bit_mut(&mut self, section_index: usize) {
+        if section_index < 64 {
+            *self.lo.get_mut() |= 1u64 << section_index;
+        } else if let Some(overflow) = self.overflow.as_mut() {
+            let idx = (section_index - 64) / 64;
+            if let Some(word) = overflow.get_mut(idx) {
+                *word.get_mut() |= 1u64 << ((section_index - 64) % 64);
+            }
+        }
+    }
+
+    #[inline]
+    fn update(&self, section_index: usize, ticking: bool) {
+        let (word, bit) = if section_index < 64 {
+            (&self.lo, 1u64 << section_index)
+        } else if let Some(overflow) = self.overflow.as_deref() {
+            let idx = (section_index - 64) / 64;
+            let Some(word) = overflow.get(idx) else {
+                return;
+            };
+            (word, 1u64 << ((section_index - 64) % 64))
+        } else {
+            return;
+        };
+        if ticking {
+            word.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            word.fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        let lo_word = std::iter::once(&self.lo);
+        let hi_words = self.overflow.as_deref().unwrap_or(&[]).iter();
+        lo_word
+            .chain(hi_words)
+            .enumerate()
+            .flat_map(|(word, mask)| {
+                let mut bits = mask.load(Ordering::Relaxed);
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let index = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(word * 64 + index)
+                })
+            })
+    }
+}
+
 pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
-    randomly_ticking_mask: Box<[AtomicU32]>,
+    randomly_ticking_mask: RandomTickMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
@@ -442,9 +527,9 @@ impl ChunkHeightmapType {
 
 #[derive(Debug, Clone)]
 pub struct ChunkHeightmaps {
-    pub world_surface: Option<Box<[i64]>>,
-    pub motion_blocking: Option<Box<[i64]>>,
-    pub motion_blocking_no_leaves: Option<Box<[i64]>>,
+    pub world_surface: Option<Box<[i64; Self::LONGS]>>,
+    pub motion_blocking: Option<Box<[i64; Self::LONGS]>>,
+    pub motion_blocking_no_leaves: Option<Box<[i64; Self::LONGS]>>,
 }
 
 impl ChunkHeightmaps {
@@ -458,7 +543,7 @@ impl ChunkHeightmaps {
             ChunkHeightmapType::MotionBlockingNoLeaves => &mut self.motion_blocking_no_leaves,
         };
 
-        let data = data.get_or_insert_with(|| vec![0; Self::LONGS].into_boxed_slice());
+        let data = data.get_or_insert_with(|| Box::new([0; Self::LONGS]));
 
         let local_x = (x & 15) as usize;
         let local_z = (z & 15) as usize;
@@ -559,10 +644,8 @@ impl ChunkSections {
     #[must_use]
     pub fn build_random_tick_sections_cache(
         block_sections: &[BlockPalette],
-    ) -> (Option<Box<[RandomTickSectionCache]>>, Box<[AtomicU32]>) {
-        let mut mask: Box<[AtomicU32]> = (0..block_sections.len().div_ceil(32))
-            .map(|_| AtomicU32::new(0))
-            .collect();
+    ) -> (Option<Box<[RandomTickSectionCache]>>, RandomTickMask) {
+        let mut mask = RandomTickMask::new(block_sections.len());
         let mut has_ticks = false;
         let cache = block_sections
             .iter()
@@ -571,7 +654,7 @@ impl ChunkSections {
                 let (random_ticking_block_count, random_ticking_fluid_count) =
                     section.random_ticking_counts();
                 if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
-                    *mask[i / 32].get_mut() |= 1 << (i % 32);
+                    mask.set_bit_mut(i);
                     has_ticks = true;
                 }
                 RandomTickSectionCache {
@@ -590,30 +673,11 @@ impl ChunkSections {
     }
 
     pub(crate) fn randomly_ticking_sections(&self) -> impl Iterator<Item = usize> + '_ {
-        self.randomly_ticking_mask
-            .iter()
-            .enumerate()
-            .flat_map(|(word, mask)| {
-                let mut bits = mask.load(Ordering::Relaxed);
-                std::iter::from_fn(move || {
-                    if bits == 0 {
-                        return None;
-                    }
-                    let index = bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    Some(word * 32 + index)
-                })
-            })
+        self.randomly_ticking_mask.iter()
     }
 
     fn update_random_tick_mask(&self, section_index: usize, ticking: bool) {
-        let word = &self.randomly_ticking_mask[section_index / 32];
-        let bit = 1 << (section_index % 32);
-        if ticking {
-            word.fetch_or(bit, Ordering::Relaxed);
-        } else {
-            word.fetch_and(!bit, Ordering::Relaxed);
-        }
+        self.randomly_ticking_mask.update(section_index, ticking);
     }
 
     #[must_use]
@@ -987,14 +1051,75 @@ impl ChunkSections {
 }
 
 impl ChunkData {
+    pub(crate) fn init_cold(
+        post_processing: post_processing::PostProcessing,
+        custom_data: NbtCompound,
+        structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
+    ) -> std::sync::OnceLock<Box<ChunkCold>> {
+        let lock = std::sync::OnceLock::new();
+        if !post_processing.is_empty()
+            || !custom_data.is_empty()
+            || structure_spawn_bounds.get().is_some()
+        {
+            let _ = lock.set(Box::new(ChunkCold {
+                post_processing: std::sync::Mutex::new(post_processing),
+                custom_data: std::sync::Mutex::new(custom_data),
+                structure_spawn_bounds,
+            }));
+        }
+        lock
+    }
+
+    #[inline]
+    pub(crate) fn cold(&self) -> &ChunkCold {
+        self.cold.get_or_init(|| Box::new(ChunkCold::default()))
+    }
+
+    #[inline]
+    pub(crate) fn cold_if_init(&self) -> Option<&ChunkCold> {
+        self.cold.get().map(Box::as_ref)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn post_processing(&self) -> &std::sync::Mutex<post_processing::PostProcessing> {
+        &self.cold().post_processing
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn post_processing_if_init(
+        &self,
+    ) -> Option<&std::sync::Mutex<post_processing::PostProcessing>> {
+        self.cold_if_init().map(|c| &c.post_processing)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn custom_data(&self) -> &std::sync::Mutex<NbtCompound> {
+        &self.cold().custom_data
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn custom_data_if_init(&self) -> Option<&std::sync::Mutex<NbtCompound>> {
+        self.cold_if_init().map(|c| &c.custom_data)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn structure_spawn_bounds(&self) -> &std::sync::OnceLock<Box<[ChunkStructureBounds]>> {
+        &self.cold().structure_spawn_bounds
+    }
+
     /// Whether generation still needs to update blocks before the chunk is sent.
     #[must_use]
     pub fn has_pending_post_processing(&self) -> bool {
-        !self
-            .post_processing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.post_processing_if_init().is_some_and(|pp| {
+            !pp.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        })
     }
 
     #[must_use]
@@ -1006,7 +1131,6 @@ impl ChunkData {
             z,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
-            post_processing: std::sync::Mutex::default(),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
@@ -1014,9 +1138,8 @@ impl ChunkData {
             blending_data: None,
             dirty: std::sync::atomic::AtomicBool::new(false),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
-            custom_data: std::sync::Mutex::new(NbtCompound::new()),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            cold: std::sync::OnceLock::new(),
         }
     }
 

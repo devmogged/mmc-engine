@@ -1733,8 +1733,10 @@ impl World {
         let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) else {
             return;
         };
-        let updates = chunk
-            .post_processing
+        let Some(pp_lock) = chunk.post_processing_if_init() else {
+            return;
+        };
+        let updates = pp_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -1762,8 +1764,7 @@ impl World {
                 }
             }
         }
-        *chunk
-            .post_processing
+        *pp_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             pumpkin_world::chunk::post_processing::PostProcessing::default();
