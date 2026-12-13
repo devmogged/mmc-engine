@@ -570,9 +570,13 @@ impl Inventory for CrafterBlockEntity {
             return true;
         }
         let disabled = self.disabled_slots.load(Ordering::Relaxed);
-        for other_slot in (slot + 1)..Self::INVENTORY_SIZE {
+        for (other_slot, other) in items
+            .iter()
+            .enumerate()
+            .take(Self::INVENTORY_SIZE)
+            .skip(slot + 1)
+        {
             if (disabled & (1u16 << other_slot)) == 0 {
-                let other = &items[other_slot];
                 if other.is_empty()
                     || (other.item_count < count && other.are_items_and_components_equal(existing))
                 {
@@ -602,9 +606,13 @@ impl Inventory for CrafterBlockEntity {
             return true;
         }
         let disabled = self.disabled_slots.load(Ordering::Relaxed);
-        for other_slot in (slot + 1)..Self::INVENTORY_SIZE {
+        for (other_slot, other) in items
+            .iter()
+            .enumerate()
+            .take(Self::INVENTORY_SIZE)
+            .skip(slot + 1)
+        {
             if (disabled & (1u16 << other_slot)) == 0 {
-                let other = &items[other_slot];
                 if other.is_empty()
                     || (other.item_count < count && other.are_items_and_components_equal(existing))
                 {
