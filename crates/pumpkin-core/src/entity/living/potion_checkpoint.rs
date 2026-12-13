@@ -400,11 +400,7 @@ impl LivingEntity {
             self.last_damage_taken.store(hit.event.damage);
             self.hurt_cooldown
                 .store(prepared.shadow.hurt_cooldown.load(Relaxed), Relaxed);
-            self.cold
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert_with(Box::default)
-                .last_damage_type = Some(DamageType::MAGIC);
+            self.cold_lock_or_init().last_damage_type = Some(DamageType::MAGIC);
             self.last_damage_attacker.store(0, Relaxed);
             self.last_damage_stamp
                 .store(self.entity.world.load().get_world_age(), Relaxed);
@@ -513,21 +509,11 @@ impl LivingEntity {
             .active_effects
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = active_effects;
-        let hidden_effects = self
-            .cold
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_deref()
-            .map(|cold| cold.hidden_effects.clone());
+        let hidden_effects = self.cold_lock().map(|cold| cold.hidden_effects.clone());
         if let Some(hidden_effects) = hidden_effects
             && !hidden_effects.is_empty()
         {
-            shadow
-                .cold
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert_with(Box::default)
-                .hidden_effects = hidden_effects;
+            shadow.cold_lock_or_init().hidden_effects = hidden_effects;
         }
         *shadow
             .attributes
@@ -649,18 +635,19 @@ impl LivingEntity {
         let shadow_hidden = shadow
             .cold
             .into_inner()
-            .unwrap_or_else(PoisonError::into_inner)
-            .map(|cold| cold.hidden_effects)
+            .map(|cold| {
+                cold.into_inner()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .hidden_effects
+            })
             .unwrap_or_default();
-        let mut self_cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         if shadow_hidden.is_empty() {
-            if let Some(cold) = self_cold.as_deref_mut() {
+            if let Some(mut cold) = self.cold_lock() {
                 cold.hidden_effects.clear();
             }
         } else {
-            self_cold.get_or_insert_with(Box::default).hidden_effects = shadow_hidden;
+            self.cold_lock_or_init().hidden_effects = shadow_hidden;
         }
-        drop(self_cold);
         let mut attributes = vec![Attributes::MAX_ABSORPTION];
         for update in updates {
             let kind = match update {
@@ -867,12 +854,7 @@ impl PreparedConsumption {
 
     fn remove(&mut self, effect: &'static StatusEffect) {
         let shadow = &self.shadow;
-        if let Some(cold) = shadow
-            .cold
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_deref_mut()
-        {
+        if let Some(mut cold) = shadow.cold_lock() {
             cold.hidden_effects.remove(effect);
         }
         if shadow

@@ -297,7 +297,7 @@ pub struct LivingEntity {
     pub death_time: AtomicU8,
     /// Cold per-mob state (delayed death loot, last damage type, equipment attribute modifier ids)
     /// allocated lazily on first write to keep `LivingEntity` compact.
-    pub(super) cold: std::sync::Mutex<Option<Box<ColdLivingState>>>,
+    pub(super) cold: std::sync::OnceLock<Box<std::sync::Mutex<ColdLivingState>>>,
     /// Number of ticks before a dead non-player entity is removed.
     pub death_animation_ticks: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
@@ -460,15 +460,11 @@ impl LivingEntity {
         item_stack: ItemStack,
         slot: Option<EquipmentSlot>,
     ) {
-        let mut guard = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cold = guard.get_or_insert_with(Box::default);
+        let mut cold = self.cold_lock_or_init();
         cold.auto_spin_attack_ticks = activation_ticks;
         cold.auto_spin_attack_dmg = dmg;
         cold.auto_spin_attack_item_stack = Some((item_stack, slot));
-        drop(guard);
+        drop(cold);
         if activation_ticks > 0 {
             self.cold_active.fetch_or(Self::COLD_AUTO_SPIN, Relaxed);
         } else {
@@ -477,36 +473,41 @@ impl LivingEntity {
         self.set_living_flag(Self::USING_RIPTIDE_FLAG, true);
     }
 
+    #[inline]
+    pub(super) fn cold_lock(&self) -> Option<std::sync::MutexGuard<'_, ColdLivingState>> {
+        self.cold.get().map(|cold| {
+            cold.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+
+    #[inline]
+    pub(super) fn cold_lock_or_init(&self) -> std::sync::MutexGuard<'_, ColdLivingState> {
+        self.cold
+            .get_or_init(|| Box::new(std::sync::Mutex::new(ColdLivingState::default())))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[must_use]
     pub fn auto_spin_attack_dmg(&self) -> f32 {
         if (self.cold_active.load(Relaxed) & Self::COLD_AUTO_SPIN) == 0 {
             return 0.0;
         }
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+        self.cold_lock()
             .map_or(0.0, |cold| cold.auto_spin_attack_dmg)
     }
 
     #[must_use]
     pub fn auto_spin_attack_item_stack(&self) -> Option<(ItemStack, Option<EquipmentSlot>)> {
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+        self.cold_lock()
             .and_then(|cold| cold.auto_spin_attack_item_stack.clone())
     }
 
     pub fn stop_auto_spin_attack(&self) {
         self.cold_active.fetch_and(!Self::COLD_AUTO_SPIN, Relaxed);
         self.set_living_flag(Self::USING_RIPTIDE_FLAG, false);
-        if let Some(cold) = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref_mut()
-        {
+        if let Some(mut cold) = self.cold_lock() {
             cold.auto_spin_attack_ticks = 0;
             cold.auto_spin_attack_dmg = 0.0;
             cold.auto_spin_attack_item_stack = None;
@@ -517,11 +518,7 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_AUTO_SPIN) == 0 {
             return false;
         }
-        let mut guard = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(cold) = guard.as_deref_mut() else {
+        let Some(mut cold) = self.cold_lock() else {
             self.cold_active.fetch_and(!Self::COLD_AUTO_SPIN, Relaxed);
             return false;
         };
@@ -558,12 +555,7 @@ impl LivingEntity {
                     if let Some(player) = caller.get_player() {
                         player.attack(&entity);
                     }
-                    if let Some(cold) = self
-                        .cold
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .as_deref_mut()
-                    {
+                    if let Some(mut cold) = self.cold_lock() {
                         cold.auto_spin_attack_ticks = 0;
                     }
                     self.entity
@@ -574,20 +566,13 @@ impl LivingEntity {
                 }
             }
         } else if self.entity.horizontal_collision.load(Relaxed)
-            && let Some(cold) = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_deref_mut()
+            && let Some(mut cold) = self.cold_lock()
         {
             cold.auto_spin_attack_ticks = 0;
         }
 
         let remaining = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+            .cold_lock()
             .map_or(0, |cold| cold.auto_spin_attack_ticks);
         if remaining <= 0 {
             self.stop_auto_spin_attack();
@@ -606,21 +591,13 @@ impl LivingEntity {
         new_impulse_impact_pos: Vector3<f64>,
     ) {
         if ignore_fall_damage {
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cold = guard.get_or_insert_with(Box::default);
+            let mut cold = self.cold_lock_or_init();
             cold.current_impulse_context_reset_grace_time =
                 cold.current_impulse_context_reset_grace_time.max(40);
             cold.current_impulse_impact_pos = Some(new_impulse_impact_pos);
             self.cold_active.fetch_or(Self::COLD_IMPULSE, Relaxed);
         } else if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) != 0 {
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cold) = guard.as_deref_mut() {
+            if let Some(mut cold) = self.cold_lock() {
                 cold.current_impulse_context_reset_grace_time = 0;
                 if cold.current_impulse_impact_pos.is_none() {
                     self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
@@ -633,11 +610,7 @@ impl LivingEntity {
         if ticks <= 0 {
             return;
         }
-        let mut guard = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cold = guard.get_or_insert_with(Box::default);
+        let mut cold = self.cold_lock_or_init();
         cold.current_impulse_context_reset_grace_time =
             cold.current_impulse_context_reset_grace_time.max(ticks);
         self.cold_active.fetch_or(Self::COLD_IMPULSE, Relaxed);
@@ -648,10 +621,7 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
             return false;
         }
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+        self.cold_lock()
             .is_some_and(|cold| cold.current_impulse_impact_pos.is_some())
     }
 
@@ -659,11 +629,7 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
             return;
         }
-        let mut guard = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cold) = guard.as_deref_mut()
+        if let Some(mut cold) = self.cold_lock()
             && cold.current_impulse_context_reset_grace_time == 0
         {
             cold.current_impulse_impact_pos = None;
@@ -676,10 +642,7 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
             return false;
         }
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+        self.cold_lock()
             .is_some_and(|cold| cold.current_impulse_context_reset_grace_time > 0)
     }
 
@@ -688,12 +651,7 @@ impl LivingEntity {
             return;
         }
         self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
-        if let Some(cold) = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref_mut()
-        {
+        if let Some(mut cold) = self.cold_lock() {
             cold.current_impulse_context_reset_grace_time = 0;
             cold.current_impulse_impact_pos = None;
         }
@@ -707,10 +665,7 @@ impl LivingEntity {
             return current_pos;
         }
         let impact_pos = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+            .cold_lock()
             .and_then(|cold| cold.current_impulse_impact_pos);
         match impact_pos {
             Some(impact_pos) if impact_pos.y <= current_pos.y => impact_pos,
@@ -821,7 +776,7 @@ impl LivingEntity {
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
-            cold: std::sync::Mutex::new(None),
+            cold: std::sync::OnceLock::new(),
             death_animation_ticks: AtomicU8::new(20),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -857,11 +812,7 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
             return None;
         }
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
-            .and_then(|cold| cold.last_hurt_by_mob)
+        self.cold_lock().and_then(|cold| cold.last_hurt_by_mob)
     }
 
     pub fn get_last_hurt_by_mob(&self) -> Option<Arc<dyn EntityBase>> {
@@ -871,11 +822,7 @@ impl LivingEntity {
             return world.get_entity_by_id(reference.entity_id);
         }
         let attacker = find_by_uuid(&world, reference.uuid)?;
-        if let Some(cold) = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref_mut()
+        if let Some(mut cold) = self.cold_lock()
             && cold
                 .last_hurt_by_mob
                 .is_some_and(|r| r.uuid == reference.uuid)
@@ -907,10 +854,7 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_MOB) == 0 {
             return 0;
         }
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
+        self.cold_lock()
             .map_or(0, |cold| cold.last_hurt_by_mob_timestamp)
     }
 
@@ -919,11 +863,7 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_HURT_MOB) == 0 {
             return None;
         }
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
-            .and_then(|cold| cold.last_hurt_mob)
+        self.cold_lock().and_then(|cold| cold.last_hurt_mob)
     }
 
     /// Remembered living attacker, with the world's game time of the hit.
@@ -966,11 +906,7 @@ impl LivingEntity {
         let tick = self.entity.tick_count.load(Relaxed);
         if let Some((attacker, game_time)) = attacker {
             let entity = attacker.get_entity();
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cold = guard.get_or_insert_with(Box::default);
+            let mut cold = self.cold_lock_or_init();
             cold.last_hurt_by_mob = Some(LastHurtByMob {
                 uuid: entity.entity_uuid,
                 entity_id: entity.entity_id,
@@ -983,12 +919,7 @@ impl LivingEntity {
                 return;
             }
             self.cold_active.fetch_and(!Self::COLD_HURT_BY_MOB, Relaxed);
-            if let Some(cold) = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_deref_mut()
-            {
+            if let Some(mut cold) = self.cold_lock() {
                 cold.last_hurt_by_mob = None;
                 cold.last_hurt_by_mob_timestamp = tick;
             }
@@ -1019,11 +950,7 @@ impl LivingEntity {
             .get_entity_by_id(id)
             .is_some_and(|target| target.get_living_entity().is_some_and(Self::is_alive))
         {
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cold) = guard.as_deref_mut()
+            if let Some(mut cold) = self.cold_lock()
                 && cold.last_hurt_mob == Some((id, timestamp))
             {
                 cold.last_hurt_mob = None;
@@ -1061,36 +988,23 @@ impl LivingEntity {
         if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) == 0 {
             return None;
         }
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
-            .and_then(|cold| cold.last_hurt_by_player)
+        self.cold_lock().and_then(|cold| cold.last_hurt_by_player)
     }
 
     pub(crate) fn copy_last_hurt_by_player_to(&self, target: &Self) {
         if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) == 0 {
             return;
         }
-        let state = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
-            .map(|cold| {
-                (
-                    cold.last_hurt_by_player,
-                    cold.last_hurt_by_player_memory_time,
-                )
-            });
+        let state = self.cold_lock().map(|cold| {
+            (
+                cold.last_hurt_by_player,
+                cold.last_hurt_by_player_memory_time,
+            )
+        });
         if let Some((player, memory_time)) = state
             && (player.is_some() || memory_time > 0)
         {
-            let mut guard = target
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cold = guard.get_or_insert_with(Box::default);
+            let mut cold = target.cold_lock_or_init();
             cold.last_hurt_by_player = player;
             cold.last_hurt_by_player_memory_time = memory_time;
             target
@@ -1306,15 +1220,10 @@ impl LivingEntity {
         stack: &ItemStack,
         touched: &mut Vec<Attributes>,
     ) {
-        let previous = {
-            let mut cold = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cold.as_mut()
-                .and_then(|state| state.equipment_attribute_modifier_ids.remove(slot))
-                .unwrap_or_default()
-        };
+        let previous = self
+            .cold_lock()
+            .and_then(|mut state| state.equipment_attribute_modifier_ids.remove(slot))
+            .unwrap_or_default();
         for (attr_id, modifier_id) in previous {
             if let Some(attr) = attributes_by_id(attr_id) {
                 self.update_attribute(attr, |inst| inst.remove_modifier(&modifier_id));
@@ -1351,11 +1260,7 @@ impl LivingEntity {
         }
 
         if !applied.is_empty() {
-            let mut cold = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cold.get_or_insert_with(Box::default)
+            self.cold_lock_or_init()
                 .equipment_attribute_modifier_ids
                 .insert(slot.clone(), applied);
         }
@@ -1518,12 +1423,7 @@ impl LivingEntity {
             .active_hand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hand);
-        if let Some(cold) = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref_mut()
-        {
+        if let Some(mut cold) = self.cold_lock() {
             cold.recent_kinetic_enemies.clear();
         }
         self.set_living_flag(Self::USING_ITEM_FLAG, true);
@@ -1622,12 +1522,7 @@ impl LivingEntity {
             .active_hand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        if let Some(cold) = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref_mut()
-        {
+        if let Some(mut cold) = self.cold_lock() {
             cold.recent_kinetic_enemies.clear();
         }
         self.item_use_time.store(0, Ordering::Relaxed);
@@ -1639,19 +1534,13 @@ impl LivingEntity {
     }
 
     pub fn was_recently_stabbed(&self, target_id: i32, now: i32, allowed_ticks: i32) -> bool {
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
-            .and_then(|cold| cold.recent_kinetic_enemies.get(&target_id))
+        self.cold_lock()
+            .and_then(|cold| cold.recent_kinetic_enemies.get(&target_id).copied())
             .is_some_and(|stabbed_at| now - stabbed_at < allowed_ticks)
     }
 
     pub fn remember_stabbed_entity(&self, target_id: i32, now: i32) {
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert_with(Box::default)
+        self.cold_lock_or_init()
             .recent_kinetic_enemies
             .insert(target_id, now);
     }
@@ -2181,14 +2070,10 @@ impl LivingEntity {
                 added: true,
             };
         };
-        let mut cold_guard = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut chain = vec![current.clone()];
-        if let Some(existing) = cold_guard
-            .as_deref_mut()
-            .and_then(|cold| cold.hidden_effects.remove(&effect.effect_type))
+        if let Some(existing) = self
+            .cold_lock()
+            .and_then(|mut cold| cold.hidden_effects.remove(&effect.effect_type))
         {
             chain.extend(existing);
         }
@@ -2199,8 +2084,7 @@ impl LivingEntity {
         }
         let hidden: Vec<_> = chain.collect();
         if !hidden.is_empty() {
-            cold_guard
-                .get_or_insert_with(Box::default)
+            self.cold_lock_or_init()
                 .hidden_effects
                 .insert(effect.effect_type, hidden);
         }
@@ -2368,12 +2252,7 @@ impl LivingEntity {
                 .active_effects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cold) = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_deref_mut()
-            {
+            if let Some(mut cold) = self.cold_lock() {
                 cold.hidden_effects.remove(&effect_type);
             }
             active.remove(&effect_type).is_some()
@@ -3375,10 +3254,7 @@ impl LivingEntity {
         let impact_pos = if (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) == 0 {
             None
         } else {
-            self.cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_deref()
+            self.cold_lock()
                 .and_then(|cold| cold.current_impulse_impact_pos)
         };
         let effective_fall_distance = impact_pos.map_or(fall_distance, |impact_pos| {
@@ -3471,11 +3347,7 @@ impl LivingEntity {
         let kill_credit_name = kill_credit.as_deref().map(death_name);
 
         if let Some(living) = dyn_self.get_living_entity() {
-            let cold = living
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            return match cold.as_deref() {
+            return match living.cold_lock() {
                 Some(cold) => cold
                     .combat_tracker
                     .get_death_message(death_name(dyn_self), kill_credit_name),
@@ -3513,11 +3385,7 @@ impl LivingEntity {
         if self.health.load() > 0.0 || self.death_time.load(Relaxed) != 0 {
             return false;
         }
-        let mut cold = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = cold.get_or_insert_with(Box::default);
+        let mut state = self.cold_lock_or_init();
         if state.delayed_death_loot.is_some() || state.immediate_death_drop_options.is_some() {
             return false;
         }
@@ -3536,11 +3404,7 @@ impl LivingEntity {
         if self.health.load() > 0.0 || self.death_time.load(Relaxed) != 0 {
             return false;
         }
-        let mut cold = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = cold.get_or_insert_with(Box::default);
+        let mut state = self.cold_lock_or_init();
         if state.delayed_death_loot.is_some() || state.immediate_death_drop_options.is_some() {
             return false;
         }
@@ -3550,16 +3414,15 @@ impl LivingEntity {
 
     /// Set the publication position from the final death tick when items are pending.
     pub fn move_delayed_death_items(&self, position: Vector3<f64>) -> bool {
-        let mut cold = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut state) = self.cold_lock() else {
+            return false;
+        };
         if self.death_time.load(Relaxed) < self.death_animation_ticks.load(Relaxed) {
             return false;
         }
-        let Some(loot) = cold
+        let Some(loot) = state
+            .delayed_death_loot
             .as_mut()
-            .and_then(|state| state.delayed_death_loot.as_mut())
             .filter(|loot| !loot.items.is_empty())
         else {
             return false;
@@ -3570,11 +3433,8 @@ impl LivingEntity {
 
     fn publish_delayed_death_loot(&self) {
         let Some(loot) = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-            .and_then(|state| state.delayed_death_loot.take())
+            .cold_lock()
+            .and_then(|mut state| state.delayed_death_loot.take())
         else {
             return;
         };
@@ -3679,10 +3539,7 @@ impl LivingEntity {
 
             let has_player_kill = (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) != 0
                 && self
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_deref()
+                    .cold_lock()
                     .is_some_and(|cold| cold.last_hurt_by_player_memory_time > 0);
 
             let params = LootContextParameters {
@@ -3715,18 +3572,12 @@ impl LivingEntity {
                 mob.pre_drop_death_loot();
             }
 
-            let (mut delayed, immediate) = {
-                let mut cold = self
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                cold.as_mut().map_or((None, None), |state| {
-                    (
-                        state.delayed_death_loot.take(),
-                        state.immediate_death_drop_options.take(),
-                    )
-                })
-            };
+            let (mut delayed, immediate) = self.cold_lock().map_or((None, None), |mut state| {
+                (
+                    state.delayed_death_loot.take(),
+                    state.immediate_death_drop_options.take(),
+                )
+            });
             let drop_is_delayed = delayed.is_some();
             let experience_override = delayed
                 .as_ref()
@@ -3776,11 +3627,7 @@ impl LivingEntity {
             }
             if let Some(mut delayed) = delayed {
                 delayed.experience = delayed_experience;
-                self.cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_or_insert_with(Box::default)
-                    .delayed_death_loot = Some(delayed);
+                self.cold_lock_or_init().delayed_death_loot = Some(delayed);
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
@@ -4095,11 +3942,7 @@ impl LivingEntity {
         effect_type: &'static StatusEffect,
         effect: &mut Effect,
     ) -> Option<Effect> {
-        let mut cold_guard = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cold = cold_guard.as_deref_mut()?;
+        let mut cold = self.cold_lock()?;
         let hidden = cold.hidden_effects.get_mut(&effect_type)?;
         hidden.iter_mut().for_each(tick_down_duration);
         let downgraded = (effect.duration == 0 && !hidden.is_empty()).then(|| {
@@ -4628,11 +4471,7 @@ impl LivingEntity {
     /// entity (0 when none), forgotten after 40 ticks.
     pub fn get_last_damage_source(&self) -> Option<(DamageType, i32)> {
         let stamp = self.last_damage_stamp.load(Ordering::Relaxed);
-        let mut cold = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = cold.as_mut()?;
+        let mut state = self.cold_lock()?;
         if self.entity.world.load().get_world_age() - stamp > 40 {
             state.last_damage_type = None;
         }
@@ -4727,12 +4566,7 @@ impl LivingEntity {
         self.reset_current_impulse_context();
         self.death_time.store(0, Relaxed);
         self.death_animation_ticks.store(20, Relaxed);
-        if let Some(state) = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(mut state) = self.cold_lock() {
             state.delayed_death_loot = None;
             state.immediate_death_drop_options = None;
         }
@@ -4800,12 +4634,8 @@ impl LivingEntity {
         nbt.put("Health", NbtTag::Float(self.health.load()));
         nbt.put_short("DeathTime", i16::from(self.death_time.load(Relaxed)));
         if self.health.load() <= 0.0
-            && let Some(loot) = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .and_then(|state| state.delayed_death_loot.as_ref())
+            && let Some(state) = self.cold_lock()
+            && let Some(loot) = state.delayed_death_loot.as_ref()
         {
             nbt.put_compound(
                 "moddedmc:delayed_death_loot",
@@ -4822,11 +4652,7 @@ impl LivingEntity {
         {
             nbt.put_int("current_impulse_context_reset_grace_time", 0);
         } else {
-            let guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cold) = guard.as_deref() {
+            if let Some(cold) = self.cold_lock() {
                 nbt.put_int(
                     "current_impulse_context_reset_grace_time",
                     cold.current_impulse_context_reset_grace_time,
@@ -4884,10 +4710,7 @@ impl LivingEntity {
                 .active_effects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cold_guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cold_guard = self.cold_lock();
             effects
                 .values()
                 .map(|effect| {
@@ -4929,29 +4752,23 @@ impl LivingEntity {
             .active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut cold_guard = self
-            .cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let old_custom: Vec<_> = active_effects
             .keys()
             .copied()
             .filter(|effect| crate::entity::effect::is_custom_effect(effect))
             .collect();
         active_effects.clear();
-        if let Some(cold) = cold_guard.as_deref_mut() {
+        if let Some(mut cold) = self.cold_lock() {
             cold.hidden_effects.clear();
         }
         for (effect, hidden) in read_effects {
             if !hidden.is_empty() {
-                cold_guard
-                    .get_or_insert_with(Box::default)
+                self.cold_lock_or_init()
                     .hidden_effects
                     .insert(effect.effect_type, hidden);
             }
             active_effects.insert(effect.effect_type, effect);
         }
-        drop(cold_guard);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
         let restored_custom: Vec<_> = active_effects
@@ -5022,11 +4839,7 @@ impl LivingEntity {
                 loot.options.glowing = true;
                 loot.options.unlimited_lifetime = true;
             }
-            self.cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_or_insert_with(Box::default)
-                .delayed_death_loot = Some(loot);
+            self.cold_lock_or_init().delayed_death_loot = Some(loot);
         }
         self.entity
             .fall_flying
@@ -5071,11 +4884,7 @@ impl LivingEntity {
             new_bits |= Self::COLD_HURT_BY_MOB;
         }
         if new_bits != 0 {
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cold = guard.get_or_insert_with(Box::default);
+            let mut cold = self.cold_lock_or_init();
             cold.current_impulse_context_reset_grace_time = grace_time;
             cold.current_impulse_impact_pos = impact_pos;
             cold.last_hurt_by_player = last_hurt_by_player;
@@ -5089,12 +4898,7 @@ impl LivingEntity {
                 Self::COLD_IMPULSE | Self::COLD_HURT_BY_PLAYER | Self::COLD_HURT_BY_MOB;
             if (self.cold_active.load(Relaxed) & clear_mask) != 0 {
                 self.cold_active.fetch_and(!clear_mask, Relaxed);
-                if let Some(cold) = self
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_deref_mut()
-                {
+                if let Some(mut cold) = self.cold_lock() {
                     cold.current_impulse_context_reset_grace_time = 0;
                     cold.current_impulse_impact_pos = None;
                     cold.last_hurt_by_player = None;
@@ -5529,11 +5333,7 @@ impl LivingEntity {
         self.last_damage_taken.store(amount);
 
         // Record the source once the hit is confirmed.
-        self.cold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert_with(Box::default)
-            .last_damage_type = Some(damage_type);
+        self.cold_lock_or_init().last_damage_type = Some(damage_type);
         self.last_damage_attacker.store(
             cause
                 .or(source)
@@ -5558,13 +5358,7 @@ impl LivingEntity {
             && let Some(living) = attacker.get_living_entity()
         {
             let game_time = self.game_time();
-            let mut guard = living
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.get_or_insert_with(Box::default).last_hurt_mob =
-                Some((self.entity.entity_id, game_time));
-            drop(guard);
+            living.cold_lock_or_init().last_hurt_mob = Some((self.entity.entity_id, game_time));
             living.cold_active.fetch_or(Self::COLD_HURT_MOB, Relaxed);
             living
                 .last_attacking_id
@@ -5809,11 +5603,7 @@ impl LivingEntity {
                     CustomStatistic::DamageDealt as i32,
                     (dmg_to_health * 10.0).round() as i32,
                 );
-                let mut guard = self
-                    .cold
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let cold = guard.get_or_insert_with(Box::default);
+                let mut cold = self.cold_lock_or_init();
                 cold.last_hurt_by_player = Some(attacker_player.gameprofile.id);
                 cold.last_hurt_by_player_memory_time = LAST_HURT_BY_PLAYER_MEMORY_TIME;
                 self.cold_active
@@ -5826,21 +5616,16 @@ impl LivingEntity {
             let fall_location = FallLocation::get_current_fall_location(self, &world);
             let fall_distance = self.entity.fall_distance.load();
 
-            self.cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_or_insert_with(Box::default)
-                .combat_tracker
-                .record_damage(
-                    current_tick,
-                    self.health.load() > 0.0 && !self.dead.load(Relaxed),
-                    fall_distance,
-                    fall_location,
-                    damage_type,
-                    effective_amount,
-                    source,
-                    cause,
-                );
+            self.cold_lock_or_init().combat_tracker.record_damage(
+                current_tick,
+                self.health.load() > 0.0 && !self.dead.load(Relaxed),
+                fall_distance,
+                fall_location,
+                damage_type,
+                effective_amount,
+                source,
+                cause,
+            );
         }
         (dmg_to_health, absorbed_damage)
     }
@@ -5970,11 +5755,7 @@ impl EntityBase for LivingEntity {
         if (is_alive || in_death_animation)
             && (self.cold_active.load(Relaxed) & Self::COLD_IMPULSE) != 0
         {
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cold) = guard.as_deref_mut() {
+            if let Some(mut cold) = self.cold_lock() {
                 if cold.current_impulse_context_reset_grace_time > 0 {
                     cold.current_impulse_context_reset_grace_time -= 1;
                 }
@@ -6159,11 +5940,7 @@ impl EntityBase for LivingEntity {
         }
 
         if (self.cold_active.load(Relaxed) & Self::COLD_HURT_BY_PLAYER) != 0 {
-            let mut guard = self
-                .cold
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cold) = guard.as_deref_mut() {
+            if let Some(mut cold) = self.cold_lock() {
                 if cold.last_hurt_by_player_memory_time > 0 {
                     cold.last_hurt_by_player_memory_time -= 1;
                 } else {
