@@ -9224,11 +9224,16 @@ impl World {
                 .insert(entity.get_entity().entity_id, Arc::downgrade(&entity));
         }
         self.register_game_event_listener(entity.as_ref());
+        self.finish_entity_spawn(&entity);
+    }
+
+    fn finish_entity_spawn(&self, entity: &Arc<dyn EntityBase>) {
         self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        self.add_pending_riders(entity);
         if let Some(hook) = ENTITY_ADDED.get() {
-            hook(self, &entity);
+            hook(self, entity);
         }
+        crate::entity::mob::spawn::run_spawn_hook(self, entity.as_ref());
     }
 
     /// Records the sequential order of an entity spawned while an entity ticks.
@@ -9415,12 +9420,7 @@ impl World {
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
 
-        self.record_tick_spawn(base_entity.entity_id);
-        self.add_pending_riders(&entity);
-        if let Some(hook) = ENTITY_ADDED.get() {
-            hook(self, &entity);
-        }
-        crate::entity::mob::spawn::run_spawn_hook(self, entity.as_ref());
+        self.finish_entity_spawn(&entity);
         true
     }
 

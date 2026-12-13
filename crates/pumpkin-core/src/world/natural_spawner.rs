@@ -1,6 +1,6 @@
 use crate::block::PathComputationType;
 use crate::entity::EntityBase;
-use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
+use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData, finalize_spawn, mark_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
 use dashmap::DashMap;
@@ -167,6 +167,24 @@ impl SpawnEntry {
         }
     }
 
+    fn prepare_spawn(
+        self,
+        entity: &Arc<dyn EntityBase>,
+        world: &Arc<World>,
+        reason: EntitySpawnReason,
+        group: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        match self {
+            Self::Vanilla(..) => finalize_spawn(entity, world, reason, group),
+            Self::Embedder(..) => {
+                // The embedder initializes its mob. Keep the publication hook
+                // without running the vanilla carrier's species-specific logic.
+                mark_spawn(entity.as_ref(), reason);
+                group
+            }
+        }
+    }
+
     fn spawned(
         self,
         world: &Arc<World>,
@@ -262,9 +280,7 @@ pub fn spawn_pending_generation(world: &Arc<World>) {
                 entity
                     .get_entity()
                     .set_rotation(rand::random::<f32>() * 360.0, 0.0);
-                if matches!(entry, SpawnEntry::Vanilla(..)) {
-                    finalize_spawn(&entity, world, EntitySpawnReason::ChunkGeneration, None);
-                }
+                entry.prepare_spawn(&entity, world, EntitySpawnReason::ChunkGeneration, None);
                 world.spawn_entity_non_save(entity.clone());
                 entry.spawned(
                     world,
@@ -1291,14 +1307,12 @@ fn spawn_category_for_position_fast(
                     });
 
                     if is_valid_for_mob {
-                        if matches!(entry, SpawnEntry::Vanilla(..)) {
-                            group_data = finalize_spawn(
-                                &entity,
-                                world,
-                                EntitySpawnReason::Natural,
-                                group_data,
-                            );
-                        }
+                        group_data = entry.prepare_spawn(
+                            &entity,
+                            world,
+                            EntitySpawnReason::Natural,
+                            group_data,
+                        );
                         cluster_size += 1;
                         group_size += 1;
                         let max_group_size_reached = entity
