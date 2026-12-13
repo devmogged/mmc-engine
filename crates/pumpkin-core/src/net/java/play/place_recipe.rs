@@ -9,14 +9,9 @@ impl JavaClient {
         player: &Arc<Player>,
         packet: &SPlaceRecipe,
     ) {
-        use crate::net::java::recipe_helper::{
-            GenericIngredient, compute_biggest_craftable, take_n_ingredient,
-        };
+        use crate::net::java::recipe_helper::{GenericIngredient, plan_placement, shaped_slots};
         use crate::server::recipe::DynamicRecipe;
-        use pumpkin_data::recipes::{
-            CRAFTING_RECIPE_IDS, CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING,
-            RECIPES_CRAFTING,
-        };
+        use pumpkin_data::recipes::{CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING};
         use pumpkin_data::screen::WindowType;
         use pumpkin_inventory::{
             crafting::{
@@ -27,8 +22,17 @@ impl JavaClient {
             },
             player::player_screen_handler::PlayerScreenHandler,
         };
+        use pumpkin_protocol::codec::recipe::OwnedCookingRecipeType;
+        use pumpkin_protocol::java::client::play::{
+            dynamic_recipe_displays, vanilla_crafting_displays,
+        };
 
-        let target_id = packet.recipe_display_id.0 as usize;
+        let Ok(target_id) = usize::try_from(packet.recipe_display_id.0) else {
+            return;
+        };
+        if player.is_spectator() {
+            return;
+        }
         let use_max = packet.use_max_items;
 
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
@@ -41,18 +45,8 @@ impl JavaClient {
             return;
         }
 
-        // Count crafting display IDs.
-        let crafting_display_count = RECIPES_CRAFTING
-            .iter()
-            .filter(|r| {
-                !matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                )
-            })
-            .count();
-        let cooking_display_count = RECIPES_COOKING.len();
+        let crafting_display_count = vanilla_crafting_displays().count();
+        let dynamic_offset = crafting_display_count + RECIPES_COOKING.len();
         let recipe_revision = server.recipe_manager.recipe_revision();
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
         let blocked = server.recipe_manager.blocked_vanilla_recipes();
@@ -66,7 +60,15 @@ impl JavaClient {
             let handler = screen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if handler.sync_id() != packet.container_id as u8 {
+            if handler.sync_id() != packet.container_id as u8
+                || !handler.can_use(player.as_ref())
+                || !handler
+                    .get_behaviour()
+                    .cursor_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+            {
                 return;
             }
             let win_type = handler.window_type();
@@ -100,69 +102,73 @@ impl JavaClient {
             grid_width * grid_width
         };
         let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
+        let mut cooking_id: Option<&str> = None;
         let mut crafting_id = None;
+        let mut shaped = false;
 
+        let dynamic = target_id
+            .checked_sub(dynamic_offset)
+            .and_then(|index| dynamic_recipe_displays(&dynamic_recipes).nth(index));
         if is_cooking_window {
-            if target_id < crafting_display_count
-                || target_id >= crafting_display_count + cooking_display_count
-            {
+            let Some(index) = target_id.checked_sub(crafting_display_count) else {
                 return;
-            }
-            let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
-            let ingredient = match (window_type, cooking_recipe) {
-                (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
-                | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
-                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r))
+            };
+            ingredient_slots[0] = Some(match (window_type, RECIPES_COOKING.get(index), dynamic) {
+                (Some(WindowType::Furnace), Some(CookingRecipeType::Smelting(r)), _)
+                | (Some(WindowType::BlastFurnace), Some(CookingRecipeType::Blasting(r)), _)
+                | (Some(WindowType::Smoker), Some(CookingRecipeType::Smoking(r)), _)
                     if blocked
                         .as_ref()
                         .is_none_or(|ids| !ids.contains(r.recipe_id)) =>
                 {
-                    &r.ingredient
+                    cooking_id = Some(r.recipe_id);
+                    GenericIngredient::Vanilla(&r.ingredient)
+                }
+                (
+                    Some(WindowType::Furnace),
+                    _,
+                    Some(DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(r))),
+                )
+                | (
+                    Some(WindowType::BlastFurnace),
+                    _,
+                    Some(DynamicRecipe::Cooking(OwnedCookingRecipeType::Blasting(r))),
+                )
+                | (
+                    Some(WindowType::Smoker),
+                    _,
+                    Some(DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(r))),
+                ) => {
+                    cooking_id = Some(&r.recipe_id);
+                    GenericIngredient::Dynamic(&r.ingredient)
                 }
                 _ => return,
-            };
-            ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
+            });
         } else if target_id < crafting_display_count {
-            // Crafting recipe
-            let mut counter = 0usize;
-            let recipe = RECIPES_CRAFTING
-                .iter()
-                .zip(CRAFTING_RECIPE_IDS)
-                .find(|(r, _)| {
-                    if matches!(
-                        r,
-                        CraftingRecipeTypes::CraftingSpecial(_)
-                            | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                    ) {
-                        return false;
-                    }
-                    let found = counter == target_id;
-                    counter += 1;
-                    found
-                });
-            let Some((recipe, id)) = recipe else { return };
+            let Some((recipe, id)) = vanilla_crafting_displays().nth(target_id) else {
+                return;
+            };
             if blocked.as_ref().is_some_and(|ids| ids.contains(id)) {
                 return;
             }
-            crafting_id = Some(*id);
+            crafting_id = Some(id);
 
             match recipe {
                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {
-                    for (row, row_str) in pattern.iter().enumerate() {
-                        for (col, ch) in row_str.chars().enumerate() {
-                            if ch != ' '
-                                && let Some(ing) =
-                                    key.iter().find_map(|(k, v)| (*k == ch).then_some(v))
-                                && row * grid_width + col < grid_size
-                            {
-                                ingredient_slots[row * grid_width + col] =
-                                    Some(GenericIngredient::Vanilla(ing));
-                            }
-                        }
+                    shaped = true;
+                    if !shaped_slots(&mut ingredient_slots, grid_width, pattern, |ch| {
+                        key.iter()
+                            .find(|(k, _)| *k == ch)
+                            .map(|(_, ing)| GenericIngredient::Vanilla(ing))
+                    }) {
+                        return;
                     }
                 }
                 CraftingRecipeTypes::CraftingShapeless { ingredients, .. } => {
-                    for (i, ing) in ingredients.iter().enumerate().take(grid_size) {
+                    if ingredients.len() > grid_size {
+                        return;
+                    }
+                    for (i, ing) in ingredients.iter().enumerate() {
                         ingredient_slots[i] = Some(GenericIngredient::Vanilla(ing));
                     }
                 }
@@ -183,25 +189,9 @@ impl JavaClient {
                 _ => return,
             }
         } else {
-            if target_id < crafting_display_count + cooking_display_count {
-                return;
-            }
-            let dynamic_id = target_id - crafting_display_count - cooking_display_count;
-            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes
-                .iter()
-                .filter(|recipe| {
-                    !matches!(
-                        recipe,
-                        DynamicRecipe::Crafting(
-                            pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Native { .. }
-                        )
-                    )
-                })
-                .nth(dynamic_id)
-            else {
+            let Some(DynamicRecipe::Crafting(crafting)) = dynamic else {
                 return;
             };
-
             match crafting {
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Native { .. } => return,
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped {
@@ -211,16 +201,13 @@ impl JavaClient {
                     ..
                 } => {
                     crafting_id = recipe_id.as_deref();
-                    for (row, row_str) in pattern.iter().enumerate() {
-                        for (col, ch) in row_str.chars().enumerate() {
-                            if ch != ' '
-                                && let Some((_, ing)) = key.iter().find(|(k, _)| *k == ch)
-                                && row * grid_width + col < grid_size
-                            {
-                                ingredient_slots[row * grid_width + col] =
-                                    Some(GenericIngredient::Dynamic(ing));
-                            }
-                        }
+                    shaped = true;
+                    if !shaped_slots(&mut ingredient_slots, grid_width, pattern, |ch| {
+                        key.iter()
+                            .find(|(k, _)| *k == ch)
+                            .map(|(_, ing)| GenericIngredient::Dynamic(ing))
+                    }) {
+                        return;
                     }
                 }
 
@@ -243,90 +230,13 @@ impl JavaClient {
                     ..
                 } => {
                     crafting_id = recipe_id.as_deref();
-                    for (i, ing) in ingredients.iter().enumerate().take(grid_size) {
+                    if ingredients.len() > grid_size {
+                        return;
+                    }
+                    for (i, ing) in ingredients.iter().enumerate() {
                         ingredient_slots[i] = Some(GenericIngredient::Dynamic(ing));
                     }
                 }
-            }
-        }
-
-        // Check if this exact recipe is already placed (determines stacking vs fresh fill).
-        let recipe_matches = {
-            let mut ok = true;
-            for (idx, ing) in ingredient_slots.iter().enumerate() {
-                let stack = crafting_inv.get_stack(idx);
-                match ing {
-                    None => {
-                        if !stack.is_empty() {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    Some(ingredient) => {
-                        if stack.is_empty() || !ingredient.match_item(stack.item) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            ok
-        };
-
-        // Read minimum count from occupied slots before clearing (needed for stacking).
-        let current_min = if recipe_matches && !use_max {
-            let mut min = u8::MAX;
-            for (idx, ing) in ingredient_slots.iter().enumerate() {
-                if ing.is_some() {
-                    let stack = crafting_inv.get_stack(idx);
-                    if !stack.is_empty() {
-                        min = min.min(stack.item_count);
-                    }
-                }
-            }
-            if min == u8::MAX { 0 } else { min }
-        } else {
-            0
-        };
-
-        // Always clear the grid first, returning items to inventory.
-        for i in 0..grid_size {
-            let stack = crafting_inv.remove_stack(i);
-            if !stack.is_empty() {
-                player.inventory.offer(stack, false, player.as_ref());
-            }
-        }
-
-        // Determine how many of each ingredient to place per slot.
-        let active_ingredients: Vec<GenericIngredient<'_>> =
-            ingredient_slots.iter().flatten().copied().collect();
-        let amount_to_craft = if use_max {
-            compute_biggest_craftable(&active_ingredients, &player.inventory)
-        } else if recipe_matches {
-            current_min.saturating_add(1)
-        } else {
-            1
-        };
-
-        if amount_to_craft == 0 {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send_content_updates();
-            return;
-        }
-
-        // Fill each grid slot with exactly `amount_to_craft` matching items.
-        for (idx, ing) in ingredient_slots.iter().enumerate() {
-            let Some(ingredient) = ing else { continue };
-            let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
-            if !taken.is_empty() {
-                crafting_inv.set_stack(idx, taken);
             }
         }
 
@@ -341,6 +251,52 @@ impl JavaClient {
         let mut handler = current_screen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if server.recipe_manager.recipe_revision() != recipe_revision {
+            return;
+        }
+        let inputs = (0..grid_size)
+            .map(|index| crafting_inv.get_stack(index))
+            .collect::<Vec<_>>();
+        let cooking = if let Some(id) = cooking_id {
+            use crate::block::entities::{BlockEntity, furnace_like_block_entity::cooking_machine};
+            let Some((furnace, _)) = cooking_machine(crafting_inv.as_ref()) else {
+                return;
+            };
+            let Some(live) = player.world().get_block_entity(&furnace.get_position()) else {
+                return;
+            };
+            if !std::ptr::addr_eq(
+                std::ptr::from_ref(live.as_any()),
+                std::ptr::from_ref(BlockEntity::as_any(furnace)),
+            ) {
+                return;
+            }
+            Some((furnace, id))
+        } else {
+            None
+        };
+        let mut inventory = player
+            .inventory
+            .main_inventory
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next = plan_placement(&inputs, &*inventory, &ingredient_slots, shaped, use_max);
+        if let Some((furnace, id)) = cooking {
+            let target = next.as_ref().map_or(&inputs[0], |plan| &plan.input[0]);
+            if target.is_empty() || !furnace.place_cooking_recipe(server, &inputs[0], target, id) {
+                return;
+            }
+        }
+        if let Some(next) = next {
+            if !is_cooking_window {
+                for (slot, stack) in next.input.into_iter().enumerate() {
+                    crafting_inv.set_stack(slot, stack);
+                }
+            }
+            inventory.clone_from_slice(&next.player);
+        }
+        drop(inventory);
+        // The same inputs may already be present with no spare item to increment the batch.
         if recipe_result_cycling_enabled()
             && server.recipe_manager.recipe_revision() == recipe_revision
             && let Some(id) = crafting_id

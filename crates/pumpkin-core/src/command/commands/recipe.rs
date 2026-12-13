@@ -8,11 +8,11 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::entity::EntityBase;
-use pumpkin_data::recipes::{CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING};
 use pumpkin_data::translation;
-use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CRecipeBookAdd, CRecipeBookRemove};
+use pumpkin_protocol::java::client::play::{
+    CRecipeBookAdd, CRecipeBookRemove, CRecipeBookUnlock, recipe_display_ids, recipe_key_matches,
+};
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -24,20 +24,6 @@ const PERMISSION: &str = "minecraft:command.recipe";
 static ERROR_RECIPE_NOT_FOUND: CommandErrorType<1> =
     CommandErrorType::new(translation::java::RECIPE_NOTFOUND, "Unknown recipe: %s");
 
-fn get_recipe_id(recipe: &DynamicRecipe) -> String {
-    recipe.recipe_id().map_or_else(
-        || match recipe {
-            DynamicRecipe::Crafting(
-                pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped { result, .. }
-                | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. }
-                | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Dye { result, .. },
-            ) => result.item_id.to_string(),
-            _ => String::new(),
-        },
-        str::to_string,
-    )
-}
-
 struct RecipeSuggestionProvider;
 
 impl SuggestionProvider for RecipeSuggestionProvider {
@@ -48,9 +34,9 @@ impl SuggestionProvider for RecipeSuggestionProvider {
     ) -> SuggestionProviderResult {
         if let Some(server) = &context.source.server {
             let recipes = server.recipe_manager.get_dynamic_recipes_internal();
-            for recipe in recipes.iter() {
-                let id = get_recipe_id(recipe);
-                builder = builder.suggest(id);
+            let blocked = server.recipe_manager.blocked_vanilla_recipes();
+            for id in recipe_display_ids(&recipes, blocked.as_deref()).filter_map(|(_, id)| id) {
+                builder = builder.suggest(id.to_owned());
             }
         }
         builder.build()
@@ -76,34 +62,27 @@ impl CommandExecutor for RecipeGiveExecutor {
 
         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
 
-        let is_all = recipe_str == "*";
-        let matching_recipes: std::sync::Arc<[DynamicRecipe]> = if is_all {
-            all_recipes
-        } else {
-            std::sync::Arc::from(
-                all_recipes
-                    .iter()
-                    .filter(|r| {
-                        let id = get_recipe_id(r);
-                        id == recipe_str
-                            || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        };
-
-        if !is_all && matching_recipes.is_empty() {
+        let blocked = server.recipe_manager.blocked_vanilla_recipes();
+        let recipe_count = recipe_display_ids(&all_recipes, blocked.as_deref())
+            .filter(|(_, id)| self.all || id.is_some_and(|id| recipe_key_matches(id, &recipe_str)))
+            .count();
+        if recipe_count == 0 {
             return Err(ERROR_RECIPE_NOT_FOUND
                 .create_without_context(TextComponent::text(recipe_str.clone())));
         }
 
-        let recipe_count = matching_recipes.len();
-        let blocked = server.recipe_manager.blocked_vanilla_recipes();
-        let packet =
-            CRecipeBookAdd::new(false, &matching_recipes).with_blocked_vanilla(blocked.as_deref());
         for player in &targets {
-            player.try_send_client_packet(&packet);
+            if self.all {
+                let packet = CRecipeBookAdd::new(false, &all_recipes)
+                    .with_blocked_vanilla(blocked.as_deref());
+                player.try_send_client_packet(&packet);
+            } else {
+                player.try_send_client_packet(&CRecipeBookUnlock {
+                    dynamic_recipes: &all_recipes,
+                    recipe_ids: &[&recipe_str],
+                    blocked_vanilla: blocked.as_deref(),
+                });
+            }
         }
 
         let recipe_count_str = recipe_count.to_string();
@@ -152,43 +131,14 @@ impl CommandExecutor for RecipeTakeExecutor {
 
         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
 
-        let crafting_display_count = RECIPES_CRAFTING
-            .iter()
-            .filter(|r| {
-                !matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                )
-            })
-            .count();
-
-        let dynamic_recipe_offset = crafting_display_count + RECIPES_COOKING.len();
-
-        let displayable_recipes: Vec<_> = all_recipes
-            .iter()
-            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
-            .collect();
-
-        let is_all = recipe_str == "*";
-
-        let recipe_ids_to_remove: Vec<VarInt> = if is_all {
-            (0..(dynamic_recipe_offset + displayable_recipes.len()))
-                .map(|id| VarInt(id as i32))
-                .collect()
-        } else {
-            displayable_recipes
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, r)| {
-                    let id = get_recipe_id(r);
-                    let is_match = id == recipe_str
-                        || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str;
-
-                    is_match.then_some(VarInt((dynamic_recipe_offset + idx) as i32))
+        let blocked = server.recipe_manager.blocked_vanilla_recipes();
+        let recipe_ids_to_remove: Vec<VarInt> =
+            recipe_display_ids(&all_recipes, blocked.as_deref())
+                .filter(|(_, id)| {
+                    self.all || id.is_some_and(|id| recipe_key_matches(id, &recipe_str))
                 })
-                .collect()
-        };
+                .map(|(index, _)| VarInt(index as i32))
+                .collect();
 
         if recipe_ids_to_remove.is_empty() {
             return Err(ERROR_RECIPE_NOT_FOUND

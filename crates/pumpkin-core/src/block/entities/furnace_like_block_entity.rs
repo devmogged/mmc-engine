@@ -1,8 +1,11 @@
-use pumpkin_data::{Block, BlockId, item_stack::ItemStack};
+use pumpkin_data::{Block, BlockId, item_stack::ItemStack, recipes::CookingRecipeKind};
 
 use crate::server::recipe::CookingRecipe;
 
-use crate::block::entities::{BlockEntity, PropertyDelegate};
+use crate::block::entities::{
+    BlockEntity, PropertyDelegate, blasting_furnace::BlastingFurnaceBlockEntity,
+    furnace::FurnaceBlockEntity, smoker::SmokerBlockEntity,
+};
 pub use pumpkin_inventory::ExperienceContainer;
 use pumpkin_inventory::{Clearable, Inventory};
 
@@ -17,6 +20,26 @@ pub(crate) fn is_cooking_block(block: &Block) -> bool {
 }
 
 const PREFERRED_RECIPE: &str = "moddedmc:cooking_recipe";
+
+pub fn cooking_machine(
+    inventory: &dyn Inventory,
+) -> Option<(&dyn CookingBlockEntityBase, CookingRecipeKind)> {
+    let inventory = inventory.as_any();
+    if let Some(furnace) = inventory.downcast_ref::<FurnaceBlockEntity>() {
+        return Some((furnace, CookingRecipeKind::Smelting));
+    }
+    if let Some(furnace) = inventory.downcast_ref::<BlastingFurnaceBlockEntity>() {
+        return Some((furnace, CookingRecipeKind::Blasting));
+    }
+    inventory
+        .downcast_ref::<SmokerBlockEntity>()
+        .map(|furnace| {
+            (
+                furnace as &dyn CookingBlockEntityBase,
+                CookingRecipeKind::Smoking,
+            )
+        })
+}
 
 #[derive(Default)]
 pub(crate) struct CookingPreference {
@@ -73,6 +96,13 @@ pub trait CookingBlockEntityBase:
     fn can_accept_recipe_output(&self, recipe: Option<&CookingRecipe>, max_count: u8) -> bool;
     fn craft_recipe(&self, recipe: &CookingRecipe, input: &ItemStack, revision: u64) -> bool;
     fn select_cooking_recipe(&self, server: &crate::server::Server, ordinal: usize) -> bool;
+    fn place_cooking_recipe(
+        &self,
+        server: &crate::server::Server,
+        before: &ItemStack,
+        after: &ItemStack,
+        recipe: &str,
+    ) -> bool;
     fn selected_cooking_recipe_id(&self, server: &crate::server::Server) -> Option<String>;
 }
 
@@ -266,6 +296,49 @@ macro_rules! impl_cooking_block_entity_base {
                 else {
                     return false;
                 };
+                self.apply_cooking_choice(choice, false);
+                drop(items);
+                true
+            }
+
+            fn place_cooking_recipe(
+                &self,
+                server: &$crate::server::Server,
+                before: &ItemStack,
+                after: &ItemStack,
+                recipe: &str,
+            ) -> bool {
+                let Some(choice) = server.recipe_manager.preferred_cooking(after.item, &$recipe_kind, recipe) else {
+                    return false;
+                };
+                let same_input = before.are_items_and_components_equal(after);
+                let cycling = pumpkin_inventory::crafting::crafting_screen_handler::recipe_result_cycling_enabled();
+                let revision = self.cooking_preference.revision.load(Ordering::Acquire);
+                // Topping up a manually started default recipe must not restart its timer.
+                let keep_progress = cycling && same_input
+                    && self.selected_cooking_recipe_id(server).as_deref() == Some(recipe);
+                let Ok(mut items) = self.items.try_write() else {
+                    return false;
+                };
+                // A hopper or furnace tick may have changed this slot since placement was planned.
+                if self.cooking_preference.revision.load(Ordering::Acquire) != revision
+                    || items[0].item_count != before.item_count
+                    || !items[0].are_items_and_components_equal(before)
+                {
+                    return false;
+                }
+                items[0].clone_from(after);
+                self.on_stack_set(0, same_input, after);
+                if cycling {
+                    self.apply_cooking_choice(choice, keep_progress);
+                }
+                self.mark_dirty();
+                true
+            }
+        }
+
+        impl $struct_name {
+            fn apply_cooking_choice(&self, choice: $crate::server::recipe::CookingRecipe, keep_progress: bool) {
                 let mut preference = self
                     .cooking_preference
                     .recipe
@@ -273,15 +346,15 @@ macro_rules! impl_cooking_block_entity_base {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if preference.as_deref() != Some(choice.id.as_ref()) {
                     *preference = Some(choice.id.into_owned());
-                    self.set_cooking_total_time(choice.ticks as u16);
-                    self.set_cooking_time_spent(0);
+                    if !keep_progress {
+                        self.set_cooking_total_time(choice.ticks as u16);
+                        self.set_cooking_time_spent(0);
+                    }
                     self.cooking_preference
                         .revision
                         .fetch_add(1, Ordering::Release);
                     self.mark_dirty();
                 }
-                drop(items);
-                true
             }
         }
     };
