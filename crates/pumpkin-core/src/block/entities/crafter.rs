@@ -42,34 +42,60 @@ impl BlockEntity for CrafterBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sync_write_items_to_nbt(items.as_slice(), nbt);
-        nbt.put_int(
-            "crafting_ticks_remaining",
-            self.crafting_ticks_remaining.load(Ordering::Relaxed),
-        );
-        nbt.put_int(
-            "triggered",
-            i32::from(self.triggered.load(Ordering::Relaxed)),
-        );
-
         let disabled = self
             .disabled_slots
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let disabled_vec: Vec<i32> = disabled
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &d)| d.then_some(i as i32))
-            .collect();
-        nbt.put("disabled_slots", NbtTag::IntArray(disabled_vec));
-        if let Some(recipe) = self
+        let selected = self
             .selected_recipe
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            nbt.put_string("moddedmc:selected_crafter_recipe", recipe.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.write_machine_state(nbt, &disabled, selected.as_deref());
+    }
+
+    fn try_inventory_checkpoint(
+        &self,
+        edit: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
+        persist: &mut dyn FnMut(&NbtCompound, &NbtCompound) -> bool,
+    ) -> bool {
+        let Ok(_craft) = self.craft_transaction.try_lock() else {
+            return false;
+        };
+        let Ok(mut items) = self.items.try_write() else {
+            return false;
+        };
+        let mut next = items.clone();
+        if !edit(&*items, &mut next) {
+            return false;
         }
-        self.metadata.write_nbt(nbt);
+        // Slot validation may read the disabled mask. set_slot_state takes the
+        // items lock first, so the mask cannot change while we stage the edit.
+        let (Ok(disabled), Ok(selected)) = (
+            self.disabled_slots.try_read(),
+            self.selected_recipe.try_read(),
+        ) else {
+            return false;
+        };
+        if disabled
+            .iter()
+            .zip(&next)
+            .any(|(&disabled, item)| disabled && !item.is_empty())
+        {
+            return false;
+        }
+        let mut before = NbtCompound::new();
+        self.write_identity(&mut before);
+        self.write_machine_state(&mut before, &disabled, selected.as_deref());
+        // Crafter saves omit Items when empty, including after the last extraction.
+        let mut after = before.clone();
+        sync_write_items_to_nbt(items.as_slice(), &mut before);
+        sync_write_items_to_nbt(&next, &mut after);
+        if !persist(&before, &after) {
+            return false;
+        }
+        *items = next;
+        self.mark_dirty();
+        true
     }
 
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
@@ -250,6 +276,33 @@ impl BlockEntity for CrafterBlockEntity {
 }
 
 impl CrafterBlockEntity {
+    fn write_machine_state(
+        &self,
+        nbt: &mut NbtCompound,
+        disabled: &[bool; Self::INVENTORY_SIZE],
+        selected: Option<&str>,
+    ) {
+        nbt.put_int(
+            "crafting_ticks_remaining",
+            self.crafting_ticks_remaining.load(Ordering::Relaxed),
+        );
+        nbt.put_int(
+            "triggered",
+            i32::from(self.triggered.load(Ordering::Relaxed)),
+        );
+
+        let disabled_vec: Vec<i32> = disabled
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &d)| d.then_some(i as i32))
+            .collect();
+        nbt.put("disabled_slots", NbtTag::IntArray(disabled_vec));
+        if let Some(recipe) = selected {
+            nbt.put_string("moddedmc:selected_crafter_recipe", recipe.to_owned());
+        }
+        self.metadata.write_nbt(nbt);
+    }
+
     pub const INVENTORY_SIZE: usize = 9;
     pub const SLOT_DISABLED: i32 = 1;
     pub const SLOT_ENABLED: i32 = 0;
@@ -640,5 +693,62 @@ impl PropertyDelegate for CrafterBlockEntity {
 
     fn get_properties_size(&self) -> i32 {
         Self::NUM_DATA
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::{BlockEntity, BlockPos, CrafterBlockEntity, ItemStack, NbtCompound};
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn crafter_checkpoint_preserves_the_machine_and_rejects_an_uncommitted_edit() {
+        let pos = BlockPos::new(3, 77, -4);
+        let crafter = CrafterBlockEntity::new(pos);
+        crafter.set_slot_state(2, false);
+        crafter.set_selected_recipe(Some("example:shape".to_owned()));
+        crafter.set_crafting_ticks_remaining(4);
+        crafter.set_triggered(true);
+        let mut saved = NbtCompound::new();
+        crafter.write_internal(&mut saved);
+
+        let mut insert = |_: &[ItemStack], next: &mut [ItemStack]| {
+            next[1] = ItemStack::new(1, &Item::OAK_PLANKS);
+            true
+        };
+        assert!(!crafter.try_inventory_checkpoint(&mut insert, &mut |_, _| false));
+        assert!(crafter.ingredient_snapshot()[1].is_empty());
+        assert!(!crafter.try_inventory_checkpoint(
+            &mut |_, next| {
+                next[2] = ItemStack::new(1, &Item::OAK_PLANKS);
+                true
+            },
+            &mut |_, _| true,
+        ));
+        let mut recorded = NbtCompound::new();
+        assert!(
+            crafter.try_inventory_checkpoint(&mut insert, &mut |before, after| {
+                assert_eq!(*before, saved);
+                recorded = after.clone();
+                true
+            })
+        );
+        let mut live = NbtCompound::new();
+        crafter.write_internal(&mut live);
+        assert_eq!(recorded, live);
+        let restored = CrafterBlockEntity::from_nbt(&recorded, pos);
+        assert!(restored.is_slot_disabled(2));
+        assert_eq!(restored.selected_recipe().as_deref(), Some("example:shape"));
+        assert_eq!(
+            restored.ingredient_snapshot()[1].item.id,
+            Item::OAK_PLANKS.id
+        );
+        assert!(restored.try_inventory_checkpoint(
+            &mut |_, next| {
+                next[1] = ItemStack::EMPTY.clone();
+                true
+            },
+            &mut |before, after| *before == recorded && *after == saved,
+        ));
     }
 }
