@@ -125,12 +125,17 @@ impl ClientPacket for CRecipeBookUnlock<'_> {
     }
 }
 
+#[must_use]
+pub fn recipe_key_matches(id: &str, requested: &str) -> bool {
+    id.strip_prefix("minecraft:").unwrap_or(id)
+        == requested.strip_prefix("minecraft:").unwrap_or(requested)
+}
+
 fn recipe_selected(selection: Option<&[&str]>, id: Option<&str>) -> bool {
     selection.is_none_or(|ids| {
         id.is_some_and(|id| {
-            let id = id.strip_prefix("minecraft:").unwrap_or(id);
             ids.iter()
-                .any(|candidate| candidate.strip_prefix("minecraft:").unwrap_or(candidate) == id)
+                .any(|candidate| recipe_key_matches(id, candidate))
         })
     })
 }
@@ -142,6 +147,32 @@ const fn crafting_displayable(recipe: &CraftingRecipeTypes) -> bool {
     )
 }
 
+/// Display IDs reserve vanilla positions even for recipes hidden by a datapack.
+pub fn vanilla_crafting_displays()
+-> impl Iterator<Item = (&'static CraftingRecipeTypes, &'static str)> {
+    RECIPES_CRAFTING
+        .iter()
+        .zip(CRAFTING_RECIPE_IDS)
+        .filter(|(recipe, _)| crafting_displayable(recipe))
+        .map(|(recipe, id)| (recipe, *id))
+}
+
+/// Only these entries occupy IDs after the vanilla crafting and cooking displays.
+pub fn dynamic_recipe_displays(recipes: &[DynamicRecipe]) -> impl Iterator<Item = &DynamicRecipe> {
+    use crate::codec::recipe::OwnedCraftingRecipe;
+    recipes.iter().filter(|recipe| {
+        matches!(
+            recipe,
+            DynamicRecipe::Cooking(_)
+                | DynamicRecipe::Crafting(
+                    OwnedCraftingRecipe::Shaped { .. }
+                        | OwnedCraftingRecipe::Shapeless { .. }
+                        | OwnedCraftingRecipe::Dye { .. }
+                )
+        )
+    })
+}
+
 const fn cooking_recipe_id(recipe: &CookingRecipeType) -> &str {
     match recipe {
         CookingRecipeType::Smelting(r)
@@ -149,6 +180,26 @@ const fn cooking_recipe_id(recipe: &CookingRecipeType) -> &str {
         | CookingRecipeType::Smoking(r)
         | CookingRecipeType::CampfireCooking(r) => r.recipe_id,
     }
+}
+
+/// Match recipe keys to the same IDs used by full sync and incremental unlocks.
+pub fn recipe_display_ids<'a, S: std::hash::BuildHasher>(
+    recipes: &'a [DynamicRecipe],
+    blocked: Option<&'a HashSet<&'static str, S>>,
+) -> impl Iterator<Item = (usize, Option<&'a str>)> {
+    let vanilla = vanilla_crafting_displays()
+        .map(|(_, id)| id)
+        .chain(RECIPES_COOKING.iter().map(cooking_recipe_id));
+    let offset = vanilla_crafting_displays().count() + RECIPES_COOKING.len();
+    vanilla
+        .enumerate()
+        .filter(move |(_, id)| blocked.is_none_or(|ids| !ids.contains(id)))
+        .map(|(index, id)| (index, Some(id)))
+        .chain(
+            dynamic_recipe_displays(recipes)
+                .enumerate()
+                .map(move |(index, recipe)| (offset + index, recipe.recipe_id())),
+        )
 }
 
 fn write_item_slot_display(
@@ -634,28 +685,15 @@ impl CRecipeBookAdd<'_> {
             .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
 
         // First pass - count and skip CraftingSpecial and CraftingDecoratedPot entries.
-        let crafting_count: usize = RECIPES_CRAFTING
-            .iter()
-            .zip(CRAFTING_RECIPE_IDS)
-            .filter(|(recipe, id)| crafting_displayable(recipe) && vanilla_selected(id))
+        let crafting_count = vanilla_crafting_displays()
+            .filter(|(_, id)| vanilla_selected(id))
             .count();
         let cooking_count = RECIPES_COOKING
             .iter()
             .filter(|recipe| vanilla_selected(cooking_recipe_id(recipe)))
             .count();
-        let dynamic_count = self
-            .dynamic_recipes
-            .iter()
-            .filter(|r| {
-                matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_))
-                    && !matches!(
-                        r,
-                        DynamicRecipe::Crafting(
-                            crate::codec::recipe::OwnedCraftingRecipe::Native { .. }
-                        )
-                    )
-                    && recipe_selected(selection, r.recipe_id())
-            })
+        let dynamic_count = dynamic_recipe_displays(self.dynamic_recipes)
+            .filter(|r| recipe_selected(selection, r.recipe_id()))
             .count();
         let total = crafting_count + cooking_count + dynamic_count;
 
@@ -759,7 +797,7 @@ impl CRecipeBookAdd<'_> {
         }
 
         // Write dynamic recipes
-        for recipe in self.dynamic_recipes {
+        for recipe in dynamic_recipe_displays(self.dynamic_recipes) {
             let selected = recipe_selected(selection, recipe.recipe_id());
             match recipe {
                 DynamicRecipe::Crafting(crafting) => {
@@ -1111,4 +1149,79 @@ fn write_dynamic_cooking_entry(
     write_dynamic_requirements(write, [&cooking.ingredient], version)?;
     write.write_u8(flags)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        codec::recipe::{
+            OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe, OwnedRecipeIngredient,
+            OwnedRecipeResult, OwnedStonecutterRecipe,
+        },
+        ser::NetworkReadExt,
+    };
+
+    #[test]
+    fn recipe_display_ids_match_single_unlock_in_mixed_pack()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ingredient = OwnedRecipeIngredient::Simple("minecraft:stone".into());
+        let result = OwnedRecipeResult {
+            item_id: "minecraft:diorite".into(),
+            count: 1,
+        };
+        let recipes = [
+            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
+                recipe_id: "test:cut".into(),
+                group: None,
+                ingredient: ingredient.clone(),
+                result: result.clone(),
+            }),
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(OwnedCookingRecipe {
+                recipe_id: "test:cook".into(),
+                category: RecipeCategoryTypes::Blocks,
+                group: None,
+                ingredient: ingredient.clone(),
+                result: result.clone(),
+                cooking_time: 200,
+                experience: 0.1,
+            })),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Native {
+                recipe_id: "test:native".into(),
+                serializer: "test:native".into(),
+            }),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:craft".into()),
+                exclusions: Vec::new(),
+                category: RecipeCategoryTypes::Blocks,
+                group: None,
+                ingredients: vec![ingredient],
+                result,
+            }),
+        ];
+        let blocked = HashSet::from([CRAFTING_RECIPE_IDS[0]]);
+        let ids = recipe_display_ids(&recipes, Some(&blocked))
+            .filter(|(_, key)| key.is_some_and(|id| id.starts_with("test:")))
+            .collect::<Vec<_>>();
+        let offset = vanilla_crafting_displays().count() + RECIPES_COOKING.len();
+        assert_eq!(
+            ids,
+            [
+                (offset, Some("test:cook")),
+                (offset + 1, Some("test:craft"))
+            ]
+        );
+        let mut bytes = Vec::new();
+        CRecipeBookUnlock {
+            dynamic_recipes: &recipes,
+            recipe_ids: &["test:craft"],
+            blocked_vanilla: Some(&blocked),
+        }
+        .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_3)?;
+        let mut reader = bytes.as_slice();
+        assert_eq!(reader.get_var_int()?.0, 1);
+        assert_eq!(reader.get_var_int()?.0, (offset + 1) as i32);
+        assert_eq!(reader.get_var_int()?.0, RECIPE_DISPLAY_SHAPELESS);
+        Ok(())
+    }
 }
