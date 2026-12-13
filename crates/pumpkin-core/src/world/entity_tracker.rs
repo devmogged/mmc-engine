@@ -165,10 +165,9 @@ impl SeenBy {
                 if *existing_id == uuid {
                     return Some(std::mem::replace(existing_player, player));
                 }
-                let Self::One(old_id, old_player) = std::mem::take(self) else {
-                    unreachable!();
-                };
-                *self = Self::Small(vec![(old_id, old_player), (uuid, player)]);
+                if let Self::One(old_id, old_player) = std::mem::take(self) {
+                    *self = Self::Small(vec![(old_id, old_player), (uuid, player)]);
+                }
                 None
             }
             Self::Small(entries) => {
@@ -201,10 +200,10 @@ impl SeenBy {
                 if existing_id != uuid {
                     return None;
                 }
-                let Self::One(_, removed) = std::mem::take(self) else {
-                    unreachable!();
-                };
-                Some(removed)
+                match std::mem::take(self) {
+                    Self::One(_, removed) => Some(removed),
+                    _ => None,
+                }
             }
             Self::Small(entries) => {
                 let pos = entries.iter().position(|(id, _)| id == uuid)?;
