@@ -47,6 +47,7 @@ impl AllayEntity {
         let position = pos.chunk_and_chunk_relative_position().0;
         let mut chunk = self
             .noteblock_chunk
+            .get_or_init(|| Box::new(std::sync::Mutex::new(None)))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(chunk) = chunk
@@ -60,8 +61,10 @@ impl AllayEntity {
     }
 
     pub(super) fn finish_noteblock_chunk(&self) {
-        let mut chunk = self
-            .noteblock_chunk
+        let Some(slot) = self.noteblock_chunk.get() else {
+            return;
+        };
+        let mut chunk = slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if chunk

@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard, OnceLock,
     atomic::{AtomicBool, AtomicI64, Ordering},
 };
 
@@ -54,11 +54,24 @@ pub struct AllayEntity {
     duplication_cooldown: AtomicI64,
     inventory: Mutex<ItemStack>,
     jukebox_pos: AtomicCell<Option<BlockPos>>,
-    vibration: Mutex<vibration::VibrationData>,
-    noteblock_chunk: Mutex<Option<chunk_loading::NoteBlockChunk>>,
+    vibration: OnceLock<Box<Mutex<vibration::VibrationData>>>,
+    noteblock_chunk: OnceLock<Box<Mutex<Option<chunk_loading::NoteBlockChunk>>>>,
 }
 
 impl AllayEntity {
+    fn lock_vibration(&self) -> MutexGuard<'_, vibration::VibrationData> {
+        self.vibration
+            .get_or_init(|| Box::new(Mutex::new(vibration::VibrationData::default())))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_vibration_if_initialized(&self) -> Option<MutexGuard<'_, vibration::VibrationData>> {
+        self.vibration
+            .get()
+            .map(|v| v.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
     pub fn new(entity: Entity) -> Arc<Self> {
         let mut mob_entity = MobEntity::new(entity);
         *mob_entity
@@ -80,8 +93,8 @@ impl AllayEntity {
             duplication_cooldown: AtomicI64::new(0),
             inventory: Mutex::new(ItemStack::EMPTY.clone()),
             jukebox_pos: AtomicCell::new(None),
-            vibration: Mutex::new(vibration::VibrationData::default()),
-            noteblock_chunk: Mutex::new(None),
+            vibration: OnceLock::new(),
+            noteblock_chunk: OnceLock::new(),
         })
     }
 
@@ -455,10 +468,12 @@ impl Mob for AllayEntity {
     }
 
     fn on_removed(&self) {
-        self.noteblock_chunk
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        if let Some(chunk) = self.noteblock_chunk.get() {
+            chunk
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+        }
     }
 
     fn pre_damage_with_context(
@@ -562,13 +577,15 @@ impl Mob for AllayEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let items = stack.to_nbt().map(NbtTag::Compound).into_iter().collect();
         nbt.put_list("Inventory", items);
-        nbt.put_compound(
-            "listener",
-            self.vibration
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .write_nbt(),
+        let listener = self.vibration.get().map_or_else(
+            || vibration::VibrationData::default().write_nbt(),
+            |v| {
+                v.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .write_nbt()
+            },
         );
+        nbt.put_compound("listener", listener);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
@@ -590,13 +607,15 @@ impl Mob for AllayEntity {
                 }
             }
         }
-        *self
-            .vibration
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
-            .get_compound("listener")
-            .map(vibration::VibrationData::read_nbt)
-            .unwrap_or_default();
+        if let Some(listener) = nbt.get_compound("listener") {
+            let parsed = vibration::VibrationData::read_nbt(listener);
+            if !parsed.is_empty() || self.vibration.get().is_some() {
+                *self.lock_vibration() = parsed;
+            }
+        } else if let Some(v) = self.vibration.get() {
+            *v.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                vibration::VibrationData::default();
+        }
     }
 
     fn drop_inventory(&self) {
