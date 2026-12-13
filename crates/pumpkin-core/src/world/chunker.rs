@@ -12,21 +12,37 @@ use crate::{
     net::ClientPlatform,
 };
 
-pub fn get_view_distance(player: &Player) -> NonZero<u8> {
-    let fallback = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
+/// Full requested view distance for this player (up to 2048 chunks for Java Edition).
+pub fn get_horizon_view_distance(player: &Player) -> NonZero<u16> {
+    let fallback = NonZero::new(2u16).unwrap_or(NonZero::<u16>::MIN);
     let Some(server) = player.world().server.upgrade() else {
         return fallback;
     };
-    let max_view_distance = match player.client.as_ref() {
-        ClientPlatform::Java(_) => server.advanced_config.networking.java.view_distance,
-        ClientPlatform::Bedrock(_) => server.advanced_config.networking.bedrock.view_distance,
+    let client_vd = NonZero::<u16>::from(player.config.load().view_distance);
+    match player.client.as_ref() {
+        ClientPlatform::Java(_) => {
+            let server_vd = server.advanced_config.networking.java.view_distance;
+            if client_vd.get() >= 127 && server_vd.get() > 127 {
+                server_vd
+            } else {
+                client_vd.clamp(fallback, server_vd)
+            }
+        }
+        ClientPlatform::Bedrock(_) => {
+            let server_vd =
+                NonZero::<u16>::from(server.advanced_config.networking.bedrock.view_distance);
+            client_vd.clamp(fallback, server_vd)
+        }
         ClientPlatform::SimulatedPlayer(_) => fallback,
-    };
-    player
-        .config
-        .load()
-        .view_distance
-        .clamp(fallback, max_view_distance)
+    }
+}
+
+/// Active/resident view distance kept loaded in `ChunkLoading` and `Level.loaded_chunks`.
+pub fn get_view_distance(player: &Player) -> NonZero<u8> {
+    let fallback = NonZero::new(2u8).unwrap_or(NonZero::<u8>::MIN);
+    let horizon = get_horizon_view_distance(player).get();
+    let resident = horizon.min(crate::net::horizon_streamer::RESIDENT_VIEW_DISTANCE_CAP) as u8;
+    NonZero::new(resident).unwrap_or(fallback)
 }
 
 // Checks if the target chunk is within Chebyshev distance (L_infinity) of the center chunk.
@@ -58,8 +74,39 @@ pub fn update_position(player: &Arc<Player>) {
     //     return;
     // }
 
+    let horizon_vd = get_horizon_view_distance(player).get();
     let view_distance = get_view_distance(player);
+    let resident_vd = NonZero::<u16>::from(view_distance).get();
     let new_cylindrical = Cylindrical::new(new_chunk_center, view_distance);
+
+    if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
+        let to_unload = {
+            let mut hs = player
+                .horizon_streamer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if horizon_vd > resident_vd {
+                if hs.is_none() {
+                    *hs = Some(crate::net::horizon_streamer::HorizonStreamer::new(
+                        new_chunk_center,
+                        resident_vd,
+                        horizon_vd,
+                    ));
+                    Vec::new()
+                } else if let Some(streamer) = hs.as_mut() {
+                    streamer.update(new_chunk_center, resident_vd, horizon_vd)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                *hs = None;
+                Vec::new()
+            }
+        };
+        if !to_unload.is_empty() {
+            crate::net::horizon_streamer::send_horizon_unloads(&player.client, &to_unload);
+        }
+    }
 
     if old_cylindrical == new_cylindrical {
         return;

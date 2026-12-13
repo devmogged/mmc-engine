@@ -100,10 +100,16 @@ impl LoadConfiguration for PumpkinConfig {
         self.advanced.validate();
         self.telemetry.validate();
 
-        let Some(min_vd) = NonZero::new(2) else {
+        let Some(min_vd) = NonZero::new(2u8) else {
             return;
         };
-        let Some(max_vd) = NonZero::new(64) else {
+        let Some(max_vd) = NonZero::new(64u8) else {
+            return;
+        };
+        let Some(java_min_vd) = NonZero::new(2u16) else {
+            return;
+        };
+        let Some(java_max_vd) = NonZero::new(2048u16) else {
             return;
         };
 
@@ -113,12 +119,12 @@ impl LoadConfiguration for PumpkinConfig {
             "Java Keep alive time must be greater than 0"
         );
         assert!(
-            self.advanced.networking.java.view_distance >= min_vd,
+            self.advanced.networking.java.view_distance >= java_min_vd,
             "Java View distance must be at least 2"
         );
         assert!(
-            self.advanced.networking.java.view_distance <= max_vd,
-            "Java View distance must be less than 64"
+            self.advanced.networking.java.view_distance <= java_max_vd,
+            "Java View distance must be at most 2048"
         );
         if self.advanced.networking.java.online_mode {
             assert!(

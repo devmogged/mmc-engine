@@ -31,6 +31,7 @@ pub mod authentication;
 pub mod bedrock;
 pub mod chat;
 pub mod chunk_sender;
+pub mod horizon_streamer;
 pub use chunk_sender::{ChunkSendOutcome, ChunkSender};
 pub mod java;
 pub mod lan_broadcast;

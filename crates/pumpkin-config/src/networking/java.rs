@@ -18,7 +18,7 @@ pub struct JavaConfig {
     /// The maximum number of players allowed on the server. Specifying `0` disables the limit.
     pub max_players: u32,
     /// The maximum view distance for players.
-    pub view_distance: NonZero<u8>,
+    pub view_distance: NonZero<u16>,
     /// The maximum simulated view distance.
     pub simulation_distance: NonZero<u8>,
     /// Time interval in seconds between keep-alive packets sent to Java clients.
@@ -45,7 +45,7 @@ impl Default for JavaConfig {
         let address = "0.0.0.0:25565"
             .parse()
             .unwrap_or_else(|_| std::net::SocketAddr::from(([0, 0, 0, 0], 25565)));
-        let view_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
+        let view_distance = NonZero::new(16).unwrap_or(NonZero::<u16>::MIN);
         let simulation_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         Self {
             enabled: true,

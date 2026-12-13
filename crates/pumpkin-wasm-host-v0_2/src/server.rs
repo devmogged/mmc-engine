@@ -300,7 +300,13 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
     fn get_view_distance(&mut self, _rep: Resource<Server>) -> wasmtime::Result<u8> {
         let server = self.require_server()?;
 
-        Ok(server.advanced_config.networking.java.view_distance.get())
+        Ok(server
+            .advanced_config
+            .networking
+            .java
+            .view_distance
+            .get()
+            .min(u16::from(u8::MAX)) as u8)
     }
 
     fn get_simulation_distance(&mut self, _rep: Resource<Server>) -> wasmtime::Result<u8> {

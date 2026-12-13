@@ -850,6 +850,7 @@ pub struct Player {
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
+    pub horizon_streamer: Mutex<Option<crate::net::horizon_streamer::HorizonStreamer>>,
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
@@ -1272,6 +1273,7 @@ impl Player {
             experience_mutation: std::sync::Mutex::new(()),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
+            horizon_streamer: Mutex::new(None),
             chunk_listener: Mutex::new(if listen_chunks {
                 world.level.chunk_listener.add_global_chunk_listener()
             } else {
@@ -1741,6 +1743,12 @@ impl Player {
         let cylindrical = self.watched_section.load();
         if let Ok(mut sender) = self.chunk_sender.lock() {
             sender.reset();
+            if let Ok(mut hs) = self.horizon_streamer.lock() {
+                *hs = None;
+            }
+            if let Ok(mut hs) = self.horizon_streamer.lock() {
+                *hs = None;
+            }
         }
 
         // Radial chunks are all of the chunks the player is theoretically viewing.
@@ -1841,6 +1849,9 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sender.reset();
+        if let Ok(mut hs) = self.horizon_streamer.lock() {
+            *hs = None;
+        }
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
     }
@@ -3920,6 +3931,31 @@ impl Player {
                 Some((world, batch))
             })
         };
+
+        if prepared_batch.is_none()
+            && matches!(self.client.as_ref(), ClientPlatform::Java(_))
+            && let Ok(mut hs_guard) = self.horizon_streamer.try_lock()
+            && let Some(streamer) = hs_guard.as_mut()
+            && !streamer.is_done()
+        {
+            let can_send = self.chunk_sender.try_lock().is_ok_and(|sender| {
+                !sender.is_waiting_for_world_change()
+                    && sender.pending_chunks.is_empty()
+                    && (version < JavaMinecraftVersion::V_1_20_2
+                        || sender.in_flight_batches < sender.max_in_flight)
+            });
+            if can_send && let Some((coords, in_flight)) = streamer.try_take_batch_for_dispatch() {
+                let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                let world = self.world();
+                if let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id) {
+                    crate::net::horizon_streamer::dispatch_horizon_batch(
+                        player_arc, world, coords, epoch, version, in_flight,
+                    );
+                } else {
+                    in_flight.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+        }
 
         if let Some((world, batch)) = prepared_batch {
             match self.client.as_ref() {

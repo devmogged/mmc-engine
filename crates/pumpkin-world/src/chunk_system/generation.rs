@@ -22,9 +22,48 @@ pub fn generate_single_chunk(
     )
 }
 
+pub fn generate_single_chunk_with_lighting(
+    generator: &WorldGenerator,
+    block_registry: &dyn WorldPortalExt,
+    lighting_config: &LightingEngineConfig,
+    chunk_x: i32,
+    chunk_z: i32,
+    target_stage: StagedChunkEnum,
+) -> Chunk {
+    generate_single_chunk_with_radius_and_lighting(
+        generator,
+        block_registry,
+        lighting_config,
+        chunk_x,
+        chunk_z,
+        target_stage,
+        target_stage.get_direct_radius(),
+    )
+}
+
 pub fn generate_single_chunk_with_radius(
     generator: &WorldGenerator,
     block_registry: &dyn WorldPortalExt,
+    chunk_x: i32,
+    chunk_z: i32,
+    target_stage: StagedChunkEnum,
+    radius: i32,
+) -> Chunk {
+    generate_single_chunk_with_radius_and_lighting(
+        generator,
+        block_registry,
+        &LightingEngineConfig::Default,
+        chunk_x,
+        chunk_z,
+        target_stage,
+        radius,
+    )
+}
+
+pub fn generate_single_chunk_with_radius_and_lighting(
+    generator: &WorldGenerator,
+    block_registry: &dyn WorldPortalExt,
+    lighting_config: &LightingEngineConfig,
     chunk_x: i32,
     chunk_z: i32,
     target_stage: StagedChunkEnum,
@@ -67,19 +106,9 @@ pub fn generate_single_chunk_with_radius(
                 | StagedChunkEnum::StructureStart
                 | StagedChunkEnum::StructureReferences
         ) {
-            cache.advance_all(
-                stage,
-                generator,
-                block_registry,
-                &LightingEngineConfig::Default,
-            );
+            cache.advance_all(stage, generator, block_registry, lighting_config);
         } else {
-            cache.advance(
-                stage,
-                generator,
-                block_registry,
-                &LightingEngineConfig::Default,
-            );
+            cache.advance(stage, generator, block_registry, lighting_config);
         }
     }
 

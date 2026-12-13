@@ -551,6 +551,98 @@ impl Level {
         self.entity_saver.evict_idle();
     }
 
+    /// Loads or generates distant horizon chunks without holding them resident in
+    /// `loaded_chunks` or `chunk_loading`. Newly generated chunks are persisted normally
+    /// through `chunk_saver` (Pump v3 / Anvil) so subsequent reads stream straight from disk.
+    pub async fn fetch_or_generate_horizon_chunks(
+        self: &Arc<Self>,
+        coords: Vec<Vector2<i32>>,
+    ) -> Vec<(Vector2<i32>, SyncChunk)> {
+        use rayon::prelude::*;
+
+        if coords.is_empty() {
+            return Vec::new();
+        }
+
+        let mut results = Vec::with_capacity(coords.len());
+        let mut need_disk = Vec::with_capacity(coords.len());
+
+        for pos in coords {
+            if let Some(chunk) = self.loaded_chunks.get(&pos)
+                && !chunk.has_pending_post_processing()
+            {
+                results.push((pos, chunk.value().clone()));
+                continue;
+            }
+            need_disk.push(pos);
+        }
+
+        if need_disk.is_empty() {
+            return results;
+        }
+
+        let mut missing = Vec::new();
+        let (tx, mut rx) = mpsc::channel(need_disk.len().max(1));
+        self.chunk_saver
+            .fetch_chunks(&self.level_folder, &need_disk, tx)
+            .await;
+
+        while let Some(item) = rx.recv().await {
+            match item {
+                LoadedData::Loaded(chunk) => {
+                    results.push((Vector2::new(chunk.x, chunk.z), chunk));
+                }
+                LoadedData::Missing(pos) => {
+                    missing.push(pos);
+                }
+                LoadedData::Error(_) => {}
+            }
+        }
+
+        if !missing.is_empty() {
+            let Some(portal) = self.world_portal.load_full().as_ref().clone() else {
+                return results;
+            };
+            let generator = self.world_gen();
+            let lighting_config = self.lighting_config;
+
+            if let Ok(generated) = tokio::task::spawn_blocking(move || {
+                missing
+                    .into_par_iter()
+                    .filter_map(|pos| {
+                        let chunk =
+                            crate::chunk_system::generation::generate_single_chunk_with_lighting(
+                                &generator,
+                                portal.as_ref(),
+                                &lighting_config,
+                                pos.x,
+                                pos.y,
+                                crate::chunk_system::StagedChunkEnum::Full,
+                            );
+                        match chunk {
+                            crate::chunk_system::Chunk::Level(data) => Some((pos, data)),
+                            crate::chunk_system::Chunk::Proto(_) => None,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+                && !generated.is_empty()
+            {
+                if let Err(err) = self
+                    .chunk_saver
+                    .save_chunks(&self.level_folder, generated.clone())
+                    .await
+                {
+                    warn!("Failed to persist generated horizon chunks: {err}");
+                }
+                results.extend(generated);
+            }
+        }
+
+        results
+    }
+
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
         if let Some(generator) = self.world_gen.load_full() {
             return generator;
