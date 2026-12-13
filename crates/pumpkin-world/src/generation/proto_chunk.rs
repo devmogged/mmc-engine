@@ -191,13 +191,13 @@ pub(crate) struct GenerationBlockMap {
     sections: Vec<GenerationSection>,
 }
 
-struct Packed4Section {
+pub(crate) struct Packed4Section {
     palette: [BlockStateId; 16],
     palette_len: u8,
     nibbles: [u8; BlockPalette::VOLUME / 2],
 }
 
-enum GenerationSection {
+pub(crate) enum GenerationSection {
     Air,
     Uniform(BlockStateId),
     Packed4(Box<Packed4Section>),
@@ -207,6 +207,24 @@ enum GenerationSection {
     },
     Compact(Box<[CompactBlockStateId; BlockPalette::VOLUME]>),
     Wide(Box<[BlockStateId; BlockPalette::VOLUME]>),
+}
+
+impl GenerationSection {
+    #[inline]
+    pub(crate) fn get(&self, local_x: usize, local_y: usize, local_z: usize) -> BlockStateId {
+        let local = ((local_x & 15) << 8) | ((local_y & 15) << 4) | (local_z & 15);
+        match self {
+            Self::Air => BlockStateId::AIR,
+            Self::Uniform(state) => *state,
+            Self::Packed4(p) => {
+                let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
+                p.palette[usize::from(idx)]
+            }
+            Self::Indexed8 { palette, indices } => palette[usize::from(indices[local])],
+            Self::Compact(cells) => cells[local].widen(),
+            Self::Wide(cells) => cells[local],
+        }
+    }
 }
 
 impl GenerationBlockMap {
@@ -254,6 +272,11 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    pub(crate) fn section_ref(&self, section_index: usize) -> Option<&GenerationSection> {
+        self.sections.get(section_index)
+    }
+
+    #[inline]
     pub(crate) fn get_in_section(
         &self,
         section_index: usize,
@@ -264,20 +287,7 @@ impl GenerationBlockMap {
         let Some(section) = self.sections.get(section_index) else {
             return BlockStateId::AIR;
         };
-        let local = ((local_x & 15) << 8) | ((local_y & 15) << 4) | (local_z & 15);
-        match section {
-            GenerationSection::Air => BlockStateId::AIR,
-            GenerationSection::Uniform(state) => *state,
-            GenerationSection::Packed4(p) => {
-                let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
-                p.palette[usize::from(idx)]
-            }
-            GenerationSection::Indexed8 { palette, indices } => {
-                palette[usize::from(indices[local])]
-            }
-            GenerationSection::Compact(cells) => cells[local].widen(),
-            GenerationSection::Wide(cells) => cells[local],
-        }
+        section.get(local_x, local_y, local_z)
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
