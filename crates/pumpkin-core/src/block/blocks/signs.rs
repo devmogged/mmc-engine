@@ -27,7 +27,6 @@ use pumpkin_util::text::click::{ClickEvent, ClickPayload};
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::tick::TickPriority;
 use tracing::debug;
-use uuid::Uuid;
 
 use crate::block::BlockBehaviour;
 use crate::block::CanPlaceAtArgs;

@@ -379,23 +379,24 @@ impl SignText {
             .get_or_init(|| Box::new(Mutex::new(SignMessages::empty())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inner = &mut *guard;
         let differs = filtered_message
             .as_deref()
             .is_some_and(|filtered| filtered != message.as_ref());
         if differs {
             let filtered_val = filtered_message.unwrap_or_else(|| message.clone());
-            let prev_messages = guard.messages.clone();
-            let filtered = guard.filtered.get_or_insert(prev_messages);
+            let prev_messages = inner.messages.clone();
+            let filtered = inner.filtered.get_or_insert(prev_messages);
             filtered[index] = filtered_val;
-            guard.messages[index] = message;
-        } else if let Some(filtered) = guard.filtered.as_mut() {
+            inner.messages[index] = message;
+        } else if let Some(filtered) = inner.filtered.as_mut() {
             filtered[index] = message.clone();
-            guard.messages[index] = message;
-            if *filtered == guard.messages {
-                guard.filtered = None;
+            inner.messages[index] = message;
+            if *filtered == inner.messages {
+                inner.filtered = None;
             }
         } else {
-            guard.messages[index] = message;
+            inner.messages[index] = message;
         }
     }
 
@@ -453,14 +454,15 @@ impl SignText {
             return false;
         }
         let message = component_to_json(&TextComponent::text(replacement.to_owned()));
-        if let Some(filtered) = guard.filtered.as_mut() {
+        let inner = &mut *guard;
+        if let Some(filtered) = inner.filtered.as_mut() {
             filtered[index] = message.clone();
-            guard.messages[index] = message;
-            if *filtered == guard.messages {
-                guard.filtered = None;
+            inner.messages[index] = message;
+            if *filtered == inner.messages {
+                inner.filtered = None;
             }
         } else {
-            guard.messages[index] = message;
+            inner.messages[index] = message;
         }
         true
     }
