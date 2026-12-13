@@ -10,6 +10,41 @@ use pumpkin_util::HeightMap;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use std::collections::VecDeque;
+use std::sync::LazyLock;
+
+use crate::chunk::ChunkLight;
+use crate::generation::proto_chunk::GenerationSection;
+
+static LIGHT_OPACITY_TABLE: LazyLock<Box<[u8]>> = LazyLock::new(|| {
+    let mut table = Vec::with_capacity(40_000);
+    let mut id = 0u32;
+    while let Some(state_id) = BlockStateId::from_runtime_id(id) {
+        let s = state_id.to_state();
+        table.push(if s.can_occlude() {
+            s.opacity.max(1)
+        } else {
+            s.opacity
+        });
+        id += 1;
+    }
+    table.into_boxed_slice()
+});
+
+#[inline]
+fn light_opacity(table: &[u8], state_id: BlockStateId) -> u8 {
+    if state_id == BlockStateId::AIR {
+        return 0;
+    }
+    if let Some(&op) = table.get(state_id.as_u32() as usize) {
+        return op;
+    }
+    let s = state_id.to_state();
+    if s.can_occlude() {
+        s.opacity.max(1)
+    } else {
+        s.opacity
+    }
+}
 
 use crate::ProtoChunk;
 
@@ -34,6 +69,10 @@ pub trait LightProvider {
     );
     fn light_section_mut(chunk: &mut ProtoChunk, section_idx: usize)
     -> Option<&mut LightContainer>;
+    fn light_section_from_light(
+        light: &mut ChunkLight,
+        section_idx: usize,
+    ) -> Option<&mut LightContainer>;
     fn propagate_level(current_level: u8, opacity: u8, dir: BlockDirection) -> u8;
 }
 
@@ -81,6 +120,13 @@ impl LightProvider for BlockLightProvider {
         section_idx: usize,
     ) -> Option<&mut LightContainer> {
         chunk.light.block_light.get_mut(section_idx)
+    }
+    #[inline]
+    fn light_section_from_light(
+        light: &mut ChunkLight,
+        section_idx: usize,
+    ) -> Option<&mut LightContainer> {
+        light.block_light.get_mut(section_idx)
     }
     #[inline]
     fn propagate_level(current_level: u8, opacity: u8, _dir: BlockDirection) -> u8 {
@@ -132,6 +178,13 @@ impl LightProvider for SkyLightProvider {
         section_idx: usize,
     ) -> Option<&mut LightContainer> {
         chunk.light.sky_light.get_mut(section_idx)
+    }
+    #[inline]
+    fn light_section_from_light(
+        light: &mut ChunkLight,
+        section_idx: usize,
+    ) -> Option<&mut LightContainer> {
+        light.sky_light.get_mut(section_idx)
     }
     #[inline]
     fn propagate_level(current_level: u8, opacity: u8, dir: BlockDirection) -> u8 {
@@ -435,15 +488,151 @@ impl<P: LightProvider> LightPropagator<P> {
         self.visited
             .ensure_capacity(min_x, min_y, min_z, size_x, size_y, size_z);
 
+        let opacity_table: &[u8] = &LIGHT_OPACITY_TABLE;
+        let stride_z = size_x;
+        let stride_y = size_x * size_z;
         let mut last_id = BlockStateId::AIR;
         let mut last_op = 0u8;
 
         while let Some(entry) = self.queue.pop_front() {
             let pos = entry.pos;
-
             let px = pos.0.x;
             let py = pos.0.y;
             let pz = pos.0.z;
+
+            if py > min_y
+                && py + 1 < max_y
+                && px > min_x
+                && px + 1 < max_x
+                && pz > min_z
+                && pz + 1 < max_z
+            {
+                let p_lx = (px & 15) as usize;
+                let p_ly = (py & 15) as usize;
+                let p_lz = (pz & 15) as usize;
+                if (1..=14).contains(&p_lx) && (1..=14).contains(&p_ly) && (1..=14).contains(&p_lz)
+                {
+                    let p_rel_x = (px >> 4) - cache_x;
+                    let p_rel_z = (pz >> 4) - cache_z;
+                    if p_rel_x >= 0 && p_rel_x < cache_size && p_rel_z >= 0 && p_rel_z < cache_size
+                    {
+                        let p_chunk_idx = (p_rel_x * cache_size + p_rel_z) as usize;
+                        if let Chunk::Proto(c) = &mut cache.chunks[p_chunk_idx] {
+                            let section_idx = ((py - world_min_y) >> 4) as usize;
+                            let Some(light_sec) =
+                                P::light_section_from_light(&mut c.light, section_idx)
+                            else {
+                                continue;
+                            };
+                            let current_light = light_sec.get(p_lx, p_ly, p_lz);
+                            if current_light <= 1 {
+                                continue;
+                            }
+                            let block_sec = c.flat_block_map.section_ref(section_idx);
+                            let p_bit = self.visited.bit_index_in_bounds(px, py, pz);
+                            let skip = entry.skip_direction;
+                            let neighbors = [
+                                (
+                                    BlockDirection::Down,
+                                    px,
+                                    py - 1,
+                                    pz,
+                                    p_lx,
+                                    p_ly - 1,
+                                    p_lz,
+                                    p_bit - stride_y,
+                                ),
+                                (
+                                    BlockDirection::Up,
+                                    px,
+                                    py + 1,
+                                    pz,
+                                    p_lx,
+                                    p_ly + 1,
+                                    p_lz,
+                                    p_bit + stride_y,
+                                ),
+                                (
+                                    BlockDirection::North,
+                                    px,
+                                    py,
+                                    pz - 1,
+                                    p_lx,
+                                    p_ly,
+                                    p_lz - 1,
+                                    p_bit - stride_z,
+                                ),
+                                (
+                                    BlockDirection::South,
+                                    px,
+                                    py,
+                                    pz + 1,
+                                    p_lx,
+                                    p_ly,
+                                    p_lz + 1,
+                                    p_bit + stride_z,
+                                ),
+                                (
+                                    BlockDirection::West,
+                                    px - 1,
+                                    py,
+                                    pz,
+                                    p_lx - 1,
+                                    p_ly,
+                                    p_lz,
+                                    p_bit - 1,
+                                ),
+                                (
+                                    BlockDirection::East,
+                                    px + 1,
+                                    py,
+                                    pz,
+                                    p_lx + 1,
+                                    p_ly,
+                                    p_lz,
+                                    p_bit + 1,
+                                ),
+                            ];
+                            for (dir, nx, ny, nz, n_lx, n_ly, n_lz, bit_idx) in neighbors {
+                                if skip == Some(dir) || self.visited.is_visited_idx(bit_idx) {
+                                    continue;
+                                }
+                                let max_possible =
+                                    if current_light == 15 && dir == BlockDirection::Down {
+                                        15
+                                    } else {
+                                        current_light - 1
+                                    };
+                                let neighbor_light = light_sec.get(n_lx, n_ly, n_lz);
+                                if neighbor_light >= max_possible {
+                                    continue;
+                                }
+                                let opacity = match block_sec {
+                                    None | Some(GenerationSection::Air) => 0,
+                                    Some(sec) => {
+                                        light_opacity(opacity_table, sec.get(n_lx, n_ly, n_lz))
+                                    }
+                                };
+                                if opacity >= 15 {
+                                    self.visited.set_idx(bit_idx);
+                                    continue;
+                                }
+                                let new_level = P::propagate_level(current_light, opacity, dir);
+                                if new_level > neighbor_light {
+                                    light_sec.set(n_lx, n_ly, n_lz, new_level);
+                                    if new_level > 1 && self.visited.set_idx(bit_idx) {
+                                        self.queue.push_back(PropagationEntry {
+                                            pos: BlockPos(Vector3::new(nx, ny, nz)),
+                                            skip_direction: Some(dir.opposite()),
+                                        });
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
             let current_light = if py < world_min_y || py >= world_max_y {
                 P::get_light(cache, pos)
             } else {
@@ -512,35 +701,24 @@ impl<P: LightProvider> LightPropagator<P> {
 
                 match &mut cache.chunks[chunk_idx] {
                     Chunk::Proto(c) => {
-                        let neighbor_light = P::light_section_mut(c, section_idx)
+                        let light_sec = P::light_section_from_light(&mut c.light, section_idx);
+                        let neighbor_light = light_sec
                             .as_deref()
                             .map_or(P::OUT_OF_BOUNDS_LIGHT, |s| s.get(local_x, local_y, local_z));
                         if neighbor_light >= max_possible {
                             continue;
                         }
                         let state_id =
-                            c.get_block_state_in_section(section_idx, local_x, local_y, local_z);
-                        let opacity = if state_id == last_id {
-                            last_op
-                        } else if state_id == BlockStateId::AIR {
-                            0
-                        } else {
-                            last_id = state_id;
-                            let s = state_id.to_state();
-                            last_op = if s.can_occlude() {
-                                s.opacity.max(1)
-                            } else {
-                                s.opacity
-                            };
-                            last_op
-                        };
+                            c.flat_block_map
+                                .get_in_section(section_idx, local_x, local_y, local_z);
+                        let opacity = light_opacity(opacity_table, state_id);
                         if opacity >= 15 {
                             self.visited.set_idx(bit_idx);
                             continue;
                         }
                         let new_level = P::propagate_level(current_light, opacity, dir);
                         if new_level > neighbor_light {
-                            if let Some(sec) = P::light_section_mut(c, section_idx) {
+                            if let Some(sec) = light_sec {
                                 sec.set(local_x, local_y, local_z, new_level);
                             }
                             if new_level > 1 && self.visited.set_idx(bit_idx) {
@@ -846,8 +1024,7 @@ impl SkyLightPropagator {
             }
         }
 
-        let mut last_id = BlockStateId::AIR;
-        let mut last_opacity = 0i32;
+        let opacity_table: &[u8] = &LIGHT_OPACITY_TABLE;
 
         for z in start_z..end_z {
             let chunk_z = z >> 4;
@@ -921,20 +1098,7 @@ impl SkyLightPropagator {
                                         ly,
                                         local_z,
                                     );
-                                    let opacity = if state_id == last_id {
-                                        last_opacity
-                                    } else if state_id == BlockStateId::AIR {
-                                        0
-                                    } else {
-                                        last_id = state_id;
-                                        let s = state_id.to_state();
-                                        last_opacity = if s.can_occlude() {
-                                            s.opacity.max(1) as i32
-                                        } else {
-                                            s.opacity as i32
-                                        };
-                                        last_opacity
-                                    };
+                                    let opacity = i32::from(light_opacity(opacity_table, state_id));
                                     light = light.saturating_sub(opacity);
                                     let light_val = if light <= 0 { 0 } else { light as u8 };
                                     if section_idx < sky_len {

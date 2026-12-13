@@ -169,7 +169,29 @@ pub struct CompiledSurfaceRule {
     children: Vec<u32>,
     conditions: Vec<CompiledCondition>,
     root: Option<u32>,
+    below_prelim_root: Option<u32>,
+    below_prelim_min_y: i32,
+    below_prelim_max_y: i32,
+    uses_preliminary_surface: bool,
     uses_ceiling: bool,
+}
+
+fn cond_uses_preliminary_surface(cond: &MaterialCondition) -> bool {
+    match cond {
+        MaterialCondition::AbovePreliminarySurface(_) => true,
+        MaterialCondition::Not(not) => cond_uses_preliminary_surface(not.invert),
+        _ => false,
+    }
+}
+
+fn rule_uses_preliminary_surface(rule: &MaterialRule) -> bool {
+    match rule {
+        MaterialRule::Condition(c) => {
+            cond_uses_preliminary_surface(&c.if_true) || rule_uses_preliminary_surface(c.then_run)
+        }
+        MaterialRule::Sequence(s) => s.sequence.iter().any(rule_uses_preliminary_surface),
+        MaterialRule::Block(_) | MaterialRule::Badlands(_) | MaterialRule::OreVein(_) => false,
+    }
 }
 
 impl CompiledSurfaceRule {
@@ -179,14 +201,36 @@ impl CompiledSurfaceRule {
         has_ore_vein: bool,
         context: &MaterialRuleContext,
     ) -> Self {
+        let uses_preliminary_surface = rule_uses_preliminary_surface(rule);
         let mut compiled = Self {
             nodes: Vec::with_capacity(32),
             children: Vec::with_capacity(32),
             conditions: Vec::with_capacity(32),
             root: None,
+            below_prelim_root: None,
+            below_prelim_min_y: i32::MIN,
+            below_prelim_max_y: i32::MAX,
+            uses_preliminary_surface,
             uses_ceiling: false,
         };
-        compiled.root = compiled.compile_rule(rule, surface_biomes, has_ore_vein, context);
+        if uses_preliminary_surface {
+            compiled.root =
+                compiled.compile_rule(rule, surface_biomes, has_ore_vein, context, Some(true));
+            compiled.below_prelim_root =
+                compiled.compile_rule(rule, surface_biomes, has_ore_vein, context, Some(false));
+            if let Some(below_root) = compiled.below_prelim_root {
+                let (min_y, max_y) = compiled.rule_y_bounds(below_root);
+                compiled.below_prelim_min_y = min_y;
+                compiled.below_prelim_max_y = max_y;
+            } else {
+                compiled.below_prelim_min_y = i32::MAX;
+                compiled.below_prelim_max_y = i32::MIN;
+            }
+        } else {
+            compiled.root =
+                compiled.compile_rule(rule, surface_biomes, has_ore_vein, context, None);
+            compiled.below_prelim_root = compiled.root;
+        }
         compiled
     }
 
@@ -195,12 +239,58 @@ impl CompiledSurfaceRule {
         self.uses_ceiling
     }
 
+    #[inline]
+    pub const fn uses_preliminary_surface(&self) -> bool {
+        self.uses_preliminary_surface
+    }
+
+    fn cond_y_bounds(&self, cond_idx: u32) -> (i32, i32) {
+        match &self.conditions[cond_idx as usize] {
+            CompiledCondition::VerticalGradient {
+                true_at, false_at, ..
+            } => (i32::MIN, (*true_at).max(*false_at - 1)),
+            CompiledCondition::YAbove {
+                anchor_y,
+                surface_depth_multiplier,
+                add_stone_depth,
+            } if *surface_depth_multiplier == 0 && !*add_stone_depth => (*anchor_y, i32::MAX),
+            _ => (i32::MIN, i32::MAX),
+        }
+    }
+
+    fn rule_y_bounds(&self, node_idx: u32) -> (i32, i32) {
+        match self.nodes[node_idx as usize] {
+            CompiledRule::Block(_) | CompiledRule::Badlands | CompiledRule::OreVein(_) => {
+                (i32::MIN, i32::MAX)
+            }
+            CompiledRule::Condition { cond, then_run } => {
+                let (c_min, c_max) = self.cond_y_bounds(cond);
+                let (r_min, r_max) = self.rule_y_bounds(then_run);
+                (c_min.max(r_min), c_max.min(r_max))
+            }
+            CompiledRule::Sequence { start, len } => {
+                let s = start as usize;
+                let mut lo = i32::MAX;
+                let mut hi = i32::MIN;
+                for &child in &self.children[s..s + len as usize] {
+                    let (c_min, c_max) = self.rule_y_bounds(child);
+                    if c_min <= c_max {
+                        lo = lo.min(c_min);
+                        hi = hi.max(c_max);
+                    }
+                }
+                (lo, hi)
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     fn compile_condition(
         &mut self,
         cond: &'static MaterialCondition,
         surface_biomes: &SurfaceBiomeNeighborhood,
         context: &MaterialRuleContext,
+        prelim_override: Option<bool>,
     ) -> FoldedCond {
         let compiled = match cond {
             MaterialCondition::Biome(biome) => {
@@ -291,7 +381,12 @@ impl CompiledSurfaceRule {
             MaterialCondition::Temperature => CompiledCondition::Temperature,
             MaterialCondition::Steep => CompiledCondition::Steep,
             MaterialCondition::Not(not) => {
-                return match self.compile_condition(not.invert, surface_biomes, context) {
+                return match self.compile_condition(
+                    not.invert,
+                    surface_biomes,
+                    context,
+                    prelim_override,
+                ) {
                     FoldedCond::Const(v) => FoldedCond::Const(!v),
                     FoldedCond::Dynamic(inner) => {
                         let idx = self.conditions.len() as u32;
@@ -302,6 +397,9 @@ impl CompiledSurfaceRule {
             }
             MaterialCondition::Hole(_) => CompiledCondition::Hole,
             MaterialCondition::AbovePreliminarySurface(_) => {
+                if let Some(v) = prelim_override {
+                    return FoldedCond::Const(v);
+                }
                 CompiledCondition::AbovePreliminarySurface
             }
             MaterialCondition::StoneDepth(sd) => {
@@ -328,6 +426,7 @@ impl CompiledSurfaceRule {
         surface_biomes: &SurfaceBiomeNeighborhood,
         has_ore_vein: bool,
         context: &MaterialRuleContext,
+        prelim_override: Option<bool>,
     ) -> Option<u32> {
         match rule {
             MaterialRule::Badlands(_) => {
@@ -349,17 +448,27 @@ impl CompiledSurfaceRule {
                 Some(idx)
             }
             MaterialRule::Condition(condition) => {
-                match self.compile_condition(&condition.if_true, surface_biomes, context) {
+                match self.compile_condition(
+                    &condition.if_true,
+                    surface_biomes,
+                    context,
+                    prelim_override,
+                ) {
                     FoldedCond::Const(false) => None,
-                    FoldedCond::Const(true) => {
-                        self.compile_rule(condition.then_run, surface_biomes, has_ore_vein, context)
-                    }
+                    FoldedCond::Const(true) => self.compile_rule(
+                        condition.then_run,
+                        surface_biomes,
+                        has_ore_vein,
+                        context,
+                        prelim_override,
+                    ),
                     FoldedCond::Dynamic(cond) => {
                         let then_run = self.compile_rule(
                             condition.then_run,
                             surface_biomes,
                             has_ore_vein,
                             context,
+                            prelim_override,
                         )?;
                         let idx = self.nodes.len() as u32;
                         self.nodes.push(CompiledRule::Condition { cond, then_run });
@@ -370,8 +479,13 @@ impl CompiledSurfaceRule {
             MaterialRule::Sequence(sequence) => {
                 let mut local_children = Vec::with_capacity(sequence.sequence.len());
                 for seq in sequence.sequence {
-                    let Some(child) = self.compile_rule(seq, surface_biomes, has_ore_vein, context)
-                    else {
+                    let Some(child) = self.compile_rule(
+                        seq,
+                        surface_biomes,
+                        has_ore_vein,
+                        context,
+                        prelim_override,
+                    ) else {
                         continue;
                     };
                     match self.nodes[child as usize] {
@@ -409,7 +523,42 @@ impl CompiledSurfaceRule {
         context: &mut MaterialRuleContext,
         surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
     ) -> Option<&'static BlockState> {
-        self.eval_rule(self.root?, chunk, context, surface_height_estimate_sampler)
+        if self.uses_preliminary_surface {
+            let above_prelim =
+                SurfaceMaterialCondition::test(context, surface_height_estimate_sampler);
+            self.try_apply_with_prelim(
+                above_prelim,
+                chunk,
+                context,
+                surface_height_estimate_sampler,
+            )
+        } else {
+            self.eval_rule(self.root?, chunk, context, surface_height_estimate_sampler)
+        }
+    }
+
+    #[inline]
+    pub fn try_apply_with_prelim(
+        &self,
+        above_prelim: bool,
+        chunk: &mut ProtoChunk,
+        context: &mut MaterialRuleContext,
+        surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
+    ) -> Option<&'static BlockState> {
+        if above_prelim {
+            self.eval_rule(self.root?, chunk, context, surface_height_estimate_sampler)
+        } else {
+            let y = context.block_pos_y;
+            if y > self.below_prelim_max_y || y < self.below_prelim_min_y {
+                return None;
+            }
+            self.eval_rule(
+                self.below_prelim_root?,
+                chunk,
+                context,
+                surface_height_estimate_sampler,
+            )
+        }
     }
 
     #[inline]

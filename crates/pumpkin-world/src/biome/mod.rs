@@ -3,7 +3,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-#[cfg(target_arch = "x86_64")]
 use std::sync::LazyLock;
 
 #[cfg(test)]
@@ -31,6 +30,40 @@ pub use pumpkin_data::chunk::{
 
 #[cfg(target_arch = "x86_64")]
 static HAS_AVX2: LazyLock<bool> = LazyLock::new(|| std::arch::is_x86_feature_detected!("avx2"));
+
+fn compute_root_bounds(tree: &StaticFlatBiomeTree) -> FlatBiomeNode {
+    let mut min = [i16::MAX; 7];
+    let mut max = [i16::MIN; 7];
+    for node in &tree.nodes[..tree.root_len] {
+        for d in 0..7 {
+            if node.min[d] < min[d] {
+                min[d] = node.min[d];
+            }
+            if node.max[d] > max[d] {
+                max[d] = node.max[d];
+            }
+        }
+    }
+    FlatBiomeNode {
+        min,
+        max,
+        child_or_leaf: 0,
+        len: 0,
+    }
+}
+
+static OVERWORLD_ROOT_BOUNDS: LazyLock<FlatBiomeNode> =
+    LazyLock::new(|| compute_root_bounds(&OVERWORLD_FLAT_BIOME_TREE));
+static NETHER_ROOT_BOUNDS: LazyLock<FlatBiomeNode> =
+    LazyLock::new(|| compute_root_bounds(&NETHER_FLAT_BIOME_TREE));
+
+#[inline]
+fn root_bounds_for(kind: FlatTreeKind) -> &'static FlatBiomeNode {
+    match kind {
+        FlatTreeKind::Overworld => &OVERWORLD_ROOT_BOUNDS,
+        FlatTreeKind::Nether => &NETHER_ROOT_BOUNDS,
+    }
+}
 
 #[inline]
 fn flat_node_squared_distance(node: &FlatBiomeNode, p: &[i32; 7]) -> i64 {
@@ -129,12 +162,13 @@ fn flat_tree_get(
     {
         return prev.biome;
     }
+    let lb = flat_node_squared_distance(root_bounds_for(kind), &p);
     let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
         && prev.kind == kind
     {
         let node = &tree.nodes[prev.node_idx];
         let dist = flat_node_squared_distance(node, &p);
-        if dist == 0 {
+        if dist == lb {
             if let Some(c) = cache {
                 c.point = p;
             }
@@ -147,13 +181,14 @@ fn flat_tree_get(
     #[cfg(target_arch = "x86_64")]
     if *HAS_AVX2 {
         // SAFETY: HAS_AVX2 guarantees AVX2 is supported on this CPU.
-        unsafe { flat_tree_search_avx2_entry(tree, &p, &mut best_dist, &mut best_idx) };
+        unsafe { flat_tree_search_avx2_entry(tree, &p, lb, &mut best_dist, &mut best_idx) };
     } else {
         flat_tree_search(
             tree.nodes,
             0,
             tree.root_len,
             &p,
+            lb,
             &mut best_dist,
             &mut best_idx,
         );
@@ -164,6 +199,7 @@ fn flat_tree_get(
         0,
         tree.root_len,
         &p,
+        lb,
         &mut best_dist,
         &mut best_idx,
     );
@@ -184,6 +220,7 @@ fn flat_tree_search(
     start: usize,
     len: usize,
     p: &[i32; 7],
+    lb: i64,
     best_dist: &mut i64,
     best_node: &mut usize,
 ) {
@@ -196,7 +233,7 @@ fn flat_tree_search(
         if node.child_or_leaf < 0 {
             *best_dist = dist;
             *best_node = start + i;
-            if dist == 0 {
+            if dist == lb {
                 return;
             }
         } else {
@@ -205,10 +242,11 @@ fn flat_tree_search(
                 node.child_or_leaf as usize,
                 node.len as usize,
                 p,
+                lb,
                 best_dist,
                 best_node,
             );
-            if *best_dist == 0 {
+            if *best_dist == lb {
                 return;
             }
         }
@@ -220,6 +258,7 @@ fn flat_tree_search(
 unsafe fn flat_tree_search_avx2_entry(
     tree: &StaticFlatBiomeTree,
     p: &[i32; 7],
+    lb: i64,
     best_dist: &mut i64,
     best_node: &mut usize,
 ) {
@@ -239,6 +278,7 @@ unsafe fn flat_tree_search_avx2_entry(
             pv,
             zero,
             mask7,
+            lb,
             best_dist,
             best_node,
         )
@@ -255,6 +295,7 @@ unsafe fn flat_tree_search_avx2(
     pv: std::arch::x86_64::__m256i,
     zero: std::arch::x86_64::__m256i,
     mask7: std::arch::x86_64::__m256i,
+    lb: i64,
     best_dist: &mut i64,
     best_node: &mut usize,
 ) -> bool {
@@ -268,7 +309,7 @@ unsafe fn flat_tree_search_avx2(
         if node.child_or_leaf < 0 {
             *best_dist = dist;
             *best_node = start + i;
-            if dist == 0 {
+            if dist == lb {
                 return true;
             }
         } else {
@@ -281,6 +322,7 @@ unsafe fn flat_tree_search_avx2(
                     pv,
                     zero,
                     mask7,
+                    lb,
                     best_dist,
                     best_node,
                 )
@@ -325,6 +367,39 @@ pub(crate) fn seed_nether_cache_for_test(previous: Option<&'static BiomeTree>) {
 
 pub trait BiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome;
+
+    /// Populate a chunk's biome array in vanilla section -> x -> y -> z order.
+    #[expect(clippy::too_many_arguments)]
+    fn fill_chunk_biomes(
+        &self,
+        start_biome_x: i32,
+        start_biome_z: i32,
+        bottom_section: i32,
+        top_section: i32,
+        min_biome_y: i32,
+        biomes_per_section: i32,
+        noise: &mut MultiNoiseSampler<'_>,
+        mut write_biome: impl FnMut(i32, i32, i32, u8),
+    ) where
+        Self: Sized,
+    {
+        for sec in bottom_section..=top_section {
+            let start_biome_y = sec * biomes_per_section;
+            for x in 0..biomes_per_section {
+                for y in 0..biomes_per_section {
+                    for z in 0..biomes_per_section {
+                        let biome = self.biome(
+                            start_biome_x + x,
+                            start_biome_y + y,
+                            start_biome_z + z,
+                            noise,
+                        );
+                        write_biome(x, start_biome_y + y - min_biome_y, z, biome.id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -364,6 +439,39 @@ impl MultiNoiseBiomeSupplier {
 impl BiomeSupplier for MultiNoiseBiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
         self.biome_at_point(&noise.sample(x, y, z))
+    }
+
+    fn fill_chunk_biomes(
+        &self,
+        start_biome_x: i32,
+        start_biome_z: i32,
+        bottom_section: i32,
+        top_section: i32,
+        min_biome_y: i32,
+        biomes_per_section: i32,
+        noise: &mut MultiNoiseSampler<'_>,
+        mut write_biome: impl FnMut(i32, i32, i32, u8),
+    ) {
+        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+            for sec in bottom_section..=top_section {
+                let start_biome_y = sec * biomes_per_section;
+                for x in 0..biomes_per_section {
+                    for y in 0..biomes_per_section {
+                        for z in 0..biomes_per_section {
+                            let point = noise.sample(
+                                start_biome_x + x,
+                                start_biome_y + y,
+                                start_biome_z + z,
+                            );
+                            let point_list = point.convert_to_list();
+                            let biome =
+                                flat_tree_get(&self.tree, self.flat_kind, &point_list, last_result);
+                            write_biome(x, start_biome_y + y - min_biome_y, z, biome.id);
+                        }
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -474,6 +582,49 @@ impl BiomeSupplier for ActiveBiomeSupplier {
             }
             Self::End(supplier) => supplier.biome(x, y, z, noise),
             Self::Fixed(supplier) => supplier.biome(x, y, z, noise),
+        }
+    }
+
+    fn fill_chunk_biomes(
+        &self,
+        start_biome_x: i32,
+        start_biome_z: i32,
+        bottom_section: i32,
+        top_section: i32,
+        min_biome_y: i32,
+        biomes_per_section: i32,
+        noise: &mut MultiNoiseSampler<'_>,
+        write_biome: impl FnMut(i32, i32, i32, u8),
+    ) {
+        if let Self::MultiNoise(supplier) = self {
+            supplier.fill_chunk_biomes(
+                start_biome_x,
+                start_biome_z,
+                bottom_section,
+                top_section,
+                min_biome_y,
+                biomes_per_section,
+                noise,
+                write_biome,
+            );
+            return;
+        }
+        let mut write_biome = write_biome;
+        for sec in bottom_section..=top_section {
+            let start_biome_y = sec * biomes_per_section;
+            for x in 0..biomes_per_section {
+                for y in 0..biomes_per_section {
+                    for z in 0..biomes_per_section {
+                        let biome = self.biome(
+                            start_biome_x + x,
+                            start_biome_y + y,
+                            start_biome_z + z,
+                            noise,
+                        );
+                        write_biome(x, start_biome_y + y - min_biome_y, z, biome.id);
+                    }
+                }
+            }
         }
     }
 }

@@ -191,13 +191,13 @@ pub(crate) struct GenerationBlockMap {
     sections: Vec<GenerationSection>,
 }
 
-struct Packed4Section {
+pub(crate) struct Packed4Section {
     palette: [BlockStateId; 16],
     palette_len: u8,
     nibbles: [u8; BlockPalette::VOLUME / 2],
 }
 
-enum GenerationSection {
+pub(crate) enum GenerationSection {
     Air,
     Uniform(BlockStateId),
     Packed4(Box<Packed4Section>),
@@ -207,6 +207,24 @@ enum GenerationSection {
     },
     Compact(Box<[CompactBlockStateId; BlockPalette::VOLUME]>),
     Wide(Box<[BlockStateId; BlockPalette::VOLUME]>),
+}
+
+impl GenerationSection {
+    #[inline]
+    pub(crate) fn get(&self, local_x: usize, local_y: usize, local_z: usize) -> BlockStateId {
+        let local = ((local_x & 15) << 8) | ((local_y & 15) << 4) | (local_z & 15);
+        match self {
+            Self::Air => BlockStateId::AIR,
+            Self::Uniform(state) => *state,
+            Self::Packed4(p) => {
+                let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
+                p.palette[usize::from(idx)]
+            }
+            Self::Indexed8 { palette, indices } => palette[usize::from(indices[local])],
+            Self::Compact(cells) => cells[local].widen(),
+            Self::Wide(cells) => cells[local],
+        }
+    }
 }
 
 impl GenerationBlockMap {
@@ -254,6 +272,11 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    pub(crate) fn section_ref(&self, section_index: usize) -> Option<&GenerationSection> {
+        self.sections.get(section_index)
+    }
+
+    #[inline]
     pub(crate) fn get_in_section(
         &self,
         section_index: usize,
@@ -264,20 +287,7 @@ impl GenerationBlockMap {
         let Some(section) = self.sections.get(section_index) else {
             return BlockStateId::AIR;
         };
-        let local = ((local_x & 15) << 8) | ((local_y & 15) << 4) | (local_z & 15);
-        match section {
-            GenerationSection::Air => BlockStateId::AIR,
-            GenerationSection::Uniform(state) => *state,
-            GenerationSection::Packed4(p) => {
-                let idx = (p.nibbles[local >> 1] >> ((local & 1) << 2)) & 0x0F;
-                p.palette[usize::from(idx)]
-            }
-            GenerationSection::Indexed8 { palette, indices } => {
-                palette[usize::from(indices[local])]
-            }
-            GenerationSection::Compact(cells) => cells[local].widen(),
-            GenerationSection::Wide(cells) => cells[local],
-        }
+        section.get(local_x, local_y, local_z)
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1981,28 +1991,19 @@ impl ProtoChunk {
 
         self.ensure_biome_map();
         let biomes_per_section = biome_coords::from_block(CHUNK_DIM as i32);
-        for i in bottom_section..=top_section {
-            let start_block_y = section_coords::section_to_block(i);
-            let start_biome_y = biome_coords::from_block(start_block_y);
-            for x in 0..biomes_per_section {
-                for y in 0..biomes_per_section {
-                    for z in 0..biomes_per_section {
-                        let biome = supplier.biome(
-                            start_biome_x + x,
-                            start_biome_y + y,
-                            start_biome_z + z,
-                            multi_noise_sampler,
-                        );
-                        let index = self.local_biome_pos_to_biome_index(
-                            x,
-                            start_biome_y + y - min_biome_y,
-                            z,
-                        );
-                        self.flat_biome_map[index] = biome.id;
-                    }
-                }
-            }
-        }
+        supplier.fill_chunk_biomes(
+            start_biome_x,
+            start_biome_z,
+            bottom_section,
+            top_section,
+            min_biome_y,
+            biomes_per_section,
+            multi_noise_sampler,
+            |x, rel_y, z, biome_id| {
+                let index = self.local_biome_pos_to_biome_index(x, rel_y, z);
+                self.flat_biome_map[index] = biome_id;
+            },
+        );
     }
 
     pub fn populate_noise(
@@ -2248,6 +2249,12 @@ impl ProtoChunk {
 
                 context.init_horizontal(x, z);
 
+                let uses_prelim = compiled_rule.uses_preliminary_surface();
+                let mut prelim_y: Option<i32> = None;
+                let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
+                let mut min_hm = self.heightmaps.as_ref().map_or(i16::MIN, |hm| {
+                    hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index])
+                });
                 let mut stone_depth_above = 0;
                 let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
@@ -2301,11 +2308,19 @@ impl ProtoChunk {
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
                     let pos = Vector3::new(x, y, z);
-                    let new_state = compiled_rule.try_apply(
-                        self,
-                        &mut context,
-                        surface_height_estimate_sampler,
-                    );
+                    let new_state = if uses_prelim {
+                        let py = *prelim_y.get_or_insert_with(|| {
+                            estimate_surface_height(&mut context, surface_height_estimate_sampler)
+                        });
+                        compiled_rule.try_apply_with_prelim(
+                            y >= py,
+                            self,
+                            &mut context,
+                            surface_height_estimate_sampler,
+                        )
+                    } else {
+                        compiled_rule.try_apply(self, &mut context, surface_height_estimate_sampler)
+                    };
 
                     if let Some(rules) = &generator.native_surface_rules
                         && state_id == generator.default_block.id
@@ -2348,7 +2363,21 @@ impl ProtoChunk {
                     }
 
                     if let Some(state) = new_state {
-                        self.set_block_state(x, y, z, state);
+                        if (y as i16) < min_hm {
+                            let idx =
+                                Self::local_pos_to_block_index(local_x, y - min_y_i32, local_z);
+                            if idx < self.flat_block_map.len() {
+                                self.flat_block_map.set_if_changed(idx, state.id);
+                            } else {
+                                self.set_block_state(x, y, z, state);
+                            }
+                        } else {
+                            self.set_block_state(x, y, z, state);
+                            if let Some(hm) = &self.heightmaps {
+                                min_hm = hm.ocean_floor[hm_index]
+                                    .min(hm.motion_blocking_no_leaves[hm_index]);
+                            }
+                        }
                         if state.is_liquid() || state.is_waterlogged() {
                             self.mark_pos_for_post_processing(BlockPos::new(x, y, z));
                         }
