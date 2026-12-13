@@ -111,6 +111,7 @@ impl DisplayEntity {
             pumpkin_data::tracked_data::display::START_INTERPOLATION,
             VarInt(0),
         );
+        self.entity.wake_tracker_if_sleeping();
     }
 
     pub fn get_interpolation_duration(&self) -> i32 {
@@ -732,6 +733,33 @@ impl EntityBase for BlockDisplayEntity {
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
 
+    fn try_sleep_schedule(
+        &self,
+        _world: &crate::world::World,
+        _current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        let base = self.get_entity();
+        if base.has_vehicle() || base.has_passengers() {
+            return None;
+        }
+        Some(crate::world::sleeping_entities::SleepSchedule {
+            wake_tick: u64::MAX,
+            player_proximity: None,
+            watch_blocks: false,
+        })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.get_entity().claim_sleep_elapsed(current_tick)
+            && elapsed > 0
+        {
+            self.get_entity().tick_count.fetch_add(
+                i32::try_from(elapsed).unwrap_or(i32::MAX),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();
         self.display.entity.set_synced_data(
@@ -894,6 +922,33 @@ impl EntityBase for ItemDisplayEntity {
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+
+    fn try_sleep_schedule(
+        &self,
+        _world: &crate::world::World,
+        _current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        let base = self.get_entity();
+        if base.has_vehicle() || base.has_passengers() {
+            return None;
+        }
+        Some(crate::world::sleeping_entities::SleepSchedule {
+            wake_tick: u64::MAX,
+            player_proximity: None,
+            watch_blocks: false,
+        })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.get_entity().claim_sleep_elapsed(current_tick)
+            && elapsed > 0
+        {
+            self.get_entity().tick_count.fetch_add(
+                i32::try_from(elapsed).unwrap_or(i32::MAX),
+                Ordering::Relaxed,
+            );
+        }
+    }
 
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();
@@ -1192,6 +1247,33 @@ impl EntityBase for TextDisplayEntity {
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+
+    fn try_sleep_schedule(
+        &self,
+        _world: &crate::world::World,
+        _current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        let base = self.get_entity();
+        if base.has_vehicle() || base.has_passengers() {
+            return None;
+        }
+        Some(crate::world::sleeping_entities::SleepSchedule {
+            wake_tick: u64::MAX,
+            player_proximity: None,
+            watch_blocks: false,
+        })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.get_entity().claim_sleep_elapsed(current_tick)
+            && elapsed > 0
+        {
+            self.get_entity().tick_count.fetch_add(
+                i32::try_from(elapsed).unwrap_or(i32::MAX),
+                Ordering::Relaxed,
+            );
+        }
+    }
 
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();

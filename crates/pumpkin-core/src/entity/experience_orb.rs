@@ -498,6 +498,7 @@ impl EntityBase for ExperienceOrbEntity {
         Some(crate::world::sleeping_entities::SleepSchedule {
             wake_tick,
             player_proximity: Some(pos),
+            watch_blocks: true,
         })
     }
 

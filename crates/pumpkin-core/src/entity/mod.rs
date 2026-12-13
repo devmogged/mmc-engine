@@ -2046,6 +2046,8 @@ pub struct Entity {
     pub(crate) sleep_wake_tick: std::sync::atomic::AtomicU64,
     /// Whether this sleeping entity also requires player proximity checks (XP orbs).
     pub(crate) sleep_has_proximity: AtomicBool,
+    pub(crate) sleep_watch_blocks: AtomicBool,
+    pub(crate) tracker_sleeping: AtomicBool,
     /// Index in `World`'s current `entities` snapshot while sleeping, or `u32::MAX`.
     pub(crate) sleep_idx: std::sync::atomic::AtomicU32,
     /// Indicates whether the entity is sneaking
@@ -2505,6 +2507,8 @@ impl Entity {
             sleep_start_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_wake_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_has_proximity: AtomicBool::new(false),
+            sleep_watch_blocks: AtomicBool::new(true),
+            tracker_sleeping: AtomicBool::new(false),
             sleep_idx: std::sync::atomic::AtomicU32::new(u32::MAX),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
@@ -2595,8 +2599,18 @@ impl Entity {
     }
 
     #[inline]
+    pub fn wake_tracker_if_sleeping(&self) {
+        if self.tracker_sleeping.load(Ordering::Acquire)
+            && self.tracker_sleeping.swap(false, Ordering::AcqRel)
+        {
+            self.world.load().entity_tracker.wake_entity(self.entity_id);
+        }
+    }
+
+    #[inline]
     pub fn wake_from_sleep(&self) {
         if self.sleeping.load(Ordering::Acquire) && self.sleeping.swap(false, Ordering::AcqRel) {
+            self.tracker_sleeping.store(false, Ordering::Release);
             let world = self.world.load();
             let idx = self.sleep_idx.swap(u32::MAX, Ordering::Relaxed);
             if idx != u32::MAX {
@@ -5083,6 +5097,7 @@ impl Entity {
     pub fn set_pitch(&self, pitch: f32) {
         let _mutation = self.checkpoint_mutation();
         self.pitch.store(pitch.clamp(-90.0, 90.0) % 360.0);
+        self.wake_tracker_if_sleeping();
     }
 
     /// Removes the `Entity` from their current `World`
@@ -5536,7 +5551,11 @@ impl Entity {
         value: T,
     ) -> bool {
         // Sent by the tracker at end of tick, vanilla `sendDirtyEntityData`.
-        self.synched_data.set(tracked, value)
+        let changed = self.synched_data.set(tracked, value);
+        if changed {
+            self.wake_tracker_if_sleeping();
+        }
+        changed
     }
 
     pub fn send_bedrock_actor_data(&self, bedrock_meta: &SyncedActorDataList) {
@@ -5678,6 +5697,34 @@ impl Entity {
         if let Some(buf) = self.synched_data.pack_dirty_for_version(&version) {
             let packet = CSetEntityMetadata::new(self.entity_id.into(), buf);
             self.send_java_metadata_packet(&world, &packet);
+        }
+        self.synched_data.clear_dirty();
+    }
+
+    pub(crate) fn send_dirty_entity_data_tracked(
+        &self,
+        tracked: &crate::world::entity_tracker::TrackedEntity,
+        world: &World,
+    ) {
+        if !self.synched_data.is_dirty() {
+            return;
+        }
+        let is_player = self.entity_type == &EntityType::PLAYER;
+        if !is_player && !tracked.has_viewers() {
+            self.synched_data.clear_dirty();
+            return;
+        }
+        let version = CURRENT_MC_VERSION;
+        if let Some(buf) = self.synched_data.pack_dirty_for_version(&version) {
+            let packet = CSetEntityMetadata::new(self.entity_id.into(), buf);
+            tracked.send_to_tracking_players(&packet, world);
+            if is_player {
+                if let Some(player) = tracked.entity.get_player() {
+                    player.try_send_client_packet(&packet);
+                } else if let Some(player) = world.get_player_by_id(self.entity_id) {
+                    player.try_send_client_packet(&packet);
+                }
+            }
         }
         self.synched_data.clear_dirty();
     }

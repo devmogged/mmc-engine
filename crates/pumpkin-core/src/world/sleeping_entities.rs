@@ -20,6 +20,7 @@ pub struct SleepSchedule {
     /// Optional position that triggers a wake when any alive non-spectator player enters
     /// the 8.5-block proximity radius (used by resting `ExperienceOrbEntity`).
     pub player_proximity: Option<Vector3<f64>>,
+    pub watch_blocks: bool,
 }
 
 /// O(1) scheduler for dormant/sleeping entities (resting `ItemEntity`, `ExperienceOrbEntity`, etc.).
@@ -129,17 +130,21 @@ impl SleepingEntityScheduler {
             .store(sched.wake_tick, Ordering::Relaxed);
         base.sleep_has_proximity
             .store(sched.player_proximity.is_some(), Ordering::Relaxed);
+        base.sleep_watch_blocks
+            .store(sched.watch_blocks, Ordering::Relaxed);
         base.sleep_idx
             .store(u32::try_from(idx).unwrap_or(u32::MAX), Ordering::Relaxed);
         base.sleep_start_tick.store(current_tick, Ordering::Release);
         base.sleeping.store(true, Ordering::Release);
         self.is_sleeping[idx] = true;
         self.sleeping_count += 1;
-        self.stripe_buckets
-            .entry(stripe as u16)
-            .or_insert_with(|| (world.chunk_block_change_gen_by_stripe(stripe), Vec::new()))
-            .1
-            .push(idx);
+        if sched.watch_blocks {
+            self.stripe_buckets
+                .entry(stripe as u16)
+                .or_insert_with(|| (world.chunk_block_change_gen_by_stripe(stripe), Vec::new()))
+                .1
+                .push(idx);
+        }
         if sched.wake_tick != u64::MAX {
             self.wake_heap.push(Reverse((sched.wake_tick, idx)));
         }
@@ -372,9 +377,9 @@ impl SleepingEntityScheduler {
         if let Ok(mut woken) = world.woken_sleep_indices.lock() {
             woken.clear();
         }
-        let preserve_sleep = block_gen == self.last_block_gen
-            && active_chunks_gen == self.last_active_chunks_gen
+        let chunks_same = active_chunks_gen == self.last_active_chunks_gen
             && active_loaded_len == self.last_active_loaded_len;
+        let blocks_same = block_gen == self.last_block_gen;
         self.awake_indices.clear();
         self.idle_indices.clear();
         self.clear_sleep_structures();
@@ -383,22 +388,29 @@ impl SleepingEntityScheduler {
         let mut last_chunk: Option<(Vector2<i32>, bool)> = None;
         for (idx, entity) in entities.iter().enumerate() {
             let base = entity.get_entity();
-            if preserve_sleep && base.is_sleeping() && !base.is_removed() {
+            let watch_blocks = base.sleep_watch_blocks.load(Ordering::Relaxed);
+            if chunks_same
+                && (blocks_same || !watch_blocks)
+                && base.is_sleeping()
+                && !base.is_removed()
+            {
                 let wake_tick = base.sleep_wake_tick.load(Ordering::Relaxed);
                 if wake_tick > current_tick {
-                    let chunk_pos = base.chunk_pos.load();
-                    let stripe = World::chunk_block_gen_stripe(chunk_pos.x, chunk_pos.y);
                     base.sleep_idx
                         .store(u32::try_from(idx).unwrap_or(u32::MAX), Ordering::Relaxed);
                     self.is_sleeping[idx] = true;
                     self.sleeping_count += 1;
-                    self.stripe_buckets
-                        .entry(stripe as u16)
-                        .or_insert_with(|| {
-                            (world.chunk_block_change_gen_by_stripe(stripe), Vec::new())
-                        })
-                        .1
-                        .push(idx);
+                    if watch_blocks {
+                        let chunk_pos = base.chunk_pos.load();
+                        let stripe = World::chunk_block_gen_stripe(chunk_pos.x, chunk_pos.y);
+                        self.stripe_buckets
+                            .entry(stripe as u16)
+                            .or_insert_with(|| {
+                                (world.chunk_block_change_gen_by_stripe(stripe), Vec::new())
+                            })
+                            .1
+                            .push(idx);
+                    }
                     if wake_tick != u64::MAX {
                         self.wake_heap.push(Reverse((wake_tick, idx)));
                     }

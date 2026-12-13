@@ -404,7 +404,7 @@ impl TrackedEntity {
     }
 
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
-    pub fn send_changes(&self, world: &World) {
+    pub fn send_changes(&self, world: &World) -> bool {
         let entity = self.entity.get_entity();
         if entity.native_dimensions_dirty.load(Ordering::Acquire)
             && entity.native_dimensions_dirty.swap(false, Ordering::AcqRel)
@@ -439,7 +439,7 @@ impl TrackedEntity {
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
                 entity.last_sent_pos.store(entity.pos.load());
-                entity.send_dirty_entity_data();
+                entity.send_dirty_entity_data_tracked(self, world);
                 self.was_riding.store(true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
                 self.stop_predicted_pos(entity, world);
@@ -466,7 +466,7 @@ impl TrackedEntity {
                 } else {
                     self.stop_predicted_pos(entity, world);
                 }
-                entity.send_dirty_entity_data();
+                entity.send_dirty_entity_data_tracked(self, world);
                 if let Some(sync) = sync {
                     if sync.sends_position() {
                         entity.last_sent_pos.store(sent_pos);
@@ -502,12 +502,15 @@ impl TrackedEntity {
 
         if entity.is_sleeping() && self.can_enter_tracker_sleep(entity) {
             if !self.tracker_sleeping.swap(true, Ordering::AcqRel) {
-                world.entity_tracker.remove_active_if_sleeping(self);
+                entity.tracker_sleeping.store(true, Ordering::Release);
+                return true;
             }
         } else if self.tracker_sleeping.load(Ordering::Acquire) {
+            entity.tracker_sleeping.store(false, Ordering::Release);
             self.tracker_sleeping.store(false, Ordering::Release);
             world.entity_tracker.wake_entity(self.entity_id);
         }
+        false
     }
 
     #[inline]
@@ -652,7 +655,7 @@ impl TrackedEntity {
         rot_changed: bool,
         world: &World,
     ) {
-        entity.send_dirty_entity_data();
+        entity.send_dirty_entity_data_tracked(self, world);
         let pos = entity.pos.load();
         let steps = std::mem::take(&mut *steps.lock().unwrap_or_else(PoisonError::into_inner));
         let id = VarInt(self.entity_id);
@@ -1905,21 +1908,31 @@ impl EntityTracker {
         }
     }
 
-    fn remove_active_if_sleeping(&self, tracked: &TrackedEntity) {
+    fn compact_sleeping_active(&self) {
         let mut list = self
             .active_list
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !tracked.tracker_sleeping.load(Ordering::Acquire)
-            || !tracked.entity.get_entity().is_sleeping()
-        {
-            return;
-        }
-        let slot = tracked.active_slot.swap(usize::MAX, Relaxed);
-        if slot != usize::MAX && slot < list.len() && list[slot].entity_id == tracked.entity_id {
-            list.swap_remove(slot);
-            if slot < list.len() {
-                list[slot].active_slot.store(slot, Relaxed);
+        let mut i = 0usize;
+        while i < list.len() {
+            let tracked = &list[i];
+            let entity = tracked.entity.get_entity();
+            if tracked.tracker_sleeping.load(Ordering::Acquire)
+                && entity.is_sleeping()
+                && !entity.synched_data.is_dirty()
+                && !tracked.pos_dirty.load(Relaxed)
+            {
+                tracked.active_slot.store(usize::MAX, Relaxed);
+                list.swap_remove(i);
+                if i < list.len() {
+                    list[i].active_slot.store(i, Relaxed);
+                }
+            } else {
+                if tracked.tracker_sleeping.load(Ordering::Acquire) {
+                    tracked.tracker_sleeping.store(false, Ordering::Release);
+                    entity.tracker_sleeping.store(false, Ordering::Release);
+                }
+                i += 1;
             }
         }
     }
@@ -1927,6 +1940,11 @@ impl EntityTracker {
     #[inline]
     pub fn wake_entity(&self, entity_id: i32) {
         if let Some(tracked) = self.entity_map.get(&entity_id) {
+            tracked
+                .entity
+                .get_entity()
+                .tracker_sleeping
+                .store(false, Ordering::Release);
             tracked.tracker_sleeping.store(false, Ordering::Release);
             self.add_active(tracked.value());
         }
@@ -2140,6 +2158,7 @@ impl EntityTracker {
             }
         }
 
+        let any_slept = AtomicBool::new(false);
         let update_tracked = |tracked: &Arc<TrackedEntity>| {
             if tracked.entity.get_player().is_none() {
                 if tracked.is_tracker_sleeping() {
@@ -2164,9 +2183,14 @@ impl EntityTracker {
                         tracked.update_players_from_snapshots(&moved_snapshots, false);
                     }
                 }
-                tracked.send_changes(world);
+                if tracked.send_changes(world) {
+                    any_slept.store(true, Relaxed);
+                }
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
+                tracked
+                    .entity
+                    .get_entity()
+                    .send_dirty_entity_data_tracked(tracked, world);
             }
         };
         if moved_snapshots.is_empty() {
@@ -2204,6 +2228,9 @@ impl EntityTracker {
                     .with_min_len(256)
                     .for_each(update_tracked);
             }
+        }
+        if any_slept.load(Relaxed) {
+            self.compact_sleeping_active();
         }
     }
 }
