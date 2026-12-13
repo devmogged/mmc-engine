@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Mutex,
+    Mutex, MutexGuard, OnceLock,
     atomic::{AtomicBool, AtomicI8, Ordering},
 };
 
@@ -20,31 +20,103 @@ pub use pumpkin_data::dye_color::DyeColor;
 /// `Player#isWithinBlockInteractionRange` from `SignBlockEntity#playerIsTooFarAwayToEdit`.
 pub const SIGN_EDIT_RANGE_BUFFER: f64 = 4.0;
 
+/// Lazily boxed editor-lock slot for signs and hanging signs.
+/// Keeps unedited signs free of a heap-allocated `Arc<Mutex<Option<Uuid>>>`.
+#[derive(Default)]
+pub struct SignEditorSlot(OnceLock<Box<Mutex<Option<uuid::Uuid>>>>);
+
+impl SignEditorSlot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    #[must_use]
+    pub fn get(&self) -> Option<uuid::Uuid> {
+        let lock = self.0.get()?;
+        *lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn set(&self, player: Option<uuid::Uuid>) {
+        if let Some(id) = player {
+            *self
+                .0
+                .get_or_init(|| Box::new(Mutex::new(None)))
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
+        } else if let Some(lock) = self.0.get() {
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
+    pub(crate) fn lock_if_initialized(&self) -> Option<MutexGuard<'_, Option<uuid::Uuid>>> {
+        self.0.get().map(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+}
+
 pub struct SignBlockEntity {
     pub front_text: SignText,
     pub back_text: SignText,
     pub is_waxed: AtomicBool,
     pub allow_op_features: AtomicBool,
     position: BlockPos,
-    pub currently_editing_player: Arc<Mutex<Option<uuid::Uuid>>>,
+    pub currently_editing_player: SignEditorSlot,
 }
 
 pub type Text = SignText;
 
+struct SignMessages {
+    messages: [Box<str>; 4],
+    /// Only populated when filtered lines differ from `messages`.
+    filtered: Option<[Box<str>; 4]>,
+}
+
+impl SignMessages {
+    fn empty() -> Self {
+        Self {
+            messages: SignText::empty_messages(),
+            filtered: None,
+        }
+    }
+
+    fn lines(&self, should_filter: bool) -> &[Box<str>; 4] {
+        if should_filter {
+            self.filtered.as_ref().unwrap_or(&self.messages)
+        } else {
+            &self.messages
+        }
+    }
+}
+
 pub struct SignText {
     pub has_glowing_text: AtomicBool,
     color: AtomicI8,
-    pub messages: Arc<Mutex<[Box<str>; 4]>>,
-    pub filtered_messages: Arc<Mutex<[Box<str>; 4]>>,
+    lines: OnceLock<Box<Mutex<SignMessages>>>,
 }
 
 impl Clone for SignText {
     fn clone(&self) -> Self {
+        let lines = OnceLock::new();
+        if let Some(lock) = self.lines.get() {
+            let guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = lines.set(Box::new(Mutex::new(SignMessages {
+                messages: guard.messages.clone(),
+                filtered: guard.filtered.clone(),
+            })));
+        }
         Self {
             has_glowing_text: AtomicBool::new(self.has_glowing_text.load(Ordering::Relaxed)),
             color: AtomicI8::new(self.color.load(Ordering::Relaxed)),
-            messages: self.messages.clone(),
-            filtered_messages: self.filtered_messages.clone(),
+            lines,
         }
     }
 }
@@ -54,8 +126,7 @@ impl Default for SignText {
         Self {
             has_glowing_text: AtomicBool::new(false),
             color: AtomicI8::new(DyeColor::Black as i8),
-            messages: Arc::new(Mutex::new(Self::empty_messages())),
-            filtered_messages: Arc::new(Mutex::new(Self::empty_messages())),
+            lines: OnceLock::new(),
         }
     }
 }
@@ -115,37 +186,7 @@ fn message_has_text(message: &str) -> bool {
 #[allow(clippy::fallible_impl_from)]
 impl From<SignText> for NbtTag {
     fn from(value: SignText) -> Self {
-        let mut nbt = NbtCompound::new();
-        nbt.put_bool(
-            "has_glowing_text",
-            value.has_glowing_text.load(Ordering::Relaxed),
-        );
-        nbt.put_string("color", value.get_color().name().to_string());
-
-        let messages = value
-            .messages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        nbt.put_list(
-            "messages",
-            messages.iter().map(|s| json_message_to_nbt(s)).collect(),
-        );
-
-        let filtered_messages = value
-            .filtered_messages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *filtered_messages != *messages {
-            nbt.put_list(
-                "filtered_messages",
-                filtered_messages
-                    .iter()
-                    .map(|s| json_message_to_nbt(s))
-                    .collect(),
-            );
-        }
-
-        Self::Compound(nbt)
+        value.to_nbt_tag()
     }
 }
 
@@ -185,26 +226,31 @@ impl SignText {
                     .collect()
             });
 
-        let parsed_filtered = filtered_messages.map_or_else(
-            || parsed_messages.clone(),
-            |filtered| {
-                let get_filtered = |i: usize| -> Box<str> {
-                    filtered.get(i).cloned().unwrap_or_else(|| Box::from(""))
-                };
-                [
-                    get_filtered(0),
-                    get_filtered(1),
-                    get_filtered(2),
-                    get_filtered(3),
-                ]
-            },
-        );
+        let parsed_filtered = filtered_messages.and_then(|filtered| {
+            let get_filtered = |i: usize| -> Box<str> {
+                filtered.get(i).cloned().unwrap_or_else(|| Box::from(""))
+            };
+            let arr = [
+                get_filtered(0),
+                get_filtered(1),
+                get_filtered(2),
+                get_filtered(3),
+            ];
+            (arr != parsed_messages).then_some(arr)
+        });
+
+        let lines = OnceLock::new();
+        if parsed_filtered.is_some() || parsed_messages.iter().any(|m| !m.is_empty()) {
+            let _ = lines.set(Box::new(Mutex::new(SignMessages {
+                messages: parsed_messages,
+                filtered: parsed_filtered,
+            })));
+        }
 
         Self {
             has_glowing_text: AtomicBool::new(has_glowing_text),
             color: AtomicI8::new(DyeColor::by_name(color).unwrap_or(DyeColor::Black).id() as i8),
-            messages: Arc::new(Mutex::new(parsed_messages)),
-            filtered_messages: Arc::new(Mutex::new(parsed_filtered)),
+            lines,
         }
     }
 }
@@ -224,13 +270,55 @@ impl SignText {
         color: DyeColor,
         has_glowing_text: bool,
     ) -> Self {
-        let filtered = filtered_messages.unwrap_or_else(|| messages.clone());
+        let filtered = filtered_messages.filter(|f| *f != messages);
+        let lines = OnceLock::new();
+        if filtered.is_some() || messages.iter().any(|m| !m.is_empty()) {
+            let _ = lines.set(Box::new(Mutex::new(SignMessages { messages, filtered })));
+        }
         Self {
             has_glowing_text: AtomicBool::new(has_glowing_text),
             color: AtomicI8::new(color.id() as i8),
-            messages: Arc::new(Mutex::new(messages)),
-            filtered_messages: Arc::new(Mutex::new(filtered)),
+            lines,
         }
+    }
+
+    #[must_use]
+    pub fn to_nbt_tag(&self) -> NbtTag {
+        let mut nbt = NbtCompound::new();
+        nbt.put_bool(
+            "has_glowing_text",
+            self.has_glowing_text.load(Ordering::Relaxed),
+        );
+        nbt.put_string("color", self.get_color().name().to_string());
+
+        if let Some(lock) = self.lines.get() {
+            let guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            nbt.put_list(
+                "messages",
+                guard
+                    .messages
+                    .iter()
+                    .map(|s| json_message_to_nbt(s))
+                    .collect(),
+            );
+            if let Some(filtered) = guard.filtered.as_ref()
+                && *filtered != guard.messages
+            {
+                nbt.put_list(
+                    "filtered_messages",
+                    filtered.iter().map(|s| json_message_to_nbt(s)).collect(),
+                );
+            }
+        } else {
+            nbt.put_list(
+                "messages",
+                (0..Self::LINES).map(|_| json_message_to_nbt("")).collect(),
+            );
+        }
+
+        NbtTag::Compound(nbt)
     }
 
     #[must_use]
@@ -267,42 +355,77 @@ impl SignText {
         if index >= Self::LINES {
             return Box::from("");
         }
-        let lock = if should_filter {
-            self.filtered_messages.lock()
-        } else {
-            self.messages.lock()
+        let Some(lock) = self.lines.get() else {
+            return Box::from("");
         };
-        lock.unwrap_or_else(std::sync::PoisonError::into_inner)[index].clone()
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.lines(should_filter)[index].clone()
     }
 
     pub fn set_message(&self, index: usize, message: Box<str>, filtered_message: Option<Box<str>>) {
         if index >= Self::LINES {
             return;
         }
-        let filtered = filtered_message.unwrap_or_else(|| message.clone());
-        let mut raw = self
-            .messages
+        if self.lines.get().is_none()
+            && message.is_empty()
+            && filtered_message.as_deref().is_none_or(str::is_empty)
+        {
+            return;
+        }
+        let mut guard = self
+            .lines
+            .get_or_init(|| Box::new(Mutex::new(SignMessages::empty())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut filtered_messages = self
-            .filtered_messages
+        let differs = filtered_message
+            .as_deref()
+            .is_some_and(|filtered| filtered != message.as_ref());
+        if differs {
+            let filtered_val = filtered_message.unwrap_or_else(|| message.clone());
+            let prev_messages = guard.messages.clone();
+            let filtered = guard.filtered.get_or_insert(prev_messages);
+            filtered[index] = filtered_val;
+            guard.messages[index] = message;
+        } else if let Some(filtered) = guard.filtered.as_mut() {
+            filtered[index] = message.clone();
+            guard.messages[index] = message;
+            if *filtered == guard.messages {
+                guard.filtered = None;
+            }
+        } else {
+            guard.messages[index] = message;
+        }
+    }
+
+    pub fn set_raw_and_filtered(&self, messages: [Box<str>; 4]) {
+        let mut guard = self
+            .lines
+            .get_or_init(|| Box::new(Mutex::new(SignMessages::empty())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        raw[index] = message;
-        filtered_messages[index] = filtered;
+        guard.messages = messages;
+        guard.filtered = None;
     }
 
     /// The raw and filtered representations form one preimage.
     pub fn line_snapshot(&self, index: usize) -> Option<[Box<str>; 2]> {
-        let raw = self
-            .messages
+        if index >= Self::LINES {
+            return None;
+        }
+        let Some(lock) = self.lines.get() else {
+            return Some([Box::from(""), Box::from("")]);
+        };
+        let guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let filtered = self
-            .filtered_messages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some([raw.get(index)?.clone(), filtered.get(index)?.clone()])
+        let raw = guard.messages[index].clone();
+        let filtered = guard
+            .filtered
+            .as_ref()
+            .map_or_else(|| raw.clone(), |f| f[index].clone());
+        Some([raw, filtered])
     }
 
     /// Replace only the addressed row, and never interpret supplied text as
@@ -316,45 +439,78 @@ impl SignText {
         if index >= Self::LINES {
             return false;
         }
-        let mut raw = self
-            .messages
+        let mut guard = self
+            .lines
+            .get_or_init(|| Box::new(Mutex::new(SignMessages::empty())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut filtered = self
-            .filtered_messages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if raw[index].as_ref() != expected[0] || filtered[index].as_ref() != expected[1] {
+        let cur_raw = guard.messages[index].as_ref();
+        let cur_filtered = guard
+            .filtered
+            .as_ref()
+            .map_or(cur_raw, |f| f[index].as_ref());
+        if cur_raw != expected[0] || cur_filtered != expected[1] {
             return false;
         }
         let message = component_to_json(&TextComponent::text(replacement.to_owned()));
-        raw[index] = message.clone();
-        filtered[index] = message;
+        if let Some(filtered) = guard.filtered.as_mut() {
+            filtered[index] = message.clone();
+            guard.messages[index] = message;
+            if *filtered == guard.messages {
+                guard.filtered = None;
+            }
+        } else {
+            guard.messages[index] = message;
+        }
         true
     }
 
     #[must_use]
     pub fn get_messages(&self, should_filter: bool) -> [Box<str>; 4] {
-        let lock = if should_filter {
-            self.filtered_messages.lock()
-        } else {
-            self.messages.lock()
+        let Some(lock) = self.lines.get() else {
+            return Self::empty_messages();
         };
-        lock.unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.lines(should_filter).clone()
+    }
+
+    #[must_use]
+    pub fn all_messages(&self, predicate: impl Fn(&str) -> bool) -> bool {
+        let Some(lock) = self.lines.get() else {
+            return predicate("");
+        };
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.messages.iter().all(|msg| predicate(msg))
     }
 
     /// Returns whether any line has visible text content.
     #[must_use]
     pub fn has_message(&self, should_filter: bool) -> bool {
-        let messages = self.get_messages(should_filter);
-        messages.iter().any(|msg| message_has_text(msg))
+        let Some(lock) = self.lines.get() else {
+            return false;
+        };
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .lines(should_filter)
+            .iter()
+            .any(|msg| message_has_text(msg))
     }
 
     #[must_use]
     pub fn has_any_click_commands(&self, should_filter: bool) -> bool {
-        let messages = self.get_messages(should_filter);
-        for msg in &messages {
+        let Some(lock) = self.lines.get() else {
+            return false;
+        };
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for msg in guard.lines(should_filter) {
             if msg.is_empty() || !msg.starts_with('{') {
                 continue;
             }
@@ -373,17 +529,13 @@ impl SignText {
     /// matching `SignBlockEntity#updateMessages`. A submitted line must never keep
     /// the component syntax the client typed, because that could carry a click event.
     pub fn set_client_messages(&self, messages: &[Box<str>; 4]) {
-        let mut raw = self
-            .messages
+        let mut guard = self
+            .lines
+            .get_or_init(|| Box::new(Mutex::new(SignMessages::empty())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let new_messages = std::array::from_fn(|i| literal_message(&messages[i], &raw[i]));
-        let mut filtered = self
-            .filtered_messages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        raw.clone_from(&new_messages);
-        *filtered = new_messages;
+        guard.messages = std::array::from_fn(|i| literal_message(&messages[i], &guard.messages[i]));
+        guard.filtered = None;
     }
 }
 
@@ -416,21 +568,21 @@ impl BlockEntity for SignBlockEntity {
             back_text,
             is_waxed: AtomicBool::new(is_waxed),
             allow_op_features: AtomicBool::new(allow_op_features),
-            currently_editing_player: Arc::new(Mutex::new(None)),
+            currently_editing_player: SignEditorSlot::new(),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put("front_text", self.front_text.clone());
-        nbt.put("back_text", self.back_text.clone());
+        nbt.put("front_text", self.front_text.to_nbt_tag());
+        nbt.put("back_text", self.back_text.to_nbt_tag());
         nbt.put_bool("is_waxed", self.is_waxed.load(Ordering::Relaxed));
         write_allow_op_features(nbt, &self.allow_op_features);
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put("front_text", self.front_text.clone());
-        nbt.put("back_text", self.back_text.clone());
+        nbt.put("front_text", self.front_text.to_nbt_tag());
+        nbt.put("back_text", self.back_text.to_nbt_tag());
         nbt.put_bool("is_waxed", self.is_waxed.load(Ordering::Relaxed));
         write_allow_op_features(&mut nbt, &self.allow_op_features);
         Some(nbt)
@@ -555,7 +707,7 @@ impl SignBlockEntity {
             } else {
                 SignText::from_messages(messages)
             },
-            currently_editing_player: Arc::new(Mutex::new(None)),
+            currently_editing_player: SignEditorSlot::new(),
         }
     }
 
@@ -567,7 +719,7 @@ impl SignBlockEntity {
             allow_op_features: AtomicBool::new(false),
             front_text: SignText::default(),
             back_text: SignText::default(),
-            currently_editing_player: Arc::new(Mutex::new(None)),
+            currently_editing_player: SignEditorSlot::new(),
         }
     }
 }
@@ -632,7 +784,7 @@ impl<'a> SignEntityRef<'a> {
     }
 
     #[must_use]
-    pub const fn currently_editing_player(&self) -> &'a Arc<Mutex<Option<uuid::Uuid>>> {
+    pub const fn currently_editing_player(&self) -> &'a SignEditorSlot {
         match self {
             Self::Sign(s) => &s.currently_editing_player,
             Self::Hanging(s) => &s.currently_editing_player,
@@ -667,10 +819,9 @@ impl<'a> SignEntityRef<'a> {
             return false;
         }
 
-        let mut editor = self
-            .currently_editing_player()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut editor) = self.currently_editing_player().lock_if_initialized() else {
+            return false;
+        };
         if *editor != Some(player.gameprofile.id) {
             return false;
         }

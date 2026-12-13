@@ -1,13 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::BlockEntity;
-use crate::block::entities::sign::Text;
+use crate::block::entities::sign::{SignEditorSlot, Text};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
 
 pub struct HangingSignBlockEntity {
     pub front_text: Text,
@@ -15,7 +11,7 @@ pub struct HangingSignBlockEntity {
     pub is_waxed: AtomicBool,
     pub allow_op_features: AtomicBool,
     position: BlockPos,
-    pub currently_editing_player: Arc<Mutex<Option<uuid::Uuid>>>,
+    pub currently_editing_player: SignEditorSlot,
 }
 
 impl BlockEntity for HangingSignBlockEntity {
@@ -47,21 +43,21 @@ impl BlockEntity for HangingSignBlockEntity {
             back_text,
             is_waxed: AtomicBool::new(is_waxed),
             allow_op_features: AtomicBool::new(allow_op_features),
-            currently_editing_player: Arc::new(Mutex::new(None)),
+            currently_editing_player: SignEditorSlot::new(),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put("front_text", self.front_text.clone());
-        nbt.put("back_text", self.back_text.clone());
+        nbt.put("front_text", self.front_text.to_nbt_tag());
+        nbt.put("back_text", self.back_text.to_nbt_tag());
         nbt.put_bool("is_waxed", self.is_waxed.load(Ordering::Relaxed));
         crate::block::entities::sign::write_allow_op_features(nbt, &self.allow_op_features);
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put("front_text", self.front_text.clone());
-        nbt.put("back_text", self.back_text.clone());
+        nbt.put("front_text", self.front_text.to_nbt_tag());
+        nbt.put("back_text", self.back_text.to_nbt_tag());
         nbt.put_bool("is_waxed", self.is_waxed.load(Ordering::Relaxed));
         crate::block::entities::sign::write_allow_op_features(&mut nbt, &self.allow_op_features);
         Some(nbt)
@@ -123,7 +119,7 @@ impl HangingSignBlockEntity {
             } else {
                 Text::from_messages(messages)
             },
-            currently_editing_player: Arc::new(Mutex::new(None)),
+            currently_editing_player: SignEditorSlot::new(),
         }
     }
     #[must_use]
@@ -134,7 +130,7 @@ impl HangingSignBlockEntity {
             allow_op_features: AtomicBool::new(false),
             front_text: Text::default(),
             back_text: Text::default(),
-            currently_editing_player: Arc::new(Mutex::new(None)),
+            currently_editing_player: SignEditorSlot::new(),
         }
     }
 }

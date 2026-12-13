@@ -3406,10 +3406,7 @@ impl Player {
         sign_entity
             .get_text(is_front_text)
             .set_client_messages(&lines.map(Box::<str>::from));
-        *sign_entity
-            .currently_editing_player()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        sign_entity.currently_editing_player().set(None);
         world.update_block_entity(&block_entity);
     }
 
@@ -3433,10 +3430,8 @@ impl Player {
             && let Some(sign) =
                 crate::block::entities::sign::SignEntityRef::from_block_entity(&*block_entity)
         {
-            *sign
-                .currently_editing_player()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.gameprofile.id);
+            sign.currently_editing_player()
+                .set(Some(self.gameprofile.id));
         }
         self.try_enqueue_packet_editioned(
             &COpenSignEditor::new(location, is_front_text),
