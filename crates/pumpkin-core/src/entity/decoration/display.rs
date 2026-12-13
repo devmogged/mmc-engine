@@ -407,7 +407,6 @@ impl DisplayEntity {
         );
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn write_display_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_int(
             "interpolation_duration",
@@ -489,7 +488,6 @@ impl DisplayEntity {
         nbt.put("transformation", NbtTag::Compound(transform));
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn read_display_nbt(&self, nbt: &NbtCompound) {
         if let Some(dur) = nbt.get_int("interpolation_duration") {
             self.interpolation_duration.store(dur, Ordering::Relaxed);
