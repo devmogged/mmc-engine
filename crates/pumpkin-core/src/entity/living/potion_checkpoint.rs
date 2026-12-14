@@ -505,10 +505,12 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let has_effects = !active_effects.is_empty();
         *shadow
             .active_effects
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = active_effects;
+        shadow.set_has_active_effects(has_effects);
         let hidden_effects = self.cold_lock().map(|cold| cold.hidden_effects.clone());
         if let Some(hidden_effects) = hidden_effects
             && !hidden_effects.is_empty()

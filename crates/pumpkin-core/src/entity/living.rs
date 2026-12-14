@@ -447,6 +447,22 @@ impl LivingEntity {
     const COLD_HURT_BY_PLAYER: u8 = 1 << 2;
     const COLD_IMPULSE: u8 = 1 << 3;
     const COLD_AUTO_SPIN: u8 = 1 << 4;
+    const COLD_ACTIVE_EFFECTS: u8 = 1 << 5;
+
+    #[must_use]
+    pub fn has_active_effects(&self) -> bool {
+        (self.cold_active.load(Ordering::Acquire) & Self::COLD_ACTIVE_EFFECTS) != 0
+    }
+
+    pub(crate) fn set_has_active_effects(&self, has_effects: bool) {
+        if has_effects {
+            self.cold_active
+                .fetch_or(Self::COLD_ACTIVE_EFFECTS, Ordering::Release);
+        } else {
+            self.cold_active
+                .fetch_and(!Self::COLD_ACTIVE_EFFECTS, Ordering::Release);
+        }
+    }
 
     #[must_use]
     pub fn is_auto_spin_attack(&self) -> bool {
@@ -1928,6 +1944,9 @@ impl LivingEntity {
     }
 
     fn clear_effects_matching(&self, predicate: impl Fn(&StatusEffect) -> bool) {
+        if !self.has_active_effects() {
+            return;
+        }
         // Clear active effects and reset modified attributes
         let effects_to_remove: Vec<_> = {
             let lock = self
@@ -2067,6 +2086,7 @@ impl LivingEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(current) = effects.get_mut(&effect.effect_type) else {
             effects.insert(effect.effect_type, effect.clone());
+            self.set_has_active_effects(true);
             return MergedEffect {
                 active: effect,
                 changed: true,
@@ -2258,7 +2278,11 @@ impl LivingEntity {
             if let Some(mut cold) = self.cold_lock() {
                 cold.hidden_effects.remove(&effect_type);
             }
-            active.remove(&effect_type).is_some()
+            let removed = active.remove(&effect_type).is_some();
+            if active.is_empty() {
+                self.set_has_active_effects(false);
+            }
+            removed
         };
 
         // Broadcast effect removal
@@ -2327,6 +2351,9 @@ impl LivingEntity {
     }
 
     pub fn has_effect(&self, effect: &'static StatusEffect) -> bool {
+        if !self.has_active_effects() {
+            return false;
+        }
         self.active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2334,6 +2361,9 @@ impl LivingEntity {
     }
 
     pub fn get_effect(&self, effect: &'static StatusEffect) -> Option<Effect> {
+        if !self.has_active_effects() {
+            return None;
+        }
         self.active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3959,6 +3989,9 @@ impl LivingEntity {
     }
 
     fn tick_effects(&self, caller: Option<&dyn EntityBase>) {
+        if !self.has_active_effects() {
+            return;
+        }
         let effect_types: Vec<&'static StatusEffect> = {
             let Ok(effects) = self.active_effects.try_lock() else {
                 return;
@@ -4710,6 +4743,9 @@ impl LivingEntity {
     }
 
     fn write_effects_nbt(&self, nbt: &mut NbtCompound) {
+        if !self.has_active_effects() {
+            return;
+        }
         let effects_vec: Vec<(Effect, Vec<Effect>)> = {
             let effects = self
                 .active_effects
@@ -4774,6 +4810,7 @@ impl LivingEntity {
             }
             active_effects.insert(effect.effect_type, effect);
         }
+        self.set_has_active_effects(!active_effects.is_empty());
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
         let restored_custom: Vec<_> = active_effects
@@ -6470,6 +6507,9 @@ impl LivingEntity {
 
     // Snapshot before consulting datapacks; don't hold the effects lock across that lookup.
     fn active_effect_types(&self) -> Vec<&'static StatusEffect> {
+        if !self.has_active_effects() {
+            return Vec::new();
+        }
         self.active_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

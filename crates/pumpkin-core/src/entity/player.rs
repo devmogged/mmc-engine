@@ -8085,6 +8085,9 @@ impl Player {
     }
 
     pub fn get_active_effects(&self) -> Vec<Effect> {
+        if !self.living_entity.has_active_effects() {
+            return Vec::new();
+        }
         let effects = self
             .living_entity
             .active_effects
@@ -8107,6 +8110,9 @@ impl Player {
     }
 
     pub fn send_active_effects(&self) {
+        if !self.living_entity.has_active_effects() {
+            return;
+        }
         let effects: Vec<_> = self
             .living_entity
             .active_effects
@@ -8155,6 +8161,9 @@ impl Player {
     }
 
     pub fn remove_all_effects(&self) -> bool {
+        if !self.living_entity.has_active_effects() {
+            return false;
+        }
         let mut succeeded = false;
         let mut effect_list = vec![];
         let effects: Vec<_> = self

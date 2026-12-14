@@ -88,6 +88,9 @@ pub fn allows_full_hunger_food_use(effect: &StatusEffect) -> bool {
 }
 
 pub(crate) fn permits_full_hunger_food_use(entity: &LivingEntity) -> bool {
+    if !entity.has_active_effects() {
+        return false;
+    }
     let Some(effects) = ALWAYS_EAT_EFFECTS.get() else {
         return false;
     };
