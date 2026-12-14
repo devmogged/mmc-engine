@@ -106,8 +106,9 @@ fn is_unit_cube(
 }
 
 /// Returns whether the companion needs a logical state id for `state`.
-/// Full-cube custom blocks on full-cube carriers (other than custom chests) are omitted from
-/// `logical_block_shapes.json` and `chest_materials.json`, so sending them has no effect.
+/// Full-cube custom blocks on full-cube carriers (other than custom chests and logical-model
+/// overflow states) are omitted from `logical_block_shapes.json` and `chest_materials.json`,
+/// so sending them has no effect.
 fn needs_logical_identity(state: BlockStateId) -> bool {
     if state.is_vanilla() {
         return false;
@@ -115,10 +116,16 @@ fn needs_logical_identity(state: BlockStateId) -> bool {
     let Some(entry) = pumpkin_data::content::state(state.as_u32()) else {
         return true;
     };
-    if matches!(
-        entry.entity,
-        Some("minecraft:chest" | "minecraft:trapped_chest")
-    ) {
+    entry_needs_logical_identity(entry)
+}
+
+fn entry_needs_logical_identity(entry: &pumpkin_data::content::StateEntry) -> bool {
+    if entry.logical_model
+        || matches!(
+            entry.entity,
+            Some("minecraft:chest" | "minecraft:trapped_chest")
+        )
+    {
         return true;
     }
     let s = entry.state;
@@ -217,5 +224,40 @@ pub fn send_snapshot(client: &JavaClient, snapshot: &SectionSnapshot) {
     if client.logical_shapes {
         let data = snapshot.wire_data(client.logical_shape_runs);
         client.try_send_packet(&CCustomPayload::new(CHANNEL, data));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use pumpkin_data::{Block, content::StateEntry};
+
+    use super::entry_needs_logical_identity;
+
+    #[test]
+    fn logical_model_full_cube_on_full_cube_carrier_sends_logical_identity() {
+        let mut entry = StateEntry {
+            state: Block::STONE.default_state,
+            physical_state: Block::STONE.default_state.id,
+            face_support: None,
+            sound_profile: None,
+            comparator_output: None,
+            water_fill: None,
+            connections: None,
+            block: &Block::STONE,
+            carrier: Block::NOTE_BLOCK.default_state.id,
+            block_display_carrier: None,
+            logical_model: false,
+            scaffolding: None,
+            pane: false,
+            properties: Arc::new(BTreeMap::new()),
+            entity: None,
+            shape: Arc::from([]),
+            outline_shape: None,
+        };
+        assert!(!entry_needs_logical_identity(&entry));
+        entry.logical_model = true;
+        assert!(entry_needs_logical_identity(&entry));
     }
 }

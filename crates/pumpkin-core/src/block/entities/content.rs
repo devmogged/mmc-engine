@@ -207,6 +207,10 @@ impl BlockEntity for ContentBlockEntity {
         self.id
     }
 
+    fn may_tick(&self) -> bool {
+        false
+    }
+
     fn get_position(&self) -> BlockPos {
         self.position
     }

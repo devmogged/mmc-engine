@@ -747,6 +747,10 @@ pub struct World {
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    /// Subset of `block_entities` whose `may_tick()` is true, avoiding per-tick scans over
+    /// non-ticking `ContentBlockEntity` instances placed by mods.
+    pub(crate) tickable_block_entities:
+        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
@@ -1314,6 +1318,7 @@ impl World {
             server,
             plugin_event_flags: std::sync::OnceLock::new(),
             block_entities: DashMap::with_hasher(FxBuildHasher),
+            tickable_block_entities: DashMap::with_hasher(FxBuildHasher),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::with_hasher(FxBuildHasher),
@@ -3857,10 +3862,10 @@ impl World {
         self.entity_tracker.update_all(self);
 
         let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
-        let be_chunks = self.block_entities.len();
+        let be_chunks = self.tickable_block_entities.len();
         if be_chunks > 0 {
             if be_chunks < active_chunks.len() {
-                for chunk_block_entities in &self.block_entities {
+                for chunk_block_entities in &self.tickable_block_entities {
                     if active_chunks.contains(chunk_block_entities.key()) {
                         for be in chunk_block_entities.values() {
                             if be.needs_tick() {
@@ -3871,7 +3876,8 @@ impl World {
                 }
             } else {
                 for chunk_pos in active_chunks.iter() {
-                    if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
+                    if let Some(chunk_block_entities) = self.tickable_block_entities.get(chunk_pos)
+                    {
                         for be in chunk_block_entities.values() {
                             if be.needs_tick() {
                                 block_entities.push(Arc::clone(be));
@@ -10024,6 +10030,7 @@ impl World {
 
         for chunk_pos in &chunks_set {
             self.save_block_entities(*chunk_pos);
+            self.tickable_block_entities.remove(chunk_pos);
             if let Some((_, entities)) = self.block_entities.remove_if(chunk_pos, |_, entities| {
                 for position in entities.keys() {
                     self.clear_block_entity_metadata(position);
@@ -12618,6 +12625,7 @@ impl World {
                 if let Some(next) = &next {
                     entities.insert(*pos, next.clone());
                 }
+                self.sync_tickable_block_entity(chunk_pos, *pos, next.as_ref());
                 self.clear_block_entity_metadata(pos);
                 if let Some(saved) = replacement {
                     let mut saved = saved.clone();
@@ -12713,6 +12721,7 @@ impl World {
                     return false;
                 }
                 entities.insert(*pos, next.clone());
+                self.track_tickable_block_entity(chunk_pos, *pos, &next);
                 self.clear_block_entity_metadata(pos);
                 let mut saved = saved.clone();
                 self.copy_block_entity_metadata(pos, &mut saved);
@@ -12837,6 +12846,7 @@ impl World {
                     .entry(chunk_pos)
                     .or_default()
                     .insert(*block_pos, entity.clone());
+                self.track_tickable_block_entity(chunk_pos, *block_pos, &entity);
                 Some((entity, true))
             })
             .flatten()?;
@@ -12953,6 +12963,7 @@ impl World {
                     }
                 }
                 entities.insert(block_pos, block_entity.clone());
+                self.track_tickable_block_entity(chunk_pos, block_pos, block_entity);
                 if let Some(mut saved) = full_nbt {
                     self.copy_block_entity_metadata(&block_pos, &mut saved);
                     pending.insert(block_pos, saved);
@@ -12976,6 +12987,7 @@ impl World {
                 }
             }
             entities.insert(block_pos, block_entity.clone());
+            self.track_tickable_block_entity(chunk_pos, block_pos, block_entity);
         }
 
         if let Some(nbt) = block_entity_nbt
@@ -13023,6 +13035,46 @@ impl World {
         }
     }
 
+    pub(crate) fn sync_tickable_block_entity(
+        &self,
+        chunk_pos: Vector2<i32>,
+        pos: BlockPos,
+        entity: Option<&Arc<dyn BlockEntity>>,
+    ) {
+        if let Some(entity) = entity {
+            self.track_tickable_block_entity(chunk_pos, pos, entity);
+        } else {
+            self.untrack_tickable_block_entity(chunk_pos, &pos);
+        }
+    }
+
+    pub(crate) fn track_tickable_block_entity(
+        &self,
+        chunk_pos: Vector2<i32>,
+        pos: BlockPos,
+        entity: &Arc<dyn BlockEntity>,
+    ) {
+        if entity.may_tick() {
+            self.tickable_block_entities
+                .entry(chunk_pos)
+                .or_default()
+                .insert(pos, Arc::clone(entity));
+        } else {
+            self.untrack_tickable_block_entity(chunk_pos, &pos);
+        }
+    }
+
+    pub(crate) fn untrack_tickable_block_entity(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
+        let became_empty = self
+            .tickable_block_entities
+            .get_mut(&chunk_pos)
+            .is_some_and(|mut entities| entities.remove(pos).is_some() && entities.is_empty());
+        if became_empty {
+            self.tickable_block_entities
+                .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+        }
+    }
+
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
         let _mutation = self.block_mutation();
         if self
@@ -13049,6 +13101,9 @@ impl World {
             if became_empty {
                 self.block_entities
                     .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+            }
+            if removed {
+                self.untrack_tickable_block_entity(chunk_pos, block_pos);
             }
             removed
         };

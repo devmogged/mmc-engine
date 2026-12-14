@@ -527,6 +527,8 @@ impl BlockCellCheckpoint<'_> {
                 return false;
             }
             entities.remove(&self.position);
+            self.world
+                .sync_tickable_block_entity(chunk_pos, self.position, next.as_ref());
             if let Some(next) = next {
                 entities.insert(self.position, next);
             }

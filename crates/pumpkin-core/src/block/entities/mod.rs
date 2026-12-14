@@ -89,6 +89,11 @@ pub trait BlockEntity: Any + Send + Sync {
     fn needs_tick(&self) -> bool {
         self.is_comparator_dirty()
     }
+    /// Returns `false` when this block entity type can never return `true` from
+    /// [`Self::needs_tick`], so `World` can exclude it from the per-tick block entity index.
+    fn may_tick(&self) -> bool {
+        true
+    }
     /// Returns `false` for transient block entities (such as moving pistons without a
     /// carried container) whose NBT does not need to be eagerly serialized into
     /// `ChunkData::pending_block_entities` on placement. Chunk saves and unloads still

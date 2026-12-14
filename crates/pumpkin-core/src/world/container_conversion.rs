@@ -341,7 +341,9 @@ pub fn populated(
             if let Some(weak) = world.weak_self() {
                 entity.set_world(weak);
             }
-            entities.insert(pos, Arc::new(entity));
+            let entity: Arc<dyn BlockEntity> = Arc::new(entity);
+            entities.insert(pos, Arc::clone(&entity));
+            world.track_tickable_block_entity(chunk_pos, pos, &entity);
             pending.insert(pos, data);
             world.clear_block_entity_metadata(&pos);
             chunk.mark_dirty(true);
@@ -651,6 +653,7 @@ fn replace(
             // State CAS rejects changed blocks. Pending and entity-map locks prevent
             // a lazy materialization or snapshot from observing the intermediate.
             entities.insert(pos, entity.clone());
+            world.track_tickable_block_entity(chunk_pos, pos, &entity);
             pending.insert(pos, data.clone());
             world.clear_block_entity_metadata(&pos);
             chunk.mark_dirty(true);
