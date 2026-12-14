@@ -1,16 +1,16 @@
 use std::cell::RefCell;
 
 use pumpkin_util::math::vector3::Vector3;
-use rustc_hash::FxHashMap;
 
 use crate::entity::ai::pathfinder::node::PathType;
 
-const CACHE_SIZE: usize = 4096;
-const CACHE_MASK: usize = CACHE_SIZE - 1;
-const MAX_RETAINED_OVERFLOW_CAP: usize = 512;
+/// 16x8x16 = 2048 entries x 16 bytes = 32 KiB, sized to stay resident in L1D cache.
+/// Using spatial coordinates directly preserves locality across the 24-neighbor scans in
+/// `get_node_type_from_neighbors` (consecutive `z` neighbors share a 64-byte cache line)
+/// and guarantees zero collisions inside any 16x8x16 neighborhood.
+const CACHE_SIZE: usize = 2048;
 
 #[derive(Debug, Clone, Copy)]
-#[repr(C)]
 struct CacheEntry {
     key: i64,
     stamp: u32,
@@ -27,7 +27,6 @@ impl CacheEntry {
 
 struct PooledBuffers {
     entries: Vec<CacheEntry>,
-    overflow_cache: FxHashMap<Vector3<i32>, PathType>,
     generation: u32,
 }
 
@@ -35,13 +34,12 @@ thread_local! {
     static TLS_CACHE_POOL: RefCell<Option<PooledBuffers>> = const { RefCell::new(None) };
 }
 
-/// Direct-mapped path-type cache backed by a small generation-stamped buffer pool.
+/// Direct-mapped 3D spatial path-type cache backed by a generation-stamped TLS buffer pool.
 /// Acquiring a cache reuses existing buffers with O(1) generation bump (zero heap alloc / memset).
 #[derive(Debug, Clone)]
 pub struct PathTypeCache {
     entries: Vec<CacheEntry>,
     generation: u32,
-    overflow_cache: FxHashMap<Vector3<i32>, PathType>,
 }
 
 impl PathTypeCache {
@@ -54,93 +52,65 @@ impl PathTypeCache {
                 buf.entries.fill(CacheEntry::EMPTY);
                 buf.generation = 1;
             }
-            buf.overflow_cache.clear();
             Self {
                 entries: buf.entries,
                 generation: buf.generation,
-                overflow_cache: buf.overflow_cache,
             }
         } else {
             Self {
                 entries: vec![CacheEntry::EMPTY; CACHE_SIZE],
                 generation: 1,
-                overflow_cache: FxHashMap::default(),
             }
         }
     }
 
+    #[inline]
     pub fn get_or_compute<F>(&mut self, pos: Vector3<i32>, compute_fn: F) -> PathType
     where
         F: FnOnce() -> PathType,
     {
         let key = Self::position_to_key(pos);
-        let index = Self::key_to_index(key);
+        let index = Self::pos_to_index(pos);
 
-        if let Some(cached_type) = self.get_from_array(index, key) {
-            return cached_type;
-        }
-
-        if !self.overflow_cache.is_empty()
-            && let Some(&cached_type) = self.overflow_cache.get(&pos)
-        {
-            return cached_type;
+        let entry = self.entries[index];
+        if entry.stamp == self.generation && entry.key == key {
+            return entry.path_type;
         }
 
         let path_type = compute_fn();
-        self.insert_internal(pos, key, index, path_type);
+        let slot = &mut self.entries[index];
+        slot.key = key;
+        slot.stamp = self.generation;
+        slot.path_type = path_type;
         path_type
     }
 
+    #[inline]
     #[must_use]
     pub fn get(&self, pos: Vector3<i32>) -> Option<PathType> {
         let key = Self::position_to_key(pos);
-        let index = Self::key_to_index(key);
-
-        if let Some(cached_type) = self.get_from_array(index, key) {
-            return Some(cached_type);
-        }
-
-        if self.overflow_cache.is_empty() {
-            return None;
-        }
-
-        self.overflow_cache.get(&pos).copied()
-    }
-
-    pub fn insert(&mut self, pos: Vector3<i32>, path_type: PathType) {
-        let key = Self::position_to_key(pos);
-        let index = Self::key_to_index(key);
-        self.insert_internal(pos, key, index, path_type);
-    }
-
-    fn insert_internal(&mut self, pos: Vector3<i32>, key: i64, index: usize, path_type: PathType) {
-        let entry = &mut self.entries[index];
-        if entry.stamp != self.generation || entry.key != key {
-            entry.key = key;
-            entry.stamp = self.generation;
-            entry.path_type = path_type;
-        } else {
-            self.overflow_cache.insert(pos, path_type);
-        }
-    }
-
-    #[inline]
-    fn get_from_array(&self, index: usize, key: i64) -> Option<PathType> {
+        let index = Self::pos_to_index(pos);
         let entry = self.entries[index];
         (entry.stamp == self.generation && entry.key == key).then_some(entry.path_type)
     }
 
+    #[inline]
+    pub fn insert(&mut self, pos: Vector3<i32>, path_type: PathType) {
+        let key = Self::position_to_key(pos);
+        let index = Self::pos_to_index(pos);
+        let slot = &mut self.entries[index];
+        slot.key = key;
+        slot.stamp = self.generation;
+        slot.path_type = path_type;
+    }
+
+    #[inline]
     pub fn invalidate(&mut self, pos: Vector3<i32>) {
         let key = Self::position_to_key(pos);
-        let index = Self::key_to_index(key);
-
-        let entry = &mut self.entries[index];
-        if entry.stamp == self.generation && entry.key == key {
-            entry.stamp = 0;
-        }
-
-        if !self.overflow_cache.is_empty() {
-            self.overflow_cache.remove(&pos);
+        let index = Self::pos_to_index(pos);
+        let slot = &mut self.entries[index];
+        if slot.stamp == self.generation && slot.key == key {
+            slot.stamp = 0;
         }
     }
 
@@ -150,30 +120,18 @@ impl PathTypeCache {
             self.entries.fill(CacheEntry::EMPTY);
             self.generation = 1;
         }
-        self.overflow_cache.clear();
     }
 
     #[inline]
-    fn position_to_key(pos: Vector3<i32>) -> i64 {
-        ((i64::from(pos.x) & 0x03FF_FFFF) << 38)
-            | ((i64::from(pos.z) & 0x03FF_FFFF) << 12)
-            | (i64::from(pos.y) & 0xFFF)
+    const fn position_to_key(pos: Vector3<i32>) -> i64 {
+        (((pos.x as i64) & 0x03FF_FFFF) << 38)
+            | (((pos.z as i64) & 0x03FF_FFFF) << 12)
+            | ((pos.y as i64) & 0xFFF)
     }
 
     #[inline]
-    const fn key_to_index(key: i64) -> usize {
-        let hash = Self::hash_long(key);
-        (hash as usize) & CACHE_MASK
-    }
-
-    #[inline]
-    const fn hash_long(mut x: i64) -> i64 {
-        x ^= x >> 32;
-        x = x.wrapping_mul(0xd6e8_feb8_6659_fd93u64 as i64);
-        x ^= x >> 32;
-        x = x.wrapping_mul(0xd6e8_feb8_6659_fd93u64 as i64);
-        x ^= x >> 32;
-        x
+    const fn pos_to_index(pos: Vector3<i32>) -> usize {
+        (((pos.y as usize) & 7) << 8) | (((pos.x as usize) & 15) << 4) | ((pos.z as usize) & 15)
     }
 }
 
@@ -189,19 +147,62 @@ impl Drop for PathTypeCache {
             let _ = TLS_CACHE_POOL.try_with(|cell| {
                 let mut slot = cell.borrow_mut();
                 if slot.is_none() {
-                    let mut overflow = std::mem::take(&mut self.overflow_cache);
-                    if overflow.capacity() > MAX_RETAINED_OVERFLOW_CAP {
-                        overflow = FxHashMap::default();
-                    } else {
-                        overflow.clear();
-                    }
                     *slot = Some(PooledBuffers {
                         entries: std::mem::take(&mut self.entries),
-                        overflow_cache: overflow,
                         generation: self.generation,
                     });
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spatial_cache_hit_invalidate_clear_and_overwrite() {
+        let mut cache = PathTypeCache::new();
+        let p1 = Vector3::new(10, 64, -5);
+        assert_eq!(cache.get(p1), None);
+        assert_eq!(
+            cache.get_or_compute(p1, || PathType::Walkable),
+            PathType::Walkable
+        );
+        assert_eq!(cache.get(p1), Some(PathType::Walkable));
+        cache.insert(p1, PathType::Blocked);
+        assert_eq!(cache.get(p1), Some(PathType::Blocked));
+        cache.invalidate(p1);
+        assert_eq!(cache.get(p1), None);
+        for dy in 0..8 {
+            for dx in 0..16 {
+                for dz in 0..16 {
+                    let pt = if (dx + dy + dz) % 2 == 0 {
+                        PathType::Open
+                    } else {
+                        PathType::Blocked
+                    };
+                    cache.insert(Vector3::new(100 + dx, 60 + dy, -50 + dz), pt);
+                }
+            }
+        }
+        for dy in 0..8 {
+            for dx in 0..16 {
+                for dz in 0..16 {
+                    let expected = if (dx + dy + dz) % 2 == 0 {
+                        PathType::Open
+                    } else {
+                        PathType::Blocked
+                    };
+                    assert_eq!(
+                        cache.get(Vector3::new(100 + dx, 60 + dy, -50 + dz)),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+        cache.clear();
+        assert_eq!(cache.get(Vector3::new(100, 60, -50)), None);
     }
 }

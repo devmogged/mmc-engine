@@ -683,6 +683,7 @@ pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
     fluids: FxHashMap<u16, Arc<dyn FluidBehaviour>>,
+    land_path_types: std::sync::OnceLock<Box<[crate::entity::ai::pathfinder::node::PathType]>>,
 }
 
 impl Default for BlockRegistry {
@@ -691,6 +692,7 @@ impl Default for BlockRegistry {
             block_indices: [NO_BEHAVIOUR; pumpkin_data::BlockId::COUNT as usize],
             behaviours: Vec::new(),
             fluids: FxHashMap::default(),
+            land_path_types: std::sync::OnceLock::new(),
         }
     }
 }
@@ -1872,6 +1874,7 @@ impl BlockRegistry {
     }
     #[allow(clippy::expect_used)]
     pub fn register<T: BlockBehaviour + BlockMetadata + 'static>(&mut self, block: T) {
+        self.land_path_types.take();
         let ids = T::ids();
         let idx = u16::try_from(self.behaviours.len())
             .ok()
@@ -1884,6 +1887,7 @@ impl BlockRegistry {
     }
 
     pub fn register_fluid<T: FluidBehaviour + FluidMetadata + 'static>(&mut self, fluid: T) {
+        self.land_path_types.take();
         let ids = T::ids();
         let val = Arc::new(fluid);
         self.fluids.reserve(ids.len());
@@ -2630,6 +2634,35 @@ impl BlockRegistry {
                 PathComputationType::Land | PathComputationType::Air => !state.is_full_cube(),
             },
             |pumpkin_block| pumpkin_block.is_pathfindable(state, computation_type),
+        )
+    }
+
+    /// Returns the base land `PathType` for `state_id`, using a lazily built 1-byte-per-state
+    /// lookup table for all vanilla block states (avoiding repeated tag/fluid/behaviour dispatch).
+    #[inline]
+    #[must_use]
+    pub fn get_land_path_type(
+        &self,
+        state_id: BlockStateId,
+    ) -> crate::entity::ai::pathfinder::node::PathType {
+        if state_id.is_vanilla() {
+            let lut = self.land_path_types.get_or_init(|| {
+                let count = usize::from(BlockStateId::COUNT);
+                let mut table = Vec::with_capacity(count);
+                for raw in 0..BlockStateId::COUNT {
+                    let id = BlockStateId::new_or_air(raw);
+                    table.push(
+                        crate::entity::ai::pathfinder::pathfinding_context::compute_path_type_for_state(
+                            self, id,
+                        ),
+                    );
+                }
+                table.into_boxed_slice()
+            });
+            return lut[usize::from(state_id.as_u16())];
+        }
+        crate::entity::ai::pathfinder::pathfinding_context::compute_path_type_for_state(
+            self, state_id,
         )
     }
 }

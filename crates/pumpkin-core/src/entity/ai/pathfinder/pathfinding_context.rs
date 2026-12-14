@@ -1,11 +1,12 @@
 use pumpkin_data::{
-    Block, BlockState,
+    Block, BlockState, BlockStateId,
     fluid::Fluid,
     tag::{self, Taggable},
 };
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
 use crate::{
+    block::registry::BlockRegistry,
     entity::ai::pathfinder::{
         node::{Coordinate, PathComputationType, PathType},
         path_type_cache::PathTypeCache,
@@ -90,122 +91,24 @@ impl PathfindingContext {
         self.world.sea_level
     }
 
+    #[inline]
     pub fn get_path_type_from_state(&mut self, pos: Vector3<i32>) -> PathType {
-        if let Some(ref cache) = self.path_type_cache
-            && let Some(pt) = cache.get(pos)
-        {
-            return pt;
-        }
-
-        let pt = self.compute_path_type_from_state(pos);
-
         if let Some(ref mut cache) = self.path_type_cache {
-            cache.insert(pos, pt);
+            let world = &self.world;
+            return cache.get_or_compute(pos, || {
+                let state_id = world.get_block_state_id(&pos.as_blockpos());
+                world.block_registry.get_land_path_type(state_id)
+            });
         }
 
-        pt
+        self.compute_path_type_from_state(pos)
     }
 
+    #[inline]
     #[must_use]
     pub fn compute_path_type_from_state(&self, pos: Vector3<i32>) -> PathType {
-        let block_pos = pos.as_blockpos();
-        let state_id = self.world.get_block_state_id(&block_pos);
-        let block = Block::from_state_id(state_id);
-        let state = BlockState::from_id(state_id);
-
-        if state.is_air() {
-            return PathType::Open;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS)
-            || block.id == Block::LILY_PAD.id
-            || block.id == Block::BIG_DRIPLEAF.id
-        {
-            return PathType::Trapdoor;
-        }
-
-        if block.id == Block::POWDER_SNOW.id {
-            return PathType::PowderSnow;
-        }
-
-        if block.id == Block::CACTUS.id || block.id == Block::SWEET_BERRY_BUSH.id {
-            return PathType::DamageOther;
-        }
-
-        if block.id == Block::HONEY_BLOCK.id {
-            return PathType::StickyHoney;
-        }
-
-        if block.id == Block::COCOA.id {
-            return PathType::Cocoa;
-        }
-
-        if block.id == Block::WITHER_ROSE.id || block.id == Block::POINTED_DRIPSTONE.id {
-            return PathType::DamageCautious;
-        }
-
-        let fluid = Fluid::from_state_id(state_id);
-        if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_LAVA)) {
-            return PathType::Lava;
-        }
-
-        if block.id == Block::FIRE.id
-            || block.id == Block::SOUL_FIRE.id
-            || block.id == Block::MAGMA_BLOCK.id
-            || block.id == Block::CAMPFIRE.id
-            || block.id == Block::SOUL_CAMPFIRE.id
-            || block.id == Block::LAVA_CAULDRON.id
-        {
-            return PathType::DamageFire;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
-            if state.collision_shapes.is_empty() {
-                return PathType::DoorOpen;
-            }
-
-            return if block.id == Block::IRON_DOOR.id {
-                PathType::DoorIronClosed
-            } else {
-                PathType::DoorWoodClosed
-            };
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_RAILS) {
-            return PathType::Rail;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
-            return PathType::Leaves;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_FENCES)
-            || block.has_tag(&tag::Block::MINECRAFT_WALLS)
-        {
-            return PathType::Fence;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
-            return if state.collision_shapes.is_empty() {
-                if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
-                    PathType::Water
-                } else {
-                    PathType::Open
-                }
-            } else {
-                PathType::Fence
-            };
-        }
-
-        if !self.is_pathfindable(&block_pos, PathComputationType::Land) {
-            return PathType::Blocked;
-        }
-
-        if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
-            return PathType::Water;
-        }
-
-        PathType::Open
+        let state_id = self.world.get_block_state_id(&pos.as_blockpos());
+        self.world.block_registry.get_land_path_type(state_id)
     }
 
     pub fn get_land_node_type(&mut self, pos: Vector3<i32>) -> PathType {
@@ -370,6 +273,128 @@ impl Drop for PathfindingContext {
                     *slot = map;
                 }
             });
+        }
+    }
+}
+
+/// Pure block-state-to-`PathType` classification used to populate `BlockRegistry`'s
+/// vanilla land path-type LUT and handle custom (non-vanilla) block states.
+#[must_use]
+pub fn compute_path_type_for_state(
+    block_registry: &BlockRegistry,
+    state_id: BlockStateId,
+) -> PathType {
+    let block = Block::from_state_id(state_id);
+    let state = BlockState::from_id(state_id);
+
+    if state.is_air() {
+        return PathType::Open;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS)
+        || block.id == Block::LILY_PAD.id
+        || block.id == Block::BIG_DRIPLEAF.id
+    {
+        return PathType::Trapdoor;
+    }
+
+    if block.id == Block::POWDER_SNOW.id {
+        return PathType::PowderSnow;
+    }
+
+    if block.id == Block::CACTUS.id || block.id == Block::SWEET_BERRY_BUSH.id {
+        return PathType::DamageOther;
+    }
+
+    if block.id == Block::HONEY_BLOCK.id {
+        return PathType::StickyHoney;
+    }
+
+    if block.id == Block::COCOA.id {
+        return PathType::Cocoa;
+    }
+
+    if block.id == Block::WITHER_ROSE.id || block.id == Block::POINTED_DRIPSTONE.id {
+        return PathType::DamageCautious;
+    }
+
+    let fluid = Fluid::from_state_id(state_id);
+    if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_LAVA)) {
+        return PathType::Lava;
+    }
+
+    if block.id == Block::FIRE.id
+        || block.id == Block::SOUL_FIRE.id
+        || block.id == Block::MAGMA_BLOCK.id
+        || block.id == Block::CAMPFIRE.id
+        || block.id == Block::SOUL_CAMPFIRE.id
+        || block.id == Block::LAVA_CAULDRON.id
+    {
+        return PathType::DamageFire;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+        if state.collision_shapes.is_empty() {
+            return PathType::DoorOpen;
+        }
+
+        return if block.id == Block::IRON_DOOR.id {
+            PathType::DoorIronClosed
+        } else {
+            PathType::DoorWoodClosed
+        };
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_RAILS) {
+        return PathType::Rail;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
+        return PathType::Leaves;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_FENCES) || block.has_tag(&tag::Block::MINECRAFT_WALLS) {
+        return PathType::Fence;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
+        return if state.collision_shapes.is_empty() {
+            if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
+                PathType::Water
+            } else {
+                PathType::Open
+            }
+        } else {
+            PathType::Fence
+        };
+    }
+
+    if !block_registry.is_pathfindable(block, state, PathComputationType::Land) {
+        return PathType::Blocked;
+    }
+
+    if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
+        return PathType::Water;
+    }
+
+    PathType::Open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::registry::default_registry;
+
+    #[test]
+    fn land_path_type_lut_matches_uncached_for_all_vanilla_states() {
+        let registry = default_registry();
+        for raw in 0..BlockStateId::COUNT {
+            let state_id = BlockStateId::new_or_air(raw);
+            assert_eq!(
+                registry.get_land_path_type(state_id),
+                compute_path_type_for_state(&registry, state_id),
+                "mismatch at vanilla state_id {raw}"
+            );
         }
     }
 }
