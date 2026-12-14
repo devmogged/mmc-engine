@@ -200,6 +200,35 @@ impl RangeModel {
     }
 }
 
+const RECIP_TABLE_LEN: usize = 16_032;
+
+/// Precomputed 64-bit fixed-point reciprocals `ceil(2^64 / d)` for exact
+/// `u32` division `range / d` via `((u128::from(range) * u128::from(recip)) >> 64) as u32`.
+/// Exact for all `range <= u32::MAX` and `2 <= d < RECIP_TABLE_LEN` since
+/// `range * (d - 1) < 2^46 << 2^64`.
+static RECIP_U64: std::sync::LazyLock<Box<[u64; RECIP_TABLE_LEN]>> =
+    std::sync::LazyLock::new(|| {
+        let mut table = Box::new([0u64; RECIP_TABLE_LEN]);
+        let mut d = 2u128;
+        while d < RECIP_TABLE_LEN as u128 {
+            table[d as usize] = ((1u128 << 64).div_ceil(d)) as u64;
+            d += 1;
+        }
+        table
+    });
+
+#[inline]
+fn div_by_total(range: u32, tot: u32) -> u32 {
+    let idx = tot as usize;
+    if (2..RECIP_TABLE_LEN).contains(&idx) {
+        let q = ((u128::from(range) * u128::from(RECIP_U64[idx])) >> 64) as u32;
+        debug_assert_eq!(q, range / tot);
+        q
+    } else {
+        range / tot
+    }
+}
+
 struct RangeEncoder {
     low: u64,
     range: u32,
@@ -218,7 +247,7 @@ impl RangeEncoder {
             cache: 0,
             cache_size: 1,
             first: true,
-            out: Vec::new(),
+            out: Vec::with_capacity(4096),
             model: RangeModel::new(),
         }
     }
@@ -248,13 +277,23 @@ impl RangeEncoder {
     #[inline]
     fn encode(&mut self, ctx: usize, sym: usize) {
         let tot = u32::from(self.model.totals[ctx]);
-        let step = self.range / tot;
-        let mut cum = 0u32;
-        for &freq in self.model.freqs[ctx].iter().take(sym) {
-            cum += u32::from(freq);
+        let step = div_by_total(self.range, tot);
+        let freqs = &self.model.freqs[ctx];
+        if sym != 0 {
+            let cum = match sym {
+                1 => u32::from(freqs[0]),
+                2 => u32::from(freqs[0]) + u32::from(freqs[1]),
+                _ => {
+                    let mut c = 0u32;
+                    for &freq in freqs.iter().take(sym) {
+                        c += u32::from(freq);
+                    }
+                    c
+                }
+            };
+            self.low += u64::from(cum) * u64::from(step);
         }
-        self.low += u64::from(cum) * u64::from(step);
-        self.range = u32::from(self.model.freqs[ctx][sym]) * step;
+        self.range = u32::from(freqs[sym]) * step;
         while self.range < 0x0100_0000 {
             self.range <<= 8;
             self.shift_low();
@@ -307,7 +346,7 @@ impl<'a> RangeDecoder<'a> {
     #[inline]
     fn decode(&mut self, ctx: usize) -> usize {
         let tot = u32::from(self.model.totals[ctx]);
-        let step = self.range / tot;
+        let step = div_by_total(self.range, tot);
         let target = self.code.checked_div(step).map_or(0, |q| q.min(tot - 1));
         let a = ctx_arity(ctx);
         let mut cum = 0u32;
@@ -538,6 +577,7 @@ struct ColumnEncoder {
     hm_meta: BTreeMap<Vec<u8>, Vec<u8>>,
     hm_deltas: BTreeMap<Vec<u8>, Vec<u8>>,
     light_flags: BTreeMap<Vec<u8>, Vec<u8>>,
+    mtf_scratch: Vec<u16>,
 }
 
 impl ColumnEncoder {
@@ -811,7 +851,9 @@ impl ColumnEncoder {
 
     #[expect(clippy::too_many_lines)]
     fn encode_block_indices(&mut self, vals: &[u16], palette_len: usize) {
-        let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+        self.mtf_scratch.clear();
+        self.mtf_scratch.extend(0..palette_len as u16);
+        let mtf = &mut self.mtf_scratch;
         let mut is_lit = [0u8; 4096];
         let mut run = 0u32;
         let mut prev_rank_nz = 0usize;
@@ -906,19 +948,21 @@ impl ColumnEncoder {
             rc.encode(ctx, sym);
             if is_lit[i] != 0 {
                 let target = vals[i];
+                let excluded = usize::from(l >= 0)
+                    + usize::from(b >= 0 && b != l)
+                    + usize::from(d >= 0 && d != l && d != b);
+                let avail = palette_len - excluded;
                 let mut rank = 0usize;
                 let mut adj_rank = 0usize;
-                let mut avail = 0usize;
                 for (pos, &item) in mtf.iter().enumerate() {
-                    let it = i32::from(item);
-                    if it == l || it == b || it == d {
-                        continue;
-                    }
                     if item == target {
                         rank = pos;
-                        adj_rank = avail;
+                        break;
                     }
-                    avail += 1;
+                    let it = i32::from(item);
+                    if it != l && it != b && it != d {
+                        adj_rank += 1;
+                    }
                 }
                 if rank > 0 {
                     mtf.copy_within(0..rank, 1);
@@ -2606,4 +2650,48 @@ fn decode_chunk_bundle(
     }
 
     Ok(chunks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn div_by_total_is_exact_for_all_model_totals() {
+        let test_ranges = [
+            0x0100_0000u32,
+            0x0100_0001,
+            0x7FFF_FFFF,
+            0x8000_0000,
+            0xFFFF_FFFE,
+            u32::MAX,
+            0x1234_5678,
+            0xABCD_EF01,
+        ];
+        for tot in 2u32..=16_016 {
+            for &r in &test_ranges {
+                assert_eq!(div_by_total(r, tot), r / tot, "r={r:#x} tot={tot}");
+            }
+        }
+    }
+
+    #[test]
+    fn range_coder_round_trips_all_contexts() {
+        let mut enc = RangeEncoder::new();
+        let mut seq = Vec::new();
+        let mut state = 0x1234_5678u32;
+        for step in 0..4000usize {
+            let ctx = step % NUM_CTX;
+            let arity = ctx_arity(ctx);
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let sym = (state as usize) % arity;
+            enc.encode(ctx, sym);
+            seq.push((ctx, sym));
+        }
+        let bytes = enc.finish();
+        let mut dec = RangeDecoder::new(&bytes);
+        for (ctx, expected) in seq {
+            assert_eq!(dec.decode(ctx), expected);
+        }
+    }
 }
