@@ -855,6 +855,7 @@ impl ChunkSections {
     }
 
     /// Gets the given block in the chunk
+    #[inline]
     fn get_relative_block(
         &self,
         relative_x: usize,

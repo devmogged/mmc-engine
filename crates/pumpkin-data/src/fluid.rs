@@ -102,6 +102,22 @@ impl Fluid {
         }
     }
 
+    /// Fast check for whether `id` is a randomly ticking fluid (lava / flowing lava).
+    /// Avoids the `Fluid::EMPTY` match for air and the `family_id` lookup on vanilla states.
+    #[inline]
+    #[must_use]
+    pub fn is_random_ticking_fluid(id: BlockStateId) -> bool {
+        if id.is_vanilla() {
+            matches!(
+                Self::vanilla_from_state_id(id),
+                Some(fluid) if fluid.id == Self::LAVA.id || fluid.id == Self::FLOWING_LAVA.id
+            )
+        } else {
+            crate::content::fluid_at_state(id)
+                .is_some_and(|(fluid, _)| Self::same_fluid_type(fluid.id, Self::LAVA.id))
+        }
+    }
+
     #[must_use]
     pub fn same_fluid_type(a: u16, b: u16) -> bool {
         a == b || Self::family_id(a) == Self::family_id(b)
