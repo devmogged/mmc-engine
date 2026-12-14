@@ -1282,10 +1282,7 @@ impl World {
             navigating_mobs_map: DashMap::with_hasher(FxBuildHasher),
             navigating_mobs_dirty: std::sync::atomic::AtomicBool::new(false),
             navigating_mobs_snapshot: ArcSwap::from_pointee(Vec::new()),
-            game_event_listener_ids: dashmap::DashSet::with_hasher_and_shard_amount(
-                FxBuildHasher,
-                4,
-            ),
+            game_event_listener_ids: dashmap::DashSet::with_hasher(FxBuildHasher),
             has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
             collidable_entity_count: std::sync::atomic::AtomicUsize::new(0),
             entity_type_counts: (0..256)
