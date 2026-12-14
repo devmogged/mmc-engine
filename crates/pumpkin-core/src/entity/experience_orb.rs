@@ -777,14 +777,10 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn on_player_collision(&self, player: &Arc<Player>) {
         self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
-        let can_pickup = if let Ok(mut delay) = player.experience_pick_up_delay.try_lock()
-            && *delay == 0
-        {
-            *delay = 2;
-            true
-        } else {
-            false
-        };
+        let can_pickup = player
+            .experience_pick_up_delay
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok();
         if can_pickup
             && let Some(expected) = self.experience_snapshot()
             && self.try_debit(expected, u64::from(expected.0), || {

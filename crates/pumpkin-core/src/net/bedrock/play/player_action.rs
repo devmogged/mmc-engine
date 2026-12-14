@@ -32,13 +32,7 @@ impl BedrockClient {
                 let world = entity.world.load_full();
                 let (block, state) = world.get_block_and_state(&location);
 
-                if player.mining.load(Ordering::Relaxed)
-                    && *player
-                        .mining_pos
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        != location
-                {
+                if player.mining.load(Ordering::Relaxed) && player.mining_pos.load() != location {
                     player.stop_mining();
                 }
 
@@ -55,11 +49,7 @@ impl BedrockClient {
                     }
                 } else if !state.is_air() {
                     let starts_breaking = !player.mining.load(Ordering::Relaxed)
-                        || *player
-                            .mining_pos
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            != location;
+                        || player.mining_pos.load() != location;
                     if starts_breaking {
                         server
                             .block_registry
@@ -108,22 +98,17 @@ impl BedrockClient {
                             u8::try_from(packet.face.0).unwrap_or_default(),
                             Ordering::Relaxed,
                         );
-                        let mut mining_pos = player
-                            .mining_pos
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let progress = if starts_breaking {
                             player.start_mining_time.store(
                                 player.tick_counter.load(Ordering::Relaxed),
                                 Ordering::Relaxed,
                             );
                             player.mining.store(true, Ordering::Relaxed);
-                            *mining_pos = location;
+                            player.mining_pos.store(location);
                             (speed * 10.0) as i32
                         } else {
                             player.current_block_destroy_stage.load(Ordering::Relaxed)
                         };
-                        drop(mining_pos);
                         let old_speed = player
                             .current_block_breaking_speed
                             .swap(speed.to_bits(), Ordering::Relaxed);
@@ -167,11 +152,7 @@ impl BedrockClient {
                     let elapsed = player.tick_counter.load(Ordering::Relaxed)
                         - player.start_mining_time.load(Ordering::Relaxed)
                         + 1;
-                    let same_block = *player
-                        .mining_pos
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        == location;
+                    let same_block = player.mining_pos.load() == location;
                     if player.mining.load(Ordering::Relaxed)
                         && same_block
                         && speed * elapsed as f32 >= MIN_PREDICTED_BREAK_PROGRESS

@@ -148,10 +148,7 @@ impl JavaClient {
                             player
                                 .mining_face
                                 .store(player_action.face, Ordering::Relaxed);
-                            *player
-                                .mining_pos
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) = position;
+                            player.mining_pos.store(position);
                             let progress = (speed * 10.0) as i32;
                             player
                                 .current_block_breaking_speed
@@ -218,11 +215,7 @@ impl JavaClient {
                     let gamemode = player.gamemode.load();
                     // Vanilla STOP_DESTROY_BLOCK only applies to the current destroy target.
                     let is_mining_target = player.mining.load(Ordering::Relaxed)
-                        && *player
-                            .mining_pos
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            == location;
+                        && player.mining_pos.load() == location;
                     if !is_mining_target {
                         self.sync_block_state_to_client(&world, location);
                         self.update_sequence(player_action.sequence.0);
