@@ -378,7 +378,10 @@ fn custom_kind(state: BlockStateId) -> Option<&'static str> {
 
 fn valid_entity(state: BlockStateId, pos: BlockPos, entity: Option<&NbtCompound>) -> bool {
     entity.map_or_else(
-        || !state.to_state().has_block_entity() && custom_kind(state).is_none(),
+        || {
+            (!state.to_state().has_block_entity() && custom_kind(state).is_none())
+                || pumpkin_data::content::is_lazy_entity(state)
+        },
         |tag| {
             (custom_kind(state).is_some_and(|kind| tag.get_string("id") == Some(kind))
                 || crate::block::entities::valid_journaled_vanilla_entity(state, pos, tag))

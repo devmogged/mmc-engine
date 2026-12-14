@@ -137,7 +137,7 @@ impl World {
         namespace: &str,
         key: &str,
     ) -> Option<(BlockStateId, u64, Option<NbtTag>)> {
-        self.get_block_entity(pos)?;
+        self.ensure_content_block_entity(pos)?;
         self.with_live_block_entity(pos, false, |entity, state, _| {
             Some((
                 state,
@@ -255,7 +255,11 @@ impl World {
         key: &str,
         replacement: Option<NbtTag>,
     ) {
-        let Some(entity) = self.get_block_entity(pos) else {
+        let Some(entity) = (if replacement.is_some() {
+            self.ensure_content_block_entity(pos)
+        } else {
+            self.get_block_entity(pos)
+        }) else {
             return;
         };
         self.with_live_block_entity(pos, true, |current, _, saved| {

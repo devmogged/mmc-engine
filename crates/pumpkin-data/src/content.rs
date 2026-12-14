@@ -26,6 +26,9 @@ pub struct BlockDefinition {
     pub name: String,
     pub display_name: String,
     pub entity: Option<String>,
+    /// True when the block's custom entity should be materialized lazily on first access/write
+    /// instead of eagerly on worldgen and placement.
+    pub lazy_entity: bool,
     pub item_carrier: &'static Item,
     /// None generates a block item; Some names an existing item (empty means air).
     pub item_alias: Option<String>,
@@ -238,6 +241,7 @@ pub struct StateEntry {
     pub pane: bool,
     pub properties: Arc<BTreeMap<String, String>>,
     pub entity: Option<&'static str>,
+    pub lazy_entity: bool,
     pub shape: Arc<[BoundingBox]>,
     /// When present, both native shapes are explicit, including empty collision.
     pub outline_shape: Option<Arc<[BoundingBox]>>,
@@ -956,6 +960,7 @@ impl Registry {
                         &known_properties[&Arc::as_ptr(&definition.properties)].1,
                     ),
                     entity,
+                    lazy_entity: def.lazy_entity && entity.is_some() && native.is_none(),
                     shape,
                     outline_shape: None,
                 });
@@ -1398,6 +1403,14 @@ pub fn block(name: &str) -> Option<&'static Block> {
 #[must_use]
 pub fn state(id: u32) -> Option<&'static StateEntry> {
     CONTENT.get()?.state(id)
+}
+
+/// Returns true when `id` is a custom block state whose `ContentBlockEntity` is materialized
+/// lazily on first entity write or snapshot rather than eagerly on worldgen/placement.
+#[must_use]
+pub fn is_lazy_entity(id: BlockStateId) -> bool {
+    !id.is_vanilla()
+        && state(id.as_u32()).is_some_and(|entry| entry.lazy_entity && entry.entity.is_some())
 }
 
 #[must_use]

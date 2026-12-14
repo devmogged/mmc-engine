@@ -1246,6 +1246,7 @@ impl ProtoChunk {
         use super::structure::replacement;
         let resolved = replacement::resolve(self.structure_replacements, state);
         if resolved.id != state.id
+            && !pumpkin_data::content::is_lazy_entity(resolved.id)
             && let Some(entity) = replacement::native_entity(resolved.id)
         {
             let pos = Vector3::new(

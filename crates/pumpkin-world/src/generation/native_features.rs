@@ -286,6 +286,7 @@ pub(crate) fn replace_native_state(
     }
     if let Some(id) = new_entity
         && old_entity != new_entity
+        && !pumpkin_data::content::is_lazy_entity(new)
     {
         let mut nbt = NbtCompound::new();
         nbt.put_string("id", id.to_owned());
