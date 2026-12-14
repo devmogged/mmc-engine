@@ -131,8 +131,13 @@ impl DisplayEntity {
     }
 
     pub fn set_interpolation_duration(&self, duration: i32) {
-        self.interpolation_duration
-            .store(duration, Ordering::Relaxed);
+        if self
+            .interpolation_duration
+            .swap(duration, Ordering::Relaxed)
+            == duration
+        {
+            return;
+        }
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::INTERPOLATION_DURATION,
             VarInt(duration),
@@ -144,7 +149,9 @@ impl DisplayEntity {
     }
 
     pub fn set_teleport_duration(&self, duration: i32) {
-        self.teleport_duration.store(duration, Ordering::Relaxed);
+        if self.teleport_duration.swap(duration, Ordering::Relaxed) == duration {
+            return;
+        }
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::TELEPORT_DURATION,
             VarInt(duration),
@@ -159,10 +166,19 @@ impl DisplayEntity {
     }
 
     pub fn set_translation(&self, translation: Vector3<f32>) {
-        self.transform
+        let mut transform = self
+            .transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .translation = translation;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = transform.translation;
+        if prev.x.to_bits() == translation.x.to_bits()
+            && prev.y.to_bits() == translation.y.to_bits()
+            && prev.z.to_bits() == translation.z.to_bits()
+        {
+            return;
+        }
+        transform.translation = translation;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::TRANSLATION,
             Vector3fSerializer(translation.x, translation.y, translation.z),
@@ -177,10 +193,19 @@ impl DisplayEntity {
     }
 
     pub fn set_scale(&self, scale: Vector3<f32>) {
-        self.transform
+        let mut transform = self
+            .transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .scale = scale;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = transform.scale;
+        if prev.x.to_bits() == scale.x.to_bits()
+            && prev.y.to_bits() == scale.y.to_bits()
+            && prev.z.to_bits() == scale.z.to_bits()
+        {
+            return;
+        }
+        transform.scale = scale;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::SCALE,
             Vector3fSerializer(scale.x, scale.y, scale.z),
@@ -195,10 +220,15 @@ impl DisplayEntity {
     }
 
     pub fn set_left_rotation(&self, left_rotation: [f32; 4]) {
-        self.transform
+        let mut transform = self
+            .transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .left_rotation = left_rotation;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if transform.left_rotation.map(f32::to_bits) == left_rotation.map(f32::to_bits) {
+            return;
+        }
+        transform.left_rotation = left_rotation;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::LEFT_ROTATION,
             QuaternionfSerializer(
@@ -218,10 +248,15 @@ impl DisplayEntity {
     }
 
     pub fn set_right_rotation(&self, right_rotation: [f32; 4]) {
-        self.transform
+        let mut transform = self
+            .transform
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .right_rotation = right_rotation;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if transform.right_rotation.map(f32::to_bits) == right_rotation.map(f32::to_bits) {
+            return;
+        }
+        transform.right_rotation = right_rotation;
+        drop(transform);
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::RIGHT_ROTATION,
             QuaternionfSerializer(
@@ -238,7 +273,9 @@ impl DisplayEntity {
     }
 
     pub fn set_billboard(&self, billboard: u8) {
-        self.billboard.store(billboard, Ordering::Relaxed);
+        if self.billboard.swap(billboard, Ordering::Relaxed) == billboard {
+            return;
+        }
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::display::BILLBOARD, billboard);
     }
@@ -248,7 +285,9 @@ impl DisplayEntity {
     }
 
     pub fn set_brightness(&self, brightness: i32) {
-        self.brightness.store(brightness, Ordering::Relaxed);
+        if self.brightness.swap(brightness, Ordering::Relaxed) == brightness {
+            return;
+        }
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::BRIGHTNESS,
             VarInt(brightness),
@@ -260,8 +299,10 @@ impl DisplayEntity {
     }
 
     pub fn set_view_range(&self, view_range: f32) {
-        self.view_range
-            .store(view_range.to_bits(), Ordering::Relaxed);
+        let bits = view_range.to_bits();
+        if self.view_range.swap(bits, Ordering::Relaxed) == bits {
+            return;
+        }
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::display::VIEW_RANGE, view_range);
     }
@@ -271,8 +312,10 @@ impl DisplayEntity {
     }
 
     pub fn set_shadow_radius(&self, shadow_radius: f32) {
-        self.shadow_radius
-            .store(shadow_radius.to_bits(), Ordering::Relaxed);
+        let bits = shadow_radius.to_bits();
+        if self.shadow_radius.swap(bits, Ordering::Relaxed) == bits {
+            return;
+        }
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::SHADOW_RADIUS,
             shadow_radius,
@@ -284,8 +327,10 @@ impl DisplayEntity {
     }
 
     pub fn set_shadow_strength(&self, shadow_strength: f32) {
-        self.shadow_strength
-            .store(shadow_strength.to_bits(), Ordering::Relaxed);
+        let bits = shadow_strength.to_bits();
+        if self.shadow_strength.swap(bits, Ordering::Relaxed) == bits {
+            return;
+        }
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::SHADOW_STRENGTH,
             shadow_strength,
@@ -297,7 +342,10 @@ impl DisplayEntity {
     }
 
     pub fn set_display_width(&self, width: f32) {
-        self.width.store(width.to_bits(), Ordering::Relaxed);
+        let bits = width.to_bits();
+        if self.width.swap(bits, Ordering::Relaxed) == bits {
+            return;
+        }
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::display::WIDTH, width);
     }
@@ -307,7 +355,10 @@ impl DisplayEntity {
     }
 
     pub fn set_display_height(&self, height: f32) {
-        self.height.store(height.to_bits(), Ordering::Relaxed);
+        let bits = height.to_bits();
+        if self.height.swap(bits, Ordering::Relaxed) == bits {
+            return;
+        }
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::display::HEIGHT, height);
     }
@@ -317,7 +368,9 @@ impl DisplayEntity {
     }
 
     pub fn set_glow_color_override(&self, color: i32) {
-        self.glow_color_override.store(color, Ordering::Relaxed);
+        if self.glow_color_override.swap(color, Ordering::Relaxed) == color {
+            return;
+        }
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::display::GLOW_COLOR_OVERRIDE,
             VarInt(color),
@@ -737,7 +790,9 @@ impl ItemDisplayEntity {
     }
 
     pub fn set_item_display_mode(&self, mode: u8) {
-        self.item_display.store(mode, Ordering::Relaxed);
+        if self.item_display.swap(mode, Ordering::Relaxed) == mode {
+            return;
+        }
         self.display
             .entity
             .set_synced_data(pumpkin_data::tracked_data::item_display::ITEM_DISPLAY, mode);
