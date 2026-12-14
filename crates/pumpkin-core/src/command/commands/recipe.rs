@@ -11,7 +11,7 @@ use crate::entity::EntityBase;
 use pumpkin_data::translation;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{
-    CRecipeBookAdd, CRecipeBookRemove, CRecipeBookUnlock, recipe_display_ids, recipe_key_matches,
+    CRecipeBookRemove, CRecipeBookUnlock, recipe_display_ids, recipe_key_matches,
 };
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::identifier::Identifier;
@@ -71,12 +71,12 @@ impl CommandExecutor for RecipeGiveExecutor {
                 .create_without_context(TextComponent::text(recipe_str.clone())));
         }
 
-        for player in &targets {
-            if self.all {
-                let packet = CRecipeBookAdd::new(false, &all_recipes)
-                    .with_blocked_vanilla(blocked.as_deref());
-                player.try_send_client_packet(&packet);
-            } else {
+        if self.all {
+            server
+                .recipe_manager
+                .enqueue_recipe_book_chunks(false, &targets);
+        } else {
+            for player in &targets {
                 player.try_send_client_packet(&CRecipeBookUnlock {
                     dynamic_recipes: &all_recipes,
                     recipe_ids: &[&recipe_str],

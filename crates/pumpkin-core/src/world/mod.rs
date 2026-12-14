@@ -134,7 +134,6 @@ use pumpkin_data::{
     world::{RAW, WorldEvent},
 };
 use pumpkin_data::{BlockDirection, BlockState, HorizontalFacingExt, translation};
-use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -145,7 +144,7 @@ use pumpkin_protocol::java::client::play::{
     PlayerSpawnData,
 };
 use pumpkin_protocol::java::client::play::{
-    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CSystemChatMessage,
+    CPlayerSpawnPosition, CRecipeBookSettings, CSystemChatMessage,
 };
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
@@ -7340,12 +7339,15 @@ impl World {
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let blocked = server.recipe_manager.blocked_vanilla_recipes();
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes)
-                .with_blocked_vanilla(blocked.as_deref());
-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                java_client.send_packet_now(data).await;
+            if let Some(chunks) = server
+                .recipe_manager
+                .encode_recipe_book_chunks(true, java_client.version.load())
+            {
+                for chunk in &chunks {
+                    if let Ok(data) = java_client.serialize_packet(chunk) {
+                        java_client.send_packet_now(data).await;
+                    }
+                }
             }
         }
         self.announce_player_join(player, server).await;

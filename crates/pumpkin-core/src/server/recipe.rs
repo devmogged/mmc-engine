@@ -18,9 +18,12 @@ use pumpkin_data::{
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 pub use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_protocol::codec::recipe::{OwnedCookingRecipe, OwnedCookingRecipeType};
-use pumpkin_protocol::java::client::play::JavaRecipeInputs;
+use pumpkin_protocol::java::client::play::{
+    CRecipeBookAdd, CRecipeBookAddChunk, JavaRecipeInputs, MAX_RECIPE_BOOK_CHUNK_BYTES,
+};
+use pumpkin_util::version::JavaMinecraftVersion;
 
-use crate::world::World;
+use crate::{entity::player::Player, net::ClientPlatform, world::World};
 
 #[derive(Clone)]
 pub struct CookingRecipe {
@@ -87,6 +90,56 @@ impl RecipeManager {
             blocked_vanilla_recipes: RwLock::new(None),
             revision: AtomicU64::new(1),
             java_inputs: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn encode_recipe_book_chunks(
+        &self,
+        replace: bool,
+        version: JavaMinecraftVersion,
+    ) -> Option<Vec<CRecipeBookAddChunk>> {
+        let dynamic = self.get_dynamic_recipes_internal();
+        let blocked = self.blocked_vanilla_recipes();
+        match CRecipeBookAdd::new(replace, &dynamic).encode_chunks(
+            version,
+            blocked.as_deref(),
+            MAX_RECIPE_BOOK_CHUNK_BYTES,
+        ) {
+            Ok(chunks) => Some(chunks),
+            Err(err) => {
+                tracing::warn!("Failed to encode Java recipe book chunks: {err}");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn enqueue_recipe_book_chunks<'a>(
+        &self,
+        replace: bool,
+        players: impl IntoIterator<Item = &'a Arc<Player>>,
+    ) {
+        let mut cached: Option<(JavaMinecraftVersion, Vec<CRecipeBookAddChunk>)> = None;
+        for player in players {
+            let ClientPlatform::Java(java_client) = player.client.as_ref() else {
+                continue;
+            };
+            let version = java_client.version.load();
+            let chunks = match cached.as_ref() {
+                Some((cached_version, chunks)) if *cached_version == version => Some(chunks),
+                _ => {
+                    cached = self
+                        .encode_recipe_book_chunks(replace, version)
+                        .map(|chunks| (version, chunks));
+                    cached.as_ref().map(|(_, chunks)| chunks)
+                }
+            };
+            if let Some(chunks) = chunks {
+                for chunk in chunks {
+                    if let Ok(data) = java_client.serialize_packet(chunk) {
+                        java_client.try_enqueue_packet(data);
+                    }
+                }
+            }
         }
     }
 
