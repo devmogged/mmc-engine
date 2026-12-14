@@ -2096,11 +2096,7 @@ impl MobEntity {
             )
             || self.is_forced_sleeping()
             || !mob.has_audited_tick()
-            || !living
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
+            || living.has_active_effects()
             || !living
                 .entity_equipment
                 .lock()
