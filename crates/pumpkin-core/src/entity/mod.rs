@@ -2592,6 +2592,22 @@ impl Entity {
         self.internal_flag(INTERNAL_FLAG_SLEEPING, Ordering::Acquire)
     }
 
+    /// Completed ticks, including time a resting item or orb has yet to apply on wake.
+    pub fn tick_count_including_sleep(&self) -> i32 {
+        let start = self.sleep_start_tick.load(Ordering::Acquire);
+        let ticks = self.tick_count.load(Relaxed);
+        if start == u64::MAX {
+            return ticks;
+        }
+
+        let elapsed = self.world.load().current_sleep_tick().saturating_sub(start);
+        // A concurrent wake may already have applied the delta to tick_count.
+        if self.sleep_start_tick.load(Ordering::Acquire) != start {
+            return self.tick_count.load(Relaxed);
+        }
+        ticks.wrapping_add(i32::try_from(elapsed).unwrap_or(i32::MAX))
+    }
+
     #[inline]
     pub fn has_pending_sleep(&self) -> bool {
         self.sleep_start_tick.load(Ordering::Acquire) != u64::MAX
