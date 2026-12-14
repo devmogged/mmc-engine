@@ -111,7 +111,7 @@ struct NativeSource<'a> {
 }
 
 enum NativeSlots<'a> {
-    Inventory(&'a RwLock<[ItemStack; 27]>),
+    Inventory(&'a RwLock<Option<Box<[ItemStack; 27]>>>),
     Single(&'a Mutex<Option<ItemStack>>),
 }
 
@@ -122,7 +122,10 @@ impl NativeSlots<'_> {
                 let items = items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                items.iter().all(ItemStack::is_empty) && commit()
+                items
+                    .as_deref()
+                    .is_none_or(|slots| slots.iter().all(ItemStack::is_empty))
+                    && commit()
             }
             Self::Single(item) => {
                 let item = item

@@ -22,11 +22,20 @@ macro_rules! impl_block_entity_for_chest {
                 let loot_table = $crate::block::entities::loot_table::LootTableSlot::from_nbt(nbt);
                 let has_loot_table = loot_table.has_loot_table();
 
-                let mut chest = Self {
+                let mut items = None;
+                // Only allocate and read saved items when there is no pending loot table
+                // and the NBT actually carries a non-empty Items list.
+                if !has_loot_table && nbt.get_list("Items").is_some_and(|list| !list.is_empty()) {
+                    let mut arr = Box::new(std::array::from_fn(|_| ItemStack::EMPTY.clone()));
+                    pumpkin_inventory::sync_read_items_from_nbt(nbt, &mut *arr);
+                    if arr.iter().any(|stack| !stack.is_empty()) {
+                        items = Some(arr);
+                    }
+                }
+
+                let chest = Self {
                     position,
-                    items: std::sync::RwLock::new(std::array::from_fn(|_| {
-                        ItemStack::EMPTY.clone()
-                    })),
+                    items: std::sync::RwLock::new(items),
                     dirty: std::sync::atomic::AtomicBool::new(false),
                     comparator_dirty: std::sync::atomic::AtomicBool::new(false),
                     inventory_access: std::sync::atomic::AtomicU8::new(0),
@@ -34,17 +43,6 @@ macro_rules! impl_block_entity_for_chest {
                     loot_table,
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
-
-                // Only read saved items when there is no pending loot table.
-                if !has_loot_table {
-                    pumpkin_inventory::sync_read_items_from_nbt(
-                        nbt,
-                        chest
-                            .items
-                            .get_mut()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    );
-                }
 
                 chest
             }
@@ -116,7 +114,9 @@ macro_rules! impl_block_entity_for_chest {
                 let has_loot_table = self.loot_table.has_loot_table();
                 if !has_loot_table {
                     if let Ok(items) = self.items.try_read() {
-                        pumpkin_inventory::sync_write_items_to_nbt(&*items, &mut nbt);
+                        if let Some(arr) = items.as_deref() {
+                            pumpkin_inventory::sync_write_items_to_nbt(arr, &mut nbt);
+                        }
                     }
                 }
                 Some(nbt)
@@ -141,7 +141,7 @@ macro_rules! impl_block_entity_for_chest {
                 &self,
                 generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
             ) {
-                if $crate::world::loot::unpack_loot_into_slots(
+                if $crate::world::loot::unpack_loot_into_lazy_slots(
                     &self.loot_table,
                     &self.items,
                     |key, seed| generate(key, seed),
@@ -167,11 +167,19 @@ macro_rules! impl_block_entity_for_chest {
                 {
                     self.loot_table.set(loot.loot_table.clone(), loot.seed);
                 }
-                let mut items = self
-                    .items
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                $crate::block::entities::apply_container_items_to_slice(stack, &mut *items);
+                if stack
+                    .get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
+                    .is_some_and(|c| !c.items.is_empty())
+                {
+                    let mut items = self
+                        .items
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let arr = items.get_or_insert_with(|| {
+                        Box::new(std::array::from_fn(|_| ItemStack::EMPTY.clone()))
+                    });
+                    $crate::block::entities::apply_container_items_to_slice(stack, &mut **arr);
+                }
             }
 
             fn collect_item_components(&self, stack: &mut ItemStack) {
@@ -184,7 +192,9 @@ macro_rules! impl_block_entity_for_chest {
                     .items
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                $crate::block::entities::collect_container_items_from_slice(&*items, stack);
+                if let Some(arr) = items.as_deref() {
+                    $crate::block::entities::collect_container_items_from_slice(arr, stack);
+                }
             }
 
             fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
@@ -212,7 +222,9 @@ macro_rules! impl_inventory_for_chest {
                     .items
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                items.iter().all(|s| s.is_empty())
+                items
+                    .as_deref()
+                    .is_none_or(|arr| arr.iter().all(|s| s.is_empty()))
             }
 
             fn get_stack(&self, slot: usize) -> ItemStack {
@@ -220,7 +232,9 @@ macro_rules! impl_inventory_for_chest {
                     .items
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                items[slot].clone()
+                items
+                    .as_deref()
+                    .map_or_else(|| ItemStack::EMPTY.clone(), |arr| arr[slot].clone())
             }
 
             fn remove_stack(&self, slot: usize) -> ItemStack {
@@ -228,7 +242,10 @@ macro_rules! impl_inventory_for_chest {
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let removed = std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone());
+                let removed = items.as_deref_mut().map_or_else(
+                    || ItemStack::EMPTY.clone(),
+                    |arr| std::mem::replace(&mut arr[slot], ItemStack::EMPTY.clone()),
+                );
                 self.mark_dirty();
                 removed
             }
@@ -238,11 +255,16 @@ macro_rules! impl_inventory_for_chest {
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let res = if !items[slot].is_empty() && amount > 0 {
-                    items[slot].split(amount)
-                } else {
-                    ItemStack::EMPTY.clone()
-                };
+                let res = items.as_deref_mut().map_or_else(
+                    || ItemStack::EMPTY.clone(),
+                    |arr| {
+                        if !arr[slot].is_empty() && amount > 0 {
+                            arr[slot].split(amount)
+                        } else {
+                            ItemStack::EMPTY.clone()
+                        }
+                    },
+                );
                 self.mark_dirty();
                 res
             }
@@ -252,7 +274,13 @@ macro_rules! impl_inventory_for_chest {
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                items[slot] = stack;
+                if let Some(arr) = items.as_deref_mut() {
+                    arr[slot] = stack;
+                } else if !stack.is_empty() {
+                    let mut arr = Box::new(std::array::from_fn(|_| ItemStack::EMPTY.clone()));
+                    arr[slot] = stack;
+                    *items = Some(arr);
+                }
                 self.mark_dirty();
             }
 
@@ -261,7 +289,7 @@ macro_rules! impl_inventory_for_chest {
                 slot: usize,
                 update: &mut dyn FnMut(&mut ItemStack) -> bool,
             ) -> bool {
-                pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+                pumpkin_inventory::update_lazy_locked_stack(&self.items, slot, update)
             }
 
             fn on_open(&self) {
@@ -277,14 +305,14 @@ macro_rules! impl_inventory_for_chest {
                 slot: usize,
                 update: &mut dyn FnMut(&mut ItemStack) -> bool,
             ) -> bool {
-                pumpkin_inventory::try_update_locked_stack(&self.items, slot, update)
+                pumpkin_inventory::try_update_lazy_locked_stack(&self.items, slot, update)
             }
 
             fn try_update_inventory(
                 &self,
                 update: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
             ) -> bool {
-                pumpkin_inventory::try_update_locked_inventory(&self.items, update)
+                pumpkin_inventory::try_update_lazy_locked_inventory(&self.items, update)
             }
 
             fn mark_dirty(&self) {
@@ -310,7 +338,7 @@ macro_rules! impl_clearable_for_chest {
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                items.fill_with(|| ItemStack::EMPTY.clone());
+                *items = None;
                 <$struct_name as pumpkin_inventory::Inventory>::mark_dirty(self);
             }
         }
@@ -382,13 +410,12 @@ macro_rules! impl_chest_helper_methods {
 
             #[must_use]
             pub fn new(position: pumpkin_util::math::position::BlockPos) -> Self {
-                use std::array::from_fn;
                 use std::sync::RwLock;
                 use std::sync::atomic::AtomicBool;
 
                 Self {
                     position,
-                    items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
+                    items: RwLock::new(None),
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),
                     inventory_access: std::sync::atomic::AtomicU8::new(0),
