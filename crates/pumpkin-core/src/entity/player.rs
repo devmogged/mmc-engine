@@ -463,6 +463,8 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::LivingEntity;
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
+
+pub type LazyWardenSpawnTracker = OnceLock<Box<std::sync::Mutex<WardenSpawnTracker>>>;
 use super::{Entity, EntityBase, GearDamage, NBTStorage, NBTStorageInit};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
@@ -790,13 +792,13 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub tick_counter: AtomicI32,
-    pub mining_pos: Mutex<BlockPos>,
+    pub mining_pos: AtomicCell<BlockPos>,
     /// Face of the block being mined (vanilla `Direction` ordinal), for the mining world events.
     pub mining_face: AtomicU8,
     /// Vanilla `hasDelayedDestroy`: a finish below the progress threshold continues in tick.
     pub has_delayed_destroy: AtomicBool,
     /// Position of the block being broken by vanilla's delayed destroy.
-    pub delayed_destroy_pos: Mutex<BlockPos>,
+    pub delayed_destroy_pos: AtomicCell<BlockPos>,
     /// Start tick of the delayed destroy.
     pub delayed_tick_start: AtomicI32,
     pub last_input: AtomicI8,
@@ -849,7 +851,7 @@ pub struct Player {
     /// Serializes read-modify-write updates of level, progress and points.
     experience_mutation: std::sync::Mutex<()>,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
-    pub experience_pick_up_delay: Mutex<u32>,
+    pub experience_pick_up_delay: AtomicU32,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
@@ -884,7 +886,7 @@ pub struct Player {
     pub fishing_bobber: AtomicI32,
     pub bedrock_skin: arc_swap::ArcSwap<pumpkin_protocol::bedrock::client::Skin>,
     pub seen_credits: AtomicBool,
-    pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
+    pub warden_spawn_tracker: LazyWardenSpawnTracker,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
@@ -1208,15 +1210,15 @@ impl Player {
             last_input: AtomicI8::new(0),
             pending_riding_jump: AtomicCell::new(None),
             carried_item: Mutex::new(None),
-            experience_pick_up_delay: Mutex::new(0),
+            experience_pick_up_delay: AtomicU32::new(0),
             teleport_id_count: AtomicI32::new(0),
             dimension_transfer: Arc::new(tokio::sync::Mutex::default()),
             respawn_in_progress: tokio::sync::Mutex::new(()),
             mining: AtomicBool::new(false),
-            mining_pos: Mutex::new(BlockPos::ZERO),
+            mining_pos: AtomicCell::new(BlockPos::ZERO),
             mining_face: AtomicU8::new(0),
             has_delayed_destroy: AtomicBool::new(false),
-            delayed_destroy_pos: Mutex::new(BlockPos::ZERO),
+            delayed_destroy_pos: AtomicCell::new(BlockPos::ZERO),
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
@@ -1311,7 +1313,7 @@ impl Player {
             fishing_bobber: AtomicI32::new(-1),
             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
-            warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
+            warden_spawn_tracker: OnceLock::new(),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
@@ -3872,15 +3874,17 @@ impl Player {
             }
         }
 
-        if let Ok(mut xp) = self.experience_pick_up_delay.try_lock()
-            && *xp > 0
-        {
-            *xp -= 1;
+        let _ = self.experience_pick_up_delay.fetch_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |delay| delay.checked_sub(1),
+        );
+        if let Some(tracker) = self.warden_spawn_tracker.get() {
+            tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tick();
         }
-        self.warden_spawn_tracker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick();
         if let Ok(listener) = self.chunk_listener.try_lock()
             && let Ok(mut sender) = self.chunk_sender.try_lock()
         {
@@ -4038,10 +4042,7 @@ impl Player {
         } else if self.mining.load(Ordering::Relaxed)
             && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
-            let pos = *p
-                .mining_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pos = p.mining_pos.load();
             let world = p.world();
             let state = world.get_block_state(&pos);
             // Is the block broken?
@@ -4189,10 +4190,7 @@ impl Player {
     pub(crate) fn start_delayed_destroy(&self, position: BlockPos) {
         if !self.has_delayed_destroy.load(Ordering::Relaxed) {
             self.has_delayed_destroy.store(true, Ordering::Relaxed);
-            *self
-                .delayed_destroy_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = position;
+            self.delayed_destroy_pos.store(position);
             self.delayed_tick_start.store(
                 self.start_mining_time.load(Ordering::Relaxed),
                 Ordering::Relaxed,
@@ -4203,10 +4201,7 @@ impl Player {
 
     /// Advances vanilla's delayed destroy state and breaks the block at full progress.
     pub(crate) fn tick_delayed_destroy(self: &Arc<Self>) {
-        let position = *self
-            .delayed_destroy_pos
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let position = self.delayed_destroy_pos.load();
         let world = self.world();
         let state = world.get_block_state(&position);
         if state.is_air() {
@@ -4267,10 +4262,7 @@ impl Player {
             .store(0, Ordering::Relaxed);
 
         if was_mining || stage >= 0 {
-            let pos = *self
-                .mining_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pos = self.mining_pos.load();
             self.world().set_block_breaking(
                 &self.living_entity.entity,
                 pos,
@@ -9971,13 +9963,16 @@ impl EntityBase for Player {
         }
 
         nbt.put_bool("seenCredits", self.seen_credits.load(Ordering::Relaxed));
-        nbt.put_compound(
-            "warden_spawn_tracker",
-            self.warden_spawn_tracker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .to_nbt(),
+        let warden_nbt = self.warden_spawn_tracker.get().map_or_else(
+            || WardenSpawnTracker::default().to_nbt(),
+            |tracker| {
+                tracker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .to_nbt()
+            },
         );
+        nbt.put_compound("warden_spawn_tracker", warden_nbt);
         nbt.put_bool(
             "spawn_extra_particles_on_fall",
             self.spawn_extra_particles_on_fall.load(Ordering::Relaxed),
@@ -10138,13 +10133,17 @@ impl EntityBase for Player {
             nbt.get_bool("seenCredits").unwrap_or(false),
             Ordering::Relaxed,
         );
-        *self
-            .warden_spawn_tracker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+        let warden_tracker = nbt
             .get_compound("warden_spawn_tracker")
             .map(WardenSpawnTracker::from_nbt)
             .unwrap_or_default();
+        if !warden_tracker.is_default() || self.warden_spawn_tracker.get().is_some() {
+            *self
+                .warden_spawn_tracker
+                .get_or_init(|| Box::new(std::sync::Mutex::new(WardenSpawnTracker::default())))
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = warden_tracker;
+        }
         self.spawn_extra_particles_on_fall.store(
             nbt.get_bool("spawn_extra_particles_on_fall")
                 .unwrap_or(false),

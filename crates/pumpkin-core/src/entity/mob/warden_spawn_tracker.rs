@@ -21,6 +21,11 @@ pub struct WardenSpawnTracker {
 }
 
 impl WardenSpawnTracker {
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        self.ticks_since_last_warning == 0 && self.warning_level == 0 && self.cooldown_ticks == 0
+    }
+
     pub const fn tick(&mut self) {
         if self.ticks_since_last_warning >= DECREASE_WARNING_LEVEL_EVERY_INTERVAL {
             self.set_warning_level(self.warning_level - 1);
@@ -47,7 +52,19 @@ impl WardenSpawnTracker {
             players.push(trigger_player.clone());
         }
 
-        let trackers: Vec<Self> = players.iter().map(|player| *Self::lock(player)).collect();
+        let trackers: Vec<Self> = players
+            .iter()
+            .map(|player| {
+                player
+                    .warden_spawn_tracker
+                    .get()
+                    .map_or_else(Self::default, |tracker| {
+                        *tracker
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    })
+            })
+            .collect();
         if trackers.iter().any(Self::on_cooldown) {
             return None;
         }
@@ -69,6 +86,7 @@ impl WardenSpawnTracker {
     fn lock(player: &Player) -> std::sync::MutexGuard<'_, Self> {
         player
             .warden_spawn_tracker
+            .get_or_init(|| Box::new(std::sync::Mutex::new(Self::default())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
