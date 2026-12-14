@@ -9,7 +9,9 @@ use pumpkin_util::{
 pub mod order;
 pub mod scheduler;
 
-const MAX_TICK_DELAY: usize = 1 << 8;
+// 32-tick ring buffer covers all common block/fluid delays (water=5, lava=30, repeaters=2-8, buttons=20-30)
+// while shrinking ChunkTickSchedulerInner from 6.2 KiB to <1 KiB; longer delays spill into long_ticks.
+const MAX_TICK_DELAY: usize = 1 << 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 #[repr(i32)]

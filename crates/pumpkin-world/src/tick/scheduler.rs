@@ -135,6 +135,9 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     }
 
     pub fn clear_area(&self, min: &BlockPos, max: &BlockPos) {
+        if !self.has_any.load(Ordering::Acquire) {
+            return;
+        }
         let mut inner_guard = self
             .inner
             .lock()
@@ -176,6 +179,9 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
 
     #[must_use]
     pub fn to_vec(&self) -> Vec<ScheduledTick<&'a T>> {
+        if !self.has_any.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         let inner_guard = self
             .inner
             .lock()
@@ -184,7 +190,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             return Vec::new();
         };
 
-        let mut res = Vec::new();
+        let mut res = Vec::with_capacity(inner.queued_ticks.len());
 
         let offset = inner.next_tick as usize % MAX_TICK_DELAY;
         let ticks = (0..MAX_TICK_DELAY).flat_map(|index| {
