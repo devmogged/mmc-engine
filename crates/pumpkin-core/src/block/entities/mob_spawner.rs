@@ -9,8 +9,10 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use crate::{
     block::entities::BlockEntity,
-    entity::{EntityBase, mob::spawn::finalize_spawn},
-    item::items::spawn_egg::{CUSTOM_SPAWN_KIND, create_spawn_target, matches_spawn_target},
+    entity::EntityBase,
+    item::items::spawn_egg::{
+        CUSTOM_SPAWN_KIND, create_spawn_target, finalize_spawn_target, matches_spawn_target,
+    },
     world::World,
 };
 
@@ -258,11 +260,11 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         }
 
         // TODO: support SpawnData NBT (`entity` tag, custom_spawn_rules, equipment).
-        finalize_spawn(
+        finalize_spawn_target(
             &entity,
+            params.custom_kind.as_deref(),
             world,
             crate::entity::mob::spawn::EntitySpawnReason::Spawner,
-            None,
         );
         world.spawn_entity(entity);
         world.sync_world_event(WorldEvent::ParticlesMobblockSpawn, position, 0);

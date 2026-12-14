@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::block::entities::mob_spawner::MobSpawnerBlockEntity;
 use crate::entity::EntityBase;
-use crate::entity::mob::spawn::finalize_spawn;
+use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn, mark_spawn};
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::item::{ItemBehaviour, ItemMetadata};
@@ -101,6 +101,23 @@ pub(crate) fn matches_spawn_target(
 
 pub(crate) fn egg_kind(stack: &ItemStack) -> Option<&'static str> {
     custom_egg_target(stack.item).map(|target| target.kind)
+}
+
+/// Finish a target created by an egg or a spawner configured with one.
+pub(crate) fn finalize_spawn_target(
+    entity: &Arc<dyn EntityBase>,
+    kind: Option<&str>,
+    world: &Arc<World>,
+    reason: EntitySpawnReason,
+) {
+    if kind.is_none() {
+        finalize_spawn(entity, world, reason, None);
+    } else if let Some(mob) = entity.get_mob() {
+        // The registered kind owns its attributes. A carrier such as Horse would
+        // otherwise roll new health and speed after the embedder set them.
+        mob.get_mob_entity().finalize_spawn_base();
+        mark_spawn(entity.as_ref(), reason);
+    }
 }
 
 impl ItemMetadata for SpawnEggItem {
@@ -302,10 +319,10 @@ pub(crate) fn prepare_egg_mob(
     item: &ItemStack,
     mob: &Arc<dyn EntityBase>,
     world: &Arc<World>,
-    reason: crate::entity::mob::spawn::EntitySpawnReason,
+    reason: EntitySpawnReason,
     user: Option<&Player>,
 ) {
-    finalize_spawn(mob, world, reason, None);
+    finalize_spawn_target(mob, egg_kind(item), world, reason);
     apply_entity_variant(item, mob.as_ref(), user);
 }
 
