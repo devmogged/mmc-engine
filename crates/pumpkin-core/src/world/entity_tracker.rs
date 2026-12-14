@@ -34,7 +34,7 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use crate::entity::player::Player;
@@ -1895,7 +1895,7 @@ impl TrackedEntity {
 }
 
 pub struct EntityTracker {
-    pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    pub entity_map: DashMap<i32, Arc<TrackedEntity>, FxBuildHasher>,
     entities_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
     snapshot_dirty: AtomicBool,
     snapshot_rebuild_lock: Mutex<()>,
@@ -1915,7 +1915,7 @@ impl EntityTracker {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            entity_map: DashMap::new(),
+            entity_map: DashMap::with_hasher(FxBuildHasher),
             entities_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
             snapshot_dirty: AtomicBool::new(false),
             snapshot_rebuild_lock: Mutex::new(()),

@@ -557,7 +557,7 @@ fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &
     }
 }
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 impl PumpkinError for GetBlockError {
     fn is_kick(&self) -> bool {
@@ -653,7 +653,7 @@ pub struct World {
     block_checkpoint_gate: RwLock<()>,
     block_entity_tick_gate: std::sync::Mutex<()>,
     large_explosions: explosion::ExplosionQueue,
-    multipart_entities: DashMap<i32, Weak<dyn EntityBase>>,
+    multipart_entities: DashMap<i32, Weak<dyn EntityBase>, FxBuildHasher>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
@@ -705,11 +705,11 @@ pub struct World {
     active_loaded_chunks_cache: std::sync::Mutex<ActiveLoadedChunksCache>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     /// Spatial bounds `[mid_x, mid_y, mid_z, radius_sq]` for mobs with an active path.
-    navigating_mobs_map: DashMap<i32, NavMobEntry>,
+    navigating_mobs_map: DashMap<i32, NavMobEntry, FxBuildHasher>,
     navigating_mobs_dirty: std::sync::atomic::AtomicBool,
     navigating_mobs_snapshot: ArcSwap<Vec<NavMobSnapshotEntry>>,
     /// Live entities that implement game-event listeners (e.g., Wardens, Allays).
-    game_event_listener_ids: dashmap::DashSet<i32>,
+    game_event_listener_ids: dashmap::DashSet<i32, FxBuildHasher>,
     pub(super) has_game_event_listeners: std::sync::atomic::AtomicBool,
     /// Number of live entities in this world that may return `is_collidable(..) == true`
     /// (boats, shulkers, happy ghasts, cushions). When 0, entity collision queries skip the index.
@@ -744,19 +744,23 @@ pub struct World {
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
-    pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
+    pub block_entities:
+        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
-    pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
-    native_block_entity_identities: DashMap<BlockPos, native_block_entity::LiveIdentity>,
-    pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
+    pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
+    native_block_entity_identities:
+        DashMap<BlockPos, native_block_entity::LiveIdentity, FxBuildHasher>,
+    pub(crate) encoded_chunk_cache:
+        DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk, FxBuildHasher>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
     /// Per-world count of live mobs whose `cached_job_site` points at each `GlobalPos`.
     /// Enables O(1) early-out in `PoiCompetitorScan` when no other villager shares the site.
-    pub(crate) job_site_claimants: DashMap<crate::entity::ai::brain::memory::GlobalPos, u32>,
+    pub(crate) job_site_claimants:
+        DashMap<crate::entity::ai::brain::memory::GlobalPos, u32, FxBuildHasher>,
 }
 
 #[derive(Clone, Copy)]
@@ -1231,7 +1235,7 @@ impl World {
             entities: EntityStore::new(),
             block_checkpoint_gate: RwLock::new(()),
             block_entity_tick_gate: std::sync::Mutex::new(()),
-            multipart_entities: DashMap::new(),
+            multipart_entities: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             scoreboard,
@@ -1275,10 +1279,10 @@ impl World {
                 chunks: Arc::default(),
             }),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
-            navigating_mobs_map: DashMap::new(),
+            navigating_mobs_map: DashMap::with_hasher(FxBuildHasher),
             navigating_mobs_dirty: std::sync::atomic::AtomicBool::new(false),
             navigating_mobs_snapshot: ArcSwap::from_pointee(Vec::new()),
-            game_event_listener_ids: dashmap::DashSet::new(),
+            game_event_listener_ids: dashmap::DashSet::with_hasher(FxBuildHasher),
             has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
             collidable_entity_count: std::sync::atomic::AtomicUsize::new(0),
             entity_type_counts: (0..256)
@@ -1306,14 +1310,14 @@ impl World {
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
             plugin_event_flags: std::sync::OnceLock::new(),
-            block_entities: DashMap::new(),
+            block_entities: DashMap::with_hasher(FxBuildHasher),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
-            custom_block_entity_data: DashMap::new(),
-            native_block_entity_identities: DashMap::new(),
-            encoded_chunk_cache: DashMap::new(),
+            custom_block_entity_data: DashMap::with_hasher(FxBuildHasher),
+            native_block_entity_identities: DashMap::with_hasher(FxBuildHasher),
+            encoded_chunk_cache: DashMap::with_hasher(FxBuildHasher),
             entity_tracker: entity_tracker::EntityTracker::new(),
-            job_site_claimants: DashMap::new(),
+            job_site_claimants: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
         });
         let weak = Arc::downgrade(&world);
         world.level.before_chunk_unload(move |chunk| {

@@ -23,6 +23,7 @@ use pumpkin_util::random::{RandomImpl, get_seed};
 use pumpkin_world::chunk::{ChunkData, ChunkHeightmapType};
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use rand::{RngExt, rng};
+use rustc_hash::FxBuildHasher;
 use std::fmt;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -398,18 +399,18 @@ struct ActiveSpawnPlayer {
 }
 
 pub struct LocalMobCapCalculator {
-    player_mob_counts: DashMap<i32, MobCounts>,
-    players_near_chunk: DashMap<Vector2<i32>, Arc<[i32]>>,
+    player_mob_counts: DashMap<i32, MobCounts, FxBuildHasher>,
+    players_near_chunk: DashMap<Vector2<i32>, Arc<[i32]>, FxBuildHasher>,
     active_players: Option<Arc<[ActiveSpawnPlayer]>>,
 }
 
 impl Clone for LocalMobCapCalculator {
     fn clone(&self) -> Self {
-        let player_mob_counts = DashMap::new();
+        let player_mob_counts = DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4);
         for r in &self.player_mob_counts {
             player_mob_counts.insert(*r.key(), r.value().clone());
         }
-        let players_near_chunk = DashMap::new();
+        let players_near_chunk = DashMap::with_hasher_and_shard_amount(FxBuildHasher, 8);
         for r in &self.players_near_chunk {
             players_near_chunk.insert(*r.key(), r.value().clone());
         }
@@ -424,8 +425,8 @@ impl Clone for LocalMobCapCalculator {
 impl Default for LocalMobCapCalculator {
     fn default() -> Self {
         Self {
-            player_mob_counts: DashMap::new(),
-            players_near_chunk: DashMap::new(),
+            player_mob_counts: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
+            players_near_chunk: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 8),
             active_players: None,
         }
     }
@@ -455,8 +456,8 @@ impl LocalMobCapCalculator {
             });
         }
         Self {
-            player_mob_counts: DashMap::new(),
-            players_near_chunk: DashMap::new(),
+            player_mob_counts: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
+            players_near_chunk: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 8),
             active_players: Some(active.into()),
         }
     }
