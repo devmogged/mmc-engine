@@ -46,6 +46,40 @@ const CATEGORY_CAMPFIRE: i32 = 12;
 
 use crate::codec::recipe::DynamicRecipe;
 
+/// Target maximum payload size per `CRecipeBookAdd` packet chunk (1 MiB),
+/// staying well below the 2 MiB uncompressed framing limit (`MAX_PACKET_SIZE`)
+/// and the client's 8 MiB decompressed packet limit.
+pub const MAX_RECIPE_BOOK_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Pre-encoded `CRecipeBookAdd` payload chunk ready to frame and send.
+pub struct CRecipeBookAddChunk {
+    data: Vec<u8>,
+}
+
+impl CRecipeBookAddChunk {
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl crate::MultiVersionJavaPacket for CRecipeBookAddChunk {
+    fn to_id(version: JavaMinecraftVersion) -> i32 {
+        <CRecipeBookAdd<'_> as crate::MultiVersionJavaPacket>::to_id(version)
+    }
+}
+
+impl ClientPacket for CRecipeBookAddChunk {
+    fn write_packet_data(
+        &self,
+        mut write: impl Write,
+        _version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        write.write_slice(&self.data)?;
+        Ok(())
+    }
+}
+
 /// Clientbound packet that adds recipes to the client's recipe book.
 /// `replace = true` means the client replaces its current recipe list.
 #[java_packet(RECIPE_BOOK_ADD)]
@@ -659,15 +693,87 @@ impl ClientPacket for CRecipeBookAdd<'_> {
 }
 
 impl CRecipeBookAdd<'_> {
-    #[allow(clippy::too_many_lines)]
+    /// Splits this recipe-book update into packets whose payloads stay within `max_chunk_bytes`
+    /// whenever individual entries fit.
+    ///
+    /// When `self.replace` is `true`, only the first chunk sets the wire `replace` flag so
+    /// subsequent chunks append to the client's recipe book while keeping initial-sync entry flags.
+    pub fn encode_chunks(
+        &self,
+        version: JavaMinecraftVersion,
+        blocked: Option<&HashSet<&'static str>>,
+        max_chunk_bytes: usize,
+    ) -> Result<Vec<CRecipeBookAddChunk>, WritingError> {
+        // Entry count VarInt (up to 5 bytes) + replace bool (1 byte).
+        const CHUNK_ENVELOPE_BYTES: usize = 6;
+        let mut chunks = Vec::new();
+        let mut current = Vec::new();
+        let mut count: i32 = 0;
+
+        let flush = |chunks: &mut Vec<CRecipeBookAddChunk>,
+                     current: &mut Vec<u8>,
+                     count: &mut i32|
+         -> Result<(), WritingError> {
+            let chunk_replace = self.replace && chunks.is_empty();
+            let mut data = Vec::with_capacity(CHUNK_ENVELOPE_BYTES + current.len());
+            data.write_var_int(&VarInt(*count))?;
+            data.extend_from_slice(current);
+            data.write_bool(chunk_replace)?;
+            chunks.push(CRecipeBookAddChunk { data });
+            current.clear();
+            *count = 0;
+            Ok(())
+        };
+
+        self.for_each_entry(version, None, blocked, |entry| {
+            if count > 0
+                && current
+                    .len()
+                    .saturating_add(entry.len())
+                    .saturating_add(CHUNK_ENVELOPE_BYTES)
+                    > max_chunk_bytes
+            {
+                flush(&mut chunks, &mut current, &mut count)?;
+            }
+            current.extend_from_slice(entry);
+            count += 1;
+            Ok(())
+        })?;
+
+        if count > 0 || chunks.is_empty() {
+            flush(&mut chunks, &mut current, &mut count)?;
+        }
+        Ok(chunks)
+    }
+
     fn write_selected(
         &self,
-        write: impl Write,
+        mut write: impl Write,
         version: JavaMinecraftVersion,
         selection: Option<&[&str]>,
         blocked: Option<&HashSet<&'static str>>,
     ) -> Result<(), WritingError> {
-        let mut write = write;
+        let mut entries = Vec::new();
+        let mut count: i32 = 0;
+        self.for_each_entry(version, selection, blocked, |entry| {
+            entries.extend_from_slice(entry);
+            count += 1;
+            Ok(())
+        })?;
+        write.write_var_int(&VarInt(count))?;
+        write.write_slice(&entries)?;
+        write.write_bool(self.replace)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn for_each_entry(
+        &self,
+        version: JavaMinecraftVersion,
+        selection: Option<&[&str]>,
+        blocked: Option<&HashSet<&'static str>>,
+        mut emit: impl FnMut(&[u8]) -> Result<(), WritingError>,
+    ) -> Result<(), WritingError> {
         let vanilla_selected = |id: &str| {
             blocked.is_none_or(|ids| !ids.contains(id)) && recipe_selected(selection, Some(id))
         };
@@ -684,26 +790,11 @@ impl CRecipeBookAdd<'_> {
         let campfire = Item::from_registry_key("campfire")
             .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
 
-        // First pass - count and skip CraftingSpecial and CraftingDecoratedPot entries.
-        let crafting_count = vanilla_crafting_displays()
-            .filter(|(_, id)| vanilla_selected(id))
-            .count();
-        let cooking_count = RECIPES_COOKING
-            .iter()
-            .filter(|recipe| vanilla_selected(cooking_recipe_id(recipe)))
-            .count();
-        let dynamic_count = dynamic_recipe_displays(self.dynamic_recipes)
-            .filter(|r| recipe_selected(selection, r.recipe_id()))
-            .count();
-        let total = crafting_count + cooking_count + dynamic_count;
-
-        // Entry count (VarInt)
-        write.write_var_int(&VarInt(total as i32))?;
-
         let mut display_id: i32 = 0;
         let mut group_ids: HashMap<Cow<'_, str>, i32> = HashMap::new();
         let mut next_group_id: i32 = 0;
         let highlight = !self.replace;
+        let mut entry_buf = Vec::with_capacity(256);
 
         // Write crafting recipes
         for (recipe, id) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
@@ -729,8 +820,9 @@ impl CRecipeBookAdd<'_> {
                 continue;
             }
             let flags = entry_flags(self.replace, notification, highlight);
+            entry_buf.clear();
             let written = write_entry(
-                &mut write,
+                &mut entry_buf,
                 display_id,
                 version,
                 group_id,
@@ -745,6 +837,7 @@ impl CRecipeBookAdd<'_> {
             )?;
             if written {
                 display_id += 1;
+                emit(&entry_buf)?;
             }
         }
 
@@ -779,8 +872,9 @@ impl CRecipeBookAdd<'_> {
                 continue;
             }
             let flags = entry_flags(self.replace, true, highlight);
+            entry_buf.clear();
             write_entry(
-                &mut write,
+                &mut entry_buf,
                 display_id,
                 version,
                 group_id,
@@ -794,6 +888,7 @@ impl CRecipeBookAdd<'_> {
                 Some((recipe, book_category)),
             )?;
             display_id += 1;
+            emit(&entry_buf)?;
         }
 
         // Write dynamic recipes
@@ -823,8 +918,9 @@ impl CRecipeBookAdd<'_> {
                         display_id += 1;
                         continue;
                     }
+                    entry_buf.clear();
                     write_dynamic_crafting_entry(
-                        &mut write,
+                        &mut entry_buf,
                         display_id,
                         version,
                         group_id,
@@ -877,8 +973,9 @@ impl CRecipeBookAdd<'_> {
                         continue;
                     }
                     let flags = entry_flags(self.replace, true, highlight);
+                    entry_buf.clear();
                     write_dynamic_cooking_entry(
-                        &mut write,
+                        &mut entry_buf,
                         display_id,
                         version,
                         group_id,
@@ -898,10 +995,9 @@ impl CRecipeBookAdd<'_> {
                 }
             }
             display_id += 1;
+            emit(&entry_buf)?;
         }
 
-        // replace flag
-        write.write_bool(self.replace)?;
         Ok(())
     }
 }
@@ -1222,6 +1318,83 @@ mod tests {
         assert_eq!(reader.get_var_int()?.0, 1);
         assert_eq!(reader.get_var_int()?.0, (offset + 1) as i32);
         assert_eq!(reader.get_var_int()?.0, RECIPE_DISPLAY_SHAPELESS);
+        Ok(())
+    }
+
+    #[test]
+    fn encode_chunks_splits_payload_and_preserves_entries_and_replace_semantics()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ingredient = OwnedRecipeIngredient::Simple("minecraft:stone".into());
+        let result = OwnedRecipeResult {
+            item_id: "minecraft:diorite".into(),
+            count: 1,
+        };
+        let recipes: Vec<DynamicRecipe> = (0..64)
+            .map(|i| {
+                DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                    recipe_id: Some(format!("test:chunk_{i}").into()),
+                    exclusions: Vec::new(),
+                    category: RecipeCategoryTypes::Blocks,
+                    group: Some("test:shared_group".into()),
+                    ingredients: vec![ingredient.clone()],
+                    result: result.clone(),
+                })
+            })
+            .collect();
+        let blocked: HashSet<&'static str> = CRAFTING_RECIPE_IDS
+            .iter()
+            .copied()
+            .chain(RECIPES_COOKING.iter().map(cooking_recipe_id))
+            .collect();
+        let version = JavaMinecraftVersion::V_26_3;
+
+        for replace in [true, false] {
+            let packet = CRecipeBookAdd::new(replace, &recipes);
+            let mut single = Vec::new();
+            packet
+                .with_blocked_vanilla(Some(&blocked))
+                .write_packet_data(&mut single, &version)?;
+            let mut single_reader = single.as_slice();
+            let single_count = single_reader.get_var_int()?.0;
+            assert_eq!(single_count, recipes.len() as i32);
+            let single_entries = &single_reader[..single_reader.len() - 1];
+            let single_replace = single_reader[single_reader.len() - 1] != 0;
+            assert_eq!(single_replace, replace);
+
+            let max_chunk_bytes = 256;
+            let chunks = CRecipeBookAdd::new(replace, &recipes).encode_chunks(
+                version,
+                Some(&blocked),
+                max_chunk_bytes,
+            )?;
+            assert!(chunks.len() > 1, "expected multiple chunks");
+
+            let mut combined_entries = Vec::new();
+            let mut combined_count = 0;
+            for (idx, chunk) in chunks.iter().enumerate() {
+                assert!(
+                    chunk.as_bytes().len() <= max_chunk_bytes,
+                    "chunk {idx} exceeded max_chunk_bytes: {}",
+                    chunk.as_bytes().len()
+                );
+                let mut reader = chunk.as_bytes();
+                let count = reader.get_var_int()?.0;
+                assert!(count > 0);
+                combined_count += count;
+                let entries = &reader[..reader.len() - 1];
+                let chunk_replace = reader[reader.len() - 1] != 0;
+                assert_eq!(chunk_replace, replace && idx == 0);
+                combined_entries.extend_from_slice(entries);
+            }
+            assert_eq!(combined_count, single_count);
+            assert_eq!(combined_entries, single_entries);
+        }
+
+        // Empty replace=true still emits a single clearing packet.
+        let empty_chunks =
+            CRecipeBookAdd::new(true, &[]).encode_chunks(version, Some(&blocked), 256)?;
+        assert_eq!(empty_chunks.len(), 1);
+        assert_eq!(empty_chunks[0].as_bytes(), &[0, 1]);
         Ok(())
     }
 }
