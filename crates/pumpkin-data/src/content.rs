@@ -231,6 +231,9 @@ pub struct StateEntry {
     pub block: &'static Block,
     pub carrier: BlockStateId,
     pub block_display_carrier: Option<BlockStateId>,
+    /// True when the companion swaps in a baked block model by logical state ID instead of
+    /// spawning a display entity on a shared overflow carrier.
+    pub logical_model: bool,
     pub scaffolding: Option<ScaffoldingLikeProperties>,
     pub pane: bool,
     pub properties: Arc<BTreeMap<String, String>>,
@@ -945,6 +948,7 @@ impl Registry {
                     block,
                     carrier: definition.carrier,
                     block_display_carrier: None,
+                    logical_model: false,
                     scaffolding: (definition.physical.id.to_block() == &Block::SCAFFOLDING)
                         .then(|| ScaffoldingLikeProperties::from_state_id(definition.physical.id)),
                     pane,
@@ -1190,6 +1194,16 @@ impl Registry {
             .filter(|entry| entry.outline_shape.is_none())
             .ok_or_else(|| invalid("invalid or duplicate native shape state"))?;
         entry.outline_shape = Some(interned);
+        Ok(())
+    }
+
+    /// Marks a custom state so chunk and block updates transmit its logical ID for client
+    /// model lookup even when its geometry matches its wire carrier.
+    pub fn set_logical_model(&mut self, id: BlockStateId) -> io::Result<()> {
+        let entry = self
+            .state_mut(id)
+            .ok_or_else(|| invalid("missing logical model state"))?;
+        entry.logical_model = true;
         Ok(())
     }
 
