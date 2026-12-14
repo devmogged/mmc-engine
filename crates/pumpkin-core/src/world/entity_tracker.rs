@@ -245,6 +245,13 @@ struct BedrockSyncState {
     rot: AtomicU32,
 }
 
+const TRACKED_FLAG_POS_DIRTY: u8 = 1 << 0;
+const TRACKED_FLAG_WAS_ON_GROUND: u8 = 1 << 1;
+const TRACKED_FLAG_WAS_RIDING: u8 = 1 << 2;
+const TRACKED_FLAG_LAST_POS_ON_GROUND: u8 = 1 << 3;
+const TRACKED_FLAG_POS_HAS_DELTA_DRIFT: u8 = 1 << 4;
+const TRACKED_FLAG_SLEEPING: u8 = 1 << 5;
+
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
@@ -256,20 +263,15 @@ pub struct TrackedEntity {
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub(crate) last_section_pos: AtomicI64,
-    pos_dirty: AtomicBool,
+    /// Packed boolean flags (`TRACKED_FLAG_*`) for lock-free single-load checks and compact layout.
+    flags: AtomicU8,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
-    was_on_ground: AtomicBool,
-    was_riding: AtomicBool,
     /// Packed `[i16; 3]` delta (low 48 bits) for lock-free reads/writes.
     last_pos_delta: AtomicU64,
-    last_pos_on_ground: AtomicBool,
     pos_delta_streak: AtomicU8,
     last_move_tick: AtomicU32,
     predicted_pos_ticks: AtomicU8,
-    pos_has_delta_drift: AtomicBool,
-    /// True once this sleeping entity has flushed all pending position/rotation/metadata updates.
-    tracker_sleeping: AtomicBool,
     /// Slot index in `EntityTracker::active_list`, or `usize::MAX` when not in `active_list`.
     active_slot: AtomicUsize,
     bedrock_sync: std::sync::OnceLock<Box<BedrockSyncState>>,
@@ -338,18 +340,17 @@ impl TrackedEntity {
             viewer_count: AtomicU32::new(0),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicI64::new(last_section_pos),
-            pos_dirty: AtomicBool::new(false),
+            flags: AtomicU8::new(if on_ground {
+                TRACKED_FLAG_WAS_ON_GROUND | TRACKED_FLAG_LAST_POS_ON_GROUND
+            } else {
+                0
+            }),
             tick_count: AtomicU32::new(0),
             teleport_delay: AtomicU32::new(0),
-            was_on_ground: AtomicBool::new(on_ground),
-            was_riding: AtomicBool::new(false),
             last_pos_delta: AtomicU64::new(0),
-            last_pos_on_ground: AtomicBool::new(on_ground),
             pos_delta_streak: AtomicU8::new(0),
             last_move_tick: AtomicU32::new(u32::MAX),
             predicted_pos_ticks: AtomicU8::new(0),
-            pos_has_delta_drift: AtomicBool::new(false),
-            tracker_sleeping: AtomicBool::new(false),
             active_slot: AtomicUsize::new(usize::MAX),
             bedrock_sync: std::sync::OnceLock::new(),
         }
@@ -398,9 +399,36 @@ impl TrackedEntity {
         entity.last_sent_pos.store(entity.pos.load());
         entity.last_sent_yaw.store(yaw, Relaxed);
         entity.last_sent_pitch.store(pitch, Relaxed);
-        self.was_on_ground
-            .store(entity.on_ground.load(Relaxed), Relaxed);
+        self.set_flag(
+            TRACKED_FLAG_WAS_ON_GROUND,
+            entity.on_ground.load(Relaxed),
+            Relaxed,
+        );
         self.teleport_delay.store(0, Relaxed);
+    }
+
+    #[inline]
+    fn flag(&self, bit: u8, order: Ordering) -> bool {
+        (self.flags.load(order) & bit) != 0
+    }
+
+    #[inline]
+    fn set_flag(&self, bit: u8, value: bool, order: Ordering) {
+        if value {
+            self.flags.fetch_or(bit, order);
+        } else {
+            self.flags.fetch_and(!bit, order);
+        }
+    }
+
+    #[inline]
+    fn test_and_set_flag(&self, bit: u8, order: Ordering) -> bool {
+        (self.flags.fetch_or(bit, order) & bit) != 0
+    }
+
+    #[inline]
+    fn test_and_clear_flag(&self, bit: u8, order: Ordering) -> bool {
+        (self.flags.fetch_and(!bit, order) & bit) != 0
     }
 
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
@@ -436,7 +464,7 @@ impl TrackedEntity {
 
             if entity.internal_flag(crate::entity::INTERNAL_FLAG_HAS_VEHICLE, Relaxed) {
                 self.stop_predicted_pos(entity, world);
-                self.pos_has_delta_drift.store(false, Relaxed);
+                self.set_flag(TRACKED_FLAG_POS_HAS_DELTA_DRIFT, false, Relaxed);
                 if rot_changed {
                     self.send_move(entity, MoveSync::Rot, yaw, pitch, tick, world);
                     entity.last_sent_yaw.store(yaw, Relaxed);
@@ -444,10 +472,10 @@ impl TrackedEntity {
                 }
                 entity.last_sent_pos.store(entity.pos.load());
                 entity.send_dirty_entity_data();
-                self.was_riding.store(true, Relaxed);
+                self.set_flag(TRACKED_FLAG_WAS_RIDING, true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
                 self.stop_predicted_pos(entity, world);
-                self.pos_has_delta_drift.store(false, Relaxed);
+                self.set_flag(TRACKED_FLAG_POS_HAS_DELTA_DRIFT, false, Relaxed);
                 self.send_minecart_steps(entity, steps, tick, rot_changed, world);
                 entity.last_sent_yaw.store(yaw, Relaxed);
                 entity.last_sent_pitch.store(pitch, Relaxed);
@@ -480,7 +508,7 @@ impl TrackedEntity {
                         entity.last_sent_pitch.store(pitch, Relaxed);
                     }
                 }
-                self.was_riding.store(false, Relaxed);
+                self.set_flag(TRACKED_FLAG_WAS_RIDING, false, Relaxed);
             }
         }
 
@@ -505,11 +533,11 @@ impl TrackedEntity {
         }
 
         if entity.is_sleeping() && self.can_enter_tracker_sleep(entity) {
-            if !self.tracker_sleeping.swap(true, Ordering::AcqRel) {
+            if !self.test_and_set_flag(TRACKED_FLAG_SLEEPING, Ordering::AcqRel) {
                 world.entity_tracker.remove_active_if_sleeping(self);
             }
-        } else if self.tracker_sleeping.load(Ordering::Acquire) {
-            self.tracker_sleeping.store(false, Ordering::Release);
+        } else if self.flag(TRACKED_FLAG_SLEEPING, Ordering::Acquire) {
+            self.set_flag(TRACKED_FLAG_SLEEPING, false, Ordering::Release);
             world.entity_tracker.wake_entity(self.entity_id);
         }
     }
@@ -525,12 +553,17 @@ impl TrackedEntity {
             || entity.velocity_dirty.load(Relaxed)
             || entity.sync_velocity.load(Relaxed)
             || entity.synched_data.is_dirty()
-            || self.pos_dirty.load(Relaxed)
-            || self.pos_has_delta_drift.load(Relaxed)
+            || {
+                let flags = self.flags.load(Relaxed);
+                (flags
+                    & (TRACKED_FLAG_POS_DIRTY
+                        | TRACKED_FLAG_POS_HAS_DELTA_DRIFT
+                        | TRACKED_FLAG_WAS_RIDING))
+                    != 0
+                    || ((flags & TRACKED_FLAG_WAS_ON_GROUND) != 0) != entity.on_ground.load(Relaxed)
+            }
             || self.pos_delta_streak.load(Relaxed) != 0
             || self.predicted_pos_ticks.load(Relaxed) != 0
-            || self.was_riding.load(Relaxed)
-            || self.was_on_ground.load(Relaxed) != entity.on_ground.load(Relaxed)
             || self.last_section_pos.load(Relaxed) != entity.packed_section_pos.load(Relaxed)
             || entity.velocity.load() != Vector3::default()
         {
@@ -548,12 +581,13 @@ impl TrackedEntity {
 
     #[inline]
     fn is_tracker_sleeping(&self) -> bool {
-        if !self.tracker_sleeping.load(Ordering::Acquire) {
+        let flags = self.flags.load(Ordering::Acquire);
+        if (flags & TRACKED_FLAG_SLEEPING) == 0 {
             return false;
         }
         let entity = self.entity.get_entity();
         if !entity.is_sleeping()
-            || self.pos_dirty.load(Relaxed)
+            || (flags & TRACKED_FLAG_POS_DIRTY) != 0
             || entity.synched_data.is_dirty()
             || entity.velocity_dirty.load(Relaxed)
             || entity.sync_velocity.load(Relaxed)
@@ -562,7 +596,7 @@ impl TrackedEntity {
                 Relaxed,
             )
         {
-            self.tracker_sleeping.store(false, Ordering::Release);
+            self.set_flag(TRACKED_FLAG_SLEEPING, false, Ordering::Release);
             return false;
         }
         true
@@ -604,15 +638,19 @@ impl TrackedEntity {
         ]
         .contains(&entity.entity_type);
 
-        let flush_sleep_drift = entity.is_sleeping() && self.pos_has_delta_drift.load(Relaxed);
+        let flags = self.flags.load(Relaxed);
+        let has_delta_drift = (flags & TRACKED_FLAG_POS_HAS_DELTA_DRIFT) != 0;
+        let was_riding = (flags & TRACKED_FLAG_WAS_RIDING) != 0;
+        let was_on_ground = (flags & TRACKED_FLAG_WAS_ON_GROUND) != 0;
+        let flush_sleep_drift = entity.is_sleeping() && has_delta_drift;
 
         match delta {
             Some(delta)
                 if !flush_sleep_drift
                     && !entity.requires_precise_position.load(Relaxed)
                     && teleport_delay <= 400
-                    && !self.was_riding.load(Relaxed)
-                    && self.was_on_ground.load(Relaxed) == on_ground =>
+                    && !was_riding
+                    && was_on_ground == on_ground =>
             {
                 if (send_pos && rot_changed) || is_arrow {
                     Some(MoveSync::PosRot(delta))
@@ -635,14 +673,14 @@ impl TrackedEntity {
                 let stationary_keepalive = !flush_sleep_drift
                     && !entity.requires_precise_position.load(Relaxed)
                     && teleport_delay > 400
-                    && !self.was_riding.load(Relaxed)
-                    && self.was_on_ground.load(Relaxed) == on_ground
+                    && !was_riding
+                    && was_on_ground == on_ground
                     && !pos_moved
                     && !rot_changed
-                    && !self.pos_has_delta_drift.load(Relaxed)
+                    && !has_delta_drift
                     && self.pos_delta_streak.load(Relaxed) == 0
                     && entity.velocity.load() == Vector3::default();
-                self.was_on_ground.store(on_ground, Relaxed);
+                self.set_flag(TRACKED_FLAG_WAS_ON_GROUND, on_ground, Relaxed);
                 self.teleport_delay.store(0, Relaxed);
                 if stationary_keepalive {
                     None
@@ -779,7 +817,7 @@ impl TrackedEntity {
             MoveSync::Pos(delta) => {
                 let cur = [delta.x, delta.y, delta.z];
                 let prev = unpack_pos_delta(self.last_pos_delta.load(Relaxed));
-                let prev_ground = self.last_pos_on_ground.load(Relaxed);
+                let prev_ground = self.flag(TRACKED_FLAG_LAST_POS_ON_GROUND, Relaxed);
                 let prev_streak = self.pos_delta_streak.load(Relaxed);
                 let prev_tick = self.last_move_tick.load(Relaxed);
                 let ticks = self.predicted_pos_ticks.load(Relaxed);
@@ -799,7 +837,7 @@ impl TrackedEntity {
                     if exact || within_residual {
                         self.predicted_pos_ticks.store(ticks + 1, Relaxed);
                         self.last_move_tick.store(tick, Relaxed);
-                        self.pos_has_delta_drift.store(true, Relaxed);
+                        self.set_flag(TRACKED_FLAG_POS_HAS_DELTA_DRIFT, true, Relaxed);
                         if exact {
                             let packet = CUpdateEntityPos::new(id, delta, on_ground);
                             self.send_to_tracking_players_without_flag(
@@ -828,10 +866,10 @@ impl TrackedEntity {
                     1
                 };
                 if cur != [0; 3] {
-                    self.pos_has_delta_drift.store(true, Relaxed);
+                    self.set_flag(TRACKED_FLAG_POS_HAS_DELTA_DRIFT, true, Relaxed);
                 }
                 self.last_pos_delta.store(pack_pos_delta(cur), Relaxed);
-                self.last_pos_on_ground.store(on_ground, Relaxed);
+                self.set_flag(TRACKED_FLAG_LAST_POS_ON_GROUND, on_ground, Relaxed);
                 self.pos_delta_streak.store(new_streak, Relaxed);
                 self.last_move_tick.store(tick, Relaxed);
                 self.predicted_pos_ticks.store(0, Relaxed);
@@ -850,7 +888,7 @@ impl TrackedEntity {
                 self.pos_delta_streak.store(0, Relaxed);
                 self.predicted_pos_ticks.store(0, Relaxed);
                 if delta != Vector3::new(0, 0, 0) {
-                    self.pos_has_delta_drift.store(true, Relaxed);
+                    self.set_flag(TRACKED_FLAG_POS_HAS_DELTA_DRIFT, true, Relaxed);
                 }
                 self.send_to_tracking_players(
                     &CUpdateEntityPosRot::new(id, delta, yaw, pitch, on_ground),
@@ -861,7 +899,7 @@ impl TrackedEntity {
                 self.last_pos_delta.store(0, Relaxed);
                 self.pos_delta_streak.store(0, Relaxed);
                 self.predicted_pos_ticks.store(0, Relaxed);
-                self.pos_has_delta_drift.store(false, Relaxed);
+                self.set_flag(TRACKED_FLAG_POS_HAS_DELTA_DRIFT, false, Relaxed);
                 self.send_to_tracking_players(
                     &CEntityPositionSync::new(
                         id,
@@ -1892,7 +1930,7 @@ impl EntityTracker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if tracked.active_slot.load(Relaxed) == usize::MAX
-            && !tracked.tracker_sleeping.load(Ordering::Acquire)
+            && !tracked.flag(TRACKED_FLAG_SLEEPING, Ordering::Acquire)
             && self.entity_map.contains_key(&tracked.entity_id)
         {
             let slot = list.len();
@@ -1920,7 +1958,7 @@ impl EntityTracker {
             .active_list
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !tracked.tracker_sleeping.load(Ordering::Acquire)
+        if !tracked.flag(TRACKED_FLAG_SLEEPING, Ordering::Acquire)
             || !tracked.entity.get_entity().is_sleeping()
         {
             return;
@@ -1937,7 +1975,7 @@ impl EntityTracker {
     #[inline]
     pub fn wake_entity(&self, entity_id: i32) {
         if let Some(tracked) = self.entity_map.get(&entity_id) {
-            tracked.tracker_sleeping.store(false, Ordering::Release);
+            tracked.set_flag(TRACKED_FLAG_SLEEPING, false, Ordering::Release);
             self.add_active(tracked.value());
         }
     }
@@ -2083,13 +2121,13 @@ impl EntityTracker {
     pub fn update_player_position(&self, player: &Arc<Player>, _world: &World) {
         let player_id = player.get_entity().entity_id;
         if let Some(tracked) = self.entity_map.get(&player_id) {
-            tracked.pos_dirty.store(true, Relaxed);
+            tracked.set_flag(TRACKED_FLAG_POS_DIRTY, true, Relaxed);
         }
     }
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
-            tracked.tracker_sleeping.store(false, Ordering::Release);
+            tracked.set_flag(TRACKED_FLAG_SLEEPING, false, Ordering::Release);
             self.add_active(tracked.value());
             let new_pos = entity.get_entity().packed_section_pos.load(Relaxed);
             tracked.last_section_pos.store(new_pos, Relaxed);
@@ -2128,7 +2166,8 @@ impl EntityTracker {
                 let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
                 let old_pos = tracked.last_section_pos.load(Relaxed);
                 let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+                let sub_section_moved =
+                    tracked.test_and_clear_flag(TRACKED_FLAG_POS_DIRTY, Relaxed);
                 if section_changed || sub_section_moved {
                     let chunk_changed = (old_pos ^ new_pos) >> 20 != 0;
                     tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
@@ -2162,8 +2201,8 @@ impl EntityTracker {
                     let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
                     let old_pos = tracked.last_section_pos.load(Relaxed);
                     let section_changed = old_pos != new_pos;
-                    let sub_section_moved =
-                        tracked.pos_dirty.load(Relaxed) && tracked.pos_dirty.swap(false, Relaxed);
+                    let sub_section_moved = tracked.flag(TRACKED_FLAG_POS_DIRTY, Relaxed)
+                        && tracked.test_and_clear_flag(TRACKED_FLAG_POS_DIRTY, Relaxed);
                     if section_changed || sub_section_moved {
                         let chunk_changed = (old_pos ^ new_pos) >> 20 != 0;
                         tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
