@@ -1,10 +1,7 @@
 use pumpkin_data::damage::DamageType;
 
 use crate::entity::{
-    EntityBase,
-    breath::{DROWNING_DAMAGE, MAX_AIR},
-    mob::Mob,
-    passive::animal::experience_reward,
+    EntityBase, breath::DROWNING_DAMAGE, mob::Mob, passive::animal::experience_reward,
 };
 
 pub const AMBIENT_SOUND_INTERVAL: i32 = 120;
@@ -20,7 +17,7 @@ pub trait WaterAnimal: Mob {
             pre_tick_air_supply,
             caller,
             self.get_entity().is_in_water(),
-            MAX_AIR,
+            self.mob_max_air_supply(),
             DROWNING_DAMAGE,
             DamageType::DROWN,
         );

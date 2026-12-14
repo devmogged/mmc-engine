@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 
 use crate::entity::{
     EntityBase,
@@ -16,9 +16,19 @@ use rand::RngExt;
 
 use super::water_animal::WaterAnimal;
 
-#[derive(Default)]
 pub struct FishData {
     pub from_bucket: AtomicBool,
+    /// Air restored on immersion. The host reapplies species overrides on load.
+    pub wet_air_supply: AtomicI32,
+}
+
+impl Default for FishData {
+    fn default() -> Self {
+        Self {
+            from_bucket: AtomicBool::new(false),
+            wet_air_supply: AtomicI32::new(crate::entity::breath::MAX_AIR),
+        }
+    }
 }
 
 const WATER_ACCELERATION: f32 = 0.01;
@@ -250,6 +260,12 @@ macro_rules! fish_mob_hooks {
 
         fn get_mob_entity(&self) -> &$crate::entity::mob::MobEntity {
             &self.mob_entity
+        }
+
+        fn mob_max_air_supply(&self) -> i32 {
+            self.fish_data
+                .wet_air_supply
+                .load(std::sync::atomic::Ordering::Relaxed)
         }
 
         fn as_fish(&self) -> Option<&dyn $crate::entity::passive::abstract_fish::AbstractFish> {
