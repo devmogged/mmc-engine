@@ -9,7 +9,7 @@ use std::{
 };
 
 use dashmap::DashMap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::{StructureTemplate, structure_template::TemplateError};
 
@@ -83,7 +83,7 @@ impl BoundedTemplateCache {
 /// The cache is thread-safe and can be accessed from multiple threads.
 pub struct TemplateCache {
     cache: RwLock<BoundedTemplateCache>,
-    dynamic_templates: DashMap<String, Arc<[u8]>>,
+    dynamic_templates: DashMap<String, Arc<[u8]>, FxBuildHasher>,
 }
 
 impl Default for TemplateCache {
@@ -98,7 +98,7 @@ impl TemplateCache {
     pub fn new() -> Self {
         Self {
             cache: RwLock::new(BoundedTemplateCache::default()),
-            dynamic_templates: DashMap::new(),
+            dynamic_templates: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
         }
     }
 
