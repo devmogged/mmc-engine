@@ -1190,11 +1190,11 @@ impl TrialSpawner {
 
         // TODO: load the spawn data entity NBT into the mob instead of the baby/slime-size special cases.
         if only_id {
-            crate::entity::mob::spawn::finalize_spawn(
+            crate::item::items::spawn_egg::finalize_spawn_target(
                 &entity,
+                custom_kind.as_deref(),
                 world,
                 crate::entity::mob::spawn::EntitySpawnReason::TrialSpawner,
-                None,
             );
         }
         world.spawn_entity(entity);
