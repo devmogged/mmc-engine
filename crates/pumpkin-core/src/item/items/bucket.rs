@@ -42,6 +42,16 @@ pub trait CustomFishBuckets: Send + Sync {
     fn is_lava(&self, _item: &Item) -> bool {
         false
     }
+    /// The filled bucket used to catch this fish and supply its release fluid.
+    fn fluid_bucket(&self, item: &Item) -> Option<&'static Item> {
+        self.contains(item).then(|| {
+            if self.is_lava(item) {
+                &Item::LAVA_BUCKET
+            } else {
+                &Item::WATER_BUCKET
+            }
+        })
+    }
     fn save_state(&self, _mob: &dyn EntityBase, _item: &Item) -> Option<NbtCompound> {
         None
     }
@@ -150,11 +160,11 @@ pub(crate) fn is_custom_fish_bucket(item: &Item) -> bool {
             .is_some_and(|buckets| buckets.contains(item))
 }
 
-pub(crate) fn is_custom_lava_fish_bucket(item: &Item) -> bool {
-    item.id >= Item::VANILLA_COUNT
-        && CUSTOM_FISH_BUCKETS
-            .get()
-            .is_some_and(|buckets| buckets.is_lava(item))
+pub(crate) fn fish_fluid_bucket(item: &Item) -> Option<&'static Item> {
+    if item.id < Item::VANILLA_COUNT {
+        return None;
+    }
+    CUSTOM_FISH_BUCKETS.get()?.fluid_bucket(item)
 }
 
 impl ItemMetadata for EmptyBucketItem {
@@ -461,13 +471,14 @@ pub(crate) fn try_pickup_fluid_at(
     None
 }
 
-/// `BucketItem.content`; native fish buckets hold water.
+/// The fluid and the held mob item have distinct registry entries.
 fn bucket_content(item: &Item) -> &'static Fluid {
+    let item = fish_fluid_bucket(item).unwrap_or(item);
     match item.id {
-        id if id == Item::LAVA_BUCKET.id || is_custom_lava_fish_bucket(item) => &Fluid::LAVA,
+        id if id == Item::LAVA_BUCKET.id => &Fluid::LAVA,
         id if id == Item::SULFUR_CUBE_BUCKET.id => &Fluid::EMPTY,
         id if id == Item::WATER_BUCKET.id => &Fluid::WATER,
-        _ if get_mob_for_bucket(item).is_some() || is_custom_fish_bucket(item) => &Fluid::WATER,
+        _ if get_mob_for_bucket(item).is_some() => &Fluid::WATER,
         _ => fluid_in_bucket(item).unwrap_or(&Fluid::EMPTY),
     }
 }
@@ -764,9 +775,22 @@ fn try_place_liquid(
     }
 
     if fluid.id >= Fluid::VANILLA_COUNT
-        && crate::item::registry::vaporize_bucket(item, world, place_pos)
+        && crate::item::registry::vaporize_bucket(
+            fish_fluid_bucket(item).unwrap_or(item),
+            world,
+            place_pos,
+        )
     {
-        return Some(BucketPlacement::Vaporized);
+        // A vaporized liquid still releases a mob, just like water in the Nether.
+        return Some(if is_custom_fish_bucket(item) {
+            BucketPlacement::Placed(PlacedLiquid {
+                pos: place_pos,
+                handled: true,
+                fluid_event_emitted: false,
+            })
+        } else {
+            BucketPlacement::Vaporized
+        });
     }
     if bucket_evaporates(item, world, &place_pos) {
         play_bucket_evaporation(world, &place_pos.to_f64());
@@ -901,9 +925,15 @@ fn finish_empty_filled_bucket(
     }
 
     if has_mob {
+        // A native vaporization hook can leave a solid residue in the target cell.
+        let floor = if custom_fish && placement.handled {
+            crate::entity::dismount_helper::block_floor_height(world, &place_pos).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let spawn_coord = Vector3::new(
             f64::from(place_pos.0.x) + 0.5,
-            f64::from(place_pos.0.y),
+            f64::from(place_pos.0.y) + floor,
             f64::from(place_pos.0.z) + 0.5,
         );
         let mob = if let Some((entity_type, _)) = vanilla_mob {
@@ -1103,7 +1133,7 @@ impl ItemBehaviour for FilledBucketItem {
             return;
         };
 
-        if fluid_in_bucket(item).is_none()
+        if bucket_content(item).id < Fluid::VANILLA_COUNT
             && let Some(server) = world.server.upgrade()
             && let Some(player_arc) = player.event_player(&world)
         {
