@@ -1,8 +1,8 @@
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Weak};
 
-use super::{Controls, Goal, GoalReach, to_goal_ticks};
-use crate::entity::ai::target_match::{SearchArea, TargetMatch};
+use super::{Controls, Goal, GoalReach, breed::embedded_kind, to_goal_ticks};
+use crate::entity::ai::target_match::SearchArea;
 use crate::entity::{EntityBase, ai::pathfinder::NavigatorGoal, mob::Mob};
 
 const SEARCH_RADIUS: f64 = 8.0;
@@ -34,15 +34,25 @@ impl FollowParentGoal {
         let world = entity.world.load();
         let area = SearchArea::from_feet(entity, SEARCH_RADIUS, SEARCH_Y_RANGE);
 
-        let parent =
-            TargetMatch::Type(entity.entity_type).find_nearest(&world, &area, |candidate| {
-                candidate.get_entity().age.load(Relaxed) >= 0
-            })?;
-
-        // The minimum distance applies to the closest parent only: a nearby parent means "do not
-        // follow", not "follow a farther one".
-        let dist_sq = pos.squared_distance_to_vec(&parent.get_entity().pos.load());
-        (dist_sq >= MIN_DISTANCE_SQ).then_some(parent)
+        // Java searches the child's class. Different logical species can share one carrier.
+        let kind = embedded_kind(mob);
+        let mut parent = None;
+        let mut nearest = f64::MAX;
+        for candidate in
+            world.get_entities_of_type_at_box(&area.area, |ty| ty == entity.entity_type)
+        {
+            let adult = candidate.get_entity();
+            if adult.age.load(Relaxed) < 0 || embedded_kind(candidate.as_ref()) != kind {
+                continue;
+            }
+            let distance = pos.squared_distance_to_vec(&adult.pos.load());
+            // FollowParentGoal keeps the last adult on a tie, then applies the minimum.
+            if distance <= nearest {
+                nearest = distance;
+                parent = Some(candidate);
+            }
+        }
+        parent.filter(|_| nearest >= MIN_DISTANCE_SQ)
     }
 }
 
