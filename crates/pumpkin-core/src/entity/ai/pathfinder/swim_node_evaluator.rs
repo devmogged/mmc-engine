@@ -7,10 +7,17 @@ use crate::entity::ai::pathfinder::{
     pathfinding_context::PathfindingContext,
 };
 
+#[derive(PartialEq, Eq)]
+enum AdditionalFluid {
+    None,
+    Lava,
+    Registered,
+}
+
 pub struct SwimNodeEvaluator {
     pub base: BaseNodeEvaluator,
     allow_breaching: bool,
-    allow_lava: bool,
+    additional: AdditionalFluid,
     path_types_cache: FxHashMap<Vector3<i32>, PathType>,
 }
 
@@ -20,7 +27,7 @@ impl SwimNodeEvaluator {
         Self {
             base: BaseNodeEvaluator::new(),
             allow_breaching,
-            allow_lava: false,
+            additional: AdditionalFluid::None,
             path_types_cache: FxHashMap::default(),
         }
     }
@@ -34,13 +41,34 @@ impl SwimNodeEvaluator {
     #[must_use]
     pub fn liquid_breaching() -> Self {
         Self {
-            allow_lava: true,
+            additional: AdditionalFluid::Lava,
             ..Self::new(true)
         }
     }
 
+    pub(super) fn registered_breaching() -> Self {
+        Self {
+            additional: AdditionalFluid::Registered,
+            ..Self::new(true)
+        }
+    }
+
+    fn accepts_extra(&self, context: &PathfindingContext, pos: &BlockPos) -> bool {
+        match self.additional {
+            AdditionalFluid::None => false,
+            AdditionalFluid::Lava => context.is_lava(pos),
+            AdditionalFluid::Registered => {
+                let state = context.get_block_state(pos);
+                state.collision_shapes.is_empty()
+                    && pumpkin_data::content::fluid_at_state(state.id)
+                        .and_then(|(fluid, _)| pumpkin_data::content::fluid_family(fluid.id))
+                        .is_some_and(|family| family.physics.can_swim)
+            }
+        }
+    }
+
     fn is_swimmable(&self, context: &PathfindingContext, pos: &BlockPos) -> bool {
-        context.is_water(pos) || (self.allow_lava && context.is_lava(pos))
+        context.is_water(pos) || self.accepts_extra(context, pos)
     }
 
     pub fn get_cached_block_type(&mut self, pos: Vector3<i32>) -> PathType {
@@ -172,7 +200,7 @@ impl NodeEvaluator for SwimNodeEvaluator {
             }
         }
 
-        if self.allow_lava {
+        if self.additional == AdditionalFluid::Lava {
             return;
         }
         let horizontal = [
@@ -208,7 +236,7 @@ impl NodeEvaluator for SwimNodeEvaluator {
                     let below_pos = check_pos.down();
                     let below_pathfindable = context
                         .is_pathfindable(&below_pos, PathComputationType::Water)
-                        || (self.allow_lava && context.is_lava(&below_pos));
+                        || self.accepts_extra(context, &below_pos);
                     let is_air = context.is_air(&check_pos);
                     if !is_water && below_pathfindable && is_air {
                         return PathType::Breach;
@@ -222,7 +250,7 @@ impl NodeEvaluator for SwimNodeEvaluator {
 
         let p = pos.to_block_pos();
         if context.is_pathfindable(&p, PathComputationType::Water)
-            || (self.allow_lava && context.is_lava(&p))
+            || self.accepts_extra(context, &p)
         {
             PathType::Water
         } else {

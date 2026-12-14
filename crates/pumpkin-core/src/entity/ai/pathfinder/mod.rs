@@ -2951,6 +2951,19 @@ impl Navigator {
         Self::new(WaterBoundPathNavigation::liquid_breaching())
     }
 
+    /// Water and collision-free registered fluids that allow swimming. Lava stays blocked.
+    #[must_use]
+    pub fn registered_fluid_swimmer() -> Self {
+        let mut inner = PathNavigation::new(EvaluatorKind::Swim(
+            SwimNodeEvaluator::registered_breaching(),
+        ));
+        inner.set_pathfinding_malus(PathType::Water, 0.0);
+        Self::new(WaterBoundPathNavigation {
+            inner,
+            allow_breaching: true,
+        })
+    }
+
     #[must_use]
     pub fn liquid_ground() -> Self {
         let mut nav = GroundPathNavigation::new();
