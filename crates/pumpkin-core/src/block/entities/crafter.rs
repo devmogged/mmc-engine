@@ -14,12 +14,12 @@ use std::any::Any;
 use std::array::from_fn;
 use std::sync::Arc;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, Ordering};
 
 pub struct CrafterBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
-    pub disabled_slots: RwLock<[bool; Self::INVENTORY_SIZE]>,
+    pub disabled_slots: AtomicU16,
     pub crafting_ticks_remaining: AtomicI32,
     pub triggered: AtomicBool,
     pub dirty: AtomicBool,
@@ -42,15 +42,12 @@ impl BlockEntity for CrafterBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sync_write_items_to_nbt(items.as_slice(), nbt);
-        let disabled = self
-            .disabled_slots
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let disabled = self.disabled_slots.load(Ordering::Relaxed);
         let selected = self
             .selected_recipe
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.write_machine_state(nbt, &disabled, selected.as_deref());
+        self.write_machine_state(nbt, disabled, selected.as_deref());
     }
 
     fn try_inventory_checkpoint(
@@ -70,22 +67,20 @@ impl BlockEntity for CrafterBlockEntity {
         }
         // Slot validation may read the disabled mask. set_slot_state takes the
         // items lock first, so the mask cannot change while we stage the edit.
-        let (Ok(disabled), Ok(selected)) = (
-            self.disabled_slots.try_read(),
-            self.selected_recipe.try_read(),
-        ) else {
+        let Ok(selected) = self.selected_recipe.try_read() else {
             return false;
         };
-        if disabled
+        let disabled = self.disabled_slots.load(Ordering::Relaxed);
+        if next
             .iter()
-            .zip(&next)
-            .any(|(&disabled, item)| disabled && !item.is_empty())
+            .enumerate()
+            .any(|(i, item)| (disabled & (1u16 << i)) != 0 && !item.is_empty())
         {
             return false;
         }
         let mut before = NbtCompound::new();
         self.write_identity(&mut before);
-        self.write_machine_state(&mut before, &disabled, selected.as_deref());
+        self.write_machine_state(&mut before, disabled, selected.as_deref());
         // Crafter saves omit Items when empty, including after the last extraction.
         let mut after = before.clone();
         sync_write_items_to_nbt(items.as_slice(), &mut before);
@@ -105,7 +100,7 @@ impl BlockEntity for CrafterBlockEntity {
         let mut crafter = Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            disabled_slots: RwLock::new([false; Self::INVENTORY_SIZE]),
+            disabled_slots: AtomicU16::new(0),
             crafting_ticks_remaining: AtomicI32::new(
                 nbt.get_int("crafting_ticks_remaining").unwrap_or(0),
             ),
@@ -132,15 +127,13 @@ impl BlockEntity for CrafterBlockEntity {
         );
 
         if let Some(NbtTag::IntArray(disabled)) = nbt.get("disabled_slots") {
-            let disabled_array = crafter
-                .disabled_slots
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut mask = 0u16;
             for &idx in disabled {
                 if (0..Self::INVENTORY_SIZE as i32).contains(&idx) {
-                    disabled_array[idx as usize] = true;
+                    mask |= 1u16 << idx;
                 }
             }
+            *crafter.disabled_slots.get_mut() = mask;
         }
 
         crafter
@@ -211,14 +204,11 @@ impl BlockEntity for CrafterBlockEntity {
             "triggered",
             i32::from(self.triggered.load(Ordering::Relaxed)),
         );
-        if let Ok(disabled) = self.disabled_slots.try_read() {
-            let disabled_vec: Vec<i32> = disabled
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &d)| d.then_some(i as i32))
-                .collect();
-            nbt.put("disabled_slots", NbtTag::IntArray(disabled_vec));
-        }
+        let mask = self.disabled_slots.load(Ordering::Relaxed);
+        let disabled_vec: Vec<i32> = (0..Self::INVENTORY_SIZE)
+            .filter_map(|i| ((mask & (1u16 << i)) != 0).then_some(i as i32))
+            .collect();
+        nbt.put("disabled_slots", NbtTag::IntArray(disabled_vec));
         Some(nbt)
     }
 
@@ -226,13 +216,7 @@ impl BlockEntity for CrafterBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let disabled = self.disabled_slots.try_read().ok()?;
-        let mut mask = 0u16;
-        for (i, &is_disabled) in disabled.iter().enumerate() {
-            if is_disabled {
-                mask |= 1 << i;
-            }
-        }
+        let mask = self.disabled_slots.load(Ordering::Relaxed);
         Some(
             super::bedrock::BedrockBlockActorBuilder::new("Crafter", self.position)
                 .put_short("disabled_slots", mask as i16)
@@ -279,7 +263,7 @@ impl CrafterBlockEntity {
     fn write_machine_state(
         &self,
         nbt: &mut NbtCompound,
-        disabled: &[bool; Self::INVENTORY_SIZE],
+        disabled_mask: u16,
         selected: Option<&str>,
     ) {
         nbt.put_int(
@@ -291,10 +275,8 @@ impl CrafterBlockEntity {
             i32::from(self.triggered.load(Ordering::Relaxed)),
         );
 
-        let disabled_vec: Vec<i32> = disabled
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &d)| d.then_some(i as i32))
+        let disabled_vec: Vec<i32> = (0..Self::INVENTORY_SIZE)
+            .filter_map(|i| ((disabled_mask & (1u16 << i)) != 0).then_some(i as i32))
             .collect();
         nbt.put("disabled_slots", NbtTag::IntArray(disabled_vec));
         if let Some(recipe) = selected {
@@ -356,7 +338,7 @@ impl CrafterBlockEntity {
         Self {
             position,
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
-            disabled_slots: RwLock::new([false; Self::INVENTORY_SIZE]),
+            disabled_slots: AtomicU16::new(0),
             crafting_ticks_remaining: AtomicI32::new(0),
             triggered: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
@@ -369,13 +351,8 @@ impl CrafterBlockEntity {
 
     #[must_use]
     pub fn is_slot_disabled(&self, slot: usize) -> bool {
-        if slot < Self::INVENTORY_SIZE {
-            self.disabled_slots
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[slot]
-        } else {
-            false
-        }
+        slot < Self::INVENTORY_SIZE
+            && (self.disabled_slots.load(Ordering::Relaxed) & (1u16 << slot)) != 0
     }
 
     pub fn set_slot_state(&self, slot: usize, enabled: bool) {
@@ -384,11 +361,12 @@ impl CrafterBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot < Self::INVENTORY_SIZE && items[slot].is_empty() {
-            let mut disabled = self
-                .disabled_slots
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            disabled[slot] = !enabled;
+            let bit = 1u16 << slot;
+            if enabled {
+                self.disabled_slots.fetch_and(!bit, Ordering::Relaxed);
+            } else {
+                self.disabled_slots.fetch_or(bit, Ordering::Relaxed);
+            }
             self.mark_dirty();
         }
     }
@@ -439,13 +417,10 @@ impl CrafterBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let disabled = self
-            .disabled_slots
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let disabled = self.disabled_slots.load(Ordering::Relaxed);
         let mut count = 0;
-        for i in 0..Self::INVENTORY_SIZE {
-            if !items[i].is_empty() || disabled[i] {
+        for (i, item) in items.iter().enumerate() {
+            if !item.is_empty() || (disabled & (1u16 << i)) != 0 {
                 count += 1;
             }
         }
@@ -514,8 +489,7 @@ impl Inventory for CrafterBlockEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.disabled_slots
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = false;
+            .fetch_and(!(1u16 << slot), Ordering::Relaxed);
         items[slot] = stack;
         self.mark_dirty();
     }
@@ -533,8 +507,7 @@ impl Inventory for CrafterBlockEntity {
             return false;
         }
         self.disabled_slots
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = false;
+            .fetch_and(!(1u16 << slot), Ordering::Relaxed);
         *current = trial;
         self.mark_dirty();
         true
@@ -563,12 +536,13 @@ impl Inventory for CrafterBlockEntity {
                                     || !old.are_items_and_components_equal(new)))
                             .then_some(slot)
                         });
-                let mut disabled = self
-                    .disabled_slots
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut clear_mask = 0u16;
                 for slot in changed_slots {
-                    disabled[slot] = false;
+                    clear_mask |= 1u16 << slot;
+                }
+                if clear_mask != 0 {
+                    self.disabled_slots
+                        .fetch_and(!clear_mask, Ordering::Relaxed);
                 }
                 true
             });
@@ -595,18 +569,18 @@ impl Inventory for CrafterBlockEntity {
         if existing.is_empty() {
             return true;
         }
-        let disabled = self
-            .disabled_slots
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for other_slot in (slot + 1)..Self::INVENTORY_SIZE {
-            if !disabled[other_slot] {
-                let other = &items[other_slot];
-                if other.is_empty()
-                    || (other.item_count < count && other.are_items_and_components_equal(existing))
-                {
-                    return false;
-                }
+        let disabled = self.disabled_slots.load(Ordering::Relaxed);
+        for (other_slot, other) in items
+            .iter()
+            .enumerate()
+            .take(Self::INVENTORY_SIZE)
+            .skip(slot + 1)
+        {
+            if (disabled & (1u16 << other_slot)) == 0
+                && (other.is_empty()
+                    || (other.item_count < count && other.are_items_and_components_equal(existing)))
+            {
+                return false;
             }
         }
         true
@@ -630,18 +604,18 @@ impl Inventory for CrafterBlockEntity {
         if existing.is_empty() {
             return true;
         }
-        let disabled = self
-            .disabled_slots
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for other_slot in (slot + 1)..Self::INVENTORY_SIZE {
-            if !disabled[other_slot] {
-                let other = &items[other_slot];
-                if other.is_empty()
-                    || (other.item_count < count && other.are_items_and_components_equal(existing))
-                {
-                    return false;
-                }
+        let disabled = self.disabled_slots.load(Ordering::Relaxed);
+        for (other_slot, other) in items
+            .iter()
+            .enumerate()
+            .take(Self::INVENTORY_SIZE)
+            .skip(slot + 1)
+        {
+            if (disabled & (1u16 << other_slot)) == 0
+                && (other.is_empty()
+                    || (other.item_count < count && other.are_items_and_components_equal(existing)))
+            {
+                return false;
             }
         }
         true
