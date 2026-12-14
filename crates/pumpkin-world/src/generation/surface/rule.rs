@@ -172,6 +172,8 @@ pub struct CompiledSurfaceRule {
     below_prelim_root: Option<u32>,
     below_prelim_min_y: i32,
     below_prelim_max_y: i32,
+    below_prelim_uses_column_state: bool,
+    below_prelim_const_band: Option<(i32, i32, &'static BlockState)>,
     uses_preliminary_surface: bool,
     uses_ceiling: bool,
 }
@@ -210,6 +212,8 @@ impl CompiledSurfaceRule {
             below_prelim_root: None,
             below_prelim_min_y: i32::MIN,
             below_prelim_max_y: i32::MAX,
+            below_prelim_uses_column_state: true,
+            below_prelim_const_band: None,
             uses_preliminary_surface,
             uses_ceiling: false,
         };
@@ -222,9 +226,15 @@ impl CompiledSurfaceRule {
                 let (min_y, max_y) = compiled.rule_y_bounds(below_root);
                 compiled.below_prelim_min_y = min_y;
                 compiled.below_prelim_max_y = max_y;
+                compiled.below_prelim_uses_column_state =
+                    compiled.rule_uses_column_state(below_root);
+                if !compiled.below_prelim_uses_column_state {
+                    compiled.below_prelim_const_band = compiled.find_const_band(below_root);
+                }
             } else {
                 compiled.below_prelim_min_y = i32::MAX;
                 compiled.below_prelim_max_y = i32::MIN;
+                compiled.below_prelim_uses_column_state = false;
             }
         } else {
             compiled.root =
@@ -244,6 +254,104 @@ impl CompiledSurfaceRule {
         self.uses_preliminary_surface
     }
 
+    #[inline]
+    pub const fn below_prelim_min_y(&self) -> i32 {
+        self.below_prelim_min_y
+    }
+
+    #[inline]
+    pub const fn below_prelim_max_y(&self) -> i32 {
+        self.below_prelim_max_y
+    }
+
+    #[inline]
+    pub const fn below_prelim_uses_column_state(&self) -> bool {
+        self.below_prelim_uses_column_state
+    }
+
+    #[inline]
+    pub const fn below_prelim_const_band(&self) -> Option<(i32, i32, &'static BlockState)> {
+        self.below_prelim_const_band
+    }
+
+    fn cond_uses_column_state(&self, cond_idx: u32) -> bool {
+        match &self.conditions[cond_idx as usize] {
+            CompiledCondition::StoneDepth { .. }
+            | CompiledCondition::Water { .. }
+            | CompiledCondition::AbovePreliminarySurface => true,
+            CompiledCondition::YAbove {
+                add_stone_depth, ..
+            } => *add_stone_depth,
+            CompiledCondition::Not(inner) => self.cond_uses_column_state(*inner),
+            _ => false,
+        }
+    }
+
+    fn rule_uses_column_state(&self, node_idx: u32) -> bool {
+        match self.nodes[node_idx as usize] {
+            CompiledRule::Block(_) | CompiledRule::Badlands | CompiledRule::OreVein(_) => false,
+            CompiledRule::Condition { cond, then_run } => {
+                self.cond_uses_column_state(cond) || self.rule_uses_column_state(then_run)
+            }
+            CompiledRule::Sequence { start, len } => {
+                let s = start as usize;
+                self.children[s..s + len as usize]
+                    .iter()
+                    .any(|&child| self.rule_uses_column_state(child))
+            }
+        }
+    }
+
+    fn find_const_band(&self, node_idx: u32) -> Option<(i32, i32, &'static BlockState)> {
+        let mut earlier_false_from = i32::MIN;
+        let children: &[u32] = match self.nodes[node_idx as usize] {
+            CompiledRule::Sequence { start, len } => {
+                let s = start as usize;
+                &self.children[s..s + len as usize]
+            }
+            _ => std::slice::from_ref(&node_idx),
+        };
+        let mut best: Option<(i32, i32, &'static BlockState)> = None;
+        for &child in children {
+            match self.nodes[child as usize] {
+                CompiledRule::Block(state) => {
+                    if earlier_false_from < i32::MAX {
+                        let cand = (earlier_false_from, i32::MAX, state);
+                        if best.is_none_or(|(b0, b1, _)| {
+                            i64::from(cand.1) - i64::from(cand.0) > i64::from(b1) - i64::from(b0)
+                        }) {
+                            best = Some(cand);
+                        }
+                    }
+                    break;
+                }
+                CompiledRule::Condition { cond, then_run } => {
+                    if let CompiledCondition::VerticalGradient {
+                        true_at, false_at, ..
+                    } = self.conditions[cond as usize]
+                    {
+                        if let CompiledRule::Block(state) = self.nodes[then_run as usize]
+                            && earlier_false_from <= true_at
+                        {
+                            let cand = (earlier_false_from, true_at, state);
+                            if best.is_none_or(|(b0, b1, _)| {
+                                i64::from(cand.1) - i64::from(cand.0)
+                                    > i64::from(b1) - i64::from(b0)
+                            }) {
+                                best = Some(cand);
+                            }
+                        }
+                        earlier_false_from = earlier_false_from.max(false_at.max(true_at + 1));
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        best
+    }
+
     fn cond_y_bounds(&self, cond_idx: u32) -> (i32, i32) {
         match &self.conditions[cond_idx as usize] {
             CompiledCondition::VerticalGradient {
@@ -260,9 +368,8 @@ impl CompiledSurfaceRule {
 
     fn rule_y_bounds(&self, node_idx: u32) -> (i32, i32) {
         match self.nodes[node_idx as usize] {
-            CompiledRule::Block(_) | CompiledRule::Badlands | CompiledRule::OreVein(_) => {
-                (i32::MIN, i32::MAX)
-            }
+            CompiledRule::Block(_) | CompiledRule::Badlands => (i32::MIN, i32::MAX),
+            CompiledRule::OreVein(ore_vein) => (ore_vein.min_y, ore_vein.max_y - 1),
             CompiledRule::Condition { cond, then_run } => {
                 let (c_min, c_max) = self.cond_y_bounds(cond);
                 let (r_min, r_max) = self.rule_y_bounds(then_run);

@@ -272,6 +272,22 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    pub(crate) fn replace_uniform_section(
+        &mut self,
+        section_index: usize,
+        expected: BlockStateId,
+        replacement: BlockStateId,
+    ) -> bool {
+        if let Some(GenerationSection::Uniform(state)) = self.sections.get_mut(section_index)
+            && *state == expected
+        {
+            *state = replacement;
+            return true;
+        }
+        false
+    }
+
+    #[inline]
     pub(crate) fn section_ref(&self, section_index: usize) -> Option<&GenerationSection> {
         self.sections.get(section_index)
     }
@@ -2214,6 +2230,73 @@ impl ProtoChunk {
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
         let check_column_biome = has_eroded_badlands || has_frozen_ocean;
+        let uses_prelim = compiled_rule.uses_preliminary_surface();
+        let split_below_prelim = uses_prelim
+            && generator.native_surface_rules.is_none()
+            && !compiled_rule.below_prelim_uses_column_state();
+        let below_min_y = compiled_rule.below_prelim_min_y().max(min_y_i32);
+        let below_max_y = compiled_rule.below_prelim_max_y();
+        let const_band = compiled_rule.below_prelim_const_band();
+
+        let mut done_sections: u64 = 0;
+        let mut precomputed_prelim: Option<[i32; CHUNK_AREA]> = None;
+        if split_below_prelim
+            && !has_eroded_badlands
+            && default_is_solid
+            && let Some((band_lo, band_hi, band_state)) = const_band
+            && !band_state.is_liquid()
+            && !band_state.is_waterlogged()
+            && let Some(hm) = &self.heightmaps
+        {
+            let chunk_min_hm = hm
+                .ocean_floor
+                .iter()
+                .zip(hm.motion_blocking_no_leaves.iter())
+                .map(|(&a, &b)| i32::from(a.min(b)))
+                .min()
+                .unwrap_or(i32::MIN);
+            let num_sections = (usize::from(self.height()) >> 4).min(64);
+            let mut candidate_mask: u64 = 0;
+            for sec_idx in 0..num_sections {
+                let sec_y0 = min_y_i32 + (sec_idx as i32) * 16;
+                let sec_y1 = sec_y0 + 15;
+                if sec_y0 >= band_lo
+                    && sec_y1 <= band_hi
+                    && sec_y1 < chunk_min_hm
+                    && self.flat_block_map.section_uniform(sec_idx) == Some(default_block_id)
+                {
+                    candidate_mask |= 1u64 << sec_idx;
+                }
+            }
+            if candidate_mask != 0 {
+                let mut prelims = [0i32; CHUNK_AREA];
+                let mut chunk_min_py = i32::MAX;
+                for lx in 0..16 {
+                    for lz in 0..16 {
+                        context.init_horizontal(start_x + lx, start_z + lz);
+                        let py =
+                            estimate_surface_height(&mut context, surface_height_estimate_sampler);
+                        prelims[Self::local_position_to_height_map_index(lx, lz)] = py;
+                        chunk_min_py = chunk_min_py.min(py);
+                    }
+                }
+                for sec_idx in 0..num_sections {
+                    if (candidate_mask & (1u64 << sec_idx)) != 0 {
+                        let sec_y1 = min_y_i32 + (sec_idx as i32) * 16 + 15;
+                        if sec_y1 < chunk_min_py
+                            && self.flat_block_map.replace_uniform_section(
+                                sec_idx,
+                                default_block_id,
+                                band_state.id,
+                            )
+                        {
+                            done_sections |= 1u64 << sec_idx;
+                        }
+                    }
+                }
+                precomputed_prelim = Some(prelims);
+            }
+        }
 
         for local_x in 0..16 {
             for local_z in 0..16 {
@@ -2249,9 +2332,8 @@ impl ProtoChunk {
 
                 context.init_horizontal(x, z);
 
-                let uses_prelim = compiled_rule.uses_preliminary_surface();
-                let mut prelim_y: Option<i32> = None;
                 let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
+                let mut prelim_y: Option<i32> = precomputed_prelim.map(|p| p[hm_index]);
                 let mut min_hm = self.heightmaps.as_ref().map_or(i16::MIN, |hm| {
                     hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index])
                 });
@@ -2259,7 +2341,15 @@ impl ProtoChunk {
                 let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
                 let y_start = top_block.min(max_y_inclusive);
-                for y in (min_y_i32..=y_start).rev() {
+                let loop_lo = if split_below_prelim && y_start >= min_y_i32 {
+                    let py = *prelim_y.get_or_insert_with(|| {
+                        estimate_surface_height(&mut context, surface_height_estimate_sampler)
+                    });
+                    py.max(min_y_i32)
+                } else {
+                    min_y_i32
+                };
+                for y in (loop_lo..=y_start).rev() {
                     let state_id = self.get_block_state_raw(local_x, y - min_y_i32, local_z);
                     if state_id == BlockStateId::AIR {
                         stone_depth_above = 0;
@@ -2381,6 +2471,66 @@ impl ProtoChunk {
                         if state.is_liquid() || state.is_waterlogged() {
                             self.mark_pos_for_post_processing(BlockPos::new(x, y, z));
                         }
+                    }
+                }
+                if split_below_prelim && y_start >= min_y_i32 {
+                    let py = prelim_y.unwrap_or(min_y_i32);
+                    let mut y = y_start.min(py - 1).min(below_max_y);
+                    while y >= below_min_y {
+                        let local_y = y - min_y_i32;
+                        let sec_idx = (local_y as usize) >> 4;
+                        if (sec_idx < 64 && (done_sections & (1u64 << sec_idx)) != 0)
+                            || self.flat_block_map.is_section_air(sec_idx)
+                        {
+                            y = min_y_i32 + (sec_idx as i32) * 16 - 1;
+                            continue;
+                        }
+                        let state_id = self.get_block_state_raw(local_x, local_y, local_z);
+                        if state_id == BlockStateId::AIR {
+                            y -= 1;
+                            continue;
+                        }
+                        if !(default_is_solid && state_id == default_block_id) {
+                            let state = state_id.to_state();
+                            if state.is_air() || state.is_liquid() {
+                                y -= 1;
+                                continue;
+                            }
+                        }
+                        let new_state = if let Some((b_lo, b_hi, b_state)) = const_band
+                            && y >= b_lo
+                            && y <= b_hi
+                        {
+                            Some(b_state)
+                        } else {
+                            context.init_vertical(1, 1, y, i32::MIN);
+                            compiled_rule.try_apply_with_prelim(
+                                false,
+                                self,
+                                &mut context,
+                                surface_height_estimate_sampler,
+                            )
+                        };
+                        if let Some(state) = new_state {
+                            if (y as i16) < min_hm {
+                                let idx = Self::local_pos_to_block_index(local_x, local_y, local_z);
+                                if idx < self.flat_block_map.len() {
+                                    self.flat_block_map.set_if_changed(idx, state.id);
+                                } else {
+                                    self.set_block_state(x, y, z, state);
+                                }
+                            } else {
+                                self.set_block_state(x, y, z, state);
+                                if let Some(hm) = &self.heightmaps {
+                                    min_hm = hm.ocean_floor[hm_index]
+                                        .min(hm.motion_blocking_no_leaves[hm_index]);
+                                }
+                            }
+                            if state.is_liquid() || state.is_waterlogged() {
+                                self.mark_pos_for_post_processing(BlockPos::new(x, y, z));
+                            }
+                        }
+                        y -= 1;
                     }
                 }
                 if let Some(this_biome) = this_biome
