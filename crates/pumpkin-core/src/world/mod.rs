@@ -8484,10 +8484,13 @@ impl World {
         aabb: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query_types(&self.entities, *aabb, matches)
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
+        let entities = self
+            .entity_index
+            .query_types_vec(&self.entities, *aabb, matches);
+        for entity in &entities {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+        }
+        entities
     }
 
     // Gets all Player entities at a Box

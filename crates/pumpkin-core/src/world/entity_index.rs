@@ -905,21 +905,33 @@ impl EntityIndex {
     }
 
     /// Like [`Self::query`], limited to entity types that pass `matches`.
+    pub fn query_types_vec<F: Fn(&'static EntityType) -> bool>(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        matches: F,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        self.with_index(store, |index| {
+            let slots = index.candidates(&area, matches);
+            let mut out = Vec::with_capacity(slots.len().min(16));
+            for slot in slots {
+                if index.intersects(slot, &area)
+                    && let Some(entity) = index.get(slot)
+                {
+                    out.push(entity);
+                }
+            }
+            out
+        })
+    }
+
     pub fn query_types<F: Fn(&'static EntityType) -> bool>(
         &self,
         store: &EntityStore,
         area: BoundingBox,
         matches: F,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
-        let entities = self.with_index(store, |index| {
-            let slots = index.candidates(&area, matches);
-            slots
-                .into_iter()
-                .filter(|&slot| index.intersects(slot, &area))
-                .filter_map(|slot| index.get(slot))
-                .collect::<Vec<_>>()
-        });
-        entities.into_iter()
+        self.query_types_vec(store, area, matches).into_iter()
     }
 
     pub fn query_players(
