@@ -690,6 +690,24 @@ pub fn unpack_loot_into_slots<const N: usize>(
     Some(key)
 }
 
+pub fn unpack_loot_into_lazy_slots<const N: usize>(
+    loot_table: &crate::block::entities::loot_table::LootTableSlot,
+    items: &std::sync::RwLock<Option<Box<[ItemStack; N]>>>,
+    generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
+) -> Option<String> {
+    let (key, seed) = loot_table.take()?;
+    let generated = generate(key.clone(), seed);
+    if !generated.is_empty() {
+        let mut slots = items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let arr = slots
+            .get_or_insert_with(|| Box::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())));
+        place_items_in_slots(&mut **arr, generated, seed);
+    }
+    Some(key)
+}
+
 fn place_items_in_chest(
     inventory: &std::sync::Arc<dyn pumpkin_inventory::Inventory>,
     items_to_place: Vec<ItemStack>,

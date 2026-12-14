@@ -10,7 +10,7 @@ use crate::{
 
 pub struct TrappedChestBlockEntity {
     pub position: BlockPos,
-    pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub items: RwLock<Option<Box<[ItemStack; Self::INVENTORY_SIZE]>>>,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
     pub(crate) inventory_access: std::sync::atomic::AtomicU8,

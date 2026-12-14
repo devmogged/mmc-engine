@@ -16,7 +16,7 @@ use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 
 pub struct ShulkerBoxBlockEntity {
     pub position: BlockPos,
-    pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub items: RwLock<Option<Box<[ItemStack; Self::INVENTORY_SIZE]>>>,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
     pub(crate) inventory_access: std::sync::atomic::AtomicU8,
@@ -103,28 +103,29 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     where
         Self: Sized,
     {
-        let mut shulker_box = Self {
+        let loot_table = super::loot_table::LootTableSlot::from_nbt(nbt);
+        let mut items = None;
+        if !loot_table.has_loot_table()
+            && nbt.get_list("Items").is_some_and(|list| !list.is_empty())
+        {
+            let mut arr = Box::new(from_fn(|_| ItemStack::EMPTY.clone()));
+            pumpkin_inventory::sync_read_items_from_nbt(nbt, &mut *arr);
+            if arr.iter().any(|stack| !stack.is_empty()) {
+                items = Some(arr);
+            }
+        }
+        Self {
             position,
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
+            items: RwLock::new(items),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             inventory_access: std::sync::atomic::AtomicU8::new(0),
-            loot_table: super::loot_table::LootTableSlot::from_nbt(nbt),
+            loot_table,
             world: Mutex::new(Weak::new()),
             viewers: ViewerCountTracker::new(),
             support_animation: AtomicSupportAnimation::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
-        };
-
-        pumpkin_inventory::sync_read_items_from_nbt(
-            nbt,
-            shulker_box
-                .items
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-
-        shulker_box
+        }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
@@ -143,7 +144,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
-        if crate::world::loot::unpack_loot_into_slots(&self.loot_table, &self.items, generate)
+        if crate::world::loot::unpack_loot_into_lazy_slots(&self.loot_table, &self.items, generate)
             .is_some()
         {
             self.mark_dirty();
@@ -201,28 +202,33 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let contents: Vec<(u8, ItemStack)> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| !item.is_empty())
-            .map(|(slot, item)| (slot as u8, item.clone()))
-            .collect();
+        if let Some(arr) = items.as_deref() {
+            let contents: Vec<(u8, ItemStack)> = arr
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| !item.is_empty())
+                .map(|(slot, item)| (slot as u8, item.clone()))
+                .collect();
 
-        if !contents.is_empty() {
-            stack.set_data_component(ContainerImpl { items: contents });
+            if !contents.is_empty() {
+                stack.set_data_component(ContainerImpl { items: contents });
+            }
         }
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
-        if let Some(container) = stack.get_data_component::<ContainerImpl>() {
+        if let Some(container) = stack.get_data_component::<ContainerImpl>()
+            && !container.items.is_empty()
+        {
             let mut items = self
                 .items
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let arr = items.get_or_insert_with(|| Box::new(from_fn(|_| ItemStack::EMPTY.clone())));
 
             for (slot, item) in &container.items {
-                if let Some(target) = items.get_mut(*slot as usize) {
+                if let Some(target) = arr.get_mut(*slot as usize) {
                     *target = item.clone();
                 }
             }
@@ -260,8 +266,10 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(items) = self.items.try_read() {
-            sync_write_items_to_nbt(items.as_slice(), &mut nbt);
+        if let Ok(items) = self.items.try_read()
+            && let Some(arr) = items.as_deref()
+        {
+            sync_write_items_to_nbt(arr.as_slice(), &mut nbt);
         }
         Some(nbt)
     }
@@ -314,7 +322,7 @@ impl ShulkerBoxBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
+            items: RwLock::new(None),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             inventory_access: std::sync::atomic::AtomicU8::new(0),
@@ -368,7 +376,9 @@ impl Inventory for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.iter().all(ItemStack::is_empty)
+        items
+            .as_deref()
+            .is_none_or(|arr| arr.iter().all(ItemStack::is_empty))
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
@@ -376,7 +386,9 @@ impl Inventory for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items[slot].clone()
+        items
+            .as_deref()
+            .map_or_else(|| ItemStack::EMPTY.clone(), |arr| arr[slot].clone())
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
@@ -384,7 +396,10 @@ impl Inventory for ShulkerBoxBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let removed = std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone());
+        let removed = items.as_deref_mut().map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |arr| std::mem::replace(&mut arr[slot], ItemStack::EMPTY.clone()),
+        );
         self.mark_dirty();
         removed
     }
@@ -394,11 +409,16 @@ impl Inventory for ShulkerBoxBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let res = if !items[slot].is_empty() && amount > 0 {
-            items[slot].split(amount)
-        } else {
-            ItemStack::EMPTY.clone()
-        };
+        let res = items.as_deref_mut().map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |arr| {
+                if !arr[slot].is_empty() && amount > 0 {
+                    arr[slot].split(amount)
+                } else {
+                    ItemStack::EMPTY.clone()
+                }
+            },
+        );
         self.mark_dirty();
         res
     }
@@ -408,12 +428,18 @@ impl Inventory for ShulkerBoxBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items[slot] = stack;
+        if let Some(arr) = items.as_deref_mut() {
+            arr[slot] = stack;
+        } else if !stack.is_empty() {
+            let mut arr = Box::new(from_fn(|_| ItemStack::EMPTY.clone()));
+            arr[slot] = stack;
+            *items = Some(arr);
+        }
         self.mark_dirty();
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        pumpkin_inventory::update_lazy_locked_stack(&self.items, slot, update)
     }
 
     fn try_update_stack(
@@ -421,14 +447,14 @@ impl Inventory for ShulkerBoxBlockEntity {
         slot: usize,
         update: &mut dyn FnMut(&mut ItemStack) -> bool,
     ) -> bool {
-        pumpkin_inventory::try_update_locked_stack(&self.items, slot, update)
+        pumpkin_inventory::try_update_lazy_locked_stack(&self.items, slot, update)
     }
 
     fn try_update_inventory(
         &self,
         update: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
     ) -> bool {
-        pumpkin_inventory::try_update_locked_inventory(&self.items, update)
+        pumpkin_inventory::try_update_lazy_locked_inventory(&self.items, update)
     }
 
     fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
@@ -469,7 +495,7 @@ impl Clearable for ShulkerBoxBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.fill_with(|| ItemStack::EMPTY.clone());
+        *items = None;
         self.mark_dirty();
     }
 }
