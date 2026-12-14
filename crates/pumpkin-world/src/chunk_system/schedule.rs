@@ -465,6 +465,20 @@ impl GenerationSchedule {
         holder: &mut ChunkHolder,
         req_stage: StagedChunkEnum,
     ) -> [bool; StagedChunkEnum::COUNT] {
+        // Pop dead edges from the head of occupied_by before inserting so completed
+        // dependencies don't accumulate in graph.edges during continuous exploration.
+        while !holder.occupied_by.is_null() {
+            let Some(head) = graph.edges.get(holder.occupied_by) else {
+                holder.occupied_by = EdgeKey::null();
+                break;
+            };
+            if graph.nodes.contains_key(head.to) {
+                break;
+            }
+            let next = head.next;
+            graph.edges.remove(holder.occupied_by);
+            holder.occupied_by = next;
+        }
         // Insert occupied_by edge head
         holder.occupied_by = graph.edges.insert(crate::chunk_system::dag::Edge::new(
             dependency_task,
@@ -727,11 +741,14 @@ impl GenerationSchedule {
                 for i in (effective_old.max(holder.current_stage) as u8 + 1)..=(effective_new as u8)
                 {
                     let task = &mut holder.tasks[i as usize];
-                    if task.is_null() {
-                        *task = self.graph.nodes.insert(Node::new(pos, i.into()));
-                        if !holder.occupied.is_null() {
-                            self.graph.add_edge(holder.occupied, *task);
-                        }
+                    if !task.is_null() {
+                        // Already created and wired (e.g. by an earlier stage's
+                        // ensure_dependency_chain or still in-flight). Do not duplicate edges.
+                        continue;
+                    }
+                    *task = self.graph.nodes.insert(Node::new(pos, i.into()));
+                    if !holder.occupied.is_null() {
+                        self.graph.add_edge(holder.occupied, *task);
                     }
                     let task = *task;
                     if i > 1 {
@@ -938,7 +955,7 @@ impl GenerationSchedule {
         let mut stranded = Vec::new();
         let mut empty_holders = Vec::new();
 
-        for (pos, holder) in &self.chunk_map {
+        for (pos, holder) in &mut self.chunk_map {
             if holder.target_stage == StagedChunkEnum::None {
                 if holder.dependency_stage != StagedChunkEnum::None {
                     stranded.push(*pos);
@@ -950,6 +967,10 @@ impl GenerationSchedule {
                 {
                     empty_holders.push(*pos);
                 }
+            } else if !holder.occupied_by.is_null() {
+                // Prune completed dependency edges on active view-distance chunks so
+                // graph.edges stays bounded during sustained exploration.
+                self.graph.prune_edge_chain(&mut holder.occupied_by);
             }
         }
 
