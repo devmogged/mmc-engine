@@ -196,6 +196,10 @@ impl StaticIndependentChunkNoiseFunctionComponentImpl for Beardifier {
 
         self.sample_value_unchecked(block_x, block_y, block_z)
     }
+
+    fn sample_volume(&self, buffer: &mut [f32], volume: &DensityVolume) {
+        self.fill_volume(buffer, volume);
+    }
 }
 
 impl MutableChunkNoiseFunctionComponentImpl for Beardifier {
@@ -213,6 +217,26 @@ impl MutableChunkNoiseFunctionComponentImpl for Beardifier {
         buffer: &mut [f32],
         volume: &DensityVolume,
     ) {
+        self.fill_volume(buffer, volume);
+    }
+}
+
+impl Beardifier {
+    #[inline]
+    fn clip_axis(lo: i32, hi: i32, min_b: i32, step: i32, size: usize) -> Option<(i32, i32)> {
+        if hi < min_b {
+            return None;
+        }
+        let start = if lo <= min_b {
+            0
+        } else {
+            (lo - min_b + step - 1).div_euclid(step)
+        };
+        let end = (size as i32 - 1).min((hi - min_b).div_euclid(step));
+        (start <= end).then_some((start, end))
+    }
+
+    fn fill_volume(&self, buffer: &mut [f32], volume: &DensityVolume) {
         buffer.fill(0.0);
         let Some(affected_box) = self.affected_box else {
             return;
@@ -226,29 +250,167 @@ impl MutableChunkNoiseFunctionComponentImpl for Beardifier {
         {
             return;
         }
-        let min_x = 0
-            .max(affected_box.min.x - volume.min_block_x)
-            .div_euclid(volume.step_block_x);
-        let min_y = 0
-            .max(affected_box.min.y - volume.min_block_y)
-            .div_euclid(volume.step_block_y);
-        let min_z = 0
-            .max(affected_box.min.z - volume.min_block_z)
-            .div_euclid(volume.step_block_z);
-        let max_x = (volume.size_x as i32 - 1)
-            .min((affected_box.max.x - volume.min_block_x).div_euclid(volume.step_block_x));
-        let max_y = (volume.size_y as i32 - 1)
-            .min((affected_box.max.y - volume.min_block_y).div_euclid(volume.step_block_y));
-        let max_z = (volume.size_z as i32 - 1)
-            .min((affected_box.max.z - volume.min_block_z).div_euclid(volume.step_block_z));
+        let kernel = get_beard_kernel();
+        for structure in &self.structures {
+            Self::add_structure_to_volume(structure, &affected_box, kernel, buffer, volume);
+        }
+        for junction in &self.junctions {
+            Self::add_junction_to_volume(junction, &affected_box, kernel, buffer, volume);
+        }
+    }
+
+    fn add_structure_to_volume(
+        structure: &BeardifierStructure,
+        affected_box: &BlockBox,
+        kernel: &[f32],
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+    ) {
+        let adaptation = structure.terrain_adaptation;
+        let (bmin, bmax) = (structure.bounding_box.min, structure.bounding_box.max);
+        let ground_y = bmin.y + structure.ground_level_delta;
+        let (xz_pad, y_lo, y_hi) = match adaptation {
+            TerrainAdaptation::None => return,
+            TerrainAdaptation::Bury => (5, ground_y - 11, ground_y + 11),
+            TerrainAdaptation::Encapsulate => (11, bmin.y - 11, bmax.y + 11),
+            TerrainAdaptation::BeardThin => (11, ground_y - 12, ground_y + 11),
+            TerrainAdaptation::BeardBox => (11, ground_y - 11, bmax.y + 11),
+        };
+        let Some((min_z, max_z)) = Self::clip_axis(
+            (bmin.z - xz_pad).max(affected_box.min.z),
+            (bmax.z + xz_pad).min(affected_box.max.z),
+            volume.min_block_z,
+            volume.step_block_z,
+            volume.size_z,
+        ) else {
+            return;
+        };
+        let Some((min_x, max_x)) = Self::clip_axis(
+            (bmin.x - xz_pad).max(affected_box.min.x),
+            (bmax.x + xz_pad).min(affected_box.max.x),
+            volume.min_block_x,
+            volume.step_block_x,
+            volume.size_x,
+        ) else {
+            return;
+        };
+        let Some((min_y, max_y)) = Self::clip_axis(
+            y_lo.max(affected_box.min.y),
+            y_hi.min(affected_box.max.y),
+            volume.min_block_y,
+            volume.step_block_y,
+            volume.size_y,
+        ) else {
+            return;
+        };
         for z in min_z..=max_z {
             let block_z = volume.block_z(z as usize);
+            let dz = 0.max((bmin.z - block_z).max(block_z - bmax.z));
+            let zi = dz + BEARD_KERNEL_RADIUS;
+            let dz_f = dz as f32;
+            let dz_sq = dz_f * dz_f;
             for x in min_x..=max_x {
                 let block_x = volume.block_x(x as usize);
-                for y in min_y..=max_y {
-                    let index = volume.index_unchecked(x as usize, y as usize, z as usize);
-                    buffer[index] =
-                        self.sample_value_unchecked(block_x, volume.block_y(y as usize), block_z);
+                let dx = 0.max((bmin.x - block_x).max(block_x - bmax.x));
+                let xi = dx + BEARD_KERNEL_RADIUS;
+                let dx_f = dx as f32;
+                let xz_sq = dx_f * dx_f + dz_sq;
+                let base_idx = volume.index_unchecked(x as usize, min_y as usize, z as usize);
+                let kernel_xz = (zi * 24 * 24 + xi * 24) as usize;
+                for (offset, y) in (min_y..=max_y).enumerate() {
+                    let block_y = volume.block_y(y as usize);
+                    let dy_to_ground = block_y - ground_y;
+                    let contrib = match adaptation {
+                        TerrainAdaptation::None => 0.0,
+                        TerrainAdaptation::Bury => {
+                            get_bury_contribution(dx_f, dy_to_ground as f32 / 2.0, dz_f)
+                        }
+                        TerrainAdaptation::Encapsulate => {
+                            let dy = 0.max((bmin.y - block_y).max(block_y - bmax.y));
+                            get_bury_contribution(dx_f / 2.0, dy as f32 / 2.0, dz_f / 2.0) * 0.8
+                        }
+                        TerrainAdaptation::BeardThin | TerrainAdaptation::BeardBox => {
+                            let dy = if matches!(adaptation, TerrainAdaptation::BeardThin) {
+                                dy_to_ground
+                            } else {
+                                0.max((ground_y - block_y).max(block_y - bmax.y))
+                            };
+                            let yi = dy + BEARD_KERNEL_RADIUS;
+                            if is_in_kernel_range(xi)
+                                && is_in_kernel_range(yi)
+                                && is_in_kernel_range(zi)
+                            {
+                                let dy_o = dy_to_ground as f32 + 0.5;
+                                let dsq = xz_sq + dy_o * dy_o;
+                                let val = -dy_o
+                                    * (pumpkin_util::math::fast_inv_sqrt((dsq / 2.0) as f64)
+                                        as f32)
+                                    / 2.0;
+                                val * kernel[kernel_xz + yi as usize] * 0.8
+                            } else {
+                                0.0
+                            }
+                        }
+                    };
+                    buffer[base_idx + offset] += contrib;
+                }
+            }
+        }
+    }
+
+    fn add_junction_to_volume(
+        junction: &BeardifierJunction,
+        affected_box: &BlockBox,
+        kernel: &[f32],
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+    ) {
+        let Some((min_z, max_z)) = Self::clip_axis(
+            (junction.z - BEARD_KERNEL_RADIUS).max(affected_box.min.z),
+            (junction.z + BEARD_KERNEL_RADIUS - 1).min(affected_box.max.z),
+            volume.min_block_z,
+            volume.step_block_z,
+            volume.size_z,
+        ) else {
+            return;
+        };
+        let Some((min_x, max_x)) = Self::clip_axis(
+            (junction.x - BEARD_KERNEL_RADIUS).max(affected_box.min.x),
+            (junction.x + BEARD_KERNEL_RADIUS - 1).min(affected_box.max.x),
+            volume.min_block_x,
+            volume.step_block_x,
+            volume.size_x,
+        ) else {
+            return;
+        };
+        let Some((min_y, max_y)) = Self::clip_axis(
+            (junction.ground_y - BEARD_KERNEL_RADIUS).max(affected_box.min.y),
+            (junction.ground_y + BEARD_KERNEL_RADIUS - 1).min(affected_box.max.y),
+            volume.min_block_y,
+            volume.step_block_y,
+            volume.size_y,
+        ) else {
+            return;
+        };
+        for z in min_z..=max_z {
+            let j_dz = volume.block_z(z as usize) - junction.z;
+            let zi = j_dz + BEARD_KERNEL_RADIUS;
+            let j_dz_sq = (j_dz as f32) * (j_dz as f32);
+            for x in min_x..=max_x {
+                let j_dx = volume.block_x(x as usize) - junction.x;
+                let xi = j_dx + BEARD_KERNEL_RADIUS;
+                let xz_sq = (j_dx as f32) * (j_dx as f32) + j_dz_sq;
+                let base_idx = volume.index_unchecked(x as usize, min_y as usize, z as usize);
+                let kernel_xz = (zi * 24 * 24 + xi * 24) as usize;
+                for (offset, y) in (min_y..=max_y).enumerate() {
+                    let j_dy = volume.block_y(y as usize) - junction.ground_y;
+                    let yi = j_dy + BEARD_KERNEL_RADIUS;
+                    let dy_o = j_dy as f32 + 0.5;
+                    let dsq = xz_sq + dy_o * dy_o;
+                    let val = -dy_o
+                        * (pumpkin_util::math::fast_inv_sqrt((dsq / 2.0) as f64) as f32)
+                        / 2.0;
+                    buffer[base_idx + offset] += val * kernel[kernel_xz + yi as usize] * 0.4;
                 }
             }
         }
@@ -262,5 +424,85 @@ impl NoiseFunctionComponentRange for Beardifier {
 
     fn max(&self) -> f32 {
         f32::INFINITY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_volume_matches_point_sampling_bit_exact() {
+        let structures = vec![
+            BeardifierStructure {
+                bounding_box: BlockBox::new(4, 60, 4, 10, 68, 12),
+                terrain_adaptation: TerrainAdaptation::BeardThin,
+                ground_level_delta: 2,
+            },
+            BeardifierStructure {
+                bounding_box: BlockBox::new(-4, 52, 2, 3, 62, 9),
+                terrain_adaptation: TerrainAdaptation::BeardBox,
+                ground_level_delta: 0,
+            },
+            BeardifierStructure {
+                bounding_box: BlockBox::new(8, 40, -2, 14, 48, 6),
+                terrain_adaptation: TerrainAdaptation::Bury,
+                ground_level_delta: 1,
+            },
+            BeardifierStructure {
+                bounding_box: BlockBox::new(0, 70, 8, 6, 76, 15),
+                terrain_adaptation: TerrainAdaptation::Encapsulate,
+                ground_level_delta: 0,
+            },
+            BeardifierStructure {
+                bounding_box: BlockBox::new(0, 60, 0, 16, 70, 16),
+                terrain_adaptation: TerrainAdaptation::None,
+                ground_level_delta: 0,
+            },
+        ];
+        let junctions = vec![
+            BeardifierJunction {
+                x: 6,
+                ground_y: 63,
+                z: 8,
+            },
+            BeardifierJunction {
+                x: 15,
+                ground_y: 55,
+                z: 2,
+            },
+        ];
+        let mut beard = Beardifier::new(
+            structures,
+            junctions,
+            Some(BlockBox::new(-16, 28, -14, 27, 88, 27)),
+        );
+        let volume = DensityVolume {
+            min_block_x: 0,
+            min_block_y: 32,
+            min_block_z: 0,
+            step_block_x: 4,
+            step_block_y: 8,
+            step_block_z: 4,
+            size_x: 5,
+            size_y: 8,
+            size_z: 5,
+        };
+        let mut buf = vec![0.0f32; volume.size_x * volume.size_y * volume.size_z];
+        let mut stack = [];
+        MutableChunkNoiseFunctionComponentImpl::sample_volume(
+            &mut beard, &mut stack, &mut buf, &volume,
+        );
+        for z in 0..volume.size_z {
+            for x in 0..volume.size_x {
+                for y in 0..volume.size_y {
+                    let pos = Vector3::new(volume.block_x(x), volume.block_y(y), volume.block_z(z));
+                    let expected =
+                        StaticIndependentChunkNoiseFunctionComponentImpl::sample(&beard, &pos);
+                    let actual = buf[volume.index_unchecked(x, y, z)];
+                    assert_eq!(actual.to_bits(), expected.to_bits(), "mismatch at {pos:?}");
+                }
+            }
+        }
     }
 }
