@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::num::NonZero;
 use std::sync::{Arc, Weak};
@@ -554,7 +554,7 @@ impl ChunkSender {
     #[must_use]
     pub fn encode_batch_shared(
         batch: &PreparedBatch,
-        cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
+        cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk, FxBuildHasher>,
     ) -> Vec<EncodedChunk> {
         batch
             .chunks

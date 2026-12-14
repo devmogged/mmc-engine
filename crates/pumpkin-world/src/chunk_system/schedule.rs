@@ -73,7 +73,7 @@ pub struct GenerationSchedule {
     loaded_chunks_gen: Arc<std::sync::atomic::AtomicU64>,
     snapshot_epochs: Arc<SnapshotEpochs>,
     before_chunk_unload: Arc<std::sync::OnceLock<Box<crate::level::BeforeChunkUnload>>>,
-    chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
+    chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>, FxBuildHasher>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
 

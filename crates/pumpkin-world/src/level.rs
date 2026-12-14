@@ -178,10 +178,10 @@ pub struct Level {
     // Ordinary loading can fall back to an empty chunk after an I/O error.
     // That fallback is not authoritative enough for durable publication.
     failed_entity_reads: dashmap::DashSet<Vector2<i32>, FxBuildHasher>,
-    pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
+    pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>, FxBuildHasher>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
-    chunk_watchers: Arc<DashMap<Vector2<i32>, usize>>,
+    chunk_watchers: Arc<DashMap<Vector2<i32>, usize, FxBuildHasher>>,
 
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
@@ -216,7 +216,8 @@ pub struct Level {
     /// Number of ticks between autosave checks. If 0, autosave is disabled.
     pub autosave_ticks: u64,
 
-    pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
+    pending_entity_generations:
+        Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>, FxBuildHasher>>,
 
     pub level_channel: Arc<LevelChannel>,
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
@@ -438,7 +439,8 @@ impl Level {
             )),
         };
 
-        let pending_entity_generations = Arc::new(DashMap::new());
+        let pending_entity_generations =
+            Arc::new(DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4));
         let level_channel = Arc::new(LevelChannel::new());
         let thread_tracker = Mutex::new(Vec::new());
         let listener = Arc::new(ChunkListener::new());
@@ -473,9 +475,9 @@ impl Level {
             saved_entity_uuids,
             active_snapshot_uuids: EntityUuidLedger::empty(),
             failed_entity_reads: dashmap::DashSet::default(),
-            chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
+            chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::with_hasher(FxBuildHasher)),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
-            chunk_watchers: Arc::new(DashMap::new()),
+            chunk_watchers: Arc::new(DashMap::with_hasher(FxBuildHasher)),
             tasks: TaskTracker::new(),
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
