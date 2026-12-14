@@ -654,6 +654,7 @@ pub struct World {
     block_entity_tick_gate: std::sync::Mutex<()>,
     large_explosions: explosion::ExplosionQueue,
     multipart_entities: DashMap<i32, Weak<dyn EntityBase>, FxBuildHasher>,
+    has_multipart_entities: std::sync::atomic::AtomicBool,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
@@ -755,6 +756,7 @@ pub struct World {
         DashMap<BlockPos, native_block_entity::LiveIdentity, FxBuildHasher>,
     pub(crate) encoded_chunk_cache:
         DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk, FxBuildHasher>,
+    pub(crate) encoded_chunk_cache_dirty: std::sync::atomic::AtomicBool,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
     /// Per-world count of live mobs whose `cached_job_site` points at each `GlobalPos`.
@@ -1236,6 +1238,7 @@ impl World {
             block_checkpoint_gate: RwLock::new(()),
             block_entity_tick_gate: std::sync::Mutex::new(()),
             multipart_entities: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
+            has_multipart_entities: std::sync::atomic::AtomicBool::new(false),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             scoreboard,
@@ -1316,6 +1319,7 @@ impl World {
             custom_block_entity_data: DashMap::with_hasher(FxBuildHasher),
             native_block_entity_identities: DashMap::with_hasher(FxBuildHasher),
             encoded_chunk_cache: DashMap::with_hasher(FxBuildHasher),
+            encoded_chunk_cache_dirty: std::sync::atomic::AtomicBool::new(false),
             entity_tracker: entity_tracker::EntityTracker::new(),
             job_site_claimants: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
         });
@@ -3179,7 +3183,11 @@ impl World {
                 player.tick(server);
             }),
         }
-        self.encoded_chunk_cache.clear();
+        if self.encoded_chunk_cache_dirty.load(Ordering::Acquire)
+            && self.encoded_chunk_cache_dirty.swap(false, Ordering::AcqRel)
+        {
+            self.encoded_chunk_cache.clear();
+        }
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
             for player in players.iter() {
@@ -3849,8 +3857,9 @@ impl World {
         self.entity_tracker.update_all(self);
 
         let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();
-        if !self.block_entities.is_empty() {
-            if self.block_entities.len() < active_chunks.len() {
+        let be_chunks = self.block_entities.len();
+        if be_chunks > 0 {
+            if be_chunks < active_chunks.len() {
                 for chunk_block_entities in &self.block_entities {
                     if active_chunks.contains(chunk_block_entities.key()) {
                         for be in chunk_block_entities.values() {
@@ -8359,9 +8368,13 @@ impl World {
                 && let Some(entity) = self.get_entity_by_id(id)
             {
                 self.multipart_entities.insert(id, Arc::downgrade(&entity));
+                self.has_multipart_entities.store(true, Ordering::Release);
             }
-        } else {
-            self.multipart_entities.remove(&id);
+        } else if self.has_multipart_entities.load(Ordering::Acquire)
+            && self.multipart_entities.remove(&id).is_some()
+            && self.multipart_entities.is_empty()
+        {
+            self.has_multipart_entities.store(false, Ordering::Release);
         }
     }
 
@@ -8374,6 +8387,9 @@ impl World {
         area: &BoundingBox,
         include_previous: bool,
     ) -> Vec<Arc<dyn EntityBase>> {
+        if !self.has_multipart_entities.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         let mut result = Vec::new();
         for entry in &self.multipart_entities {
             let Some(entity) = entry.value().upgrade() else {
@@ -9237,6 +9253,7 @@ impl World {
         if entity.get_entity().entity_type == &EntityType::ENDER_DRAGON {
             self.multipart_entities
                 .insert(entity.get_entity().entity_id, Arc::downgrade(&entity));
+            self.has_multipart_entities.store(true, Ordering::Release);
         }
         self.register_game_event_listener(entity.as_ref());
         self.finish_entity_spawn(&entity);
@@ -9430,6 +9447,7 @@ impl World {
         if base_entity.entity_type == &EntityType::ENDER_DRAGON {
             self.multipart_entities
                 .insert(base_entity.entity_id, Arc::downgrade(&entity));
+            self.has_multipart_entities.store(true, Ordering::Release);
         }
         self.register_game_event_listener(entity.as_ref());
         self.spawn_state.load().add_entity(self, entity.as_ref());
@@ -9715,11 +9733,18 @@ impl World {
                 let ty = entity.get_entity().entity_type;
                 self.dec_entity_type_count(ty);
                 destination.inc_entity_type_count(ty);
-                if let Some((id, part)) = self
-                    .multipart_entities
-                    .remove(&entity.get_entity().entity_id)
+                if self.has_multipart_entities.load(Ordering::Acquire)
+                    && let Some((id, part)) = self
+                        .multipart_entities
+                        .remove(&entity.get_entity().entity_id)
                 {
+                    if self.multipart_entities.is_empty() {
+                        self.has_multipart_entities.store(false, Ordering::Release);
+                    }
                     destination.multipart_entities.insert(id, part);
+                    destination
+                        .has_multipart_entities
+                        .store(true, Ordering::Release);
                 }
                 self.unregister_navigating_mob(entity.get_entity().entity_id);
                 self.unregister_game_event_listener(entity.get_entity().entity_id);
@@ -9872,7 +9897,15 @@ impl World {
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().clear_cached_job_site(self);
         }
-        self.multipart_entities.remove(&base_entity.entity_id);
+        if self.has_multipart_entities.load(Ordering::Acquire)
+            && self
+                .multipart_entities
+                .remove(&base_entity.entity_id)
+                .is_some()
+            && self.multipart_entities.is_empty()
+        {
+            self.has_multipart_entities.store(false, Ordering::Release);
+        }
         self.unregister_navigating_mob(base_entity.entity_id);
         self.unregister_game_event_listener(base_entity.entity_id);
 
@@ -12914,10 +12947,8 @@ impl World {
                     .get(&block_pos)
                     .is_some_and(|old| Arc::ptr_eq(old, block_entity))
                 {
-                    if !self.native_block_entity_identities.is_empty() {
-                        self.native_block_entity_identities.remove(&block_pos);
-                    }
-                    if !preserve_metadata && !self.custom_block_entity_data.is_empty() {
+                    self.native_block_entity_identities.remove(&block_pos);
+                    if !preserve_metadata {
                         self.custom_block_entity_data.remove(&block_pos);
                     }
                 }

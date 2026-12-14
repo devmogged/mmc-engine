@@ -3950,6 +3950,9 @@ impl Player {
                             },
                         )
                     } else {
+                        world
+                            .encoded_chunk_cache_dirty
+                            .store(true, Ordering::Release);
                         let encoded = crate::net::ChunkSender::encode_batch_shared(
                             &batch,
                             &world.encoded_chunk_cache,
