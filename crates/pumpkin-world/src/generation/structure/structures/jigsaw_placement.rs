@@ -598,6 +598,13 @@ impl JigsawPlacement {
         if center_element.is_empty() {
             return None;
         }
+        if !center_element.has_resolvable_template() {
+            tracing::debug!(
+                "Skipping jigsaw start pool {}: center element template is not loaded",
+                start_pool_id
+            );
+            return None;
+        }
 
         let (local_anchor_position, adjusted_position) =
             if let Some(target_jigsaw_id) = start_jigsaw {

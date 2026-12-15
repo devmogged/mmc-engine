@@ -421,6 +421,25 @@ impl PoolElementKind {
     }
 
     #[must_use]
+    pub fn has_resolvable_template(&self) -> bool {
+        match self {
+            Self::Single {
+                template,
+                inline_template,
+                ..
+            } => {
+                inline_template.is_some()
+                    || pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
+                        .is_some()
+                    || resolve_template(template, None).is_some()
+            }
+            Self::List(elements) => elements.iter().any(Self::has_resolvable_template),
+            Self::Feature(_) => true,
+            Self::Empty => false,
+        }
+    }
+
+    #[must_use]
     pub fn get_bounding_box(&self, offset: BlockPos, rotation: pumpkin_data::Rotation) -> BlockBox {
         match self {
             Self::Single {
@@ -593,6 +612,11 @@ impl PoolElement {
     #[must_use]
     pub fn get_y_size(&self) -> Option<i32> {
         self.kind.get_y_size()
+    }
+
+    #[must_use]
+    pub fn has_resolvable_template(&self) -> bool {
+        self.kind.has_resolvable_template()
     }
 
     #[must_use]
@@ -1265,5 +1289,23 @@ impl StructureGenerator for JigsawGenerator {
         context: StructureGeneratorContext<'_>,
     ) -> Option<StructurePosition> {
         self.get_structure_position_checked(context, |_| true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_template_is_not_resolvable() {
+        let missing = PoolElementKind::Single {
+            template: "saintsdragons:igni_roost_top_left".into(),
+            processors: ProcessorListRef::Empty,
+            inline_template: None,
+            legacy: false,
+        };
+        assert!(!missing.has_resolvable_template());
+        assert!(!PoolElementKind::Empty.has_resolvable_template());
+        assert!(!PoolElementKind::List(vec![missing]).has_resolvable_template());
     }
 }
