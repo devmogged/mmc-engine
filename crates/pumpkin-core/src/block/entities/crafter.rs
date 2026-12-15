@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, Ordering};
 
 pub struct CrafterBlockEntity {
     pub position: BlockPos,
-    pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub items: RwLock<Option<Box<[ItemStack; Self::INVENTORY_SIZE]>>>,
     pub disabled_slots: AtomicU16,
     pub crafting_ticks_remaining: AtomicI32,
     pub triggered: AtomicBool,
@@ -41,7 +41,11 @@ impl BlockEntity for CrafterBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sync_write_items_to_nbt(items.as_slice(), nbt);
+        if let Some(arr) = items.as_deref() {
+            sync_write_items_to_nbt(arr, nbt);
+        } else {
+            sync_write_items_to_nbt(&[], nbt);
+        }
         let disabled = self.disabled_slots.load(Ordering::Relaxed);
         let selected = self
             .selected_recipe
@@ -58,11 +62,13 @@ impl BlockEntity for CrafterBlockEntity {
         let Ok(_craft) = self.craft_transaction.try_lock() else {
             return false;
         };
-        let Ok(mut items) = self.items.try_write() else {
+        let Ok(mut guard) = self.items.try_write() else {
             return false;
         };
-        let mut next = items.clone();
-        if !edit(&*items, &mut next) {
+        let empty = from_fn::<ItemStack, { Self::INVENTORY_SIZE }, _>(|_| ItemStack::EMPTY.clone());
+        let current = guard.as_deref().unwrap_or(&empty);
+        let mut next = current.clone();
+        if !edit(current, &mut next) {
             return false;
         }
         // Slot validation may read the disabled mask. set_slot_state takes the
@@ -83,12 +89,16 @@ impl BlockEntity for CrafterBlockEntity {
         self.write_machine_state(&mut before, disabled, selected.as_deref());
         // Crafter saves omit Items when empty, including after the last extraction.
         let mut after = before.clone();
-        sync_write_items_to_nbt(items.as_slice(), &mut before);
+        sync_write_items_to_nbt(current, &mut before);
         sync_write_items_to_nbt(&next, &mut after);
         if !persist(&before, &after) {
             return false;
         }
-        *items = next;
+        if next.iter().all(ItemStack::is_empty) {
+            *guard = None;
+        } else {
+            *guard = Some(Box::new(next));
+        }
         self.mark_dirty();
         true
     }
@@ -97,9 +107,17 @@ impl BlockEntity for CrafterBlockEntity {
     where
         Self: Sized,
     {
-        let mut crafter = Self {
+        let mut items = None;
+        if nbt.get_list("Items").is_some_and(|list| !list.is_empty()) {
+            let mut arr = Box::new(from_fn(|_| ItemStack::EMPTY.clone()));
+            sync_read_items_from_nbt(nbt, &mut *arr);
+            if arr.iter().any(|stack| !stack.is_empty()) {
+                items = Some(arr);
+            }
+        }
+        let crafter = Self {
             position,
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
+            items: RwLock::new(items),
             disabled_slots: AtomicU16::new(0),
             crafting_ticks_remaining: AtomicI32::new(
                 nbt.get_int("crafting_ticks_remaining").unwrap_or(0),
@@ -117,14 +135,6 @@ impl BlockEntity for CrafterBlockEntity {
                     .map(str::to_owned),
             ),
         };
-
-        sync_read_items_from_nbt(
-            nbt,
-            crafter
-                .items
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
 
         if let Some(NbtTag::IntArray(disabled)) = nbt.get("disabled_slots") {
             let mut mask = 0u16;
@@ -193,8 +203,10 @@ impl BlockEntity for CrafterBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(items) = self.items.try_read() {
-            sync_write_items_to_nbt(items.as_slice(), &mut nbt);
+        if let Ok(guard) = self.items.try_read()
+            && let Some(arr) = guard.as_deref()
+        {
+            sync_write_items_to_nbt(arr, &mut nbt);
         }
         nbt.put_int(
             "crafting_ticks_remaining",
@@ -234,11 +246,17 @@ impl BlockEntity for CrafterBlockEntity {
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::apply_container_items_to_slice(stack, &mut *items);
+        if stack
+            .get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
+            .is_some_and(|c| !c.items.is_empty())
+        {
+            let mut items = self
+                .items
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let arr = items.get_or_insert_with(|| Box::new(from_fn(|_| ItemStack::EMPTY.clone())));
+            super::apply_container_items_to_slice(stack, &mut **arr);
+        }
     }
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
@@ -247,7 +265,9 @@ impl BlockEntity for CrafterBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::collect_container_items_from_slice(&*items, stack);
+        if let Some(arr) = items.as_deref() {
+            super::collect_container_items_from_slice(arr, stack);
+        }
     }
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
@@ -300,10 +320,13 @@ impl CrafterBlockEntity {
         &self,
         expected: &[ItemStack; Self::INVENTORY_SIZE],
     ) -> bool {
-        let mut items = self
+        let mut guard = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(items) = guard.as_deref_mut() else {
+            return expected.iter().all(ItemStack::is_empty);
+        };
         if items
             .iter()
             .zip(expected.iter())
@@ -330,14 +353,16 @@ impl CrafterBlockEntity {
         self.items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| from_fn(|_| ItemStack::EMPTY.clone()))
     }
 
     #[must_use]
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
+            items: RwLock::new(None),
             disabled_slots: AtomicU16::new(0),
             crafting_ticks_remaining: AtomicI32::new(0),
             triggered: AtomicBool::new(false),
@@ -360,7 +385,7 @@ impl CrafterBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot < Self::INVENTORY_SIZE && items[slot].is_empty() {
+        if slot < Self::INVENTORY_SIZE && items.as_deref().is_none_or(|arr| arr[slot].is_empty()) {
             let bit = 1u16 << slot;
             if enabled {
                 self.disabled_slots.fetch_and(!bit, Ordering::Relaxed);
@@ -377,8 +402,9 @@ impl CrafterBlockEntity {
             && self
                 .items
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[slot]
-                .is_empty()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+                .is_none_or(|arr| arr[slot].is_empty())
     }
 
     pub fn set_triggered(&self, triggered: bool) {
@@ -413,18 +439,22 @@ impl CrafterBlockEntity {
 
     #[must_use]
     pub fn get_redstone_signal(&self) -> u8 {
-        let items = self
+        let guard = self
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let disabled = self.disabled_slots.load(Ordering::Relaxed);
-        let mut count = 0;
-        for (i, item) in items.iter().enumerate() {
-            if !item.is_empty() || (disabled & (1u16 << i)) != 0 {
-                count += 1;
+        if let Some(items) = guard.as_deref() {
+            let mut count = 0;
+            for (i, item) in items.iter().enumerate() {
+                if !item.is_empty() || (disabled & (1u16 << i)) != 0 {
+                    count += 1;
+                }
             }
+            count
+        } else {
+            (disabled & ((1u16 << Self::INVENTORY_SIZE) - 1)).count_ones() as u8
         }
-        count
     }
 }
 
@@ -444,71 +474,101 @@ impl Inventory for CrafterBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
-        let items = self
+        let guard = self
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.iter().all(ItemStack::is_empty)
+        guard
+            .as_deref()
+            .is_none_or(|items| items.iter().all(ItemStack::is_empty))
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
-        let items = self
+        let guard = self
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items[slot].clone()
+        guard
+            .as_deref()
+            .map_or_else(|| ItemStack::EMPTY.clone(), |items| items[slot].clone())
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        let mut items = self
+        let mut guard = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let removed = std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone());
+        let removed = guard.as_deref_mut().map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |items| std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone()),
+        );
         self.mark_dirty();
         removed
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut items = self
+        let mut guard = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let res = if !items[slot].is_empty() && amount > 0 {
-            items[slot].split(amount)
-        } else {
-            ItemStack::EMPTY.clone()
-        };
+        let res = guard.as_deref_mut().map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |items| {
+                if !items[slot].is_empty() && amount > 0 {
+                    items[slot].split(amount)
+                } else {
+                    ItemStack::EMPTY.clone()
+                }
+            },
+        );
         self.mark_dirty();
         res
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        let mut items = self
+        let mut guard = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.disabled_slots
             .fetch_and(!(1u16 << slot), Ordering::Relaxed);
-        items[slot] = stack;
+        if stack.is_empty() {
+            if let Some(items) = guard.as_deref_mut() {
+                items[slot] = stack;
+            }
+        } else {
+            let items =
+                guard.get_or_insert_with(|| Box::new(from_fn(|_| ItemStack::EMPTY.clone())));
+            items[slot] = stack;
+        }
         self.mark_dirty();
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        let mut items = self
+        if slot >= Self::INVENTORY_SIZE {
+            return false;
+        }
+        let mut guard = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(current) = items.get_mut(slot) else {
-            return false;
-        };
-        let mut trial = current.clone();
+        let mut trial = guard
+            .as_deref()
+            .map_or_else(|| ItemStack::EMPTY.clone(), |items| items[slot].clone());
         if !update(&mut trial) {
             return false;
         }
         self.disabled_slots
             .fetch_and(!(1u16 << slot), Ordering::Relaxed);
-        *current = trial;
+        if trial.is_empty() {
+            if let Some(items) = guard.as_deref_mut() {
+                items[slot] = trial;
+            }
+        } else {
+            let items =
+                guard.get_or_insert_with(|| Box::new(from_fn(|_| ItemStack::EMPTY.clone())));
+            items[slot] = trial;
+        }
         self.mark_dirty();
         true
     }
@@ -521,31 +581,31 @@ impl Inventory for CrafterBlockEntity {
             return false;
         };
         let committed =
-            pumpkin_inventory::try_update_locked_inventory(&self.items, &mut |before, after| {
-                if !update(before, after) {
-                    return false;
-                }
-                let changed_slots =
-                    before
-                        .iter()
-                        .zip(after.iter())
-                        .enumerate()
-                        .filter_map(|(slot, (old, new))| {
+            pumpkin_inventory::try_update_lazy_locked_inventory(
+                &self.items,
+                &mut |before, after| {
+                    if !update(before, after) {
+                        return false;
+                    }
+                    let changed_slots = before.iter().zip(after.iter()).enumerate().filter_map(
+                        |(slot, (old, new))| {
                             (!(old.is_empty() && new.is_empty())
                                 && (old.item_count != new.item_count
                                     || !old.are_items_and_components_equal(new)))
                             .then_some(slot)
-                        });
-                let mut clear_mask = 0u16;
-                for slot in changed_slots {
-                    clear_mask |= 1u16 << slot;
-                }
-                if clear_mask != 0 {
-                    self.disabled_slots
-                        .fetch_and(!clear_mask, Ordering::Relaxed);
-                }
-                true
-            });
+                        },
+                    );
+                    let mut clear_mask = 0u16;
+                    for slot in changed_slots {
+                        clear_mask |= 1u16 << slot;
+                    }
+                    if clear_mask != 0 {
+                        self.disabled_slots
+                            .fetch_and(!clear_mask, Ordering::Relaxed);
+                    }
+                    true
+                },
+            );
         if committed {
             self.mark_dirty();
         }
@@ -592,10 +652,13 @@ impl Inventory for CrafterBlockEntity {
         if slot >= Self::INVENTORY_SIZE || self.is_slot_disabled(slot) {
             return false;
         }
-        let items = self
+        let guard = self
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(items) = guard.as_deref() else {
+            return true;
+        };
         let existing = &items[slot];
         let count = existing.item_count;
         if count >= existing.get_max_stack_size() {
@@ -637,7 +700,7 @@ impl Clearable for CrafterBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.fill_with(|| ItemStack::EMPTY.clone());
+        *items = None;
         self.mark_dirty();
     }
 }

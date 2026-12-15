@@ -924,10 +924,12 @@ impl DispenserBlock {
         dispenser: &DispenserBlockEntity,
         stack: ItemStack,
     ) -> Option<ItemStack> {
-        let mut items = dispenser
+        let mut guard = dispenser
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let items = guard
+            .get_or_insert_with(|| Box::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())));
         for slot in items.iter_mut() {
             if slot.is_empty() {
                 *slot = stack;
