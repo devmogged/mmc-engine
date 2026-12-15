@@ -72,6 +72,8 @@ pub mod carrier_behavior {
     pub const MOVE_CONTROL: u16 = 512;
     pub const BURN_IN_DAYLIGHT: u16 = 1024;
     pub const NO_DAYLIGHT_BURN: u16 = 2048;
+    /// Use ordinary move control, attribute gravity and living travel even for flying carriers.
+    pub const GROUND_MOVEMENT: u16 = 4096;
 }
 
 pub struct EmbeddedMobProfile {
@@ -173,17 +175,21 @@ pub(crate) fn embedded_mob_travel(
     input: Vector3<f64>,
 ) -> Option<EmbeddedTravel> {
     let mob = caller.get_mob()?.get_mob_entity();
-    if mob.carrier_behavior_disabled(carrier_behavior::REPLACE_TRAVEL)
+    let flags = mob.carrier_overrides.load(Relaxed);
+    if flags & carrier_behavior::REPLACE_TRAVEL != 0
         && EMBEDDED_MOB_TRAVEL_OVERRIDE
             .get()
             .is_some_and(|callback| callback(caller, input))
     {
         return Some(EmbeddedTravel::Complete);
     }
-    if !mob.carrier_behavior_disabled(carrier_behavior::TRAVEL) {
-        return None;
+    if flags & carrier_behavior::TRAVEL != 0
+        && let Some(callback) = EMBEDDED_MOB_TRAVEL.get()
+        && let Some(input) = callback(caller, input)
+    {
+        return Some(EmbeddedTravel::Input(input));
     }
-    EMBEDDED_MOB_TRAVEL.get()?(caller, input).map(EmbeddedTravel::Input)
+    (flags & carrier_behavior::GROUND_MOVEMENT != 0).then_some(EmbeddedTravel::Input(input))
 }
 
 pub mod bat;
@@ -619,7 +625,8 @@ impl MobEntity {
     /// Configure transient carrier overrides when a managed mob joins the world.
     pub fn set_carrier_overrides(&self, flags: u16) {
         let previous = self.carrier_overrides.swap(flags, Relaxed);
-        if flags & carrier_behavior::HOPPING != 0 && previous & carrier_behavior::HOPPING == 0 {
+        let ground = carrier_behavior::HOPPING | carrier_behavior::GROUND_MOVEMENT;
+        if flags & ground != 0 && previous & ground == 0 {
             *self
                 .move_control
                 .lock()
@@ -2092,6 +2099,7 @@ impl MobEntity {
                 carrier_behavior::TICK
                     | carrier_behavior::TRAVEL
                     | carrier_behavior::REPLACE_TRAVEL
+                    | carrier_behavior::GROUND_MOVEMENT
                     | carrier_behavior::MOVE_CONTROL,
             )
             || self.is_forced_sleeping()
@@ -4291,7 +4299,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn get_gravity(&self) -> f64 {
-        self.get_mob_gravity()
+        let mob = self.get_mob_entity();
+        if mob.carrier_behavior_disabled(carrier_behavior::GROUND_MOVEMENT) {
+            mob.living_entity.get_gravity()
+        } else {
+            self.get_mob_gravity()
+        }
     }
 
     fn get_y_velocity_drag(&self) -> Option<f64> {
