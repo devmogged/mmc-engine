@@ -115,7 +115,7 @@ impl BlockEntity for CrafterBlockEntity {
                 items = Some(arr);
             }
         }
-        let crafter = Self {
+        let mut crafter = Self {
             position,
             items: RwLock::new(items),
             disabled_slots: AtomicU16::new(0),
