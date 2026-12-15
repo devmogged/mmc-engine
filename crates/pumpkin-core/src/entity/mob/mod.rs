@@ -74,6 +74,8 @@ pub mod carrier_behavior {
     pub const NO_DAYLIGHT_BURN: u16 = 2048;
     /// Use ordinary move control, attribute gravity and living travel even for flying carriers.
     pub const GROUND_MOVEMENT: u16 = 4096;
+    /// Use `LivingEntity` water travel in place of the carrier's water-specific override.
+    pub const WATER_TRAVEL: u16 = 8192;
 }
 
 pub struct EmbeddedMobProfile {
