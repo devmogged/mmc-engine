@@ -206,6 +206,61 @@ pub(super) fn tag_names<S: std::hash::BuildHasher>(
 /// Vanilla rejects deeper or cyclic references; this only has to stop.
 const MAX_TAG_DEPTH: u8 = 32;
 
+impl super::DatapackManager {
+    /// Named entities can share a vanilla carrier, so compare the logical type by name.
+    pub(crate) fn entity_type_tag_contains(&self, tag: &str, kind: &str) -> bool {
+        let tags = self
+            .tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entity_type_member(tags.get("entity_type"), tag, kind, 0, &mut HashMap::new())
+    }
+}
+
+fn entity_type_member(
+    tags: Option<&HashMap<String, DynamicTagEntry>>,
+    name: &str,
+    kind: &str,
+    depth: u8,
+    visited: &mut HashMap<String, bool>,
+) -> bool {
+    if depth > MAX_TAG_DEPTH {
+        return false;
+    }
+    let qualified = (!name.contains(':')).then(|| format!("minecraft:{name}"));
+    let name = qualified.as_deref().unwrap_or(name);
+    if let Some(found) = visited.get(name) {
+        return *found;
+    }
+    let entry = tags.and_then(|tags| tags.get(name));
+    let generated = pumpkin_data::tag::get_tag_values(RegistryKey::EntityType, name);
+    let mut present = generated.is_some_and(|names| names.contains(kind));
+    if tags.is_none() {
+        return present;
+    }
+    visited.insert(name.to_owned(), false);
+    let mut nested =
+        |reference: &str| entity_type_member(tags, reference, kind, depth + 1, visited);
+    if entry.is_some_and(|entry| entry.replace) {
+        present = false;
+    } else if !present {
+        present = get_tag_references(RegistryKey::EntityType, name).any(&mut nested);
+    }
+    for (value, remove) in entry.into_iter().flat_map(DynamicTagEntry::operations) {
+        let matches = value.strip_prefix('#').map_or_else(
+            || value.strip_prefix("minecraft:").unwrap_or(value) == kind,
+            &mut nested,
+        );
+        if matches {
+            present = !remove;
+        }
+    }
+    if let Some(result) = visited.get_mut(name) {
+        *result = present;
+    }
+    present
+}
+
 pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
     tags: &HashMap<String, DynamicTagEntry, S>,
     key: RegistryKey,

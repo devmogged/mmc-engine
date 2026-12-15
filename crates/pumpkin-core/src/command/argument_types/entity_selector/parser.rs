@@ -75,14 +75,14 @@ bitflags! {
         const LIMIT_SET = 1 << 7;
         /// Whether the `sort` option has been set.
         const SORT_SET = 1 << 8;
-        /// Whether the `type` (entity type) option is inverted.
-        const ENTITY_TYPE_INVERTED = 1 << 9;
+        /// Tags and negated types can be intersected, but exclude a positive element.
+        const TYPE_MULTIPLE = 1 << 9;
         /// Whether the `scores` option has been set.
         const SCORES_SET = 1 << 10;
         /// Whether the `advancements` option has been set.
         const ADVANCEMENTS_SET = 1 << 11;
-        /// Whether a positive named type has been selected.
-        const NAMED_TYPE_SET = 1 << 12;
+        /// An explicit positive element, independent of the selector's player limit.
+        const TYPE_SINGLE = 1 << 12;
     }
 }
 
@@ -390,6 +390,12 @@ impl<'b, 'a> EntitySelectorParser<'b, 'a> {
     /// Adds a single predicate to this parser.
     pub fn add_predicate(&mut self, predicate: EntitySelectorPredicate) {
         self.predicates.push(predicate);
+    }
+
+    pub(super) fn has_type_tag(&self, tag: &str) -> bool {
+        self.predicates.iter().any(|predicate| {
+            matches!(predicate, EntitySelectorPredicate::TypeTag(name, _) if name == tag)
+        })
     }
 
     /// Returns whether this parser's current cursor state tells that the

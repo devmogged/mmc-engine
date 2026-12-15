@@ -381,6 +381,7 @@ pub enum EntitySelectorPredicate {
     Distance(DoubleBounds, Vector3<f64>),
     /// A predicate to check the entity type. This check can also be inverted.
     EntityType(&'static EntityType, bool),
+    TypeTag(String, bool),
     NamedType(
         &'static crate::command::argument_types::resource::NamedEntityType,
         bool,
@@ -516,6 +517,15 @@ impl EntitySelectorPredicate {
             }
             Self::NamedType(kind, invert) => {
                 (entity.named_entity_type() == Some(kind.0.as_str())) ^ invert
+            }
+            Self::TypeTag(tag, invert) => {
+                let base = entity.get_entity();
+                let kind = entity
+                    .named_entity_type()
+                    .unwrap_or(base.entity_type.resource_name);
+                base.world.load().server.upgrade().is_some_and(|server| {
+                    server.datapack_manager.entity_type_tag_contains(tag, kind)
+                }) ^ invert
             }
             Self::Name(expected_name, invert) => {
                 let actual_name = entity_actual_name(entity);
