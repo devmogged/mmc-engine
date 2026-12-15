@@ -1634,9 +1634,7 @@ impl BlockRegistry {
         let mut buildable = true;
         let collision = placed_block != &Block::SCAFFOLDING
             && (new_state.is_vanilla()
-                || pumpkin_data::content::state(new_state.as_u32())
-                    .and_then(|state| state.scaffolding.as_ref())
-                    .is_none_or(|props| props.bottom));
+                || pumpkin_data::content::scaffolding(new_state).is_none_or(|props| props.bottom));
         for shape in state
             .get_block_collision_shapes_at(&final_block_pos)
             .filter(|_| collision)

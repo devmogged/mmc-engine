@@ -3,23 +3,147 @@
 
 use std::collections::HashMap;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::tag::{RegistryKey, get_tag_ids};
 
 type Memberships = HashMap<(RegistryKey, u16), Box<[u32]>>;
 type BlockTags = HashMap<String, Vec<u16>>;
 
-struct Overlay {
-    tag_to_id: HashMap<Box<str>, u32>,
-    memberships: Memberships,
-    block_tags: BlockTags,
-    removed: Memberships,
+struct IndexedMemberships {
+    blocks: Box<[Option<Box<[u32]>>]>,
+    items: Box<[Option<Box<[u32]>>]>,
+    other: Memberships,
 }
 
-static HAS_ADDED: AtomicBool = AtomicBool::new(false);
-static HAS_REMOVED: AtomicBool = AtomicBool::new(false);
+impl IndexedMemberships {
+    fn from_map(
+        raw: HashMap<(RegistryKey, u16), Vec<String>>,
+        tag_to_id: &mut HashMap<Box<str>, u32>,
+    ) -> (Self, u32) {
+        let mut mask = 0u32;
+        let mut max_block = 0usize;
+        let mut max_item = 0usize;
+        let mut block_entries = Vec::new();
+        let mut item_entries = Vec::new();
+        let mut other = HashMap::new();
+        for ((key, id), tags) in raw {
+            let mut ids: Vec<u32> = tags
+                .into_iter()
+                .map(|tag| intern_tag(tag_to_id, tag))
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            if ids.is_empty() {
+                continue;
+            }
+            mask |= key_bit(key);
+            let boxed = ids.into_boxed_slice();
+            match key {
+                RegistryKey::Block => {
+                    max_block = max_block.max(usize::from(id) + 1);
+                    block_entries.push((usize::from(id), boxed));
+                }
+                RegistryKey::Item => {
+                    max_item = max_item.max(usize::from(id) + 1);
+                    item_entries.push((usize::from(id), boxed));
+                }
+                _ => {
+                    other.insert((key, id), boxed);
+                }
+            }
+        }
+        let mut blocks: Vec<Option<Box<[u32]>>> = vec![None; max_block];
+        for (id, tags) in block_entries {
+            blocks[id] = Some(tags);
+        }
+        let mut items: Vec<Option<Box<[u32]>>> = vec![None; max_item];
+        for (id, tags) in item_entries {
+            items[id] = Some(tags);
+        }
+        other.shrink_to_fit();
+        (
+            Self {
+                blocks: blocks.into_boxed_slice(),
+                items: items.into_boxed_slice(),
+                other,
+            },
+            mask,
+        )
+    }
+
+    #[inline]
+    fn get(&self, key: RegistryKey, id: u16) -> Option<&[u32]> {
+        match key {
+            RegistryKey::Block => self.blocks.get(usize::from(id))?.as_deref(),
+            RegistryKey::Item => self.items.get(usize::from(id))?.as_deref(),
+            _ => self.other.get(&(key, id)).map(Box::as_ref),
+        }
+    }
+
+    fn collect_members(&self, key: RegistryKey, tag_id: u32) -> Vec<u16> {
+        match key {
+            RegistryKey::Block => self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(id, tags)| {
+                    tags.as_deref()?
+                        .binary_search(&tag_id)
+                        .ok()
+                        .and_then(|_| u16::try_from(id).ok())
+                })
+                .collect(),
+            RegistryKey::Item => self
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(id, tags)| {
+                    tags.as_deref()?
+                        .binary_search(&tag_id)
+                        .ok()
+                        .and_then(|_| u16::try_from(id).ok())
+                })
+                .collect(),
+            _ => {
+                let mut ids: Vec<u16> = self
+                    .other
+                    .iter()
+                    .filter(|((entry_key, _), tags)| {
+                        *entry_key == key && tags.binary_search(&tag_id).is_ok()
+                    })
+                    .map(|((_, id), _)| *id)
+                    .collect();
+                ids.sort_unstable();
+                ids
+            }
+        }
+    }
+}
+
+#[inline]
+const fn key_bit(key: RegistryKey) -> u32 {
+    1u32 << (key as u32)
+}
+
+struct Overlay {
+    tag_to_id: HashMap<Box<str>, u32>,
+    memberships: IndexedMemberships,
+    block_tags: BlockTags,
+    removed: IndexedMemberships,
+}
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static ADDED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
+static REMOVED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
 static EXTRA: RwLock<Option<Overlay>> = RwLock::new(None);
+
+/// Monotonic generation bumped whenever tag overlays are published or reloaded.
+#[must_use]
+#[inline]
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
 static ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
 static ENCHANTMENT_SUPPORT: RwLock<Option<HashMap<String, HashMap<String, bool>>>> =
     RwLock::new(None);
@@ -127,6 +251,7 @@ pub fn set_item_tags(tags: Option<HashMap<String, Vec<u16>>>) {
     *ITEM_TAGS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = tags;
+    GENERATION.fetch_add(1, Ordering::Release);
 }
 
 fn generated_item_tag_ids(tag: &str) -> Option<&'static [u16]> {
@@ -184,33 +309,9 @@ pub fn set_with_removals(
     removed: HashMap<(RegistryKey, u16), Vec<String>>,
 ) {
     let mut tag_to_id: HashMap<Box<str>, u32> = HashMap::new();
-    let memberships: Memberships = memberships
-        .into_iter()
-        .map(|(entry, tags)| {
-            let mut ids: Vec<u32> = tags
-                .into_iter()
-                .map(|tag| intern_tag(&mut tag_to_id, tag))
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            (entry, ids.into_boxed_slice())
-        })
-        .collect();
-    let removed: Memberships = removed
-        .into_iter()
-        .map(|(entry, tags)| {
-            let mut ids: Vec<u32> = tags
-                .into_iter()
-                .map(|tag| intern_tag(&mut tag_to_id, tag))
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            (entry, ids.into_boxed_slice())
-        })
-        .collect();
+    let (memberships, added_mask) = IndexedMemberships::from_map(memberships, &mut tag_to_id);
+    let (removed, removed_mask) = IndexedMemberships::from_map(removed, &mut tag_to_id);
     tag_to_id.shrink_to_fit();
-    let has_added = !memberships.is_empty();
-    let has_removed = !removed.is_empty();
     *EXTRA
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Overlay {
@@ -219,14 +320,15 @@ pub fn set_with_removals(
         block_tags,
         removed,
     });
-    HAS_ADDED.store(has_added, Ordering::Release);
-    HAS_REMOVED.store(has_removed, Ordering::Release);
+    ADDED_KEY_MASK.store(added_mask, Ordering::Release);
+    REMOVED_KEY_MASK.store(removed_mask, Ordering::Release);
+    GENERATION.fetch_add(1, Ordering::Release);
 }
 
 /// Whether a datapack removed a generated membership.
 #[must_use]
 pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
-    if !HAS_REMOVED.load(Ordering::Acquire) {
+    if REMOVED_KEY_MASK.load(Ordering::Acquire) & key_bit(key) == 0 {
         return false;
     }
     EXTRA
@@ -234,7 +336,7 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|overlay| {
-            let tags = overlay.removed.get(&(key, id))?;
+            let tags = overlay.removed.get(key, id)?;
             let tag_id = *overlay.tag_to_id.get(tag)?;
             Some(tags.binary_search(&tag_id).is_ok())
         })
@@ -244,7 +346,7 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
 /// Whether a datapack added entry `id` of `key` to `tag` (`namespace:path`).
 #[must_use]
 pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
-    if !HAS_ADDED.load(Ordering::Acquire) {
+    if ADDED_KEY_MASK.load(Ordering::Acquire) & key_bit(key) == 0 {
         return false;
     }
     EXTRA
@@ -252,7 +354,7 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|overlay| {
-            let tags = overlay.memberships.get(&(key, id))?;
+            let tags = overlay.memberships.get(key, id)?;
             let tag_id = *overlay.tag_to_id.get(tag)?;
             Some(tags.binary_search(&tag_id).is_ok())
         })
@@ -262,29 +364,18 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
 /// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
 #[must_use]
 pub fn members(key: RegistryKey, tag: &str) -> Vec<u16> {
-    if !HAS_ADDED.load(Ordering::Acquire) {
+    if ADDED_KEY_MASK.load(Ordering::Acquire) & key_bit(key) == 0 {
         return Vec::new();
     }
-    let mut ids: Vec<u16> = EXTRA
+    EXTRA
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|overlay| {
             let tag_id = *overlay.tag_to_id.get(tag)?;
-            Some(
-                overlay
-                    .memberships
-                    .iter()
-                    .filter(|((entry_key, _), tags)| {
-                        *entry_key == key && tags.binary_search(&tag_id).is_ok()
-                    })
-                    .map(|((_, id), _)| *id)
-                    .collect(),
-            )
+            Some(overlay.memberships.collect_members(key, tag_id))
         })
-        .unwrap_or_default();
-    ids.sort_unstable();
-    ids
+        .unwrap_or_default()
 }
 
 /// Resolved runtime block tag, including known empty tags. Absent tags may be
@@ -316,4 +407,38 @@ fn enchantment_tag_admission_tracks_current_membership_and_promotes_supported_it
     assert!(!rule.admits("example:sharpness", false, || false, |_| true));
     assert!(rule.admits("example:custom", true, || true, |_| false));
     assert!(!rule.admits("example:custom", true, || false, |_| false));
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_memberships_preserve_additions_removals_and_generation() {
+    let before = generation();
+    let mut added = HashMap::new();
+    added.insert(
+        (RegistryKey::Block, 42),
+        vec!["example:alpha".to_owned(), "example:beta".to_owned()],
+    );
+    added.insert((RegistryKey::Item, 7), vec!["example:alpha".to_owned()]);
+    let mut removed = HashMap::new();
+    removed.insert((RegistryKey::Block, 42), vec!["example:removed".to_owned()]);
+
+    set_with_removals(added, HashMap::new(), removed);
+    let after_first = generation();
+    assert!(after_first > before);
+    assert!(contains(RegistryKey::Block, 42, "example:alpha"));
+    assert!(contains(RegistryKey::Block, 42, "example:beta"));
+    assert!(!contains(RegistryKey::Block, 42, "example:missing"));
+    assert!(contains(RegistryKey::Item, 7, "example:alpha"));
+    assert!(!contains(RegistryKey::Fluid, 1, "example:alpha"));
+    assert!(is_removed(RegistryKey::Block, 42, "example:removed"));
+    assert!(!is_removed(RegistryKey::Item, 7, "example:removed"));
+    assert_eq!(members(RegistryKey::Block, "example:alpha"), vec![42]);
+    assert_eq!(members(RegistryKey::Item, "example:alpha"), vec![7]);
+    assert!(members(RegistryKey::Fluid, "example:alpha").is_empty());
+
+    // Clearing via a new empty snapshot drops memberships and bumps generation again.
+    set_with_removals(HashMap::new(), HashMap::new(), HashMap::new());
+    assert!(generation() > after_first);
+    assert!(!contains(RegistryKey::Block, 42, "example:alpha"));
+    assert!(!is_removed(RegistryKey::Block, 42, "example:removed"));
 }

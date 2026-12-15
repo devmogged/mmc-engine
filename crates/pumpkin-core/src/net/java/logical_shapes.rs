@@ -229,9 +229,10 @@ pub fn send_snapshot(client: &JavaClient, snapshot: &SectionSnapshot) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
-
-    use pumpkin_data::{Block, content::StateEntry};
+    use pumpkin_data::{
+        Block,
+        content::{PropertyMap, StateEntry},
+    };
 
     use super::entry_needs_logical_identity;
 
@@ -241,7 +242,6 @@ mod tests {
             state: Block::STONE.default_state,
             physical_state: Block::STONE.default_state.id,
             face_support: None,
-            sound_profile: None,
             comparator_output: None,
             water_fill: None,
             connections: None,
@@ -249,11 +249,11 @@ mod tests {
             carrier: Block::NOTE_BLOCK.default_state.id,
             block_display_carrier: None,
             logical_model: false,
-            scaffolding: None,
             pane: false,
-            properties: Arc::new(BTreeMap::new()),
+            map_color_plus_one: 0,
+            properties: PropertyMap::EMPTY,
             entity: None,
-            shape: Arc::from([]),
+            shape: pumpkin_data::content::ShapeRef::EMPTY,
             outline_shape: None,
         };
         assert!(!entry_needs_logical_identity(&entry));

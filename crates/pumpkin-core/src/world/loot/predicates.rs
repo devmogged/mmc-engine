@@ -519,7 +519,12 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
                                 .find(|property| property.key_str() == key)
                                 .map(pumpkin_data::Property::value_str)
                         },
-                        |registered| registered.properties.get(key).map(String::as_str),
+                        |registered| {
+                            registered
+                                .properties
+                                .get(key)
+                                .map(pumpkin_data::content::PropertyAtom::as_str)
+                        },
                     );
                     actual.is_some_and(|actual| {
                         if let Some(expected) = expected.as_str() {

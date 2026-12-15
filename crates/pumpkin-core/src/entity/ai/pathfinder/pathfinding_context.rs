@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    Block, BlockState,
+    Block, BlockState, BlockStateId,
     fluid::Fluid,
     tag::{self, Taggable},
 };
@@ -19,9 +19,44 @@ use std::sync::Arc;
 
 const MAX_RETAINED_COLLISION_CAP: usize = 512;
 
+struct StatePathTypeCache {
+    generation: u64,
+    registry_ptr: usize,
+    vanilla: Vec<Option<PathType>>,
+    custom: FxHashMap<u32, PathType>,
+}
+
+impl StatePathTypeCache {
+    fn new() -> Self {
+        Self {
+            generation: u64::MAX,
+            registry_ptr: 0,
+            vanilla: Vec::new(),
+            custom: FxHashMap::default(),
+        }
+    }
+
+    fn ensure_valid(&mut self, generation: u64, registry_ptr: usize) {
+        if self.generation != generation || self.registry_ptr != registry_ptr {
+            self.generation = generation;
+            self.registry_ptr = registry_ptr;
+            if self.vanilla.is_empty() {
+                self.vanilla.resize(usize::from(BlockStateId::COUNT), None);
+            } else {
+                self.vanilla.fill(None);
+            }
+            self.custom.clear();
+        }
+    }
+}
+
 thread_local! {
     static COLLISION_CACHE_SCRATCH: RefCell<FxHashMap<[u64; 6], bool>> =
         RefCell::new(FxHashMap::default());
+    static PATH_TYPE_CACHE_SCRATCH: RefCell<Option<PathTypeCache>> =
+        const { RefCell::new(None) };
+    static STATE_PATH_TYPE_CACHE: RefCell<StatePathTypeCache> =
+        RefCell::new(StatePathTypeCache::new());
 }
 
 fn take_collision_cache_scratch() -> FxHashMap<[u64; 6], bool> {
@@ -29,6 +64,17 @@ fn take_collision_cache_scratch() -> FxHashMap<[u64; 6], bool> {
         let mut map = std::mem::take(&mut *cell.borrow_mut());
         map.clear();
         map
+    })
+}
+
+fn take_path_type_cache_scratch() -> PathTypeCache {
+    PATH_TYPE_CACHE_SCRATCH.with(|cell| {
+        cell.borrow_mut()
+            .take()
+            .map_or_else(PathTypeCache::new, |mut cache| {
+                cache.clear();
+                cache
+            })
     })
 }
 
@@ -43,7 +89,7 @@ impl PathfindingContext {
     #[must_use]
     pub fn new(mob_position: Vector3<i32>, world: Arc<World>) -> Self {
         Self {
-            path_type_cache: Some(PathTypeCache::new()),
+            path_type_cache: Some(take_path_type_cache_scratch()),
             mob_position,
             world,
             collision_cache: take_collision_cache_scratch(),
@@ -110,6 +156,31 @@ impl PathfindingContext {
     pub fn compute_path_type_from_state(&self, pos: Vector3<i32>) -> PathType {
         let block_pos = pos.as_blockpos();
         let state_id = self.world.get_block_state_id(&block_pos);
+        let generation = pumpkin_data::tag_overlay::generation();
+        let registry_ptr = std::ptr::from_ref(self.world.block_registry.as_ref()) as usize;
+        STATE_PATH_TYPE_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            cache.ensure_valid(generation, registry_ptr);
+            let raw = state_id.as_u32();
+            if let Some(slot) = cache.vanilla.get(raw as usize) {
+                if let Some(pt) = *slot {
+                    return pt;
+                }
+                let pt = self.classify_path_type(state_id);
+                cache.vanilla[raw as usize] = Some(pt);
+                pt
+            } else if let Some(&pt) = cache.custom.get(&raw) {
+                pt
+            } else {
+                let pt = self.classify_path_type(state_id);
+                cache.custom.insert(raw, pt);
+                pt
+            }
+        })
+    }
+
+    #[must_use]
+    fn classify_path_type(&self, state_id: BlockStateId) -> PathType {
         let block = Block::from_state_id(state_id);
         let state = BlockState::from_id(state_id);
 
@@ -197,7 +268,11 @@ impl PathfindingContext {
             };
         }
 
-        if !self.is_pathfindable(&block_pos, PathComputationType::Land) {
+        if !self
+            .world
+            .block_registry
+            .is_pathfindable(block, state, PathComputationType::Land)
+        {
             return PathType::Blocked;
         }
 
@@ -359,6 +434,14 @@ impl PathfindingContext {
 
 impl Drop for PathfindingContext {
     fn drop(&mut self) {
+        if let Some(cache) = self.path_type_cache.take() {
+            let _ = PATH_TYPE_CACHE_SCRATCH.try_with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(cache);
+                }
+            });
+        }
         if self.collision_cache.capacity() > 0
             && self.collision_cache.capacity() <= MAX_RETAINED_COLLISION_CAP
         {

@@ -346,10 +346,7 @@ impl BlockState {
     #[cfg(feature = "item")]
     #[must_use]
     pub fn custom_sound_profile(&self) -> Option<&'static SoundType> {
-        if self.id.is_vanilla() {
-            return None;
-        }
-        crate::content::state(self.id.as_u32()).and_then(|entry| entry.sound_profile)
+        crate::content::sound_profile(self.id)
     }
 
     pub fn get_block_collision_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {

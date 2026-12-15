@@ -126,24 +126,41 @@ impl NbtCompound {
 
     /// `sorted` writes keys in byte order at every depth, so equal compounds give equal bytes.
     pub(crate) fn serialize_content_with<W: NbtWriteHelper>(
-        self,
+        &self,
         w: &mut W,
         sorted: bool,
     ) -> Result<(), Error> {
-        let mut entry = |name: &str, tag: NbtTag| -> Result<(), Error> {
+        let mut entry = |name: &str, tag: &NbtTag| -> Result<(), Error> {
             w.write_u8(tag.get_type_id())?;
             w.write_string(name)?;
             tag.serialize_data_with(w, sorted)
         };
         if sorted {
-            let mut tags: Vec<_> = self.child_tags.into_iter().collect();
-            tags.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            for (name, tag) in tags {
-                entry(&name, tag)?;
+            let len = self.child_tags.len();
+            if len <= 16 {
+                let mut stack: [(&str, &NbtTag); 16] = [("", &NbtTag::End); 16];
+                for (slot, (name, tag)) in stack.iter_mut().zip(self.child_tags.iter()) {
+                    *slot = (name.as_ref(), tag);
+                }
+                let slice = &mut stack[..len];
+                slice.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                for &(name, tag) in slice.iter() {
+                    entry(name, tag)?;
+                }
+            } else {
+                let mut tags: Vec<(&str, &NbtTag)> = self
+                    .child_tags
+                    .iter()
+                    .map(|(name, tag)| (name.as_ref(), tag))
+                    .collect();
+                tags.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                for (name, tag) in tags {
+                    entry(name, tag)?;
+                }
             }
         } else {
-            for (name, tag) in self.child_tags {
-                entry(&name, tag)?;
+            for (name, tag) in &self.child_tags {
+                entry(name.as_ref(), tag)?;
             }
         }
         w.write_u8(END_ID)?;

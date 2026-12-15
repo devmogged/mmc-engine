@@ -5341,11 +5341,11 @@ impl World {
             } else if (!state.id.is_vanilla() || !state.collision_shapes.is_empty())
                 && (state.id.is_vanilla()
                     || pumpkin_data::content::state(state.id.as_u32())
-                        .and_then(|state| {
-                            state
+                        .and_then(|entry| {
+                            entry
                                 .outline_shape
                                 .is_none()
-                                .then_some(state.scaffolding.as_ref())
+                                .then(|| pumpkin_data::content::scaffolding(state.id))
                                 .flatten()
                         })
                         .is_none_or(|props| {

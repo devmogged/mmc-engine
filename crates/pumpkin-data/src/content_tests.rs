@@ -42,10 +42,9 @@ fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn
     );
     registry.set_sound_profile("test:iron_ladder", profile.clone())?;
     let ladder = registry.block("test:iron_ladder").ok_or("missing ladder")?;
-    for state in ladder.states {
+    for _state in ladder.states {
         let actual = registry
-            .state(state.id.as_u32())
-            .and_then(|entry| entry.sound_profile)
+            .sound_profile(ladder.id)
             .ok_or("missing sound profile")?;
         assert_eq!(actual.break_sound, profile.break_sound);
         assert_eq!(actual.step_sound, profile.step_sound);
@@ -56,11 +55,7 @@ fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn
         assert_eq!(actual.pitch, profile.pitch);
     }
     let control = registry.block("test:control").ok_or("missing control")?;
-    assert!(
-        registry
-            .state(control.default_state.id.as_u32())
-            .is_some_and(|entry| entry.sound_profile.is_none())
-    );
+    assert!(registry.sound_profile(control.id).is_none());
     assert_eq!(
         Block::LADDER.default_state.get_sound_type().break_sound,
         Sound::BlockLadderBreak
@@ -1018,4 +1013,53 @@ fn flower_pot_bindings_reject_ambiguous_plants_and_pots() -> std::io::Result<()>
     );
     registry.add_flower_pot("test:other_pot", "minecraft:potato")?;
     Ok(())
+}
+
+#[test]
+fn compact_state_entry_layout_and_property_map_round_trip() {
+    use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
+
+    use super::{ConnectionOverrides, PropertyMap, ShapeRef, StateEntry};
+
+    assert!(std::mem::size_of::<StateEntry>() <= 72);
+    assert_eq!(std::mem::size_of::<PropertyMap>(), 4);
+    assert_eq!(std::mem::size_of::<ShapeRef>(), 2);
+    assert_eq!(std::mem::size_of::<Option<ShapeRef>>(), 2);
+
+    let mut btree = BTreeMap::new();
+    btree.insert("facing".to_owned(), "north".to_owned());
+    btree.insert("waterlogged".to_owned(), "true".to_owned());
+    let map = PropertyMap::from_btree(&btree);
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.get("facing").as_deref(), Some("north"));
+    assert_eq!(map.get("waterlogged").as_deref(), Some("true"));
+    assert!(map.get("missing").is_none());
+    let collected: Vec<(&str, &str)> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(
+        collected,
+        vec![("facing", "north"), ("waterlogged", "true")]
+    );
+
+    let shape = [BoundingBox::new(
+        Vector3::new(0.0, 0.0, 0.0),
+        Vector3::new(1.0, 0.5, 1.0),
+    )];
+    let first = ShapeRef::intern(&shape);
+    let second = ShapeRef::intern(&shape);
+    assert_eq!(first, second);
+    assert_eq!(first.as_slice().len(), 1);
+    assert_eq!(first.as_slice()[0].min, shape[0].min);
+    assert_eq!(first.as_slice()[0].max, shape[0].max);
+    assert!(ShapeRef::EMPTY.is_empty());
+
+    let conn = ConnectionOverrides::new(0b0101, 0b0001, 0b1010, 0b1000);
+    assert!(conn.is_some());
+    if let Some(conn) = conn {
+        assert_eq!(conn.pane(crate::BlockDirection::North), Some(true));
+        assert_eq!(conn.pane(crate::BlockDirection::West), Some(false));
+        assert_eq!(conn.pane(crate::BlockDirection::South), None);
+        assert_eq!(conn.wall(crate::BlockDirection::East), Some(true));
+        assert_eq!(conn.wall(crate::BlockDirection::South), Some(false));
+        assert_eq!(conn.wall(crate::BlockDirection::North), None);
+    }
 }

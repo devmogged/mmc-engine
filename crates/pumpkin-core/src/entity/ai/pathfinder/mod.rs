@@ -556,6 +556,26 @@ pub trait PathNavigationTrait: Send + Sync {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TerminalPathKey {
+    mob_block: BlockPos,
+    footprint: [i32; 6],
+    target: BlockPos,
+    reach_range: i32,
+    max_path_length_bits: u32,
+    max_visited_multiplier_bits: u32,
+    flags: u8,
+    malus_version: u32,
+    world_uuid: uuid::Uuid,
+    world_nav_seq: u64,
+    tag_gen: u64,
+}
+
+struct CachedTerminalPath {
+    key: TerminalPathKey,
+    path: Option<Path>,
+}
+
 pub struct PathNavigation {
     pub current_goal: Option<Box<NavigatorGoal>>,
     pub evaluator: EvaluatorKind,
@@ -596,6 +616,8 @@ pub struct PathNavigation {
     /// evaluators lack a mob back-reference so hooks are stored on navigation instead.
     pub on_pathfinding_start: Option<fn(&LivingEntity, &mut Self)>,
     pub on_pathfinding_done: Option<fn(&LivingEntity, &mut Self)>,
+    malus_version: u32,
+    last_terminal_search: Option<Box<CachedTerminalPath>>,
 }
 
 impl Default for PathNavigation {
@@ -651,6 +673,8 @@ impl PathNavigation {
             is_idle: AtomicBool::new(true),
             on_pathfinding_start: None,
             on_pathfinding_done: None,
+            malus_version: 0,
+            last_terminal_search: None,
         }
     }
 
@@ -750,6 +774,7 @@ impl PathNavigation {
     }
 
     pub fn set_pathfinding_malus(&mut self, path_type: PathType, malus: f32) {
+        self.malus_version = self.malus_version.wrapping_add(1);
         let overrides = self
             .path_type_overrides
             .get_or_insert_with(|| Box::new(Vec::new()));
@@ -944,6 +969,45 @@ impl PathNavigation {
         }
     }
 
+    fn terminal_path_key(
+        &self,
+        entity: &LivingEntity,
+        world: &crate::world::World,
+        target: BlockPos,
+        reach_range: i32,
+    ) -> TerminalPathKey {
+        let pos = entity.entity.pos.load();
+        let bb = entity.entity.bounding_box.load();
+        let flags = u8::from(self.can_float)
+            | (u8::from(self.can_walk_over_fences) << 1)
+            | (u8::from(self.can_open_doors) << 2)
+            | (u8::from(self.can_pass_doors) << 3)
+            | (u8::from(self.avoid_sun) << 4)
+            | (u8::from(entity.entity.on_ground.load(Ordering::Relaxed)) << 5)
+            | (u8::from(entity.is_in_water()) << 6)
+            | (u8::from(entity.entity.touching_lava.load(Ordering::Relaxed)) << 7);
+        TerminalPathKey {
+            mob_block: BlockPos::floored_v(pos),
+            footprint: [
+                bb.min.x.floor() as i32,
+                bb.min.y.floor() as i32,
+                bb.min.z.floor() as i32,
+                bb.max.x.floor() as i32,
+                bb.max.y.floor() as i32,
+                bb.max.z.floor() as i32,
+            ],
+            target,
+            reach_range,
+            max_path_length_bits: self.mob_max_follow_range(entity).to_bits(),
+            max_visited_multiplier_bits: self.max_visited_nodes_multiplier.to_bits(),
+            flags,
+            malus_version: self.malus_version,
+            world_uuid: world.uuid,
+            world_nav_seq: world.navigation_change_sequence.load(Ordering::Acquire),
+            tag_gen: pumpkin_data::tag_overlay::generation(),
+        }
+    }
+
     fn create_path(
         &mut self,
         entity: &LivingEntity,
@@ -968,11 +1032,38 @@ impl PathNavigation {
         {
             return Some((**path).clone());
         }
+        let can_cache_terminal = self.on_pathfinding_start.is_none()
+            && self.on_pathfinding_done.is_none()
+            && self.debug_until.is_none();
+        let terminal_key =
+            can_cache_terminal.then(|| self.terminal_path_key(entity, &world, target, reach_range));
+        if let Some(key) = terminal_key
+            && let Some(cached) = self.last_terminal_search.as_deref()
+            && cached.key == key
+        {
+            let result = cached.path.clone();
+            if let Some(path) = &result {
+                self.target_pos = Some(path.get_target());
+                self.reach_range = reach_range;
+                self.reset_stuck_timeout();
+            }
+            return result;
+        }
         let path = self.compute_path(entity, target.0.to_f64(), reach_range);
         if let Some(path) = &path {
             self.target_pos = Some(path.get_target());
             self.reach_range = reach_range;
             self.reset_stuck_timeout();
+        }
+        if let Some(key) = terminal_key {
+            if path.as_ref().is_none_or(|p| p.get_node_count() <= 1) {
+                self.last_terminal_search = Some(Box::new(CachedTerminalPath {
+                    key,
+                    path: path.clone(),
+                }));
+            } else {
+                self.last_terminal_search = None;
+            }
         }
         path
     }

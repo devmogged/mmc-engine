@@ -177,6 +177,23 @@ impl Nbt {
         self.write_java(true)
     }
 
+    /// Serializes a borrowed unnamed root compound canonically without cloning it.
+    #[must_use]
+    pub fn write_canonical_ref(root_tag: &NbtCompound) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        Self::write_canonical_ref_into(root_tag, &mut bytes);
+        bytes
+    }
+
+    /// Serializes a borrowed unnamed root compound canonically into `bytes`.
+    pub fn write_canonical_ref_into(root_tag: &NbtCompound, bytes: &mut Vec<u8>) {
+        bytes.clear();
+        let mut writer = NbtWriteHelperJava::new(bytes);
+        if writer.write_u8(COMPOUND_ID).is_ok() && writer.write_i16(0).is_ok() {
+            let _ = root_tag.serialize_content_with(&mut writer, true);
+        }
+    }
+
     fn write_java(self, sorted: bool) -> Bytes {
         let mut bytes = Vec::new();
         let mut writer = NbtWriteHelperJava::new(&mut bytes);
@@ -280,5 +297,37 @@ where
 impl AsMut<NbtCompound> for Nbt {
     fn as_mut(&mut self) -> &mut NbtCompound {
         &mut self.root_tag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_canonical_ref_matches_owned_for_small_large_and_heterogeneous_lists() {
+        let mut small = NbtCompound::new();
+        small.put_int("z", 1);
+        small.put_string("a", "hello".into());
+        small.put_list(
+            "mixed",
+            vec![NbtTag::Int(7), NbtTag::String("wrapped".into())],
+        );
+        let owned = Nbt::new(String::new(), small.clone()).write_canonical();
+        let borrowed = Nbt::write_canonical_ref(&small);
+        assert_eq!(borrowed, owned.as_ref());
+
+        let mut reused = vec![0xAA; 8];
+        Nbt::write_canonical_ref_into(&small, &mut reused);
+        assert_eq!(reused, owned.as_ref());
+
+        // > 16 entries exercises the heap-sorted path alongside the <= 16 stack-sorted path.
+        let mut large = NbtCompound::new();
+        for i in (0..24).rev() {
+            large.put_int(&format!("k_{i:02}"), i);
+        }
+        let owned_large = Nbt::new(String::new(), large.clone()).write_canonical();
+        Nbt::write_canonical_ref_into(&large, &mut reused);
+        assert_eq!(reused, owned_large.as_ref());
     }
 }

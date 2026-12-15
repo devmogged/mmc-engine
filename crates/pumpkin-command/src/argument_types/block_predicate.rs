@@ -83,9 +83,9 @@ impl BlockPredicate {
             } => {
                 if block.id != expected.id
                     || !content::state(state_id.as_u32()).is_some_and(|state| {
-                        properties
-                            .iter()
-                            .all(|(key, value)| state.properties.get(key) == Some(value))
+                        properties.iter().all(|(key, value)| {
+                            state.properties.get(key).as_deref() == Some(value.as_str())
+                        })
                     })
                 {
                     return false;
@@ -103,9 +103,9 @@ impl BlockPredicate {
                 }
                 if !properties.is_empty() {
                     let all_match = if let Some(state) = content::state(state_id.as_u32()) {
-                        properties
-                            .iter()
-                            .all(|(key, value)| state.properties.get(key) == Some(value))
+                        properties.iter().all(|(key, value)| {
+                            state.properties.get(key).as_deref() == Some(value.as_str())
+                        })
                     } else {
                         let Some(state_properties) = block.properties(state_id) else {
                             return false;

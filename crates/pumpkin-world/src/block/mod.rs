@@ -81,7 +81,7 @@ impl BlockStateCodec {
             if !entry.properties.is_empty() {
                 let mut properties = NbtCompound::new();
                 for (key, value) in entry.properties.iter() {
-                    properties.put_string(key, value.clone());
+                    properties.put_string(key.as_str(), value.as_str().to_owned());
                 }
                 nbt.put_compound("Properties", properties);
             }

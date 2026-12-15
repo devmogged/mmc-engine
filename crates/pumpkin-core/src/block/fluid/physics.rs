@@ -52,8 +52,7 @@ pub fn can_be_replaced(block_state: &BlockState, block: &Block, fluid: &'static 
         || id == Block::POINTED_DRIPSTONE.id
         || id == Block::SCAFFOLDING.id
         || (id.as_u16() >= BlockId::COUNT
-            && pumpkin_data::content::state(block_state.id.as_u32())
-                .is_some_and(|state| state.scaffolding.is_some()))
+            && pumpkin_data::content::scaffolding(block_state.id).is_some())
     {
         return false;
     }

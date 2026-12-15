@@ -364,7 +364,7 @@ impl Block {
             .filter(|entry| entry.block.id == self.id)
             .into_iter()
             .flat_map(|entry| entry.properties.iter())
-            .filter_map(|(key, value)| Property::from_str_pair(key, value));
+            .filter_map(|(key, value)| Property::from_str_pair(key.as_str(), value.as_str()));
         #[cfg(not(feature = "item"))]
         let custom = std::iter::empty::<Property>();
         let offset = self.state_offset(id).unwrap_or(0);

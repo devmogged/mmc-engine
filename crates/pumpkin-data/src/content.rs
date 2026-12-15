@@ -88,13 +88,8 @@ pub struct StateDefinition {
 }
 
 /// Horizontal connection decisions, with separate select/value masks for panes and walls.
-#[derive(Clone, Copy, Debug)]
-pub struct ConnectionOverrides {
-    pane_mask: u8,
-    pane_values: u8,
-    wall_mask: u8,
-    wall_values: u8,
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectionOverrides(u16);
 
 impl ConnectionOverrides {
     #[must_use]
@@ -110,22 +105,26 @@ impl ConnectionOverrides {
         {
             return None;
         }
-        Some(Self {
-            pane_mask,
-            pane_values,
-            wall_mask,
-            wall_values,
-        })
+        Some(Self(
+            (pane_mask as u16)
+                | ((pane_values as u16) << 4)
+                | ((wall_mask as u16) << 8)
+                | ((wall_values as u16) << 12),
+        ))
     }
 
     #[must_use]
     pub const fn pane(self, face: crate::BlockDirection) -> Option<bool> {
-        Self::decision(self.pane_mask, self.pane_values, face)
+        Self::decision((self.0 & 15) as u8, ((self.0 >> 4) & 15) as u8, face)
     }
 
     #[must_use]
     pub const fn wall(self, face: crate::BlockDirection) -> Option<bool> {
-        Self::decision(self.wall_mask, self.wall_values, face)
+        Self::decision(
+            ((self.0 >> 8) & 15) as u8,
+            ((self.0 >> 12) & 15) as u8,
+            face,
+        )
     }
 
     const fn decision(mask: u8, values: u8, face: crate::BlockDirection) -> Option<bool> {
@@ -143,6 +142,380 @@ impl ConnectionOverrides {
         }
     }
 }
+
+/// Compact 2-byte handle to an interned collision or outline shape slice.
+/// `Option<ShapeRef>` is also 2 bytes via `NonZeroU16`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShapeRef(std::num::NonZeroU16);
+
+const SHAPE_SLAB_SIZE: usize = 256;
+const SHAPE_SLAB_COUNT: usize = 256;
+
+struct ShapeSlab {
+    entries: [OnceLock<&'static [BoundingBox]>; SHAPE_SLAB_SIZE],
+}
+
+static SHAPE_SLABS: [OnceLock<Box<ShapeSlab>>; SHAPE_SLAB_COUNT] =
+    [const { OnceLock::new() }; SHAPE_SLAB_COUNT];
+
+static SHAPE_INTERNER: std::sync::LazyLock<
+    std::sync::Mutex<(HashMap<Vec<[u64; 6]>, ShapeRef>, u16)>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new((HashMap::new(), 0)));
+
+impl ShapeRef {
+    /// Handle representing an empty shape slice (`&[]`).
+    pub const EMPTY: Self = Self(std::num::NonZeroU16::MIN);
+
+    /// Interns `boxes` once and returns its compact handle.
+    #[must_use]
+    pub fn intern(boxes: &[BoundingBox]) -> Self {
+        if boxes.is_empty() {
+            return Self::EMPTY;
+        }
+        let key = shape_key(boxes);
+        let mut guard = SHAPE_INTERNER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&existing) = guard.0.get(&key) {
+            return existing;
+        }
+        let next = guard.1.checked_add(1).unwrap_or(u16::MAX);
+        // Reserve raw index 1 for `EMPTY`; dynamic shapes start at raw index 2 (slot 1).
+        let slot = usize::from(next);
+        let Some(raw) = std::num::NonZeroU16::new(next.saturating_add(1)) else {
+            return Self::EMPTY;
+        };
+        if slot >= SHAPE_SLAB_SIZE * SHAPE_SLAB_COUNT {
+            return Self::EMPTY;
+        }
+        let leaked: &'static [BoundingBox] = Box::leak(boxes.to_vec().into_boxed_slice());
+        let slab = SHAPE_SLABS[slot / SHAPE_SLAB_SIZE].get_or_init(|| {
+            Box::new(ShapeSlab {
+                entries: [const { OnceLock::new() }; SHAPE_SLAB_SIZE],
+            })
+        });
+        let _ = slab.entries[slot % SHAPE_SLAB_SIZE].set(leaked);
+        let handle = Self(raw);
+        guard.1 = next;
+        guard.0.insert(key, handle);
+        handle
+    }
+
+    #[must_use]
+    pub fn as_slice(self) -> &'static [BoundingBox] {
+        let slot = usize::from(self.0.get() - 1);
+        if slot == 0 {
+            return &[];
+        }
+        SHAPE_SLABS
+            .get(slot / SHAPE_SLAB_SIZE)
+            .and_then(OnceLock::get)
+            .and_then(|slab| slab.entries[slot % SHAPE_SLAB_SIZE].get().copied())
+            .unwrap_or(&[])
+    }
+}
+
+impl std::ops::Deref for ShapeRef {
+    type Target = [BoundingBox];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[BoundingBox]> for ShapeRef {
+    #[inline]
+    fn as_ref(&self) -> &[BoundingBox] {
+        self.as_slice()
+    }
+}
+
+/// Compact 2-byte handle to an interned block-state property name or value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PropertyAtom(u16);
+
+const PROPERTY_ATOM_SLAB_SIZE: usize = 256;
+const PROPERTY_ATOM_SLAB_COUNT: usize = 256;
+
+struct PropertyAtomSlab {
+    entries: [OnceLock<&'static str>; PROPERTY_ATOM_SLAB_SIZE],
+}
+
+static PROPERTY_ATOM_SLABS: [OnceLock<Box<PropertyAtomSlab>>; PROPERTY_ATOM_SLAB_COUNT] =
+    [const { OnceLock::new() }; PROPERTY_ATOM_SLAB_COUNT];
+
+static PROPERTY_ATOM_INTERNER: std::sync::LazyLock<
+    std::sync::Mutex<(HashMap<&'static str, PropertyAtom>, u16)>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new((HashMap::new(), 0)));
+
+impl PropertyAtom {
+    #[must_use]
+    pub fn intern(text: &str) -> Self {
+        let mut guard = PROPERTY_ATOM_INTERNER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&existing) = guard.0.get(text) {
+            return existing;
+        }
+        let slot = usize::from(guard.1);
+        if slot >= PROPERTY_ATOM_SLAB_SIZE * PROPERTY_ATOM_SLAB_COUNT {
+            return Self(0);
+        }
+        let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+        let slab = PROPERTY_ATOM_SLABS[slot / PROPERTY_ATOM_SLAB_SIZE].get_or_init(|| {
+            Box::new(PropertyAtomSlab {
+                entries: [const { OnceLock::new() }; PROPERTY_ATOM_SLAB_SIZE],
+            })
+        });
+        let _ = slab.entries[slot % PROPERTY_ATOM_SLAB_SIZE].set(leaked);
+        let atom = Self(guard.1);
+        guard.1 = guard.1.saturating_add(1);
+        guard.0.insert(leaked, atom);
+        atom
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn as_str(self) -> &'static str {
+        let slot = usize::from(self.0);
+        PROPERTY_ATOM_SLABS
+            .get(slot / PROPERTY_ATOM_SLAB_SIZE)
+            .and_then(OnceLock::get)
+            .and_then(|slab| slab.entries[slot % PROPERTY_ATOM_SLAB_SIZE].get().copied())
+            .unwrap_or("")
+    }
+}
+
+impl std::ops::Deref for PropertyAtom {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for PropertyAtom {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<str> for PropertyAtom {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for PropertyAtom {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for PropertyAtom {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<PropertyAtom> for str {
+    #[inline]
+    fn eq(&self, other: &PropertyAtom) -> bool {
+        self == other.as_str()
+    }
+}
+
+impl PartialEq<PropertyAtom> for &str {
+    #[inline]
+    fn eq(&self, other: &PropertyAtom) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl std::fmt::Display for PropertyAtom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for PropertyAtom {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Compact 4-byte handle to a flat, sorted slice of `(PropertyAtom, PropertyAtom)` pairs
+/// stored in lock-free slabs (`(offset: u24 << 8) | len: u8`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PropertyMap(u32);
+
+const PROPERTY_PAIR_SLAB_SIZE: usize = 4096;
+const PROPERTY_PAIR_SLAB_COUNT: usize = 4096;
+
+static PROPERTY_PAIR_SLABS: [OnceLock<
+    Box<[std::sync::atomic::AtomicU32; PROPERTY_PAIR_SLAB_SIZE]>,
+>; PROPERTY_PAIR_SLAB_COUNT] = [const { OnceLock::new() }; PROPERTY_PAIR_SLAB_COUNT];
+
+static PROPERTY_PAIR_NEXT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+impl PropertyMap {
+    /// Empty property map with zero entries.
+    pub const EMPTY: Self = Self(0);
+
+    #[must_use]
+    pub fn from_pairs(pairs: &[(PropertyAtom, PropertyAtom)]) -> Self {
+        let len = pairs.len();
+        if len == 0 || len > usize::from(u8::MAX) {
+            return Self::EMPTY;
+        }
+        let mut next = PROPERTY_PAIR_NEXT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut start = *next;
+        if (start % PROPERTY_PAIR_SLAB_SIZE) + len > PROPERTY_PAIR_SLAB_SIZE {
+            start = (start / PROPERTY_PAIR_SLAB_SIZE + 1) * PROPERTY_PAIR_SLAB_SIZE;
+        }
+        let slab_index = start / PROPERTY_PAIR_SLAB_SIZE;
+        let in_slab = start % PROPERTY_PAIR_SLAB_SIZE;
+        if slab_index >= PROPERTY_PAIR_SLAB_COUNT || start >= (1usize << 24) {
+            return Self::EMPTY;
+        }
+        let slab = PROPERTY_PAIR_SLABS[slab_index].get_or_init(|| {
+            Box::new(std::array::from_fn(|_| {
+                std::sync::atomic::AtomicU32::new(0)
+            }))
+        });
+        for (i, &(k, v)) in pairs.iter().enumerate() {
+            let packed = u32::from(k.0) | (u32::from(v.0) << 16);
+            slab[in_slab + i].store(packed, std::sync::atomic::Ordering::Release);
+        }
+        *next = start + len;
+        Self(((start as u32) << 8) | (len as u32))
+    }
+
+    #[must_use]
+    pub fn from_btree(map: &BTreeMap<String, String>) -> Self {
+        if map.is_empty() {
+            return Self::EMPTY;
+        }
+        let pairs: Vec<(PropertyAtom, PropertyAtom)> = map
+            .iter()
+            .map(|(k, v)| (PropertyAtom::intern(k), PropertyAtom::intern(v)))
+            .collect();
+        Self::from_pairs(&pairs)
+    }
+
+    #[must_use]
+    #[inline]
+    pub const fn len(self) -> usize {
+        (self.0 & 0xFF) as usize
+    }
+
+    #[must_use]
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
+    #[inline]
+    fn pair_at(
+        slab: &[std::sync::atomic::AtomicU32; PROPERTY_PAIR_SLAB_SIZE],
+        index: usize,
+    ) -> (PropertyAtom, PropertyAtom) {
+        let packed = slab[index].load(std::sync::atomic::Ordering::Acquire);
+        (
+            PropertyAtom((packed & 0xFFFF) as u16),
+            PropertyAtom((packed >> 16) as u16),
+        )
+    }
+
+    #[must_use]
+    pub fn get(self, key: impl AsRef<str>) -> Option<PropertyAtom> {
+        let len = self.len();
+        if len == 0 {
+            return None;
+        }
+        let key = key.as_ref();
+        let start = (self.0 >> 8) as usize;
+        let slab = PROPERTY_PAIR_SLABS
+            .get(start / PROPERTY_PAIR_SLAB_SIZE)
+            .and_then(OnceLock::get)?;
+        let base = start % PROPERTY_PAIR_SLAB_SIZE;
+        for i in 0..len {
+            let (k, v) = Self::pair_at(slab, base + i);
+            if k.as_str() == key {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn contains_key(self, key: impl AsRef<str>) -> bool {
+        self.get(key).is_some()
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn iter(self) -> PropertyMapIter {
+        let len = self.len();
+        if len == 0 {
+            return PropertyMapIter {
+                slab: None,
+                index: 0,
+                end: 0,
+            };
+        }
+        let start = (self.0 >> 8) as usize;
+        let slab = PROPERTY_PAIR_SLABS
+            .get(start / PROPERTY_PAIR_SLAB_SIZE)
+            .and_then(OnceLock::get)
+            .map(Box::as_ref);
+        let base = start % PROPERTY_PAIR_SLAB_SIZE;
+        PropertyMapIter {
+            slab,
+            index: base,
+            end: base + len,
+        }
+    }
+}
+
+/// Iterator over `(key, value)` pairs in a [`PropertyMap`].
+pub struct PropertyMapIter {
+    slab: Option<&'static [std::sync::atomic::AtomicU32; PROPERTY_PAIR_SLAB_SIZE]>,
+    index: usize,
+    end: usize,
+}
+
+impl Iterator for PropertyMapIter {
+    type Item = (PropertyAtom, PropertyAtom);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let slab = self.slab?;
+        if self.index >= self.end {
+            return None;
+        }
+        let pair = PropertyMap::pair_at(slab, self.index);
+        self.index += 1;
+        Some(pair)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.end.saturating_sub(self.index);
+        (rem, Some(rem))
+    }
+}
+
+impl ExactSizeIterator for PropertyMapIter {}
 
 /// Independent overrides of the native template's state predicates.
 #[derive(Clone, Debug, Default)]
@@ -224,7 +597,6 @@ pub struct StateEntry {
     /// Exact physical template, independent of the registered wire carrier.
     pub physical_state: BlockStateId,
     pub face_support: Option<u8>,
-    pub sound_profile: Option<&'static crate::block_state::SoundType>,
     pub comparator_output: Option<u8>,
     pub water_fill: Option<bool>,
     pub connections: Option<ConnectionOverrides>,
@@ -234,13 +606,14 @@ pub struct StateEntry {
     /// True when the companion swaps in a baked block model by logical state ID instead of
     /// spawning a display entity on a shared overflow carrier.
     pub logical_model: bool,
-    pub scaffolding: Option<ScaffoldingLikeProperties>,
     pub pane: bool,
-    pub properties: Arc<BTreeMap<String, String>>,
+    /// Map color override encoded as `color + 1` (`0` = none).
+    pub map_color_plus_one: u8,
+    pub properties: PropertyMap,
     pub entity: Option<&'static str>,
-    pub shape: Arc<[BoundingBox]>,
+    pub shape: ShapeRef,
     /// When present, both native shapes are explicit, including empty collision.
-    pub outline_shape: Option<Arc<[BoundingBox]>>,
+    pub outline_shape: Option<ShapeRef>,
 }
 
 pub struct ItemEntry {
@@ -262,7 +635,8 @@ pub struct Registry {
     /// Sparse fallback for any custom state ID outside `state_slots`.
     state_indices: HashMap<u32, usize>,
     states: Vec<StateEntry>,
-    shape_pool: HashMap<Vec<[u64; 6]>, Arc<[BoundingBox]>>,
+    sound_profiles: HashMap<BlockId, &'static crate::block_state::SoundType>,
+    scaffolding: HashMap<BlockStateId, ScaffoldingLikeProperties>,
     collision_padding: [[f64; 3]; 2],
     items: HashMap<u16, ItemEntry>,
     item_names: HashMap<&'static str, &'static Item>,
@@ -270,7 +644,6 @@ pub struct Registry {
     copper: HashMap<BlockId, ([BlockId; 8], usize)>,
     pots_by_item: HashMap<u16, BlockId>,
     plants_by_pot: HashMap<BlockId, &'static Item>,
-    state_map_colors: HashMap<BlockStateId, u8>,
     stripped_blocks: HashMap<BlockId, BlockId>,
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
@@ -677,10 +1050,10 @@ impl Registry {
             states: Vec::with_capacity(state_count),
             ..Self::default()
         };
-        let mut property_sets = HashSet::<Arc<BTreeMap<String, String>>>::new();
+        let mut property_sets = HashMap::<Vec<(PropertyAtom, PropertyAtom)>, PropertyMap>::new();
         // States share property maps, so each distinct map is serialized and deduplicated once.
         let mut known_properties =
-            HashMap::<*const BTreeMap<String, String>, (String, Arc<_>)>::new();
+            HashMap::<*const BTreeMap<String, String>, (String, PropertyMap)>::new();
         let mut state_key = String::new();
         let mut block_ids = IdAllocator::new(&mut ids.blocks, BlockId::COUNT)?;
         let mut state_ids = IdAllocator::new(&mut ids.states, u32::from(BlockStateId::COUNT))?;
@@ -776,11 +1149,17 @@ impl Registry {
                     Entry::Vacant(entry) => {
                         let suffix =
                             serde_json::to_string(&*state.properties).map_err(io::Error::other)?;
-                        let shared = if let Some(shared) = property_sets.get(&*state.properties) {
-                            Arc::clone(shared)
+                        let shared = if state.properties.is_empty() {
+                            PropertyMap::EMPTY
                         } else {
-                            property_sets.insert(Arc::clone(&state.properties));
-                            Arc::clone(&state.properties)
+                            let pairs: Vec<(PropertyAtom, PropertyAtom)> = state
+                                .properties
+                                .iter()
+                                .map(|(k, v)| (PropertyAtom::intern(k), PropertyAtom::intern(v)))
+                                .collect();
+                            *property_sets
+                                .entry(pairs)
+                                .or_insert_with_key(|pairs| PropertyMap::from_pairs(pairs))
                         };
                         entry.insert((suffix, shared))
                     }
@@ -936,12 +1315,17 @@ impl Registry {
                 } else {
                     registry.state_indices.insert(raw, idx);
                 }
-                let shape = registry.intern_shape(&definition.shape);
+                let shape = ShapeRef::intern(&definition.shape);
+                if definition.physical.id.to_block() == &Block::SCAFFOLDING {
+                    registry.scaffolding.insert(
+                        state.id,
+                        ScaffoldingLikeProperties::from_state_id(definition.physical.id),
+                    );
+                }
                 registry.states.push(StateEntry {
                     state,
                     physical_state: definition.physical.id,
                     face_support: definition.face_support,
-                    sound_profile: None,
                     comparator_output,
                     water_fill: definition.water_fill,
                     connections: definition.connections,
@@ -949,12 +1333,9 @@ impl Registry {
                     carrier: definition.carrier,
                     block_display_carrier: None,
                     logical_model: false,
-                    scaffolding: (definition.physical.id.to_block() == &Block::SCAFFOLDING)
-                        .then(|| ScaffoldingLikeProperties::from_state_id(definition.physical.id)),
                     pane,
-                    properties: Arc::clone(
-                        &known_properties[&Arc::as_ptr(&definition.properties)].1,
-                    ),
+                    map_color_plus_one: 0,
+                    properties: known_properties[&Arc::as_ptr(&definition.properties)].1,
                     entity,
                     shape,
                     outline_shape: None,
@@ -1067,16 +1448,6 @@ impl Registry {
         Ok(registry)
     }
 
-    fn intern_shape(&mut self, boxes: &[BoundingBox]) -> Arc<[BoundingBox]> {
-        let key = shape_key(boxes);
-        if let Some(existing) = self.shape_pool.get(&key) {
-            return Arc::clone(existing);
-        }
-        let arc: Arc<[BoundingBox]> = Arc::from(boxes);
-        self.shape_pool.insert(key, Arc::clone(&arc));
-        arc
-    }
-
     /// Include the envelope of a contextual collision shape in the movement search.
     /// Context-free queries still use the state's registered static geometry.
     pub fn include_collision_envelope(&mut self, envelope: &BoundingBox) {
@@ -1099,12 +1470,12 @@ impl Registry {
         self.extend_collision_padding(shape_padding(
             self.states.iter().flat_map(|entry| entry.shape.iter()),
         ));
-        // Release temporary shape deduplication index and excess table capacity once frozen.
-        self.shape_pool.clear();
-        self.shape_pool.shrink_to_fit();
+        // Release excess table capacity once frozen.
         self.state_slots.shrink_to_fit();
         self.state_indices.shrink_to_fit();
         self.states.shrink_to_fit();
+        self.sound_profiles.shrink_to_fit();
+        self.scaffolding.shrink_to_fit();
         self.blocks.shrink_to_fit();
         self.names.shrink_to_fit();
         self.items.shrink_to_fit();
@@ -1113,7 +1484,6 @@ impl Registry {
         self.copper.shrink_to_fit();
         self.pots_by_item.shrink_to_fit();
         self.plants_by_pot.shrink_to_fit();
-        self.state_map_colors.shrink_to_fit();
         self.stripped_blocks.shrink_to_fit();
         self.client_climbable.shrink_to_fit();
         self.replacements.shrink_to_fit();
@@ -1168,19 +1538,17 @@ impl Registry {
         let block = self
             .block(name)
             .ok_or_else(|| invalid("unknown custom sound block"))?;
-        if block.states.iter().any(|state| {
-            self.state(state.id.as_u32())
-                .is_none_or(|entry| entry.sound_profile.is_some())
-        }) {
+        if self.sound_profiles.contains_key(&block.id) {
             return Err(invalid("invalid or duplicate native block sound profile"));
         }
         let profile = &*Box::leak(Box::new(profile));
-        for state in block.states {
-            self.state_mut(state.id)
-                .ok_or_else(|| invalid("missing custom sound state"))?
-                .sound_profile = Some(profile);
-        }
+        self.sound_profiles.insert(block.id, profile);
         Ok(())
+    }
+
+    #[must_use]
+    pub fn sound_profile(&self, block: BlockId) -> Option<&'static crate::block_state::SoundType> {
+        self.sound_profiles.get(&block).copied()
     }
 
     pub fn set_outline_shape(
@@ -1188,7 +1556,7 @@ impl Registry {
         id: BlockStateId,
         outline: Vec<BoundingBox>,
     ) -> io::Result<()> {
-        let interned = self.intern_shape(&outline);
+        let interned = ShapeRef::intern(&outline);
         let entry = self
             .state_mut(id)
             .filter(|entry| entry.outline_shape.is_none())
@@ -1215,13 +1583,16 @@ impl Registry {
     /// Override the filled-map color of a registered custom state.
     pub fn set_state_map_color(&mut self, state: BlockStateId, color: u8) -> io::Result<()> {
         // Map pixels store the shade in their low two bits.
-        if color > u8::MAX >> 2 || self.state_index(state.as_u32()).is_none() {
+        if color > u8::MAX >> 2 {
             return Err(invalid("invalid custom state map color"));
         }
-        if self.state_map_colors.contains_key(&state) {
+        let entry = self
+            .state_mut(state)
+            .ok_or_else(|| invalid("invalid custom state map color"))?;
+        if entry.map_color_plus_one != 0 {
             return Err(invalid("duplicate custom state map color"));
         }
-        self.state_map_colors.insert(state, color);
+        entry.map_color_plus_one = color + 1;
         Ok(())
     }
 
@@ -1427,7 +1798,26 @@ pub fn state_map_color(state: BlockStateId) -> Option<u8> {
     if state.is_vanilla() {
         return None;
     }
-    CONTENT.get()?.state_map_colors.get(&state).copied()
+    let stored = CONTENT.get()?.state(state.as_u32())?.map_color_plus_one;
+    stored.checked_sub(1)
+}
+
+#[must_use]
+pub fn sound_profile(state: BlockStateId) -> Option<&'static crate::block_state::SoundType> {
+    if state.is_vanilla() {
+        return None;
+    }
+    let registry = CONTENT.get()?;
+    let block = registry.state(state.as_u32())?.block.id;
+    registry.sound_profiles.get(&block).copied()
+}
+
+#[must_use]
+pub fn scaffolding(state: BlockStateId) -> Option<&'static ScaffoldingLikeProperties> {
+    if state.is_vanilla() {
+        return None;
+    }
+    CONTENT.get()?.scaffolding.get(&state)
 }
 
 /// Return the vanilla physical template for a registered state.
@@ -1594,7 +1984,7 @@ impl BlockProperties for ContentProperties {
         state(self.1.as_u32())
             .into_iter()
             .flat_map(|entry| entry.properties.iter())
-            .filter_map(|(k, v)| Property::from_str_pair(k, v))
+            .filter_map(|(k, v)| Property::from_str_pair(k.as_str(), v.as_str()))
             .collect()
     }
     fn from_props(props: &[Property], block: &Block) -> Self {
