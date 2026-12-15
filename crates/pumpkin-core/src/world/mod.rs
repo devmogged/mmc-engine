@@ -14455,7 +14455,7 @@ fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
 
 type DurablePublications = (
     Vec<Arc<dyn EntityBase>>,
-    std::collections::HashSet<Uuid>,
+    rustc_hash::FxHashSet<Uuid>,
     Vector2<i32>,
 );
 
