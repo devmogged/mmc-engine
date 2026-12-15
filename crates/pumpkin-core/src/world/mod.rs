@@ -8129,7 +8129,10 @@ impl World {
         self: &Arc<Self>,
         records: &[&NbtCompound],
     ) -> Option<DurablePublications> {
-        let mut ids = std::collections::HashSet::with_capacity(records.len());
+        let mut ids = rustc_hash::FxHashSet::with_capacity_and_hasher(
+            records.len(),
+            rustc_hash::FxBuildHasher,
+        );
         let mut entries = Vec::with_capacity(records.len());
         for &record in records {
             let id = record.get_uuid("UUID")?;
@@ -14509,7 +14512,7 @@ fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
 
 type DurablePublications = (
     Vec<Arc<dyn EntityBase>>,
-    std::collections::HashSet<Uuid>,
+    rustc_hash::FxHashSet<Uuid>,
     Vector2<i32>,
 );
 

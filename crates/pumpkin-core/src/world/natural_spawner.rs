@@ -271,7 +271,7 @@ pub fn spawn_pending_generation(world: &Arc<World>) {
         });
         ready
     };
-    let mut groups = std::collections::HashMap::<u64, bool>::new();
+    let mut groups = rustc_hash::FxHashMap::<u64, bool>::default();
     for (entry, group, candidates) in ready {
         for (position, check_pos) in candidates {
             if world.is_space_empty(entry.spawn_bounds(position))

@@ -7,7 +7,7 @@
 //! the entity model (armor is rendered on the player, held items are visible
 //! in hands).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
@@ -25,7 +25,7 @@ pub struct EntityEquipment {
     /// Map of equipment slots to their equipped items.
     ///
     /// Keys are equipment slot types (head, chest, legs, feet, off-hand).
-    pub equipment: HashMap<EquipmentSlot, ItemStack>,
+    pub equipment: FxHashMap<EquipmentSlot, ItemStack>,
 }
 
 impl EntityEquipment {
@@ -33,7 +33,7 @@ impl EntityEquipment {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            equipment: HashMap::new(),
+            equipment: FxHashMap::default(),
         }
     }
 
