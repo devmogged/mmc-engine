@@ -34,6 +34,7 @@ use crate::entity::combat::{
     CombatRules, CombatTracker, FallLocation, death_name, knockback_after_resistance,
     living_knockback_strength,
 };
+use crate::entity::mob::carrier_behavior;
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
@@ -2906,7 +2907,14 @@ impl LivingEntity {
         if water {
             // Only players read the friction, and they are never mobs.
             if let Some(mob) = caller.get_mob() {
-                mob.travel_in_water(caller, gravity, falling);
+                if mob
+                    .get_mob_entity()
+                    .carrier_behavior_disabled(carrier_behavior::WATER_TRAVEL)
+                {
+                    self.travel_in_water(caller, gravity, falling);
+                } else {
+                    mob.travel_in_water(caller, gravity, falling);
+                }
                 mob.mob_travel_in_fluid(caller);
                 return 1.0;
             }
