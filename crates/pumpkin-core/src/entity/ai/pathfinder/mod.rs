@@ -2011,6 +2011,9 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
     }
 
     fn is_stable_destination(&self, world: &World, pos: &BlockPos) -> bool {
+        if matches!(self.inner.evaluator, EvaluatorKind::Amphibious(_)) {
+            return !world.get_block_state(&pos.down()).is_air();
+        }
         !world.get_block_state(pos).is_solid_render()
     }
 
@@ -2944,6 +2947,17 @@ impl Navigator {
     #[must_use]
     pub fn water_bound(allow_breaching: bool) -> Self {
         Self::new(WaterBoundPathNavigation::new(allow_breaching))
+    }
+
+    /// Follow swimming waypoints on amphibious paths and accept destinations above any non-air block.
+    #[must_use]
+    pub fn amphibious_swimmer() -> Self {
+        let mut inner = AmphibiousPathNavigation::new(true).inner;
+        inner.set_pathfinding_malus(PathType::Water, 0.0);
+        Self::new(WaterBoundPathNavigation {
+            inner,
+            allow_breaching: false,
+        })
     }
 
     #[must_use]
