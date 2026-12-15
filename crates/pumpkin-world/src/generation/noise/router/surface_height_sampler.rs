@@ -194,6 +194,64 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
         max_surface_level
     }
 
+    /// Samples an `nx x nz` grid of surface heights starting at `(origin_x, origin_z)` with
+    /// block stride `step` (rounded up to a positive multiple of 4) into row-major `out`
+    /// (`out[z * nx + x]`) in a single vectorized `sample_volume_from_stack` pass when supported.
+    pub fn estimate_grid_strided(
+        &mut self,
+        origin_x: i32,
+        origin_z: i32,
+        nx: usize,
+        nz: usize,
+        step: i32,
+        out: &mut [i32],
+    ) {
+        let cols = nx * nz;
+        debug_assert!(out.len() >= cols);
+        if cols == 0 {
+            return;
+        }
+        let step = (step.max(4) + 3) & !3;
+        let min_bx = biome_coords::to_block(biome_coords::from_block(origin_x));
+        let min_bz = biome_coords::to_block(biome_coords::from_block(origin_z));
+
+        let base = self.base;
+        let minimum_y = self.minimum_y;
+        let component_stack = self
+            .component_stack
+            .get_or_insert_with(|| Self::build_component_stack(base));
+        let can_batch = match component_stack.last() {
+            Some(ChunkNoiseFunctionComponent::Dependent(
+                DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
+            )) => fts.lower_bound() == minimum_y && fts.cell_height() > 0,
+            Some(_) => true,
+            None => false,
+        };
+        if can_batch {
+            let volume = DensityVolume::new(nx, 1, nz, min_bx, 0, min_bz, step, 1, step);
+            let mut raw = vec![0.0f32; cols];
+            ChunkNoiseFunctionComponent::sample_volume_from_stack(
+                component_stack,
+                &mut raw,
+                &volume,
+            );
+            for (dst, &val) in out.iter_mut().take(cols).zip(&raw) {
+                *dst = val.floor() as i32;
+            }
+            return;
+        }
+
+        let mut idx = 0;
+        for z_idx in 0..nz {
+            let bz = min_bz + (z_idx as i32) * step;
+            for x_idx in 0..nx {
+                let bx = min_bx + (x_idx as i32) * step;
+                out[idx] = self.calculate_height_estimate(bx, bz);
+                idx += 1;
+            }
+        }
+    }
+
     fn calculate_height_estimate(&mut self, aligned_x: i32, aligned_z: i32) -> i32 {
         const BAND_STEPS: i32 = 8;
 

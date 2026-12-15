@@ -233,7 +233,10 @@ pub(crate) async fn io_write_work(
             let mut vec = Vec::with_capacity(data.len());
             for (pos, chunk) in data {
                 match chunk {
-                    Chunk::Level(chunk) => vec.push((pos, chunk)),
+                    Chunk::Level(chunk) => {
+                        level_for_upgrade.record_chunk_lod(&chunk);
+                        vec.push((pos, chunk));
+                    }
                     Chunk::Proto(chunk) => {
                         let mut temp = Chunk::Proto(chunk);
                         temp.upgrade_to_level_chunk(
@@ -241,6 +244,7 @@ pub(crate) async fn io_write_work(
                             &level_for_upgrade.lighting_config,
                         );
                         let Chunk::Level(chunk) = temp else { panic!() };
+                        level_for_upgrade.record_chunk_lod(&chunk);
                         vec.push((pos, chunk));
                     }
                 }

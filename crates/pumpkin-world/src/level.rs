@@ -215,6 +215,10 @@ pub struct Level {
     pub save_enabled: AtomicBool,
     /// Number of ticks between autosave checks. If 0, autosave is disabled.
     pub autosave_ticks: u64,
+    /// Server-side distant terrain LOD streaming config (up to 2,048 chunks).
+    pub distant_lod_config: pumpkin_config::world::DistantLodConfig,
+    /// Bounded cache of saved/loaded chunk surface summaries for distant LOD overlays.
+    pub lod_surface_cache: Arc<crate::lod::LodSurfaceCache>,
 
     pending_entity_generations:
         Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>, FxBuildHasher>>,
@@ -490,6 +494,10 @@ impl Level {
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
             autosave_ticks: level_config.autosave_ticks,
+            distant_lod_config: level_config.distant_lod,
+            lod_surface_cache: Arc::new(crate::lod::LodSurfaceCache::new(
+                level_config.distant_lod.effective_max_cached_chunks(),
+            )),
             pending_entity_generations,
             level_channel: level_channel.clone(),
             thread_tracker,
@@ -551,6 +559,21 @@ impl Level {
     pub(crate) fn evict_idle_io_caches(&self) {
         self.chunk_saver.evict_idle();
         self.entity_saver.evict_idle();
+    }
+
+    /// Records a chunk's 4x4 surface summary into the distant LOD overlay cache.
+    pub fn record_chunk_lod(&self, chunk: &ChunkData) {
+        if self.distant_lod_config.is_enabled() {
+            self.lod_surface_cache.record_chunk(chunk);
+        }
+    }
+
+    /// Samples a `32x32` clipmap LOD tile for this level using SIMD terrain/biome estimation
+    /// overlaid with any cached saved/loaded chunks.
+    #[must_use]
+    pub fn sample_lod_tile(&self, key: crate::lod::LodTileKey) -> crate::lod::LodTile {
+        let world_gen = self.world_gen();
+        crate::lod::sample_lod_tile(&world_gen, &self.lod_surface_cache, key)
     }
 
     pub fn world_gen(&self) -> Arc<WorldGenerator> {
