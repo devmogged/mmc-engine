@@ -2,7 +2,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{self, Relaxed},
 };
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
 use bytes::BufMut;
@@ -48,6 +48,15 @@ const ENTITY_DIMENSIONS_CHANNEL: &str = "moddedmc:entity_dimensions";
 /// Companion capability flag enabling client-side spin overlays and constant-velocity
 /// `CUpdateEntityPos` prediction.
 pub const COMPACT_ENTITY_ANIMATION_FLAG: u32 = 4096;
+
+type PairingHook = fn(&JavaClient, &dyn EntityBase);
+static PAIRING_HOOK: OnceLock<PairingHook> = OnceLock::new();
+
+/// Send extension data after the spawn and metadata packets for each new viewer.
+/// The hook may enqueue packets for negotiated features, but must not mutate tracking.
+pub fn install_java_pairing_hook(hook: PairingHook) -> bool {
+    PAIRING_HOOK.set(hook).is_ok()
+}
 
 fn encode_entity_dimensions(id: i32, uuid: Uuid, size: EntityDimensions) -> [u8; 33] {
     let mut body = [0; 33];
@@ -1335,6 +1344,11 @@ impl TrackedEntity {
                 {
                     client.try_enqueue_packet(packet);
                 }
+            }
+            if client.extension_flags != 0
+                && let Some(hook) = PAIRING_HOOK.get()
+            {
+                hook(client, self.entity.as_ref());
             }
         }
 
