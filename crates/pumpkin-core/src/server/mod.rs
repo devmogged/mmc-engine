@@ -25,6 +25,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::world::{EMOTE_COMMAND, SAY_COMMAND};
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::feature::features::tree::trunk::PRESERVED_TREE_SOIL_TAG;
@@ -1605,6 +1606,20 @@ impl Server {
         let mut event = ServerBroadcastEvent::new(message.clone(), sender_name.clone());
         event = self.plugin_manager.fire_blocking(self, event);
         if !event.cancelled {
+            // Command broadcasts use unsigned messages. Log the accepted text once,
+            // even for a console command with no players connected.
+            let decoration = match chat_type {
+                SAY_COMMAND => Some(pumpkin_data::chat_type::ChatType::SayCommand),
+                EMOTE_COMMAND => Some(pumpkin_data::chat_type::ChatType::EmoteCommand),
+                _ => None,
+            };
+            if let Some(kind) = decoration {
+                let line = TextComponent::translate(
+                    kind.translation_key(),
+                    [event.sender.clone(), event.message.clone()],
+                );
+                info!("[Not Secure] {}", line.get_text());
+            }
             for world in self.worlds.load().iter() {
                 world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
             }
