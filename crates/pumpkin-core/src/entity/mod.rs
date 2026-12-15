@@ -332,7 +332,7 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
 pub trait EntityBase: Send + Sync + std::any::Any {
     /// Server-side type of a registered entity using a vanilla wire carrier.
     fn named_entity_type(&self) -> Option<&str> {
-        None
+        named_entity::type_name(self.get_entity())
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
