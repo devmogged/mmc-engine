@@ -101,9 +101,9 @@ pub fn update_position(player: &Arc<Player>) {
         .spectators_generate_chunks;
 
     let new_view_level = (!is_spectator || spectators_generate_chunks).then(|| {
-        pumpkin_world::chunk_system::ChunkLoading::get_level_from_view_distance(
-            u8::from(view_distance) + 1,
-        )
+        pumpkin_world::chunk_system::ChunkLoading::get_level_from_view_distance(u8::from(
+            view_distance,
+        ))
     });
 
     let new_sim_level = (!is_spectator || spectators_generate_chunks).then(|| {

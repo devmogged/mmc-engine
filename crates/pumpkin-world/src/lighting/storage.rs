@@ -93,6 +93,8 @@ pub fn set_block_light(cache: &mut Cache, pos: BlockPos, level: u8) {
             };
             if marked_dirty {
                 c.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                c.revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
             }
         }
         Chunk::Proto(c) => {
@@ -173,6 +175,8 @@ pub fn set_sky_light(cache: &mut Cache, pos: BlockPos, level: u8) {
             };
             if marked_dirty {
                 c.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                c.revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
             }
         }
         Chunk::Proto(c) => {

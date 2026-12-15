@@ -698,6 +698,11 @@ impl GenerationSchedule {
                         }
                     }
                 }
+                if holder.public && new_stage < StagedChunkEnum::Full {
+                    self.snapshot_epochs
+                        .transition(pos, || self.unpublish_chunk(pos));
+                    holder.public = false;
+                }
                 if new_stage == StagedChunkEnum::None {
                     if holder.dependency_stage != StagedChunkEnum::None {
                         let has_valid_task = self.graph.prune_edge_chain(&mut holder.occupied_by);
@@ -712,16 +717,19 @@ impl GenerationSchedule {
             } else {
                 if old_stage == StagedChunkEnum::None {
                     self.unload_chunks.remove(&pos);
-                    if holder.current_stage == StagedChunkEnum::Full && !holder.public {
-                        holder.public = true;
-                        match holder.chunk.as_ref().expect("chunk exists") {
-                            Chunk::Level(chunk) => {
-                                self.apply_lighting_override(chunk);
-                                self.publish_chunk(pos, chunk.clone());
-                                self.listener.process_new_chunk(pos, chunk);
-                            }
-                            Chunk::Proto(_) => panic!(),
+                }
+                if new_stage == StagedChunkEnum::Full
+                    && holder.current_stage == StagedChunkEnum::Full
+                    && !holder.public
+                {
+                    holder.public = true;
+                    match holder.chunk.as_ref().expect("chunk exists") {
+                        Chunk::Level(chunk) => {
+                            self.apply_lighting_override(chunk);
+                            self.publish_chunk(pos, chunk.clone());
+                            self.listener.process_new_chunk(pos, chunk);
                         }
+                        Chunk::Proto(_) => panic!(),
                     }
                 }
                 for i in (effective_old.max(holder.current_stage) as u8 + 1)..=(effective_new as u8)
@@ -1172,19 +1180,25 @@ impl GenerationSchedule {
                 match &chunk {
                     Chunk::Level(data) => {
                         self.apply_lighting_override(data);
-                        let result = self.publish_chunk(pos, data.clone());
-                        if result.is_some() {
-                            warn!(
-                                "receive_chunk(IO): replacing existing public chunk at {:?}",
+                        if holder.target_stage == StagedChunkEnum::Full {
+                            let result = self.publish_chunk(pos, data.clone());
+                            if result.is_some() {
+                                warn!(
+                                    "receive_chunk(IO): replacing existing public chunk at {:?}",
+                                    pos
+                                );
+                            }
+                            holder.public = true;
+                            trace!(
+                                "Notifying players: chunk {:?} loaded from disk (Full status)",
                                 pos
                             );
+                            self.listener.process_new_chunk(pos, data);
+                        } else if holder.public {
+                            self.snapshot_epochs
+                                .transition(pos, || self.unpublish_chunk(pos));
+                            holder.public = false;
                         }
-                        holder.public = true;
-                        trace!(
-                            "Notifying players: chunk {:?} loaded from disk (Full status)",
-                            pos
-                        );
-                        self.listener.process_new_chunk(pos, data);
                     }
                     Chunk::Proto(_) => {
                         if holder.public {
@@ -1232,35 +1246,44 @@ impl GenerationSchedule {
 
                                 let was_public = holder.public;
                                 self.apply_lighting_override(&chunk);
-                                let public_chunk = chunk.clone();
-                                if was_public {
-                                    self.publish_chunk(new_pos, public_chunk);
-                                    info!(
-                                        "Notifying players: regenerated chunk at {:?} (was already public)",
-                                        new_pos
-                                    );
-                                    self.listener.process_new_chunk(new_pos, &chunk);
+                                if holder.target_stage < StagedChunkEnum::Full {
+                                    if was_public {
+                                        self.snapshot_epochs
+                                            .transition(new_pos, || self.unpublish_chunk(new_pos));
+                                        holder.public = false;
+                                    }
                                     holder.chunk = Some(Chunk::Level(chunk));
                                 } else {
-                                    holder.chunk = Some(Chunk::Level(chunk));
-                                    let result = self.publish_chunk(new_pos, public_chunk);
-                                    holder.public = true;
-                                    if result.is_some() {
-                                        warn!(
-                                            "public_chunk_map.insert returned existing chunk for {new_pos:?}"
-                                        );
-                                    }
-                                    if let Some(pc) = self.public_chunk_map.get(&new_pos) {
-                                        trace!(
-                                            "Notifying players: new chunk at {:?} (generation complete)",
+                                    let public_chunk = chunk.clone();
+                                    if was_public {
+                                        self.publish_chunk(new_pos, public_chunk);
+                                        info!(
+                                            "Notifying players: regenerated chunk at {:?} (was already public)",
                                             new_pos
                                         );
-                                        self.listener.process_new_chunk(new_pos, &pc);
+                                        self.listener.process_new_chunk(new_pos, &chunk);
+                                        holder.chunk = Some(Chunk::Level(chunk));
                                     } else {
-                                        error!(
-                                            "CRITICAL: Failed to retrieve chunk {:?} from public_chunk_map immediately after insert!",
-                                            new_pos
-                                        );
+                                        holder.chunk = Some(Chunk::Level(chunk));
+                                        let result = self.publish_chunk(new_pos, public_chunk);
+                                        holder.public = true;
+                                        if result.is_some() {
+                                            warn!(
+                                                "public_chunk_map.insert returned existing chunk for {new_pos:?}"
+                                            );
+                                        }
+                                        if let Some(pc) = self.public_chunk_map.get(&new_pos) {
+                                            trace!(
+                                                "Notifying players: new chunk at {:?} (generation complete)",
+                                                new_pos
+                                            );
+                                            self.listener.process_new_chunk(new_pos, &pc);
+                                        } else {
+                                            error!(
+                                                "CRITICAL: Failed to retrieve chunk {:?} from public_chunk_map immediately after insert!",
+                                                new_pos
+                                            );
+                                        }
                                     }
                                 }
                             } else {
