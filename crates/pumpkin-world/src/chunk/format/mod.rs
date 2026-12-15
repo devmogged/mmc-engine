@@ -100,9 +100,6 @@ impl Dirtiable for ChunkData {
     #[inline]
     fn mark_dirty(&self, flag: bool) {
         self.dirty.store(flag, Ordering::Relaxed);
-        if flag {
-            self.revision.fetch_add(1, Ordering::Release);
-        }
     }
 
     #[inline]

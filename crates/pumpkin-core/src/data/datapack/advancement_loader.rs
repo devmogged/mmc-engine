@@ -321,9 +321,13 @@ fn build(
 pub fn register_datapack_advancements<S: std::hash::BuildHasher>(
     definitions: &HashMap<String, DynamicAdvancementDefinition, S>,
 ) -> usize {
-    let mut entries: Vec<(Identifier, Value)> = definitions
+    use rayon::prelude::*;
+    let candidates: Vec<&DynamicAdvancementDefinition> = definitions
         .values()
         .filter(|definition| !definition.id.starts_with("minecraft:"))
+        .collect();
+    let mut entries: Vec<(Identifier, Value)> = candidates
+        .par_iter()
         .filter_map(|definition| {
             Some((
                 Identifier::parse(&definition.id).ok()?,

@@ -200,6 +200,9 @@ impl<'a> LightChunkCache<'a> {
             changed_chunks.push(chunk_pos);
         }
         drop(light);
+        chunk
+            .revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         if !chunk.is_dirty() {
             chunk.mark_dirty(true);
         }
@@ -257,6 +260,9 @@ impl<'a> LightChunkCache<'a> {
             changed_chunks.push(chunk_pos);
         }
         drop(light);
+        chunk
+            .revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         if !chunk.is_dirty() {
             chunk.mark_dirty(true);
         }
@@ -959,6 +965,9 @@ impl DynamicLightEngine {
         }
 
         (darkened_bottom <= start_y).then(|| {
+            chunk
+                .revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             if !chunk.is_dirty() {
                 chunk.mark_dirty(true);
             }
@@ -1089,6 +1098,9 @@ impl DynamicLightEngine {
         }
 
         (lit_bottom <= start_y).then(|| {
+            chunk
+                .revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             if !chunk.is_dirty() {
                 chunk.mark_dirty(true);
             }
@@ -1207,6 +1219,9 @@ impl DynamicLightEngine {
                             }
                         }
                     }
+                    chunk
+                        .revision
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
                     if !chunk.is_dirty() {
                         chunk.mark_dirty(true);
                     }
@@ -1333,6 +1348,9 @@ impl DynamicLightEngine {
                             dec.push_back((BlockPos::new(nx, y, nz), old_light));
                         }
                     }
+                    chunk
+                        .revision
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
                     if !chunk.is_dirty() {
                         chunk.mark_dirty(true);
                     }
@@ -1812,6 +1830,9 @@ impl DynamicLightEngine {
                     self.changed_chunks.push(chunk_coordinate);
                 }
             };
+            chunk
+                .revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             if !chunk.is_dirty() {
                 chunk.mark_dirty(true);
             }
@@ -1863,6 +1884,9 @@ impl DynamicLightEngine {
                     self.changed_chunks.push(chunk_coordinate);
                 }
             };
+            chunk
+                .revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             if !chunk.is_dirty() {
                 chunk.mark_dirty(true);
             }

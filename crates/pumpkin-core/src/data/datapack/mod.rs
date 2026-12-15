@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use pumpkin_world::world_info::{DEFAULT_ENABLED_DATA_PACK, LevelData, feature_flags};
 use rayon::prelude::*;
 use std::sync::{
-    Arc, Mutex, RwLock,
+    Arc, RwLock,
     atomic::{AtomicU64, Ordering},
 };
 use tracing::{info, warn};
@@ -359,6 +359,7 @@ impl DatapackManager {
             resolve_recipe_overrides(all_recipes),
             blocked_vanilla_recipes,
         );
+        pumpkin_protocol::codec::recipe::clear_recipe_str_interner();
         let all_functions = share_function_bodies(all_functions);
         *self
             .functions
@@ -2185,6 +2186,54 @@ pub fn register_builtin_datapack(id: String, path: PathBuf) {
         .push((id, path));
 }
 
+struct OwnedPackLoad {
+    id: String,
+    pack_path: PathBuf,
+    description: String,
+    pack_format: u32,
+    known_packs: Vec<KnownPackData>,
+    counts: PackContentCounts,
+    filters: Vec<ResourceFilter>,
+    recipes: Vec<DynamicRecipe>,
+    functions: HashMap<String, Vec<String>>,
+    function_tags: HashMap<String, Vec<String>>,
+    test_instances: TestInstanceRegistry,
+    damage_types: HashMap<String, DamageTypeDefinition>,
+    context_int_providers: ContextProviderRegistry,
+    context_float_providers: ContextProviderRegistry,
+    loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+    dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+    dimension_definitions: Option<HashMap<String, serde_json::Value>>,
+    trade_registry: TradeRegistry,
+    advancements: HashMap<String, advancement_loader::DynamicAdvancementDefinition>,
+    predicates: HashMap<String, serde_json::Value>,
+    item_modifiers: HashMap<String, serde_json::Value>,
+    slot_sources: HashMap<String, serde_json::Value>,
+    tags: HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>,
+    structure_dirs: Vec<(String, PathBuf)>,
+    template_pool_dirs: Vec<(String, PathBuf)>,
+    processor_list_dirs: Vec<(String, PathBuf)>,
+}
+
+fn merge_tag_entry(
+    existing: &mut tag_loader::DynamicTagEntry,
+    incoming: tag_loader::DynamicTagEntry,
+) {
+    if incoming.replace {
+        *existing = incoming;
+        return;
+    }
+    let offset = existing.values.len();
+    existing.values.extend(incoming.values);
+    existing.removals.extend(
+        incoming
+            .removals
+            .into_iter()
+            .map(|(pos, v)| (pos + offset, v)),
+    );
+}
+
+#[allow(clippy::too_many_lines)]
 fn load_builtin_datapacks(
     acc: &mut PackContentAccumulators<'_>,
     loaded_packs_vec: &mut Vec<LoadedDatapack>,
@@ -2193,22 +2242,205 @@ fn load_builtin_datapacks(
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    for (id, pack_path) in packs {
-        let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
-        let counts = load_pack_contents(&pack_path, acc);
+    if packs.len() <= 1 {
+        for (id, pack_path) in packs {
+            let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
+            let counts = load_pack_contents(&pack_path, acc);
+            info!(
+                "Loaded built-in datapack '{id}': {} recipe(s), {} loot table(s), {} tag(s), {} advancement(s), {} function(s)",
+                counts.recipes,
+                counts.loot_tables,
+                counts.tags,
+                counts.advancements,
+                counts.functions,
+            );
+            loaded_packs_vec.push(LoadedDatapack {
+                name: id.clone(),
+                id,
+                description,
+                pack_format,
+                root_path: pack_path,
+                recipe_count: counts.recipes,
+                function_count: counts.functions,
+                known_packs,
+            });
+        }
+        return;
+    }
+
+    let collect_dimensions = acc.dimension_definitions.is_some();
+    let loaded: Vec<OwnedPackLoad> = packs
+        .into_par_iter()
+        .map(|(id, pack_path)| {
+            let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
+            let mut recipes = Vec::new();
+            let mut functions = HashMap::new();
+            let mut function_tags = HashMap::new();
+            let mut test_instances = TestInstanceRegistry::new();
+            let mut damage_types = HashMap::new();
+            let mut context_int_providers = ContextProviderRegistry::new();
+            let mut context_float_providers = ContextProviderRegistry::new();
+            let mut loot_tables = HashMap::new();
+            let mut dynamic_registries = HashMap::new();
+            let mut dimension_definitions = collect_dimensions.then(HashMap::new);
+            let mut trade_registry = TradeRegistry::default();
+            let mut advancements = HashMap::new();
+            let mut predicates = HashMap::new();
+            let mut item_modifiers = HashMap::new();
+            let mut slot_sources = HashMap::new();
+            let mut tags = HashMap::new();
+            let mut structure_dirs = Vec::new();
+            let mut template_pool_dirs = Vec::new();
+            let mut processor_list_dirs = Vec::new();
+            let mut local_acc = PackContentAccumulators {
+                filters: Vec::new(),
+                recipes: &mut recipes,
+                functions: &mut functions,
+                function_tags: &mut function_tags,
+                test_instances: &mut test_instances,
+                damage_types: &mut damage_types,
+                context_int_providers: &mut context_int_providers,
+                context_float_providers: &mut context_float_providers,
+                loot_tables: &mut loot_tables,
+                dynamic_registries: &mut dynamic_registries,
+                dimension_definitions: dimension_definitions.as_mut(),
+                trade_registry: &mut trade_registry,
+                advancements: &mut advancements,
+                predicates: &mut predicates,
+                item_modifiers: &mut item_modifiers,
+                slot_sources: &mut slot_sources,
+                tags: &mut tags,
+            };
+            let counts = load_pack_contents_inner(
+                &pack_path,
+                &mut local_acc,
+                Some((
+                    &mut structure_dirs,
+                    &mut template_pool_dirs,
+                    &mut processor_list_dirs,
+                )),
+            );
+            let filters = local_acc.filters;
+            OwnedPackLoad {
+                id,
+                pack_path,
+                description,
+                pack_format,
+                known_packs,
+                counts,
+                filters,
+                recipes,
+                functions,
+                function_tags,
+                test_instances,
+                damage_types,
+                context_int_providers,
+                context_float_providers,
+                loot_tables,
+                dynamic_registries,
+                dimension_definitions,
+                trade_registry,
+                advancements,
+                predicates,
+                item_modifiers,
+                slot_sources,
+                tags,
+                structure_dirs,
+                template_pool_dirs,
+                processor_list_dirs,
+            }
+        })
+        .collect();
+
+    for mut pack in loaded {
+        if !pack.filters.is_empty() {
+            acc.recipes.retain(|recipe| {
+                recipe
+                    .recipe_id()
+                    .is_none_or(|id| !pack.filters.iter().any(|filter| filter.matches_recipe(id)))
+            });
+            acc.filters.extend(pack.filters);
+        }
+        acc.recipes.extend(pack.recipes);
+        acc.functions.extend(pack.functions);
+        for (tag_id, entries) in pack.function_tags {
+            acc.function_tags.entry(tag_id).or_default().extend(entries);
+        }
+        acc.test_instances.extend(pack.test_instances);
+        acc.damage_types.extend(pack.damage_types);
+        acc.context_int_providers.extend(pack.context_int_providers);
+        acc.context_float_providers
+            .extend(pack.context_float_providers);
+        acc.loot_tables.extend(pack.loot_tables);
+        for (reg_id, entries) in pack.dynamic_registries {
+            acc.dynamic_registries
+                .entry(reg_id)
+                .or_default()
+                .extend(entries);
+        }
+        if let (Some(dst), Some(src)) = (
+            acc.dimension_definitions.as_deref_mut(),
+            pack.dimension_definitions,
+        ) {
+            dst.extend(src);
+        }
+        acc.trade_registry
+            .trade_sets
+            .extend(pack.trade_registry.trade_sets);
+        acc.trade_registry.trades.extend(pack.trade_registry.trades);
+        for (tag_id, entries) in pack.trade_registry.trade_tags {
+            acc.trade_registry
+                .trade_tags
+                .entry(tag_id)
+                .or_default()
+                .extend(entries);
+        }
+        acc.advancements.extend(pack.advancements);
+        acc.predicates.extend(pack.predicates);
+        acc.item_modifiers.extend(pack.item_modifiers);
+        acc.slot_sources.extend(pack.slot_sources);
+        for (category, entries) in pack.tags {
+            let dst_cat = acc.tags.entry(category).or_default();
+            for (tag_id, entry) in entries {
+                match dst_cat.entry(tag_id) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(entry);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut slot) => {
+                        merge_tag_entry(slot.get_mut(), entry);
+                    }
+                }
+            }
+        }
+        for (ns, st_dir) in pack.structure_dirs {
+            pack.counts.structures += structure_loader::load_structures_from_dir(&ns, &st_dir);
+        }
+        for (ns, pool_dir) in pack.template_pool_dirs {
+            pack.counts.template_pools +=
+                structure_loader::load_template_pools_from_dir(&ns, &pool_dir);
+        }
+        for (ns, proc_dir) in pack.processor_list_dirs {
+            pack.counts.processor_lists +=
+                structure_loader::load_processor_lists_from_dir(&ns, &proc_dir);
+        }
         info!(
-            "Loaded built-in datapack '{id}': {} recipe(s), {} loot table(s), {} tag(s), {} advancement(s), {} function(s)",
-            counts.recipes, counts.loot_tables, counts.tags, counts.advancements, counts.functions,
+            "Loaded built-in datapack '{}': {} recipe(s), {} loot table(s), {} tag(s), {} advancement(s), {} function(s)",
+            pack.id,
+            pack.counts.recipes,
+            pack.counts.loot_tables,
+            pack.counts.tags,
+            pack.counts.advancements,
+            pack.counts.functions,
         );
         loaded_packs_vec.push(LoadedDatapack {
-            name: id.clone(),
-            id,
-            description,
-            pack_format,
-            root_path: pack_path,
-            recipe_count: counts.recipes,
-            function_count: counts.functions,
-            known_packs,
+            name: pack.id.clone(),
+            id: pack.id,
+            description: pack.description,
+            pack_format: pack.pack_format,
+            root_path: pack.pack_path,
+            recipe_count: pack.counts.recipes,
+            function_count: pack.counts.functions,
+            known_packs: pack.known_packs,
         });
     }
 }
@@ -2305,12 +2537,26 @@ fn load_enabled_packs(
     }
 }
 
+type DeferredStructureDirs<'a> = (
+    &'a mut Vec<(String, PathBuf)>,
+    &'a mut Vec<(String, PathBuf)>,
+    &'a mut Vec<(String, PathBuf)>,
+);
+
 /// Loads recipes, functions, function tags, test instances, damage types, context number providers,
 /// and loot tables from a single datapack directory, returning per-pack counts as [`PackContentCounts`].
-#[allow(clippy::too_many_lines)]
 fn load_pack_contents(
     pack_path: &Path,
     acc: &mut PackContentAccumulators<'_>,
+) -> PackContentCounts {
+    load_pack_contents_inner(pack_path, acc, None)
+}
+
+#[allow(clippy::too_many_lines)]
+fn load_pack_contents_inner(
+    pack_path: &Path,
+    acc: &mut PackContentAccumulators<'_>,
+    mut deferred_structures: Option<DeferredStructureDirs<'_>>,
 ) -> PackContentCounts {
     let filters = read_resource_filters(pack_path);
     if !filters.is_empty() {
@@ -2356,9 +2602,7 @@ fn load_pack_contents(
         }
         remaining_prefetched.insert(data_dir.join(rel), content.to_owned());
     }
-    *PREFETCHED_JSON
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(remaining_prefetched);
+    PREFETCHED_JSON.with(|slot| *slot.borrow_mut() = Some(remaining_prefetched));
 
     if !recipe_entries.is_empty() {
         let parsed: Vec<DynamicRecipe> = recipe_entries
@@ -2549,8 +2793,12 @@ fn load_pack_contents(
             for st_sub in ["structure", "structures"] {
                 let st_dir = ns_path.join(st_sub);
                 if subdirs.contains(st_sub) {
-                    counts.structures +=
-                        structure_loader::load_structures_from_dir(&namespace, &st_dir);
+                    if let Some((structures, _, _)) = deferred_structures.as_mut() {
+                        structures.push((namespace.clone(), st_dir));
+                    } else {
+                        counts.structures +=
+                            structure_loader::load_structures_from_dir(&namespace, &st_dir);
+                    }
                 }
             }
 
@@ -2559,13 +2807,21 @@ fn load_pack_contents(
             if subdirs.contains("worldgen") {
                 let pool_dir = worldgen_dir.join("template_pool");
                 if pool_dir.is_dir() {
-                    counts.template_pools +=
-                        structure_loader::load_template_pools_from_dir(&namespace, &pool_dir);
+                    if let Some((_, pools, _)) = deferred_structures.as_mut() {
+                        pools.push((namespace.clone(), pool_dir));
+                    } else {
+                        counts.template_pools +=
+                            structure_loader::load_template_pools_from_dir(&namespace, &pool_dir);
+                    }
                 }
                 let proc_dir = worldgen_dir.join("processor_list");
                 if proc_dir.is_dir() {
-                    counts.processor_lists +=
-                        structure_loader::load_processor_lists_from_dir(&namespace, &proc_dir);
+                    if let Some((_, _, procs)) = deferred_structures.as_mut() {
+                        procs.push((namespace.clone(), proc_dir));
+                    } else {
+                        counts.processor_lists +=
+                            structure_loader::load_processor_lists_from_dir(&namespace, &proc_dir);
+                    }
                 }
             }
 
@@ -2619,9 +2875,7 @@ fn load_pack_contents(
         }
     }
     // Files no loader asked for stay unread; drop them with the pack.
-    *PREFETCHED_JSON
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    PREFETCHED_JSON.with(|slot| *slot.borrow_mut() = None);
 
     counts
 }
@@ -2700,16 +2954,19 @@ pub fn merge_damage_type_entries<S: std::hash::BuildHasher>(
     merged
 }
 
-/// The JSON files of the pack being loaded, read ahead on the Rayon pool.
-static PREFETCHED_JSON: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+// The JSON files of the pack being loaded on this thread, read ahead from the bundle.
+thread_local! {
+    static PREFETCHED_JSON: std::cell::RefCell<Option<HashMap<PathBuf, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
     let path = path.as_ref();
-    let prefetched = PREFETCHED_JSON
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_mut()
-        .and_then(|files| files.remove(path));
+    let prefetched = PREFETCHED_JSON.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|files| files.remove(path))
+    });
     let mut json = match prefetched {
         Some(json) => json,
         None => fs::read_to_string(path)?,
