@@ -100,6 +100,9 @@ impl Dirtiable for ChunkData {
     #[inline]
     fn mark_dirty(&self, flag: bool) {
         self.dirty.store(flag, Ordering::Relaxed);
+        if flag {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
     }
 
     #[inline]
@@ -741,6 +744,7 @@ impl ChunkData {
             light_populated: AtomicBool::new(light_correct),
             status,
             blending_data: None,
+            revision: AtomicU64::new(0),
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
             cold,
@@ -1510,6 +1514,7 @@ impl ChunkData {
             light_populated: AtomicBool::new(light_correct),
             status,
             blending_data: None,
+            revision: AtomicU64::new(0),
             inhabited_time: AtomicU64::new(inhabited_time),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
             cold,

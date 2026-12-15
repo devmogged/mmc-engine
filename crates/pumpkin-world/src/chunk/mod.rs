@@ -225,6 +225,8 @@ pub struct ChunkData {
     pub status: ChunkStatus,
     pub blending_data: Option<Box<crate::generation::blender::blending_data::BlendingData>>,
     pub dirty: AtomicBool,
+    /// Monotonic revision bumped whenever blocks, lighting, or block entities change.
+    pub revision: AtomicU64,
     pub inhabited_time: AtomicU64,
     /// Root tags this server does not model, kept verbatim so a save does not
     /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
@@ -1131,6 +1133,7 @@ impl ChunkData {
             status: ChunkStatus::Full,
             blending_data: None,
             dirty: std::sync::atomic::AtomicBool::new(false),
+            revision: std::sync::atomic::AtomicU64::new(0),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
             cold: std::sync::OnceLock::new(),
@@ -1179,6 +1182,8 @@ impl ChunkData {
             condition,
         )?;
         if old != block_state_id {
+            self.revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             let state = BlockState::from_id(block_state_id);
             self.update_heightmap(relative_x, relative_y, relative_z, state);
         }
@@ -1269,6 +1274,8 @@ impl ChunkData {
 
         if modified {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
 
         drop(sections);

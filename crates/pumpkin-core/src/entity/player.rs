@@ -718,6 +718,19 @@ pub enum SpamType {
 /// Center chunk and levels of the view and simulation tickets a player holds.
 pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
 
+enum ReadyEncodedBatch {
+    Standard(Vec<crate::net::chunk_sender::EncodedChunk>),
+    Compact(Option<crate::net::chunk_sender::EncodedCompactBatch>),
+}
+
+struct ReadyChunkBatch {
+    world: Arc<World>,
+    batch: crate::net::chunk_sender::PreparedBatch,
+    revisions: Vec<u64>,
+    cancelled: Vec<Vector2<i32>>,
+    encoded: ReadyEncodedBatch,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -853,6 +866,8 @@ pub struct Player {
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: AtomicU32,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
+    ready_chunk_batch: Arc<std::sync::Mutex<Option<ReadyChunkBatch>>>,
+    chunk_batch_encoding: Arc<AtomicBool>,
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
@@ -1275,6 +1290,8 @@ impl Player {
             experience_mutation: std::sync::Mutex::new(()),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
+            ready_chunk_batch: Arc::new(std::sync::Mutex::new(None)),
+            chunk_batch_encoding: Arc::new(AtomicBool::new(false)),
             chunk_listener: Mutex::new(if listen_chunks {
                 world.level.chunk_listener.add_global_chunk_listener()
             } else {
@@ -3902,7 +3919,59 @@ impl Player {
             ClientPlatform::SimulatedPlayer(_) => JavaMinecraftVersion::Unknown,
         };
 
-        let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+        if let Some(mut ready) = self
+            .ready_chunk_batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let sent = self.chunk_sender.try_lock().map_or_else(
+                |_| Vec::new(),
+                |mut sender| {
+                    let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                    sender.cancel_pending(&ready.batch, current_epoch, &ready.cancelled);
+                    match ready.encoded {
+                        ReadyEncodedBatch::Standard(mut encoded) => {
+                            let stale_positions: Vec<Vector2<i32>> = ready
+                                .batch
+                                .chunks
+                                .iter()
+                                .zip(ready.revisions.iter())
+                                .filter(|(c, rev)| {
+                                    c.chunk.revision.load(Ordering::Acquire) != **rev
+                                })
+                                .map(|(c, _)| c.position)
+                                .collect();
+                            if !stale_positions.is_empty() {
+                                ready
+                                    .batch
+                                    .chunks
+                                    .retain(|c| !stale_positions.contains(&c.position));
+                                encoded.retain(|e| !stale_positions.contains(&e.position));
+                            }
+                            sender.commit_batch(&ready.batch, &encoded, &self.client, current_epoch)
+                        }
+                        ReadyEncodedBatch::Compact(encoded) => {
+                            let all_fresh =
+                                ready.batch.chunks.iter().zip(ready.revisions.iter()).all(
+                                    |(c, rev)| c.chunk.revision.load(Ordering::Acquire) == *rev,
+                                );
+                            sender.commit_compact_batch(
+                                &ready.batch,
+                                if all_fresh { encoded.as_ref() } else { None },
+                                &self.client,
+                                current_epoch,
+                            )
+                        }
+                    }
+                },
+            );
+            self.pair_entities_in_chunks(&ready.world, &sent);
+        }
+
+        let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+            || self.chunk_batch_encoding.load(Ordering::Acquire)
+        {
             None
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
@@ -3931,42 +4000,55 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let sent = if java_client.extension_flags
+                    let compact = java_client.extension_flags
                         & crate::net::java::compact_chunk::CAPABILITY
-                        != 0
-                    {
-                        let encoded = crate::net::ChunkSender::encode_batch_compact(&batch);
-                        self.chunk_sender.try_lock().map_or_else(
-                            |_| Vec::new(),
-                            |mut sender| {
-                                let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                                sender.cancel_pending(&batch, current_epoch, &cancelled);
-                                sender.commit_compact_batch(
-                                    &batch,
-                                    encoded.as_ref(),
-                                    &self.client,
-                                    current_epoch,
+                        != 0;
+                    if batch.chunks.is_empty() {
+                        if !cancelled.is_empty()
+                            && let Ok(mut sender) = self.chunk_sender.try_lock()
+                        {
+                            let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                            sender.cancel_pending(&batch, current_epoch, &cancelled);
+                        }
+                    } else if !self.chunk_batch_encoding.swap(true, Ordering::AcqRel) {
+                        let ready_slot = Arc::clone(&self.ready_chunk_batch);
+                        let encoding_flag = Arc::clone(&self.chunk_batch_encoding);
+                        server.compute_pool.spawn(move || {
+                            struct ResetGuard(Arc<AtomicBool>);
+                            impl Drop for ResetGuard {
+                                fn drop(&mut self) {
+                                    self.0.store(false, Ordering::Release);
+                                }
+                            }
+                            let _guard = ResetGuard(encoding_flag);
+                            let revisions: Vec<u64> = batch
+                                .chunks
+                                .iter()
+                                .map(|c| c.chunk.revision.load(Ordering::Acquire))
+                                .collect();
+                            let encoded = if compact {
+                                ReadyEncodedBatch::Compact(
+                                    crate::net::ChunkSender::encode_batch_compact(&batch),
                                 )
-                            },
-                        )
-                    } else {
-                        world
-                            .encoded_chunk_cache_dirty
-                            .store(true, Ordering::Release);
-                        let encoded = crate::net::ChunkSender::encode_batch_shared(
-                            &batch,
-                            &world.encoded_chunk_cache,
-                        );
-                        self.chunk_sender.try_lock().map_or_else(
-                            |_| Vec::new(),
-                            |mut sender| {
-                                let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                                sender.cancel_pending(&batch, current_epoch, &cancelled);
-                                sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
-                            },
-                        )
-                    };
-                    self.pair_entities_in_chunks(&world, &sent);
+                            } else {
+                                let mut local_cache = rustc_hash::FxHashMap::default();
+                                ReadyEncodedBatch::Standard(crate::net::ChunkSender::encode_batch(
+                                    &batch,
+                                    &mut local_cache,
+                                ))
+                            };
+                            *ready_slot
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                Some(ReadyChunkBatch {
+                                    world,
+                                    batch,
+                                    revisions,
+                                    cancelled,
+                                    encoded,
+                                });
+                        });
+                    }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let (current_epoch, chunks) = self.chunk_sender.try_lock().map_or_else(

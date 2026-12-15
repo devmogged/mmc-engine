@@ -977,9 +977,47 @@ impl Level {
         };
 
         if samples_per_section > 0 && !active_chunks.is_empty() {
-            let mut lcg = rand::RngExt::random::<u32>(&mut rand::rng());
-            for (_, chunk) in active_chunks {
-                Self::sample_chunk_random_ticks(chunk, samples_per_section, &mut lcg, &mut ticks);
+            if active_chunks.len() >= 256 {
+                use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
+                type RandomTickBatch = (Vec<RandomTickSample>, Vec<(BlockPos, BlockStateId)>);
+                let seed_base = rand::RngExt::random::<u32>(&mut rand::rng());
+                let batches: Vec<RandomTickBatch> = active_chunks
+                    .par_chunks(64)
+                    .enumerate()
+                    .map(|(chunk_idx, slice)| {
+                        let mut local = TickData {
+                            block_ticks: Vec::new(),
+                            fluid_ticks: Vec::new(),
+                            random_ticks: Vec::with_capacity(slice.len() * 3),
+                            content_random_ticks: Vec::new(),
+                        };
+                        let mut lcg =
+                            seed_base.wrapping_add((chunk_idx as u32).wrapping_mul(0x9E37_79B9));
+                        for (_, chunk) in slice {
+                            Self::sample_chunk_random_ticks(
+                                chunk,
+                                samples_per_section,
+                                &mut lcg,
+                                &mut local,
+                            );
+                        }
+                        (local.random_ticks, local.content_random_ticks)
+                    })
+                    .collect();
+                for (mut random_ticks, mut content_random_ticks) in batches {
+                    ticks.random_ticks.append(&mut random_ticks);
+                    ticks.content_random_ticks.append(&mut content_random_ticks);
+                }
+            } else {
+                let mut lcg = rand::RngExt::random::<u32>(&mut rand::rng());
+                for (_, chunk) in active_chunks {
+                    Self::sample_chunk_random_ticks(
+                        chunk,
+                        samples_per_section,
+                        &mut lcg,
+                        &mut ticks,
+                    );
+                }
             }
         }
         self.collect_scheduled_ticks(&mut ticks);

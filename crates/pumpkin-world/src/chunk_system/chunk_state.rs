@@ -295,6 +295,7 @@ impl Chunk {
         pending_block_entities
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn upgrade_to_level_chunk(
         &mut self,
         dimension: &Dimension,
@@ -317,6 +318,7 @@ impl Chunk {
                 status: ChunkStatus::Empty,
                 blending_data: None,
                 dirty: AtomicBool::new(false),
+                revision: AtomicU64::new(0),
                 inhabited_time: AtomicU64::new(0),
                 preserved_tags: Mutex::new(NbtCompound::new()),
                 cold: std::sync::OnceLock::new(),
@@ -408,6 +410,7 @@ impl Chunk {
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
+            revision: AtomicU64::new(0),
             inhabited_time: AtomicU64::new(0),
             preserved_tags: Mutex::new(preserved_tags),
             cold,
