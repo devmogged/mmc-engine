@@ -2,25 +2,32 @@
 //! each mod's `data/`. Tag checks in [`crate::tag::Taggable`] consult them.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
+
+use arc_swap::ArcSwapOption;
+use rustc_hash::FxHashMap;
 
 use crate::tag::{RegistryKey, get_tag_ids};
 
-type Memberships = HashMap<(RegistryKey, u16), Box<[u32]>>;
+const REGISTRY_KEY_COUNT: usize = RegistryKey::ALL.len();
+const _: () = assert!(REGISTRY_KEY_COUNT <= 32, "RegistryKey bitmask fits in u32");
+
 type BlockTags = HashMap<String, Vec<u16>>;
+type TagMembersByKey = Box<[FxHashMap<Box<str>, Box<[u16]>>]>;
 
 struct Overlay {
-    tag_to_id: HashMap<Box<str>, u32>,
-    memberships: Memberships,
-    block_tags: BlockTags,
-    removed: Memberships,
+    added_by_key: TagMembersByKey,
+    removed_by_key: TagMembersByKey,
+    block_tags: FxHashMap<Box<str>, Box<[u16]>>,
 }
 
-static HAS_ADDED: AtomicBool = AtomicBool::new(false);
-static HAS_REMOVED: AtomicBool = AtomicBool::new(false);
-static EXTRA: RwLock<Option<Overlay>> = RwLock::new(None);
-static ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+static ADDED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
+static REMOVED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
+static EXTRA: LazyLock<ArcSwapOption<Overlay>> = LazyLock::new(ArcSwapOption::empty);
+static ITEM_TAGS: LazyLock<ArcSwapOption<FxHashMap<Box<str>, Box<[u16]>>>> =
+    LazyLock::new(ArcSwapOption::empty);
 static ENCHANTMENT_SUPPORT: RwLock<Option<HashMap<String, HashMap<String, bool>>>> =
     RwLock::new(None);
 
@@ -32,6 +39,19 @@ struct EnchantmentTagRule {
 
 static ENCHANTMENT_TAG_RULES: RwLock<Option<HashMap<String, EnchantmentTagRule>>> =
     RwLock::new(None);
+
+/// Monotonic generation bumped whenever tag overlays or item tags are replaced
+/// (such as mod registration or `/reload`), allowing derived lookup tables to stay exact.
+#[inline]
+#[must_use]
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Acquire)
+}
+
+#[inline]
+const fn key_bit(key: RegistryKey) -> u32 {
+    1u32 << (key as u32)
+}
 
 /// Uses the active item tag formed by appending the enchantment path to the prefix.
 pub fn add_enchantment_tag_rule(
@@ -124,9 +144,18 @@ pub fn enchantment_admits(enchantment: &str, item: &str, primary: bool, base: bo
 
 /// Publishes complete item tag memberships, including empty and replaced tags.
 pub fn set_item_tags(tags: Option<HashMap<String, Vec<u16>>>) {
-    *ITEM_TAGS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = tags;
+    let next = tags.map(|map| {
+        let mut out: FxHashMap<Box<str>, Box<[u16]>> =
+            FxHashMap::with_capacity_and_hasher(map.len(), Default::default());
+        for (tag, mut ids) in map {
+            ids.sort_unstable();
+            ids.dedup();
+            out.insert(tag.into_boxed_str(), ids.into_boxed_slice());
+        }
+        Arc::new(out)
+    });
+    ITEM_TAGS.store(next);
+    EPOCH.fetch_add(1, Ordering::Release);
 }
 
 fn generated_item_tag_ids(tag: &str) -> Option<&'static [u16]> {
@@ -139,11 +168,9 @@ fn generated_item_tag_ids(tag: &str) -> Option<&'static [u16]> {
 /// Resolves an item tag from the latest datapack snapshot, or vanilla before loading.
 #[must_use]
 pub fn item_tag_ids(tag: &str) -> Option<Vec<u16>> {
-    let tags = ITEM_TAGS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match tags.as_ref() {
-        Some(tags) => tags.get(tag).cloned(),
+    let tags = ITEM_TAGS.load();
+    match tags.as_deref() {
+        Some(tags) => tags.get(tag).map(|ids| ids.to_vec()),
         None => generated_item_tag_ids(tag).map(<[u16]>::to_vec),
     }
 }
@@ -151,10 +178,8 @@ pub fn item_tag_ids(tag: &str) -> Option<Vec<u16>> {
 /// Tests effective item membership without copying the tag's IDs.
 #[must_use]
 pub fn item_tag_contains(tag: &str, id: u16) -> bool {
-    let tags = ITEM_TAGS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match tags.as_ref() {
+    let tags = ITEM_TAGS.load();
+    match tags.as_deref() {
         Some(tags) => tags
             .get(tag)
             .is_some_and(|ids| ids.binary_search(&id).is_ok()),
@@ -168,13 +193,34 @@ pub fn set(memberships: HashMap<(RegistryKey, u16), Vec<String>>, block_tags: Bl
     set_with_removals(memberships, block_tags, HashMap::new());
 }
 
-fn intern_tag(tag_to_id: &mut HashMap<Box<str>, u32>, tag: String) -> u32 {
-    if let Some(&id) = tag_to_id.get(tag.as_str()) {
-        return id;
+fn invert_memberships(
+    memberships: HashMap<(RegistryKey, u16), Vec<String>>,
+) -> (TagMembersByKey, u32) {
+    let mut temp: Vec<FxHashMap<String, Vec<u16>>> = (0..REGISTRY_KEY_COUNT)
+        .map(|_| FxHashMap::default())
+        .collect();
+    for ((key, id), tags) in memberships {
+        let bucket = &mut temp[key as usize];
+        for tag in tags {
+            bucket.entry(tag).or_default().push(id);
+        }
     }
-    let id = tag_to_id.len() as u32;
-    tag_to_id.insert(tag.into_boxed_str(), id);
-    id
+    let mut mask = 0u32;
+    let mut out = Vec::with_capacity(REGISTRY_KEY_COUNT);
+    for (idx, bucket) in temp.into_iter().enumerate() {
+        if !bucket.is_empty() {
+            mask |= 1u32 << (idx as u32);
+        }
+        let mut map: FxHashMap<Box<str>, Box<[u16]>> =
+            FxHashMap::with_capacity_and_hasher(bucket.len(), Default::default());
+        for (tag, mut ids) in bucket {
+            ids.sort_unstable();
+            ids.dedup();
+            map.insert(tag.into_boxed_str(), ids.into_boxed_slice());
+        }
+        out.push(map);
+    }
+    (out.into_boxed_slice(), mask)
 }
 
 /// Publishes additions and removals against the generated memberships together.
@@ -183,137 +229,130 @@ pub fn set_with_removals(
     block_tags: BlockTags,
     removed: HashMap<(RegistryKey, u16), Vec<String>>,
 ) {
-    let mut tag_to_id: HashMap<Box<str>, u32> = HashMap::new();
-    let memberships: Memberships = memberships
-        .into_iter()
-        .map(|(entry, tags)| {
-            let mut ids: Vec<u32> = tags
-                .into_iter()
-                .map(|tag| intern_tag(&mut tag_to_id, tag))
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            (entry, ids.into_boxed_slice())
-        })
-        .collect();
-    let removed: Memberships = removed
-        .into_iter()
-        .map(|(entry, tags)| {
-            let mut ids: Vec<u32> = tags
-                .into_iter()
-                .map(|tag| intern_tag(&mut tag_to_id, tag))
-                .collect();
-            ids.sort_unstable();
-            ids.dedup();
-            (entry, ids.into_boxed_slice())
-        })
-        .collect();
-    tag_to_id.shrink_to_fit();
-    let has_added = !memberships.is_empty();
-    let has_removed = !removed.is_empty();
-    *EXTRA
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Overlay {
-        tag_to_id,
-        memberships,
-        block_tags,
-        removed,
-    });
-    HAS_ADDED.store(has_added, Ordering::Release);
-    HAS_REMOVED.store(has_removed, Ordering::Release);
+    let (added_by_key, added_mask) = invert_memberships(memberships);
+    let (removed_by_key, removed_mask) = invert_memberships(removed);
+    let mut resolved_block_tags: FxHashMap<Box<str>, Box<[u16]>> =
+        FxHashMap::with_capacity_and_hasher(block_tags.len(), Default::default());
+    for (tag, ids) in block_tags {
+        resolved_block_tags.insert(tag.into_boxed_str(), ids.into_boxed_slice());
+    }
+    EXTRA.store(Some(Arc::new(Overlay {
+        added_by_key,
+        removed_by_key,
+        block_tags: resolved_block_tags,
+    })));
+    ADDED_KEY_MASK.store(added_mask, Ordering::Release);
+    REMOVED_KEY_MASK.store(removed_mask, Ordering::Release);
+    EPOCH.fetch_add(1, Ordering::Release);
 }
 
 /// Whether a datapack removed a generated membership.
+#[inline]
 #[must_use]
 pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
-    if !HAS_REMOVED.load(Ordering::Acquire) {
+    if (REMOVED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
         return false;
     }
-    EXTRA
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .and_then(|overlay| {
-            let tags = overlay.removed.get(&(key, id))?;
-            let tag_id = *overlay.tag_to_id.get(tag)?;
-            Some(tags.binary_search(&tag_id).is_ok())
-        })
-        .unwrap_or(false)
+    let guard = EXTRA.load();
+    guard.as_deref().is_some_and(|overlay| {
+        overlay.removed_by_key[key as usize]
+            .get(tag)
+            .is_some_and(|ids| ids.binary_search(&id).is_ok())
+    })
 }
 
 /// Whether a datapack added entry `id` of `key` to `tag` (`namespace:path`).
+#[inline]
 #[must_use]
 pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
-    if !HAS_ADDED.load(Ordering::Acquire) {
+    if (ADDED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
         return false;
     }
-    EXTRA
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .and_then(|overlay| {
-            let tags = overlay.memberships.get(&(key, id))?;
-            let tag_id = *overlay.tag_to_id.get(tag)?;
-            Some(tags.binary_search(&tag_id).is_ok())
-        })
-        .unwrap_or(false)
+    let guard = EXTRA.load();
+    guard.as_deref().is_some_and(|overlay| {
+        overlay.added_by_key[key as usize]
+            .get(tag)
+            .is_some_and(|ids| ids.binary_search(&id).is_ok())
+    })
 }
 
 /// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
 #[must_use]
 pub fn members(key: RegistryKey, tag: &str) -> Vec<u16> {
-    if !HAS_ADDED.load(Ordering::Acquire) {
+    if (ADDED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
         return Vec::new();
     }
-    let mut ids: Vec<u16> = EXTRA
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .and_then(|overlay| {
-            let tag_id = *overlay.tag_to_id.get(tag)?;
-            Some(
-                overlay
-                    .memberships
-                    .iter()
-                    .filter(|((entry_key, _), tags)| {
-                        *entry_key == key && tags.binary_search(&tag_id).is_ok()
-                    })
-                    .map(|((_, id), _)| *id)
-                    .collect(),
-            )
-        })
-        .unwrap_or_default();
-    ids.sort_unstable();
-    ids
+    let guard = EXTRA.load();
+    guard
+        .as_deref()
+        .and_then(|overlay| overlay.added_by_key[key as usize].get(tag))
+        .map(|ids| ids.to_vec())
+        .unwrap_or_default()
 }
 
 /// Resolved runtime block tag, including known empty tags. Absent tags may be
 /// looked up in generated data when no datapack snapshot has been published.
 #[must_use]
 pub fn block_tag_ids(tag: &str) -> Option<Vec<u16>> {
-    EXTRA
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .and_then(|overlay| overlay.block_tags.get(tag).cloned())
+    let guard = EXTRA.load();
+    guard
+        .as_deref()
+        .and_then(|overlay| overlay.block_tags.get(tag))
+        .map(|ids| ids.to_vec())
 }
 
 #[cfg(test)]
-#[test]
-fn enchantment_tag_admission_tracks_current_membership_and_promotes_supported_items() {
-    let rule = EnchantmentTagRule {
-        namespace: "minecraft".into(),
-        tag_prefix: "example:enchantable/".into(),
-        supported_as_primary: true,
-    };
-    assert!(rule.admits(
-        "minecraft:sharpness",
-        false,
-        || false,
-        |tag| { tag == "example:enchantable/sharpness" }
-    ));
-    assert!(!rule.admits("minecraft:sharpness", false, || false, |_| false));
-    assert!(!rule.admits("example:sharpness", false, || false, |_| true));
-    assert!(rule.admits("example:custom", true, || true, |_| false));
-    assert!(!rule.admits("example:custom", true, || false, |_| false));
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enchantment_tag_admission_tracks_current_membership_and_promotes_supported_items() {
+        let rule = EnchantmentTagRule {
+            namespace: "minecraft".into(),
+            tag_prefix: "example:enchantable/".into(),
+            supported_as_primary: true,
+        };
+        assert!(rule.admits(
+            "minecraft:sharpness",
+            false,
+            || false,
+            |tag| { tag == "example:enchantable/sharpness" }
+        ));
+        assert!(!rule.admits("minecraft:sharpness", false, || false, |_| false));
+        assert!(!rule.admits("example:sharpness", false, || false, |_| true));
+        assert!(rule.admits("example:custom", true, || true, |_| false));
+        assert!(!rule.admits("example:custom", true, || false, |_| false));
+    }
+
+    #[test]
+    fn overlay_additions_removals_members_and_epoch_advance() {
+        let before = epoch();
+        let mut added = HashMap::new();
+        added.insert(
+            (RegistryKey::Block, 42),
+            vec!["example:spawnable".into(), "minecraft:fences".into()],
+        );
+        added.insert((RegistryKey::Block, 7), vec!["example:spawnable".into()]);
+        let mut removed = HashMap::new();
+        removed.insert((RegistryKey::Block, 9), vec!["minecraft:leaves".into()]);
+        let mut block_tags = HashMap::new();
+        block_tags.insert("example:spawnable".into(), vec![7, 42]);
+
+        set_with_removals(added, block_tags, removed);
+
+        assert!(epoch() > before);
+        assert!(contains(RegistryKey::Block, 42, "minecraft:fences"));
+        assert!(!contains(RegistryKey::Block, 42, "minecraft:doors"));
+        assert!(!contains(RegistryKey::Fluid, 42, "minecraft:fences"));
+        assert!(is_removed(RegistryKey::Block, 9, "minecraft:leaves"));
+        assert!(!is_removed(RegistryKey::Block, 42, "minecraft:leaves"));
+        assert_eq!(
+            members(RegistryKey::Block, "example:spawnable"),
+            vec![7, 42]
+        );
+        assert_eq!(block_tag_ids("example:spawnable"), Some(vec![7, 42]));
+
+        set_with_removals(HashMap::new(), HashMap::new(), HashMap::new());
+        assert!(!contains(RegistryKey::Block, 42, "minecraft:fences"));
+    }
 }

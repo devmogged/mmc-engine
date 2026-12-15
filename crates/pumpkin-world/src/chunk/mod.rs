@@ -797,6 +797,56 @@ impl ChunkSections {
         }
     }
 
+    /// Scan the 24 neighbors in the 3x3x3 cube around `(rx, abs_y, rz)` (`dy in -1..=1`,
+    /// `dx in -1..=1`, `dz in -1..=1`, skipping `dx == 0 && dz == 0`) while holding the
+    /// `block_sections` read lock once, preserving exact `(dy, dx, dz)` iteration order.
+    /// Homogeneous sections are classified once per `dy` slice instead of 8 times.
+    /// Caller guarantees `1 <= rx <= 14`, `1 <= rz <= 14`, and `abs_y - 1 >= self.min_y`.
+    pub fn find_in_3x3x3_neighbors<R>(
+        &self,
+        rx: usize,
+        abs_y: i32,
+        rz: usize,
+        mut classify: impl FnMut(BlockStateId) -> Option<R>,
+    ) -> Option<R> {
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let section_count = sections.len();
+        for dy in -1..=1i32 {
+            let rel_y = (abs_y + dy - self.min_y) as usize;
+            let sec_idx = rel_y / BlockPalette::SIZE;
+            if sec_idx >= section_count {
+                if let Some(hit) = classify(BlockStateId::AIR) {
+                    return Some(hit);
+                }
+                continue;
+            }
+            let section = &sections[sec_idx];
+            if let BlockPalette::Homogeneous(state_id) = section {
+                if let Some(hit) = classify(*state_id) {
+                    return Some(hit);
+                }
+                continue;
+            }
+            let in_sec_y = rel_y & (BlockPalette::SIZE - 1);
+            for dx in -1..=1isize {
+                let nx = (rx as isize + dx) as usize;
+                for dz in -1..=1isize {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    let nz = (rz as isize + dz) as usize;
+                    if let Some(hit) = classify(section.get(nx, in_sec_y, nz)) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Inspect a state while holding the section read lock. The closure must
     /// not perform world operations or acquire the section lock again.
     pub fn with_block_absolute_y<R>(

@@ -3088,6 +3088,7 @@ dependencies = [
 name = "pumpkin-data"
 version = "0.2.2+26.3-26.63"
 dependencies = [
+ "arc-swap",
  "crc32c",
  "criterion",
  "flate2",
@@ -3095,6 +3096,7 @@ dependencies = [
  "pumpkin-util",
  "rand 0.10.3",
  "reqwest",
+ "rustc-hash",
  "rustls",
  "serde",
  "serde_json",
