@@ -163,7 +163,7 @@ impl ChiseledBookshelfBlockEntity {
     pub const ID: &'static str = "minecraft:chiseled_bookshelf";
 
     #[must_use]
-    pub fn new(position: BlockPos) -> Self {
+    pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
             world: std::sync::OnceLock::new(),

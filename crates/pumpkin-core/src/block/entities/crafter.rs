@@ -444,17 +444,18 @@ impl CrafterBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let disabled = self.disabled_slots.load(Ordering::Relaxed);
-        if let Some(items) = guard.as_deref() {
-            let mut count = 0;
-            for (i, item) in items.iter().enumerate() {
-                if !item.is_empty() || (disabled & (1u16 << i)) != 0 {
-                    count += 1;
+        guard.as_deref().map_or_else(
+            || (disabled & ((1u16 << Self::INVENTORY_SIZE) - 1)).count_ones() as u8,
+            |items| {
+                let mut count = 0;
+                for (i, item) in items.iter().enumerate() {
+                    if !item.is_empty() || (disabled & (1u16 << i)) != 0 {
+                        count += 1;
+                    }
                 }
-            }
-            count
-        } else {
-            (disabled & ((1u16 << Self::INVENTORY_SIZE) - 1)).count_ones() as u8
-        }
+                count
+            },
+        )
     }
 }
 
