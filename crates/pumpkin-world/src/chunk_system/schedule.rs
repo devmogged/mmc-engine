@@ -138,6 +138,21 @@ impl GenerationSchedule {
         previous
     }
 
+    fn downgrade_chunk(&self, pos: ChunkPos, holder: &mut ChunkHolder) {
+        // A downgraded holder can be saved without becoming public again. World saves
+        // can no longer reach its live inventories once it leaves the public map.
+        if let Some(snapshot) = self.before_chunk_unload.get() {
+            let chunk = self.public_chunk_map.get(&pos).map(|entry| entry.clone());
+            // Snapshot outside both the map guard and the snapshot epoch lock.
+            if let Some(chunk) = chunk {
+                snapshot(&chunk);
+            }
+        }
+        self.snapshot_epochs
+            .transition(pos, || self.unpublish_chunk(pos));
+        holder.public = false;
+    }
+
     fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
@@ -699,9 +714,7 @@ impl GenerationSchedule {
                     }
                 }
                 if holder.public && new_stage < StagedChunkEnum::Full {
-                    self.snapshot_epochs
-                        .transition(pos, || self.unpublish_chunk(pos));
-                    holder.public = false;
+                    self.downgrade_chunk(pos, &mut holder);
                 }
                 if new_stage == StagedChunkEnum::None {
                     if holder.dependency_stage != StagedChunkEnum::None {
@@ -1195,9 +1208,7 @@ impl GenerationSchedule {
                             );
                             self.listener.process_new_chunk(pos, data);
                         } else if holder.public {
-                            self.snapshot_epochs
-                                .transition(pos, || self.unpublish_chunk(pos));
-                            holder.public = false;
+                            self.downgrade_chunk(pos, &mut holder);
                         }
                     }
                     Chunk::Proto(_) => {
@@ -1206,9 +1217,7 @@ impl GenerationSchedule {
                                 "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
                                 pos
                             );
-                            self.snapshot_epochs
-                                .transition(pos, || self.unpublish_chunk(pos));
-                            holder.public = false;
+                            self.downgrade_chunk(pos, &mut holder);
                         }
                     }
                 }
@@ -1248,9 +1257,7 @@ impl GenerationSchedule {
                                 self.apply_lighting_override(&chunk);
                                 if holder.target_stage < StagedChunkEnum::Full {
                                     if was_public {
-                                        self.snapshot_epochs
-                                            .transition(new_pos, || self.unpublish_chunk(new_pos));
-                                        holder.public = false;
+                                        self.downgrade_chunk(new_pos, &mut holder);
                                     }
                                     holder.chunk = Some(Chunk::Level(chunk));
                                 } else {
