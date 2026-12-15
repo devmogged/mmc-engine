@@ -1617,6 +1617,7 @@ impl World {
             }
         }
         migrations.retain(|pos| !tracker.pending_post_processing.contains(pos));
+        tracker.prepare_post_processing(&self.level);
         let ready = self.ready_post_processing(&mut tracker);
         migrations.extend(
             ready

@@ -1,4 +1,5 @@
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::{chunk_system::ChunkLoading, level::Level};
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
@@ -13,6 +14,7 @@ pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
     pub loaded_active_chunks: FxHashSet<Vector2<i32>>,
     pub pending_post_processing: FxHashSet<Vector2<i32>>,
+    post_processing_neighbors: FxHashSet<Vector2<i32>>,
     pub unloaded_forced_entity_chunks: FxHashSet<Vector2<i32>>,
     pub dragon_arena_center: Option<Vector2<i32>>,
     pub last_forced_len: usize,
@@ -22,6 +24,53 @@ pub(super) struct ActiveChunkTracker {
 }
 
 impl ActiveChunkTracker {
+    /// An outer watched chunk can need a full neighbor beyond the view ticket
+    /// before its generation updates can run. Only watched chunks request help,
+    /// so the temporary border cannot recursively expand.
+    pub(super) fn prepare_post_processing(&mut self, level: &Level) {
+        if self.pending_post_processing.is_empty() && self.post_processing_neighbors.is_empty() {
+            return;
+        }
+        let mut needed = FxHashSet::default();
+        for &center in &self.pending_post_processing {
+            if !level.is_chunk_watched(&center) || !level.is_chunk_loaded(&center) {
+                continue;
+            }
+            for &(dx, dz) in pumpkin_data::chunk_view_lut::get_chebyshev_ring(1) {
+                let pos = center.add_raw(i32::from(dx), i32::from(dz));
+                if self.post_processing_neighbors.contains(&pos) || !level.is_chunk_loaded(&pos) {
+                    needed.insert(pos);
+                }
+            }
+        }
+        if needed.is_empty() && self.post_processing_neighbors.is_empty() {
+            return;
+        }
+        let mut loading = level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Retain each ticket through the update, even if the neighbor has just loaded.
+        self.post_processing_neighbors.retain(|pos| {
+            if needed.remove(pos) {
+                return true;
+            }
+            loading.remove_ticket(*pos, ChunkLoading::FULL_CHUNK_LEVEL);
+            false
+        });
+        for pos in needed {
+            if loading
+                .pos_level
+                .get(&pos)
+                .is_none_or(|&n| n > ChunkLoading::FULL_CHUNK_LEVEL)
+            {
+                loading.add_ticket(pos, ChunkLoading::FULL_CHUNK_LEVEL);
+                self.post_processing_neighbors.insert(pos);
+            }
+        }
+        loading.send_change();
+    }
+
     fn add_chunk(
         &mut self,
         pos: Vector2<i32>,
