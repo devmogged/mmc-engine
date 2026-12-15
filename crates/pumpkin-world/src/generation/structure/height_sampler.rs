@@ -131,6 +131,74 @@ impl<'a> NoiseHeightSampler<'a> {
             .rposition(|state| Block::from_state_id(state.id).id == block.id)
             .map(|index| min_y + index as i32 + 1)
     }
+
+    /// One-shot top-down column scan for [`crate::generation::generator::WorldGenerator::noise_column_top`].
+    /// Stops at the first matching block without storing the full column.
+    #[must_use]
+    pub fn highest_block_direct(
+        generator: &VanillaGenerator,
+        x: i32,
+        z: i32,
+        block: &Block,
+    ) -> Option<i32> {
+        let settings = generator.settings;
+        let shape = &settings.shape;
+        let mut preliminary = SurfaceHeightEstimateSampler::generate(
+            &generator.base_router.surface_estimator,
+            &SurfaceHeightSamplerBuilderOptions::new(
+                i32::from(shape.min_y),
+                i32::from(shape.max_y()),
+                shape.vertical_cell_block_count() as usize,
+            ),
+        );
+        let fluid_sampler = StandardChunkFluidLevelSampler::new(
+            FluidLevel::new(
+                settings.sea_level,
+                Block::from_state_id(settings.default_fluid.id),
+            ),
+            FluidLevel::new(-54, &Block::LAVA),
+        );
+        let volume = DensityVolume::with_block_step(
+            1,
+            shape.height as usize,
+            1,
+            x,
+            i32::from(shape.min_y),
+            z,
+        );
+        let mut noise = ChunkNoiseGenerator::new(
+            &generator.base_router.noise,
+            &generator.random_config,
+            volume,
+            shape,
+            fluid_sampler,
+            settings.aquifers_enabled,
+            false,
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+
+        let densities = noise.sample_density();
+        for y in (0..volume.size_y).rev() {
+            let block_y = volume.block_y(y);
+            let index = volume.index_unchecked(0, y, 0);
+            let state = noise
+                .sample_block_state(
+                    &generator.random_config.ore_random_deriver,
+                    &Vector3::new(x, block_y, z),
+                    densities.density[index],
+                    densities.vein_sample(index).as_ref(),
+                    &mut preliminary,
+                )
+                .0
+                .unwrap_or(generator.default_block);
+            if Block::from_state_id(state.id).id == block.id {
+                return Some(block_y + 1);
+            }
+        }
+        None
+    }
 }
 
 impl HeightSampler for NoiseHeightSampler<'_> {

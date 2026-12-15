@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
@@ -8,14 +8,35 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{RECIPES_STONECUTTING, RecipeCategoryTypes, StonecutterRecipe};
 use pumpkin_data::tag::Taggable;
 
-static RECIPE_STR_INTERNER: OnceLock<Mutex<HashSet<Arc<str>>>> = OnceLock::new();
+const INTERNER_SHARDS: usize = 64;
+static RECIPE_STR_INTERNER: OnceLock<[RwLock<HashSet<Arc<str>>>; INTERNER_SHARDS]> =
+    OnceLock::new();
+
+#[inline]
+fn interner_shard(s: &str) -> usize {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &b in s.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash as usize) & (INTERNER_SHARDS - 1)
+}
 
 /// Interns a recipe string into a shared `Arc<str>`.
 #[must_use]
 pub fn intern_recipe_str(s: &str) -> Arc<str> {
-    let interner = RECIPE_STR_INTERNER.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = interner
-        .lock()
+    let shards =
+        RECIPE_STR_INTERNER.get_or_init(|| std::array::from_fn(|_| RwLock::new(HashSet::new())));
+    let shard = &shards[interner_shard(s)];
+    if let Some(existing) = shard
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(s)
+    {
+        return Arc::clone(existing);
+    }
+    let mut guard = shard
+        .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(existing) = guard.get(s) {
         return Arc::clone(existing);
@@ -23,6 +44,19 @@ pub fn intern_recipe_str(s: &str) -> Arc<str> {
     let arc: Arc<str> = Arc::from(s);
     guard.insert(Arc::clone(&arc));
     arc
+}
+
+/// Drops cached interner references after datapack recipe loading completes.
+pub fn clear_recipe_str_interner() {
+    if let Some(shards) = RECIPE_STR_INTERNER.get() {
+        for shard in shards {
+            let mut guard = shard
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

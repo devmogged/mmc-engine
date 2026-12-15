@@ -126,8 +126,9 @@ impl WorldGenerator {
         let Self::Noise(generator) = self else {
             return None;
         };
-        super::structure::height_sampler::NoiseHeightSampler::new(generator)
-            .highest_block(x, z, block)
+        super::structure::height_sampler::NoiseHeightSampler::highest_block_direct(
+            generator, x, z, block,
+        )
     }
 
     #[must_use]
