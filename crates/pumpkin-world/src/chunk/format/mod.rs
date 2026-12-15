@@ -100,6 +100,9 @@ impl Dirtiable for ChunkData {
     #[inline]
     fn mark_dirty(&self, flag: bool) {
         self.dirty.store(flag, Ordering::Relaxed);
+        if flag {
+            self.modified_since_gen.store(true, Ordering::Relaxed);
+        }
     }
 
     #[inline]
@@ -734,6 +737,7 @@ impl ChunkData {
             x: position.x,
             z: position.y,
             dirty: AtomicBool::new(removed),
+            modified_since_gen: AtomicBool::new(true),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             pending_block_entities: std::sync::Mutex::new(block_entities),
@@ -1504,6 +1508,7 @@ impl ChunkData {
             x: position.x,
             z: position.y,
             dirty: AtomicBool::new(removed),
+            modified_since_gen: AtomicBool::new(true),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
             pending_block_entities: std::sync::Mutex::new(block_entities),

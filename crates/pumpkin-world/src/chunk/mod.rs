@@ -227,6 +227,10 @@ pub struct ChunkData {
     pub dirty: AtomicBool,
     /// Monotonic revision bumped whenever blocks, lighting, or block entities change.
     pub revision: AtomicU64,
+    /// Whether this chunk was loaded from disk or modified after initial generation.
+    /// Used when `LevelConfig::elide_untouched_chunks` is enabled so unmodified generated
+    /// wilderness chunks are not written to disk while every touched chunk saves in full.
+    pub modified_since_gen: AtomicBool,
     pub inhabited_time: AtomicU64,
     /// Root tags this server does not model, kept verbatim so a save does not
     /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
@@ -1168,6 +1172,13 @@ impl ChunkData {
         })
     }
 
+    /// Whether this chunk has been loaded from disk or modified since initial generation.
+    #[inline]
+    #[must_use]
+    pub fn is_modified_since_gen(&self) -> bool {
+        self.modified_since_gen.load(Ordering::Relaxed)
+    }
+
     #[must_use]
     pub fn empty(x: i32, z: i32) -> Self {
         Self {
@@ -1184,6 +1195,7 @@ impl ChunkData {
             blending_data: None,
             dirty: std::sync::atomic::AtomicBool::new(false),
             revision: std::sync::atomic::AtomicU64::new(0),
+            modified_since_gen: std::sync::atomic::AtomicBool::new(false),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
             cold: std::sync::OnceLock::new(),
@@ -1236,6 +1248,7 @@ impl ChunkData {
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
             let state = BlockState::from_id(block_state_id);
             self.update_heightmap(relative_x, relative_y, relative_z, state);
+            self.modified_since_gen.store(true, Ordering::Relaxed);
         }
         Some(old)
     }
@@ -1326,6 +1339,8 @@ impl ChunkData {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
             self.revision
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
+            self.modified_since_gen
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
         drop(sections);

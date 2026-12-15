@@ -219,6 +219,8 @@ pub struct Level {
     pub distant_lod_config: pumpkin_config::world::DistantLodConfig,
     /// Bounded cache of saved/loaded chunk surface summaries for distant LOD overlays.
     pub lod_surface_cache: Arc<crate::lod::LodSurfaceCache>,
+    /// Skip writing freshly generated chunks that were never modified by players or gameplay.
+    pub elide_untouched_chunks: bool,
 
     pending_entity_generations:
         Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>, FxBuildHasher>>,
@@ -463,6 +465,7 @@ impl Level {
             dimension_type_id,
             level_folder,
             lighting_config: level_config.lighting,
+            elide_untouched_chunks: level_config.elide_untouched_chunks,
             light_engine: DynamicLightEngine::new(dim_min_y, dim_min_y + dim_height),
             chunk_saver,
             entity_saver,
