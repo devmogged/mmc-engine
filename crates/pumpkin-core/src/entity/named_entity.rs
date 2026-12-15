@@ -1,16 +1,31 @@
 //! Server-side entity factories registered by an embedder.
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, RwLock},
+    sync::{Arc, LazyLock, OnceLock, RwLock},
 };
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 
-use crate::{entity::EntityBase, world::World};
+use crate::{
+    entity::{Entity, EntityBase},
+    world::World,
+};
 
 pub type Factory =
     fn(&str, &Arc<World>, Vector3<f64>, Option<&NbtCompound>) -> Option<Arc<dyn EntityBase>>;
+
+type TypeLookup = fn(&Entity) -> Option<&'static str>;
+static TYPE_LOOKUP: OnceLock<TypeLookup> = OnceLock::new();
+
+/// Resolve a registered name on ordinary carriers, including those loaded from disk.
+pub fn install_type_lookup(lookup: TypeLookup) -> bool {
+    TYPE_LOOKUP.set(lookup).is_ok()
+}
+
+pub(super) fn type_name(entity: &Entity) -> Option<&'static str> {
+    TYPE_LOOKUP.get()?(entity)
+}
 
 static FACTORIES: LazyLock<RwLock<HashMap<String, Factory>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
