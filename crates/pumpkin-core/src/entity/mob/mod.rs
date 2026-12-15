@@ -76,6 +76,8 @@ pub mod carrier_behavior {
     pub const GROUND_MOVEMENT: u16 = 4096;
     /// Use `LivingEntity` water travel in place of the carrier's water-specific override.
     pub const WATER_TRAVEL: u16 = 8192;
+    /// Filter this mob's neighbours before living push and cramming checks.
+    pub const PUSH_FILTER: u16 = 16384;
 }
 
 pub struct EmbeddedMobProfile {
@@ -126,6 +128,9 @@ pub type EmbeddedMobTravel = fn(&dyn EntityBase, Vector3<f64>) -> Option<Vector3
 pub type EmbeddedMobTravelOverride = fn(&dyn EntityBase, Vector3<f64>) -> bool;
 pub type EmbeddedMobMove = fn(&dyn EntityBase, Option<&NavigationTarget>) -> bool;
 pub type EmbeddedMobProfileLookup = fn(&Entity) -> Option<EmbeddedMobProfile>;
+pub type EmbeddedMobPushFilter = fn(&Entity, &Entity) -> bool;
+static EMBEDDED_MOB_PUSH_FILTER: std::sync::OnceLock<EmbeddedMobPushFilter> =
+    std::sync::OnceLock::new();
 static EMBEDDED_MOB_TICK: std::sync::OnceLock<EmbeddedMobTick> = std::sync::OnceLock::new();
 static EMBEDDED_MOB_TRAVEL: std::sync::OnceLock<EmbeddedMobTravel> = std::sync::OnceLock::new();
 static EMBEDDED_MOB_MOVE: std::sync::OnceLock<EmbeddedMobMove> = std::sync::OnceLock::new();
@@ -161,6 +166,22 @@ pub fn install_embedded_mob_move(callback: EmbeddedMobMove) -> bool {
 
 pub fn install_embedded_mob_profile(callback: EmbeddedMobProfileLookup) -> bool {
     EMBEDDED_MOB_PROFILE.set(callback).is_ok()
+}
+
+/// Restrict push candidates for opted-in mobs. The predicate must be read-only.
+pub fn install_embedded_mob_push_filter(callback: EmbeddedMobPushFilter) -> bool {
+    EMBEDDED_MOB_PUSH_FILTER.set(callback).is_ok()
+}
+
+pub(crate) fn push_filter(mob: &dyn Mob) -> Option<EmbeddedMobPushFilter> {
+    if mob
+        .get_mob_entity()
+        .carrier_behavior_disabled(carrier_behavior::PUSH_FILTER)
+    {
+        EMBEDDED_MOB_PUSH_FILTER.get().copied()
+    } else {
+        None
+    }
 }
 
 pub fn install_embedded_mob_travel(callback: EmbeddedMobTravel) -> bool {

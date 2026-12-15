@@ -2645,9 +2645,11 @@ impl LivingEntity {
     }
 
     pub(crate) fn push_entities(&self, dyn_self: &dyn EntityBase) {
-        if dyn_self.get_mob().is_some_and(|mob| !mob.pushes_entities()) {
+        let mob = dyn_self.get_mob();
+        if mob.is_some_and(|mob| !mob.pushes_entities()) {
             return;
         }
+        let push_filter = mob.and_then(crate::entity::mob::push_filter);
 
         let world = self.entity.world.load();
         let entity_bb = self.entity.bounding_box.load();
@@ -2661,6 +2663,7 @@ impl LivingEntity {
                 if entity_ref.entity_id == self.entity.entity_id
                     || entity.is_spectator()
                     || !entity.is_pushable()
+                    || push_filter.is_some_and(|allows| !allows(&self.entity, entity_ref))
                 {
                     return false;
                 }
@@ -2692,7 +2695,6 @@ impl LivingEntity {
         }
 
         for entity in pushable {
-            let mob = dyn_self.get_mob();
             if let Some(mob) = mob {
                 mob.do_push(&entity);
             }
