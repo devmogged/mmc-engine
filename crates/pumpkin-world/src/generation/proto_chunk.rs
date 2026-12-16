@@ -2208,10 +2208,11 @@ impl ProtoChunk {
             .native_surface_rules
             .as_ref()
             .filter(|rules| rules.may_apply_in_neighborhood(surface_biomes.present_biomes()));
-        let uses_ceiling = compiled_rule.uses_ceiling() || native_surface_rules.is_some();
         let default_block_id = generator.default_block.id;
         let default_is_solid =
             !generator.default_block.is_air() && !generator.default_block.is_liquid();
+        context.default_block_id = default_block_id;
+        context.default_is_solid = default_is_solid;
         let min_y_i32 = i32::from(min_y);
         let max_y_inclusive = min_y_i32 + i32::from(self.height()) - 1;
         let has_eroded_badlands = surface_biomes.contains_biome(Biome::ERODED_BADLANDS.id);
@@ -2256,7 +2257,6 @@ impl ProtoChunk {
                 let uses_prelim = compiled_rule.uses_preliminary_surface();
                 let fast_below_prelim = uses_prelim
                     && native_surface_rules.is_none()
-                    && !uses_ceiling
                     && !compiled_rule.below_prelim_uses_column_state();
                 let (below_min_y, below_max_y) = compiled_rule.below_prelim_bounds();
                 let mut prelim_y: Option<i32> = None;
@@ -2266,7 +2266,6 @@ impl ProtoChunk {
                     hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index])
                 });
                 let mut stone_depth_above = 0;
-                let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
                 let y_start = top_block.min(max_y_inclusive);
                 for y in (min_y_i32..=y_start).rev() {
@@ -2297,29 +2296,6 @@ impl ProtoChunk {
                             continue;
                         }
                     }
-                    if uses_ceiling && min >= y {
-                        min = min_y_i32;
-                        for search_y in (min_y_i32..y).rev() {
-                            let search_state_id =
-                                self.get_block_state_raw(local_x, search_y - min_y_i32, local_z);
-                            if default_is_solid && search_state_id == default_block_id {
-                                continue;
-                            }
-                            if search_state_id == BlockStateId::AIR {
-                                min = search_y + 1;
-                                break;
-                            }
-                            let block_id = search_state_id.to_block_id();
-                            if block_id == AIR_BLOCK
-                                || block_id == WATER_BLOCK
-                                || block_id == LAVA_BLOCK
-                            {
-                                min = search_y + 1;
-                                break;
-                            }
-                        }
-                    }
-
                     if fast_below_prelim {
                         let py = *prelim_y.get_or_insert_with(|| {
                             estimate_surface_height(&mut context, surface_height_estimate_sampler)
@@ -2330,8 +2306,7 @@ impl ProtoChunk {
                         }
                     }
                     stone_depth_above += 1;
-                    let stone_depth_below = if uses_ceiling { y - min + 1 } else { 1 };
-                    context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
+                    context.init_vertical_lazy_ceiling(stone_depth_above, y, fluid_height);
 
                     let pos = Vector3::new(x, y, z);
                     let new_state = if uses_prelim {
@@ -2354,6 +2329,7 @@ impl ProtoChunk {
                     {
                         let biome = context.get_biome(self);
                         if rules.replaces_biome(biome) {
+                            let stone_depth_below = context.stone_depth_below(self);
                             let preliminary_surface = *prelim_y.get_or_insert_with(|| {
                                 estimate_surface_height(
                                     &mut context,
