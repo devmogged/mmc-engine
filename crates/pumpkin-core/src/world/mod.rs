@@ -3204,6 +3204,9 @@ impl World {
             && self.encoded_chunk_cache_dirty.swap(false, Ordering::AcqRel)
         {
             self.encoded_chunk_cache.clear();
+            if self.encoded_chunk_cache.capacity() > 64 {
+                self.encoded_chunk_cache.shrink_to_fit();
+            }
         }
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
