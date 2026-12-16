@@ -778,11 +778,13 @@ impl DynamicLightEngine {
                             continue;
                         }
                         let nsec = (ny_off as usize) >> 4;
-                        let nly = (ny_off as usize) & 15;
+                        let neighbor_ly = (ny_off as usize) & 15;
                         let nx = (lx as i32 + off.x) as usize;
                         let nz = (lz as i32 + off.z) as usize;
-                        let Some(neighbor_light) =
-                            light.block_light.get(nsec).map(|s| s.get(nx, nly, nz))
+                        let Some(neighbor_light) = light
+                            .block_light
+                            .get(nsec)
+                            .map(|s| s.get(nx, neighbor_ly, nz))
                         else {
                             continue;
                         };
@@ -799,7 +801,7 @@ impl DynamicLightEngine {
                         let Some(block_sec) = secs.get(nsec) else {
                             continue;
                         };
-                        let neighbor_state = block_sec.get(nx, nly, nz).to_state();
+                        let neighbor_state = block_sec.get(nx, neighbor_ly, nz).to_state();
                         let opacity = neighbor_state.opacity.max(1);
                         let expected = cur_removed.saturating_sub(opacity);
                         let neighbor_pos = cur_pos.offset(off);
@@ -808,7 +810,7 @@ impl DynamicLightEngine {
                             if neighbor_light != target
                                 && let Some(lsec) = light.block_light.get_mut(nsec)
                             {
-                                lsec.set(nx, nly, nz, target);
+                                lsec.set(nx, neighbor_ly, nz, target);
                                 dirty = true;
                                 if nsec != last_recorded_sec {
                                     last_recorded_sec = nsec;
@@ -899,11 +901,13 @@ impl DynamicLightEngine {
                             continue;
                         }
                         let nsec = (ny_off as usize) >> 4;
-                        let nly = (ny_off as usize) & 15;
+                        let neighbor_ly = (ny_off as usize) & 15;
                         let nx = (lx as i32 + off.x) as usize;
                         let nz = (lz as i32 + off.z) as usize;
-                        let Some(neighbor_light) =
-                            light.block_light.get(nsec).map(|s| s.get(nx, nly, nz))
+                        let Some(neighbor_light) = light
+                            .block_light
+                            .get(nsec)
+                            .map(|s| s.get(nx, neighbor_ly, nz))
                         else {
                             continue;
                         };
@@ -920,13 +924,13 @@ impl DynamicLightEngine {
                         let Some(block_sec) = secs.get(nsec) else {
                             continue;
                         };
-                        let neighbor_state = block_sec.get(nx, nly, nz).to_state();
+                        let neighbor_state = block_sec.get(nx, neighbor_ly, nz).to_state();
                         let opacity = neighbor_state.opacity.max(1);
                         let new_light = cur_level.saturating_sub(opacity);
                         if new_light > neighbor_light
                             && let Some(lsec) = light.block_light.get_mut(nsec)
                         {
-                            lsec.set(nx, nly, nz, new_light);
+                            lsec.set(nx, neighbor_ly, nz, new_light);
                             dirty = true;
                             if nsec != last_recorded_sec {
                                 last_recorded_sec = nsec;
