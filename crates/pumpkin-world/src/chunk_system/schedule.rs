@@ -96,6 +96,7 @@ pub struct GenerationSchedule {
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
     lighting_config: LightingEngineConfig,
+    elide_untouched_chunks: bool,
     last_unload: std::time::Instant,
     heap_trim_pending: bool,
     last_heap_trim: std::time::Instant,
@@ -249,6 +250,7 @@ impl GenerationSchedule {
                     listener,
                     chunk_map: HashMap::default(),
                     lighting_config,
+                    elide_untouched_chunks: level_sched.elide_untouched_chunks,
                     last_unload: std::time::Instant::now(),
                     heap_trim_pending: false,
                     last_heap_trim: std::time::Instant::now(),
@@ -1053,9 +1055,16 @@ impl GenerationSchedule {
                     return;
                 };
                 let dirty = match &chunk {
-                    Chunk::Level(chunk) => chunk.is_dirty(),
+                    Chunk::Level(chunk) => {
+                        chunk.is_dirty()
+                            && (!self.elide_untouched_chunks || chunk.is_modified_since_gen())
+                    }
                     Chunk::Proto(proto) => {
-                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
+                        !self.elide_untouched_chunks
+                            && !matches!(
+                                proto.stage,
+                                StagedChunkEnum::Empty | StagedChunkEnum::None
+                            )
                     }
                 };
                 if dirty {
@@ -1086,9 +1095,13 @@ impl GenerationSchedule {
         for (pos, holder) in &mut self.chunk_map {
             if let Some(chunk) = &holder.chunk {
                 let should_save = match chunk {
-                    Chunk::Level(sync_chunk) => sync_chunk.is_dirty(),
+                    Chunk::Level(sync_chunk) => {
+                        sync_chunk.is_dirty()
+                            && (!self.elide_untouched_chunks || sync_chunk.is_modified_since_gen())
+                    }
                     Chunk::Proto(proto) => {
-                        save_proto_chunk
+                        !self.elide_untouched_chunks
+                            && save_proto_chunk
                             && !matches!(
                                 proto.stage,
                                 crate::chunk_system::chunk_state::StagedChunkEnum::Empty

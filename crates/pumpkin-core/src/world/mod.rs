@@ -1761,6 +1761,10 @@ impl World {
             return;
         }
 
+        // Deterministic generation post-processing replays identically if an untouched
+        // chunk is regenerated later, so it should not flip `modified_since_gen`.
+        let was_unmodified = !chunk.is_modified_since_gen();
+
         // Vanilla uses UPDATE_INVISIBLE | UPDATE_KNOWN_SHAPE | UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS.
         let flags =
             BlockFlags::UPDATE_KNOWN_SHAPE | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK;
@@ -1788,6 +1792,11 @@ impl World {
         chunk
             .dirty
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        if was_unmodified {
+            chunk
+                .modified_since_gen
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     fn process_poi_chunks(&self) {

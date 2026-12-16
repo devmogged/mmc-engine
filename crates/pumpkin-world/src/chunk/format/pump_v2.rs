@@ -109,6 +109,7 @@ const MAX_NBT_DEPTH: usize = 64;
 
 const CODEC_ZSTD: u8 = 1;
 const CODEC_DEFLATE: u8 = 2;
+const CODEC_ZSTD_V2: u8 = 3;
 
 const KIND_JAVA_NBT: u8 = 0;
 const KIND_RAW: u8 = 1;
@@ -130,22 +131,50 @@ pub struct V2Region {
     pub chunks: Vec<V2Chunk>,
 }
 
-// 64 contexts for 3D block-state neighbor prediction
-// + 2 binary contexts for excluded-MTF literal ranks when avail == 2
-// + 2 ternary contexts for excluded-MTF literal ranks when avail == 3
-// + 2 16-ary contexts for excluded-MTF literal ranks when avail >= 4
-// + 32 binary contexts for 3-neighbor light `delta == 0`
-//   (sky << 4 | all_eq << 3 | extreme << 2 | run_bucket)
-// + 4 15-ary contexts for non-zero light delta (sky << 1 | all_eq)
-const NUM_CTX: usize = 106;
+// Legacy v1 contexts (0..106)
+const NUM_CTX_V1: usize = 106;
 const CTX_LIT2_BASE: usize = 64;
 const CTX_LIT3_BASE: usize = 66;
 const CTX_LIT_BASE: usize = 68;
 const CTX_LIGHT_ZERO_BASE: usize = 70;
 const CTX_LIGHT_NZ_BASE: usize = 102;
+
+// V2 contexts (0..141):
+//   0..64:   primary 3-neighbor block match (l, b, d)
+//  64..80:   secondary Moore/Markov hit vs miss (16 binary contexts)
+//  80..84:   secondary candidate index for nc in 5..=8 (arity 8)
+//  84..86:   secondary candidate index for nc == 2 (arity 2)
+//  86..88:   secondary candidate index for nc == 3 (arity 3)
+//  88..90:   secondary candidate index for nc == 4 (arity 4)
+//  90..92:   excluded-MTF literal rank avail == 2 (arity 2)
+//  92..94:   excluded-MTF literal rank avail == 3 (arity 3)
+//  94..96:   excluded-MTF literal rank avail == 4 (arity 4)
+//  96..98:   excluded-MTF literal rank avail in 5..=8 (arity 8)
+//  98..100:  excluded-MTF literal rank avail > 8 (arity 16, 15 escapes to literals_u8)
+// 100..132:  light delta == 0 (sky << 4 | all_eq << 3 | extreme << 2 | rb, arity 2)
+// 132..136:  sky light above WORLD_SURFACE delta == 0 (by rb, arity 2)
+// 136..140:  light non-zero delta (sky << 1 | all_eq, arity 15)
+// 140:       sky light above WORLD_SURFACE non-zero delta (arity 15)
+const NUM_CTX_V2: usize = 141;
+const V2_CTX_SEC_HIT: usize = 64;
+const V2_CTX_SEC_8: usize = 80;
+const V2_CTX_SEC_2: usize = 84;
+const V2_CTX_SEC_3: usize = 86;
+const V2_CTX_SEC_4: usize = 88;
+const V2_CTX_LIT2: usize = 90;
+const V2_CTX_LIT3: usize = 92;
+const V2_CTX_LIT4: usize = 94;
+const V2_CTX_LIT8: usize = 96;
+const V2_CTX_LIT16: usize = 98;
+const V2_CTX_LIGHT_ZERO: usize = 100;
+const V2_CTX_LIGHT_WS_ZERO: usize = 132;
+const V2_CTX_LIGHT_NZ: usize = 136;
+const V2_CTX_LIGHT_WS_NZ: usize = 140;
+
+const MAX_NUM_CTX: usize = NUM_CTX_V2;
 const MAX_ARITY: usize = 16;
 
-const fn ctx_arity(ctx: usize) -> usize {
+const fn ctx_arity_v1(ctx: usize) -> usize {
     if ctx < 32 {
         2
     } else if ctx < 56 {
@@ -165,31 +194,85 @@ const fn ctx_arity(ctx: usize) -> usize {
     }
 }
 
+const fn ctx_arity_v2(ctx: usize) -> usize {
+    if ctx < 32 {
+        2
+    } else if ctx < 56 {
+        3
+    } else if ctx < 64 {
+        4
+    } else if ctx < 80 {
+        2
+    } else if ctx < 84 {
+        8
+    } else if ctx < 86 {
+        2
+    } else if ctx < 88 {
+        3
+    } else if ctx < 90 {
+        4
+    } else if ctx < 92 {
+        2
+    } else if ctx < 94 {
+        3
+    } else if ctx < 96 {
+        4
+    } else if ctx < 98 {
+        8
+    } else if ctx < 100 {
+        16
+    } else if ctx < 136 {
+        2
+    } else {
+        15
+    }
+}
+
 struct RangeModel {
-    freqs: [[u16; MAX_ARITY]; NUM_CTX],
-    totals: [u16; NUM_CTX],
+    v2: bool,
+    freqs: [[u16; MAX_ARITY]; MAX_NUM_CTX],
+    totals: [u16; MAX_NUM_CTX],
 }
 
 impl RangeModel {
-    fn new() -> Self {
-        let mut freqs = [[0u16; MAX_ARITY]; NUM_CTX];
-        let mut totals = [0u16; NUM_CTX];
-        for ctx in 0..NUM_CTX {
-            let a = ctx_arity(ctx);
+    fn new(v2: bool) -> Self {
+        let mut freqs = [[0u16; MAX_ARITY]; MAX_NUM_CTX];
+        let mut totals = [0u16; MAX_NUM_CTX];
+        let n = if v2 { NUM_CTX_V2 } else { NUM_CTX_V1 };
+        for ctx in 0..n {
+            let a = if v2 {
+                ctx_arity_v2(ctx)
+            } else {
+                ctx_arity_v1(ctx)
+            };
             for slot in freqs[ctx].iter_mut().take(a) {
                 *slot = 1;
             }
             totals[ctx] = a as u16;
         }
-        Self { freqs, totals }
+        Self { v2, freqs, totals }
+    }
+
+    #[inline]
+    const fn arity(&self, ctx: usize) -> usize {
+        if self.v2 {
+            ctx_arity_v2(ctx)
+        } else {
+            ctx_arity_v1(ctx)
+        }
     }
 
     #[inline]
     fn update(&mut self, ctx: usize, sym: usize) {
-        self.freqs[ctx][sym] += 16;
-        self.totals[ctx] += 16;
-        if self.totals[ctx] > 16_000 {
-            let a = ctx_arity(ctx);
+        let (inc, limit) = if self.v2 {
+            (24u16, 4096u16)
+        } else {
+            (16, 16_000)
+        };
+        self.freqs[ctx][sym] += inc;
+        self.totals[ctx] += inc;
+        if self.totals[ctx] > limit {
+            let a = self.arity(ctx);
             let mut sum = 0u16;
             for slot in self.freqs[ctx].iter_mut().take(a) {
                 *slot = (*slot + 1) >> 1;
@@ -211,7 +294,7 @@ struct RangeEncoder {
 }
 
 impl RangeEncoder {
-    fn new() -> Self {
+    fn new(v2: bool) -> Self {
         Self {
             low: 0,
             range: u32::MAX,
@@ -219,7 +302,7 @@ impl RangeEncoder {
             cache_size: 1,
             first: true,
             out: Vec::new(),
-            model: RangeModel::new(),
+            model: RangeModel::new(v2),
         }
     }
 
@@ -279,13 +362,13 @@ struct RangeDecoder<'a> {
 }
 
 impl<'a> RangeDecoder<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    fn new(data: &'a [u8], v2: bool) -> Self {
         let mut dec = Self {
             data,
             pos: 0,
             code: 0,
             range: u32::MAX,
-            model: RangeModel::new(),
+            model: RangeModel::new(v2),
         };
         for _ in 0..4 {
             dec.code = (dec.code << 8) | u32::from(dec.next_byte());
@@ -309,7 +392,7 @@ impl<'a> RangeDecoder<'a> {
         let tot = u32::from(self.model.totals[ctx]);
         let step = self.range / tot;
         let target = self.code.checked_div(step).map_or(0, |q| q.min(tot - 1));
-        let a = ctx_arity(ctx);
+        let a = self.model.arity(ctx);
         let mut cum = 0u32;
         let mut sym = a - 1;
         for (i, &freq) in self.model.freqs[ctx].iter().enumerate().take(a) {
@@ -528,9 +611,12 @@ fn push_path_segment(path: &mut Vec<u8>, seg: &[u8]) {
 
 #[derive(Default)]
 struct ColumnEncoder {
+    v2: bool,
     fields: BTreeMap<Vec<u8>, Vec<u8>>,
     string_map: FxHashMap<Vec<u8>, u32>,
     string_table: Vec<u8>,
+    bdict_map: FxHashMap<u32, u32>,
+    bdict: Vec<u32>,
     rc: Option<RangeEncoder>,
     literals_u8: Vec<u8>,
     literals_u16: Vec<u8>,
@@ -550,9 +636,21 @@ impl ColumnEncoder {
         self.string_table.extend_from_slice(raw);
         id
     }
-    fn new() -> Self {
+
+    fn intern_block_state(&mut self, state_id: u32) -> u32 {
+        if let Some(&id) = self.bdict_map.get(&state_id) {
+            return id;
+        }
+        let id = self.bdict.len() as u32;
+        self.bdict_map.insert(state_id, id);
+        self.bdict.push(state_id);
+        id
+    }
+
+    fn new(v2: bool) -> Self {
         Self {
-            rc: Some(RangeEncoder::new()),
+            v2,
+            rc: Some(RangeEncoder::new(v2)),
             ..Self::default()
         }
     }
@@ -811,6 +909,10 @@ impl ColumnEncoder {
 
     #[expect(clippy::too_many_lines)]
     fn encode_block_indices(&mut self, vals: &[u16], palette_len: usize) {
+        if self.v2 {
+            self.encode_block_indices_v2(vals, palette_len);
+            return;
+        }
         let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
         let mut is_lit = [0u8; 4096];
         let mut run = 0u32;
@@ -960,6 +1062,388 @@ impl ColumnEncoder {
         self.encode_light_bytes(arr, cn);
     }
 
+    #[expect(clippy::too_many_lines)]
+    fn encode_block_indices_v2(&mut self, vals: &[u16], palette_len: usize) {
+        let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+        let mut is_lit = [0u8; 4096];
+        let mut last_after_d = [u16::MAX; 256];
+        let mut last_after_l = [u16::MAX; 256];
+        let mut run = 0u32;
+        let mut prev_rank_nz = 0usize;
+        let Some(rc) = self.rc.as_mut() else {
+            return;
+        };
+
+        for i in 0..4096 {
+            let v = i32::from(vals[i]);
+            let x = i & 15;
+            let z = (i >> 4) & 15;
+            let y = i >> 8;
+            let l = if x > 0 { i32::from(vals[i - 1]) } else { -1 };
+            let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
+            let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
+            let pl = if x > 0 { usize::from(is_lit[i - 1]) } else { 0 };
+            let pz = if z > 0 {
+                usize::from(is_lit[i - 16])
+            } else {
+                0
+            };
+            let py = if y > 0 {
+                usize::from(is_lit[i - 256])
+            } else {
+                0
+            };
+            let sub = pl | (pz << 1) | (py << 2);
+
+            let (ctx, sym) = if l == b && l == d {
+                let rb = match run {
+                    0 => 0,
+                    1 => 1,
+                    2..=7 => 2,
+                    _ => 3,
+                };
+                let c = sub | (rb << 3);
+                if v == l {
+                    run += 1;
+                    (c, 0)
+                } else {
+                    is_lit[i] = 1;
+                    run = 0;
+                    (c, 1)
+                }
+            } else if l == b {
+                run = 0;
+                if v == l {
+                    (32 + sub, 0)
+                } else if v == d {
+                    (32 + sub, 1)
+                } else {
+                    is_lit[i] = 1;
+                    (32 + sub, 2)
+                }
+            } else if l == d {
+                run = 0;
+                if v == l {
+                    (40 + sub, 0)
+                } else if v == b {
+                    (40 + sub, 1)
+                } else {
+                    is_lit[i] = 1;
+                    (40 + sub, 2)
+                }
+            } else if b == d {
+                run = 0;
+                if v == l {
+                    (48 + sub, 0)
+                } else if v == b {
+                    (48 + sub, 1)
+                } else {
+                    is_lit[i] = 1;
+                    (48 + sub, 2)
+                }
+            } else {
+                run = 0;
+                if v == l {
+                    (56 + sub, 0)
+                } else if v == b {
+                    (56 + sub, 1)
+                } else if v == d {
+                    (56 + sub, 2)
+                } else {
+                    is_lit[i] = 1;
+                    (56 + sub, 3)
+                }
+            };
+            rc.encode(ctx, sym);
+            if is_lit[i] != 0 {
+                let mut cands = [0u16; 8];
+                let mut nc = 0usize;
+                let mut push_cand = |cand: i32| {
+                    if cand < 0 || cand == l || cand == b || cand == d || nc >= 8 {
+                        return;
+                    }
+                    let cu = cand as u16;
+                    if cands[..nc].contains(&cu) {
+                        return;
+                    }
+                    cands[nc] = cu;
+                    nc += 1;
+                };
+                if y > 0 && x < 15 {
+                    push_cand(i32::from(vals[i - 256 + 1]));
+                }
+                if y > 0 && z < 15 {
+                    push_cand(i32::from(vals[i - 256 + 16]));
+                }
+                if z > 0 && x < 15 {
+                    push_cand(i32::from(vals[i - 16 + 1]));
+                }
+                if z > 0 && x > 0 {
+                    push_cand(i32::from(vals[i - 16 - 1]));
+                }
+                if y > 0 && x > 0 {
+                    push_cand(i32::from(vals[i - 256 - 1]));
+                }
+                if y > 0 && z > 0 {
+                    push_cand(i32::from(vals[i - 256 - 16]));
+                }
+                if d >= 0 && (d as usize) < 256 {
+                    let md = last_after_d[d as usize];
+                    if md != u16::MAX {
+                        push_cand(i32::from(md));
+                    }
+                }
+                if l >= 0 && (l as usize) < 256 {
+                    let ml = last_after_l[l as usize];
+                    if ml != u16::MAX {
+                        push_cand(i32::from(ml));
+                    }
+                }
+
+                let target = vals[i];
+                let hit_idx = cands[..nc].iter().position(|&c| c == target);
+                if nc > 0 {
+                    let sec_ctx = V2_CTX_SEC_HIT + (sub & 7) + usize::from(nc >= 3) * 8;
+                    if let Some(hi) = hit_idx {
+                        rc.encode(sec_ctx, 0);
+                        if nc == 2 {
+                            rc.encode(V2_CTX_SEC_2 + prev_rank_nz, hi);
+                        } else if nc == 3 {
+                            rc.encode(V2_CTX_SEC_3 + prev_rank_nz, hi);
+                        } else if nc == 4 {
+                            rc.encode(V2_CTX_SEC_4 + prev_rank_nz, hi);
+                        } else if nc >= 5 {
+                            rc.encode(V2_CTX_SEC_8 + (nc - 5), hi);
+                        }
+                    } else {
+                        rc.encode(sec_ctx, 1);
+                    }
+                }
+                if hit_idx.is_none() {
+                    let mut rank = 0usize;
+                    let mut adj_rank = 0usize;
+                    let mut avail = 0usize;
+                    for (pos, &item) in mtf.iter().enumerate() {
+                        let it = i32::from(item);
+                        if it == l || it == b || it == d || cands[..nc].contains(&item) {
+                            continue;
+                        }
+                        if item == target {
+                            rank = pos;
+                            adj_rank = avail;
+                        }
+                        avail += 1;
+                    }
+                    if rank > 0 {
+                        mtf.copy_within(0..rank, 1);
+                        mtf[0] = target;
+                    }
+                    if avail > 1 {
+                        if palette_len <= 256 {
+                            if avail == 2 {
+                                rc.encode(V2_CTX_LIT2 + prev_rank_nz, adj_rank);
+                            } else if avail == 3 {
+                                rc.encode(V2_CTX_LIT3 + prev_rank_nz, adj_rank);
+                            } else if avail == 4 {
+                                rc.encode(V2_CTX_LIT4 + prev_rank_nz, adj_rank);
+                            } else if avail <= 8 {
+                                rc.encode(V2_CTX_LIT8 + prev_rank_nz, adj_rank);
+                            } else if adj_rank < 15 {
+                                rc.encode(V2_CTX_LIT16 + prev_rank_nz, adj_rank);
+                            } else {
+                                rc.encode(V2_CTX_LIT16 + prev_rank_nz, 15);
+                                self.literals_u8.push(adj_rank as u8);
+                            }
+                            prev_rank_nz = usize::from(adj_rank != 0);
+                        } else {
+                            self.literals_u16
+                                .extend_from_slice(&(adj_rank as u16).to_le_bytes());
+                        }
+                    }
+                } else if let Some(pos) = mtf.iter().position(|&item| item == target)
+                    && pos > 0
+                {
+                    mtf.copy_within(0..pos, 1);
+                    mtf[0] = target;
+                }
+            }
+            if d >= 0 && (d as usize) < 256 && v != d {
+                last_after_d[d as usize] = vals[i];
+            }
+            if l >= 0 && (l as usize) < 256 && v != l {
+                last_after_l[l as usize] = vals[i];
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn encode_light_bytes_v2(
+        &mut self,
+        arr: &[u8],
+        cn: &[u8],
+        vals: Option<&[u16; 4096]>,
+        plen: usize,
+        ws: Option<&[u16]>,
+        min_y: i32,
+        sec_y0: i32,
+    ) {
+        let first = arr[0];
+        if arr.iter().all(|&b| b == first) {
+            let flags = self.light_flags.entry(cn.to_vec()).or_default();
+            flags.push(1);
+            flags.push(first);
+            return;
+        }
+        let Some(vals) = vals.filter(|_| (1..=256).contains(&plen)) else {
+            self.encode_light_bytes(arr, cn);
+            return;
+        };
+        let is_sky = cn == b"SkyLight";
+        let sky = usize::from(is_sky);
+        let mut nibs = [0u8; 4096];
+        for (bi, &bv) in arr.iter().enumerate() {
+            nibs[bi * 2] = bv & 0xF;
+            nibs[bi * 2 + 1] = bv >> 4;
+        }
+        // Per-palette-entry constant light summary: 255=unseen, 0..=15=const, 254=mixed.
+        let mut pconst = [255u8; 256];
+        for i in 0..4096 {
+            let p = vals[i] as usize;
+            let v = nibs[i];
+            if pconst[p] == 255 {
+                pconst[p] = v;
+            } else if pconst[p] != v {
+                pconst[p] = 254;
+            }
+        }
+        let mut pcode = [0u8; 256];
+        for p in 0..plen {
+            pcode[p] = if pconst[p] == 0 {
+                1
+            } else if is_sky && pconst[p] == 15 {
+                2
+            } else {
+                0
+            };
+        }
+        let flags = self.light_flags.entry(cn.to_vec()).or_default();
+        flags.push(3);
+        let mask_bytes = plen.div_ceil(4);
+        for b in 0..mask_bytes {
+            let mut byte = 0u8;
+            for k in 0..4 {
+                let idx = b * 4 + k;
+                if idx < plen {
+                    byte |= (pcode[idx] & 3) << (k * 2);
+                }
+            }
+            flags.push(byte);
+        }
+
+        let Some(rc) = self.rc.as_mut() else {
+            return;
+        };
+        let mut zero_run = 0u32;
+        for step in 0..4096 {
+            let y_scan = step >> 8;
+            let y = if is_sky { 15 - y_scan } else { y_scan };
+            let z = (step >> 4) & 15;
+            let x = step & 15;
+            let i = (y << 8) | (z << 4) | x;
+            let pc = pcode[vals[i] as usize];
+            if pc != 0 {
+                continue;
+            }
+            let above_ws = is_sky
+                && ws.is_some_and(|w| sec_y0 + (y as i32) >= min_y + i32::from(w[(z << 4) | x]));
+
+            let (l, l_open) = if x > 0 {
+                (nibs[i - 1], pcode[vals[i - 1] as usize] != 1)
+            } else {
+                (0, false)
+            };
+            let (b, b_open) = if z > 0 {
+                (nibs[i - 16], pcode[vals[i - 16] as usize] != 1)
+            } else {
+                (0, false)
+            };
+            let (d, d_open) = if y_scan > 0 {
+                let di = if is_sky { i + 256 } else { i - 256 };
+                (nibs[di], pcode[vals[di] as usize] != 1)
+            } else {
+                (0, false)
+            };
+
+            let (pred, all_eq) = if above_ws {
+                (15u8, 1usize)
+            } else {
+                let open_cnt = usize::from(l_open) + usize::from(b_open) + usize::from(d_open);
+                if open_cnt == 0 {
+                    (0u8, 1usize)
+                } else {
+                    let mut first_v = 0u8;
+                    let mut same = true;
+                    let mut max_v = 0u8;
+                    let mut have = false;
+                    for (val, open) in [(l, l_open), (b, b_open), (d, d_open)] {
+                        if open {
+                            if !have {
+                                first_v = val;
+                                have = true;
+                            } else if val != first_v {
+                                same = false;
+                            }
+                            if val > max_v {
+                                max_v = val;
+                            }
+                        }
+                    }
+                    let all_eq = usize::from(same);
+                    let pred = if same {
+                        first_v
+                    } else if is_sky {
+                        if d_open && d == 15 {
+                            15
+                        } else if d_open && ((l_open && d == l) || (b_open && d == b)) {
+                            d
+                        } else {
+                            max_v.saturating_sub(1)
+                        }
+                    } else {
+                        max_v.saturating_sub(1)
+                    };
+                    (pred, all_eq)
+                }
+            };
+            let delta = usize::from(nibs[i].wrapping_sub(pred) & 0xF);
+            let rb = match zero_run {
+                0 => 0,
+                1..=3 => 1,
+                4..=15 => 2,
+                _ => 3,
+            };
+            let zctx = if above_ws {
+                V2_CTX_LIGHT_WS_ZERO + rb
+            } else {
+                let extreme = usize::from(pred == 0 || pred == 15);
+                V2_CTX_LIGHT_ZERO + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb
+            };
+            if delta == 0 {
+                rc.encode(zctx, 0);
+                zero_run += 1;
+            } else {
+                rc.encode(zctx, 1);
+                let nzctx = if above_ws {
+                    V2_CTX_LIGHT_WS_NZ
+                } else {
+                    V2_CTX_LIGHT_NZ + (sky << 1) + all_eq
+                };
+                rc.encode(nzctx, delta - 1);
+                zero_run = 0;
+            }
+        }
+    }
+
     fn encode_light_bytes(&mut self, arr: &[u8], cn: &[u8]) {
         let first = arr[0];
         if arr.iter().all(|&b| b == first) {
@@ -977,6 +1461,16 @@ impl ColumnEncoder {
         let sky = usize::from(cn == b"SkyLight");
         let Some(rc) = self.rc.as_mut() else {
             return;
+        };
+        let zero_base = if self.v2 {
+            V2_CTX_LIGHT_ZERO
+        } else {
+            CTX_LIGHT_ZERO_BASE
+        };
+        let nz_base = if self.v2 {
+            V2_CTX_LIGHT_NZ
+        } else {
+            CTX_LIGHT_NZ_BASE
         };
         let mut zero_run = 0u32;
         for step in 0..4096 {
@@ -1022,13 +1516,13 @@ impl ColumnEncoder {
                 _ => 3,
             };
             let extreme = usize::from(pred == 0 || pred == 15);
-            let zctx = CTX_LIGHT_ZERO_BASE + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb;
+            let zctx = zero_base + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb;
             if delta == 0 {
                 rc.encode(zctx, 0);
                 zero_run += 1;
             } else {
                 rc.encode(zctx, 1);
-                rc.encode(CTX_LIGHT_NZ_BASE + (sky << 1) + all_eq, delta - 1);
+                rc.encode(nz_base + (sky << 1) + all_eq, delta - 1);
                 zero_run = 0;
             }
         }
@@ -1138,6 +1632,7 @@ impl ColumnEncoder {
             .entry(b"pchk/hdr".to_vec())
             .or_default()
             .extend_from_slice(&data[4..31]);
+        let min_y = i32::from_be_bytes([data[17], data[18], data[19], data[20]]);
         let flags = data[22];
         let mut pos = 31usize;
         let hm_specs: [(u8, &[u8]); 3] = [
@@ -1146,12 +1641,16 @@ impl ColumnEncoder {
             (8, b"MOTION_BLOCKING_NO_LEAVES"),
         ];
         let mut ws_vals: Option<Vec<u16>> = None;
+        let mut world_surface_for_light: Option<Vec<u16>> = None;
         for (bit, name) in hm_specs {
             if (flags & bit) == 0 {
                 continue;
             }
             let vals = unpack_longs(&data[pos..pos + 296], 256, 9);
             pos += 296;
+            if bit == 2 {
+                world_surface_for_light = Some(vals.clone());
+            }
             let is_base = ws_vals.is_none();
             self.hm_meta
                 .entry(name.to_vec())
@@ -1191,7 +1690,7 @@ impl ColumnEncoder {
             .extend_from_slice(&data[pos..pos + 2]);
         pos += 2;
         let mut vals_u16 = [0u16; 4096];
-        for _ in 0..sc {
+        for sec_idx in 0..sc {
             let bmode = data[pos];
             pos += 1;
             self.fields
@@ -1199,12 +1698,33 @@ impl ColumnEncoder {
                 .or_default()
                 .push(bmode);
             let bw = if matches!(bmode, 3..=5) { 4 } else { 2 };
+            let mut light_plen = 0usize;
             match bmode {
                 0 | 3 => {
-                    self.fields
-                        .entry(b"pchk/bhom".to_vec())
-                        .or_default()
-                        .extend_from_slice(&data[pos..pos + bw]);
+                    if self.v2 {
+                        let raw_id = if bw == 4 {
+                            u32::from_be_bytes([
+                                data[pos],
+                                data[pos + 1],
+                                data[pos + 2],
+                                data[pos + 3],
+                            ])
+                        } else {
+                            u32::from(u16::from_be_bytes([data[pos], data[pos + 1]]))
+                        };
+                        let dict_id = self.intern_block_state(raw_id);
+                        write_varint_u32(
+                            dict_id,
+                            self.fields.entry(b"pchk/bhom".to_vec()).or_default(),
+                        );
+                        vals_u16.fill(0);
+                        light_plen = 1;
+                    } else {
+                        self.fields
+                            .entry(b"pchk/bhom".to_vec())
+                            .or_default()
+                            .extend_from_slice(&data[pos..pos + bw]);
+                    }
                     pos += bw;
                 }
                 1 | 4 => {
@@ -1242,18 +1762,38 @@ impl ColumnEncoder {
                         .entry(b"pchk/bcexact".to_vec())
                         .or_default()
                         .push(u8::from(exact));
-                    let ps = self.fields.entry(b"pchk/bpal".to_vec()).or_default();
-                    if exact {
-                        for k in 0..plen {
+                    if exact && self.v2 {
+                        let mut ids = [0u32; 256];
+                        for (k, slot) in ids.iter_mut().take(plen).enumerate() {
                             let o = pal_start + k * (bw + 2);
-                            ps.extend_from_slice(&data[o..o + bw]);
+                            let raw_id = if bw == 4 {
+                                u32::from_be_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]])
+                            } else {
+                                u32::from(u16::from_be_bytes([data[o], data[o + 1]]))
+                            };
+                            *slot = self.intern_block_state(raw_id);
+                        }
+                        let ps = self.fields.entry(b"pchk/bpal".to_vec()).or_default();
+                        for &dict_id in ids.iter().take(plen) {
+                            write_varint_u32(dict_id, ps);
                         }
                     } else {
-                        ps.extend_from_slice(&data[pal_start..pal_start + pal_len_b]);
+                        let ps = self.fields.entry(b"pchk/bpal".to_vec()).or_default();
+                        if exact {
+                            for k in 0..plen {
+                                let o = pal_start + k * (bw + 2);
+                                ps.extend_from_slice(&data[o..o + bw]);
+                            }
+                        } else {
+                            ps.extend_from_slice(&data[pal_start..pal_start + pal_len_b]);
+                        }
                     }
                     if plen > 1 {
                         self.block_meta.push(2);
                         self.encode_block_indices(&vals_u16, plen);
+                    }
+                    if exact {
+                        light_plen = plen;
                     }
                 }
                 2 | 5 => {
@@ -1299,12 +1839,39 @@ impl ColumnEncoder {
                 .entry(b"pchk/lflags".to_vec())
                 .or_default()
                 .push(lf);
+            let sec_y0 = min_y + (sec_idx as i32) * 16;
             if (lf & 1) != 0 {
-                self.encode_light_bytes(&data[pos..pos + 2048], b"BlockLight");
+                if self.v2 {
+                    let vals_opt = (light_plen > 0).then_some(&vals_u16);
+                    self.encode_light_bytes_v2(
+                        &data[pos..pos + 2048],
+                        b"BlockLight",
+                        vals_opt,
+                        light_plen,
+                        None,
+                        min_y,
+                        sec_y0,
+                    );
+                } else {
+                    self.encode_light_bytes(&data[pos..pos + 2048], b"BlockLight");
+                }
                 pos += 2048;
             }
             if (lf & 2) != 0 {
-                self.encode_light_bytes(&data[pos..pos + 2048], b"SkyLight");
+                if self.v2 {
+                    let vals_opt = (light_plen > 0).then_some(&vals_u16);
+                    self.encode_light_bytes_v2(
+                        &data[pos..pos + 2048],
+                        b"SkyLight",
+                        vals_opt,
+                        light_plen,
+                        world_surface_for_light.as_deref(),
+                        min_y,
+                        sec_y0,
+                    );
+                } else {
+                    self.encode_light_bytes(&data[pos..pos + 2048], b"SkyLight");
+                }
                 pos += 2048;
             }
         }
@@ -1352,13 +1919,17 @@ fn read_slice<'a>(buf: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 
 /// Encode a set of chunks into a columnar bundle `(codec, body_bytes)`.
 fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
+    encode_chunk_bundle_version(chunks, true)
+}
+
+fn encode_chunk_bundle_version(chunks: &[V2Chunk], v2: bool) -> io::Result<(u8, Vec<u8>)> {
     if chunks.len() > CHUNK_COUNT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "region exceeds 1024 chunks",
         ));
     }
-    let mut enc = ColumnEncoder::new();
+    let mut enc = ColumnEncoder::new(v2);
     let mut dir = Vec::with_capacity(chunks.len() * 11);
     let mut raw_payloads = Vec::new();
 
@@ -1381,6 +1952,15 @@ fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
         } else {
             write_slice(&mut raw_payloads, &chunk.payload);
         }
+    }
+
+    if v2 && !enc.bdict.is_empty() {
+        let mut dict_bytes = Vec::with_capacity(enc.bdict.len() * 3 + 4);
+        write_varint_u32(enc.bdict.len() as u32, &mut dict_bytes);
+        for &state_id in &enc.bdict {
+            write_varint_u32(state_id, &mut dict_bytes);
+        }
+        enc.fields.insert(b"pchk/bdict".to_vec(), dict_bytes);
     }
 
     let rc_bytes = if enc.block_meta.is_empty() && enc.light_flags.is_empty() {
@@ -1435,17 +2015,21 @@ fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
     let uncompressed_len = u32::try_from(blob.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "region blob exceeds u32"))?;
 
-    // Use fast Zstd alone on hot writes (avoiding a redundant level-9 deflate pass).
     let mut compressed_blob = Vec::new();
-    crate::chunk::format::zstd::compress_append(&blob, &mut compressed_blob)
-        .map_err(io::Error::other)?;
+    if v2 {
+        crate::chunk::format::zstd::compress_append_compact(&blob, &mut compressed_blob)
+            .map_err(io::Error::other)?;
+    } else {
+        crate::chunk::format::zstd::compress_append(&blob, &mut compressed_blob)
+            .map_err(io::Error::other)?;
+    }
 
     let mut body = Vec::with_capacity(8 + rc_bytes.len() + compressed_blob.len());
     body.put_u32(rc_bytes.len() as u32);
     body.put_u32(uncompressed_len);
     body.extend_from_slice(&rc_bytes);
     body.extend_from_slice(&compressed_blob);
-    Ok((CODEC_ZSTD, body))
+    Ok((if v2 { CODEC_ZSTD_V2 } else { CODEC_ZSTD }, body))
 }
 
 /// Encode a complete set of region chunks into a legacy Pump v2 file byte buffer.
@@ -1607,8 +2191,10 @@ impl<'a> StreamCursor<'a> {
 }
 
 struct ColumnDecoder<'a> {
+    v2: bool,
     fields: BTreeMap<&'a [u8], StreamCursor<'a>>,
     strings: Vec<&'a [u8]>,
+    bdict: Vec<u32>,
     rc: RangeDecoder<'a>,
     literals_u8: StreamCursor<'a>,
     literals_u16: StreamCursor<'a>,
@@ -1968,6 +2554,9 @@ impl<'a> ColumnDecoder<'a> {
 
     #[expect(clippy::too_many_lines)]
     fn decode_block_indices(&mut self, palette_len: usize) -> io::Result<[u16; 4096]> {
+        if self.v2 {
+            return self.decode_block_indices_v2(palette_len);
+        }
         let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
         let mut vals = [0u16; 4096];
         let mut is_lit = [0u8; 4096];
@@ -2127,6 +2716,258 @@ impl<'a> ColumnDecoder<'a> {
         Ok(vals)
     }
 
+    #[expect(clippy::too_many_lines)]
+    fn decode_block_indices_v2(&mut self, palette_len: usize) -> io::Result<[u16; 4096]> {
+        let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+        let mut vals = [0u16; 4096];
+        let mut is_lit = [0u8; 4096];
+        let mut last_after_d = [u16::MAX; 256];
+        let mut last_after_l = [u16::MAX; 256];
+        let mut run = 0u32;
+        let mut prev_rank_nz = 0usize;
+
+        for i in 0..4096 {
+            let x = i & 15;
+            let z = (i >> 4) & 15;
+            let y = i >> 8;
+            let l = if x > 0 { i32::from(vals[i - 1]) } else { -1 };
+            let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
+            let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
+            let pl = if x > 0 { usize::from(is_lit[i - 1]) } else { 0 };
+            let pz = if z > 0 {
+                usize::from(is_lit[i - 16])
+            } else {
+                0
+            };
+            let py = if y > 0 {
+                usize::from(is_lit[i - 256])
+            } else {
+                0
+            };
+            let sub = pl | (pz << 1) | (py << 2);
+
+            let v_opt: Option<i32> = if l == b && l == d {
+                let rb = match run {
+                    0 => 0,
+                    1 => 1,
+                    2..=7 => 2,
+                    _ => 3,
+                };
+                let sym = self.rc.decode(sub | (rb << 3));
+                if sym == 0 {
+                    run += 1;
+                    Some(l)
+                } else {
+                    is_lit[i] = 1;
+                    run = 0;
+                    None
+                }
+            } else if l == b {
+                run = 0;
+                match self.rc.decode(32 + sub) {
+                    0 => Some(l),
+                    1 => Some(d),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            } else if l == d {
+                run = 0;
+                match self.rc.decode(40 + sub) {
+                    0 => Some(l),
+                    1 => Some(b),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            } else if b == d {
+                run = 0;
+                match self.rc.decode(48 + sub) {
+                    0 => Some(l),
+                    1 => Some(b),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            } else {
+                run = 0;
+                match self.rc.decode(56 + sub) {
+                    0 => Some(l),
+                    1 => Some(b),
+                    2 => Some(d),
+                    _ => {
+                        is_lit[i] = 1;
+                        None
+                    }
+                }
+            };
+
+            vals[i] = if let Some(v) = v_opt {
+                if v < 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "predicted missing boundary voxel",
+                    ));
+                }
+                v as u16
+            } else {
+                let mut cands = [0u16; 8];
+                let mut nc = 0usize;
+                let mut push_cand = |cand: i32| {
+                    if cand < 0 || cand == l || cand == b || cand == d || nc >= 8 {
+                        return;
+                    }
+                    let cu = cand as u16;
+                    if cands[..nc].contains(&cu) {
+                        return;
+                    }
+                    cands[nc] = cu;
+                    nc += 1;
+                };
+                if y > 0 && x < 15 {
+                    push_cand(i32::from(vals[i - 256 + 1]));
+                }
+                if y > 0 && z < 15 {
+                    push_cand(i32::from(vals[i - 256 + 16]));
+                }
+                if z > 0 && x < 15 {
+                    push_cand(i32::from(vals[i - 16 + 1]));
+                }
+                if z > 0 && x > 0 {
+                    push_cand(i32::from(vals[i - 16 - 1]));
+                }
+                if y > 0 && x > 0 {
+                    push_cand(i32::from(vals[i - 256 - 1]));
+                }
+                if y > 0 && z > 0 {
+                    push_cand(i32::from(vals[i - 256 - 16]));
+                }
+                if d >= 0 && (d as usize) < 256 {
+                    let md = last_after_d[d as usize];
+                    if md != u16::MAX {
+                        push_cand(i32::from(md));
+                    }
+                }
+                if l >= 0 && (l as usize) < 256 {
+                    let ml = last_after_l[l as usize];
+                    if ml != u16::MAX {
+                        push_cand(i32::from(ml));
+                    }
+                }
+
+                let mut sec_val: Option<u16> = None;
+                if nc > 0 {
+                    let sec_ctx = V2_CTX_SEC_HIT + (sub & 7) + usize::from(nc >= 3) * 8;
+                    if self.rc.decode(sec_ctx) == 0 {
+                        let hi = if nc == 1 {
+                            0
+                        } else if nc == 2 {
+                            self.rc.decode(V2_CTX_SEC_2 + prev_rank_nz)
+                        } else if nc == 3 {
+                            self.rc.decode(V2_CTX_SEC_3 + prev_rank_nz)
+                        } else if nc == 4 {
+                            self.rc.decode(V2_CTX_SEC_4 + prev_rank_nz)
+                        } else {
+                            self.rc.decode(V2_CTX_SEC_8 + (nc - 5))
+                        };
+                        if hi >= nc {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "secondary candidate index out of range",
+                            ));
+                        }
+                        sec_val = Some(cands[hi]);
+                    }
+                }
+
+                if let Some(val) = sec_val {
+                    if let Some(pos) = mtf.iter().position(|&item| item == val)
+                        && pos > 0
+                    {
+                        mtf.copy_within(0..pos, 1);
+                        mtf[0] = val;
+                    }
+                    val
+                } else {
+                    let mut avail = 0usize;
+                    for &item in &mtf {
+                        let it = i32::from(item);
+                        if it != l && it != b && it != d && !cands[..nc].contains(&item) {
+                            avail += 1;
+                        }
+                    }
+                    if avail == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "no available MTF literal symbol",
+                        ));
+                    }
+                    let adj_rank = if avail == 1 {
+                        0
+                    } else if palette_len <= 256 {
+                        let r = if avail == 2 {
+                            self.rc.decode(V2_CTX_LIT2 + prev_rank_nz)
+                        } else if avail == 3 {
+                            self.rc.decode(V2_CTX_LIT3 + prev_rank_nz)
+                        } else if avail == 4 {
+                            self.rc.decode(V2_CTX_LIT4 + prev_rank_nz)
+                        } else if avail <= 8 {
+                            self.rc.decode(V2_CTX_LIT8 + prev_rank_nz)
+                        } else {
+                            let sym = self.rc.decode(V2_CTX_LIT16 + prev_rank_nz);
+                            if sym < 15 {
+                                sym
+                            } else {
+                                usize::from(self.literals_u8.take_u8()?)
+                            }
+                        };
+                        prev_rank_nz = usize::from(r != 0);
+                        r
+                    } else {
+                        let b_bytes = self.literals_u16.take(2)?;
+                        usize::from(u16::from_le_bytes([b_bytes[0], b_bytes[1]]))
+                    };
+                    if adj_rank >= avail {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "MTF literal rank out of range",
+                        ));
+                    }
+                    let mut rank = 0usize;
+                    let mut seen = 0usize;
+                    for (pos, &item) in mtf.iter().enumerate() {
+                        let it = i32::from(item);
+                        if it == l || it == b || it == d || cands[..nc].contains(&item) {
+                            continue;
+                        }
+                        if seen == adj_rank {
+                            rank = pos;
+                            break;
+                        }
+                        seen += 1;
+                    }
+                    let val = mtf[rank];
+                    if rank > 0 {
+                        mtf.copy_within(0..rank, 1);
+                        mtf[0] = val;
+                    }
+                    val
+                }
+            };
+            if d >= 0 && (d as usize) < 256 && i32::from(vals[i]) != d {
+                last_after_d[d as usize] = vals[i];
+            }
+            if l >= 0 && (l as usize) < 256 && i32::from(vals[i]) != l {
+                last_after_l[l as usize] = vals[i];
+            }
+        }
+
+        Ok(vals)
+    }
+
     fn decode_light(&mut self, cn: &[u8], cp: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         let mode = self
             .light_flags
@@ -2150,6 +2991,154 @@ impl<'a> ColumnDecoder<'a> {
         self.decode_light_body(mode, cn, out)
     }
 
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn decode_light_bytes_v2(
+        &mut self,
+        cn: &[u8],
+        vals: Option<&[u8; 4096]>,
+        plen: usize,
+        ws: Option<&[u16; 256]>,
+        min_y: i32,
+        sec_y0: i32,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let mode = self
+            .light_flags
+            .get_mut(cn)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing light flags"))?
+            .take_u8()?;
+        if mode != 3 {
+            return self.decode_light_body(mode, cn, out);
+        }
+        let Some(vals) = vals.filter(|_| (1..=256).contains(&plen)) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "palette-guided light without palette",
+            ));
+        };
+        let mask_bytes = plen.div_ceil(4);
+        let raw_mask = self
+            .light_flags
+            .get_mut(cn)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing light mask"))?
+            .take(mask_bytes)?;
+        let mut pcode = [0u8; 256];
+        for p in 0..plen {
+            pcode[p] = (raw_mask[p >> 2] >> ((p & 3) * 2)) & 3;
+        }
+        let is_sky = cn == b"SkyLight";
+        let sky = usize::from(is_sky);
+        let mut nibs = [0u8; 4096];
+        let mut zero_run = 0u32;
+        for step in 0..4096 {
+            let y_scan = step >> 8;
+            let y = if is_sky { 15 - y_scan } else { y_scan };
+            let z = (step >> 4) & 15;
+            let x = step & 15;
+            let i = (y << 8) | (z << 4) | x;
+            let pc = pcode[usize::from(vals[i])];
+            if pc == 1 {
+                nibs[i] = 0;
+                continue;
+            }
+            if pc == 2 {
+                nibs[i] = 15;
+                continue;
+            }
+            let above_ws = is_sky
+                && ws.is_some_and(|w| sec_y0 + (y as i32) >= min_y + i32::from(w[(z << 4) | x]));
+
+            let (l, l_open) = if x > 0 {
+                (nibs[i - 1], pcode[usize::from(vals[i - 1])] != 1)
+            } else {
+                (0, false)
+            };
+            let (b, b_open) = if z > 0 {
+                (nibs[i - 16], pcode[usize::from(vals[i - 16])] != 1)
+            } else {
+                (0, false)
+            };
+            let (d, d_open) = if y_scan > 0 {
+                let di = if is_sky { i + 256 } else { i - 256 };
+                (nibs[di], pcode[usize::from(vals[di])] != 1)
+            } else {
+                (0, false)
+            };
+
+            let (pred, all_eq) = if above_ws {
+                (15u8, 1usize)
+            } else {
+                let open_cnt = usize::from(l_open) + usize::from(b_open) + usize::from(d_open);
+                if open_cnt == 0 {
+                    (0u8, 1usize)
+                } else {
+                    let mut first_v = 0u8;
+                    let mut same = true;
+                    let mut max_v = 0u8;
+                    let mut have = false;
+                    for (val, open) in [(l, l_open), (b, b_open), (d, d_open)] {
+                        if open {
+                            if !have {
+                                first_v = val;
+                                have = true;
+                            } else if val != first_v {
+                                same = false;
+                            }
+                            if val > max_v {
+                                max_v = val;
+                            }
+                        }
+                    }
+                    let all_eq = usize::from(same);
+                    let pred = if same {
+                        first_v
+                    } else if is_sky {
+                        if d_open && d == 15 {
+                            15
+                        } else if d_open && ((l_open && d == l) || (b_open && d == b)) {
+                            d
+                        } else {
+                            max_v.saturating_sub(1)
+                        }
+                    } else {
+                        max_v.saturating_sub(1)
+                    };
+                    (pred, all_eq)
+                }
+            };
+            let rb = match zero_run {
+                0 => 0,
+                1..=3 => 1,
+                4..=15 => 2,
+                _ => 3,
+            };
+            let zctx = if above_ws {
+                V2_CTX_LIGHT_WS_ZERO + rb
+            } else {
+                let extreme = usize::from(pred == 0 || pred == 15);
+                V2_CTX_LIGHT_ZERO + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb
+            };
+            let delta = if self.rc.decode(zctx) == 0 {
+                zero_run += 1;
+                0u8
+            } else {
+                zero_run = 0;
+                let nzctx = if above_ws {
+                    V2_CTX_LIGHT_WS_NZ
+                } else {
+                    V2_CTX_LIGHT_NZ + (sky << 1) + all_eq
+                };
+                (self.rc.decode(nzctx) + 1) as u8
+            };
+            nibs[i] = pred.wrapping_add(delta) & 0xF;
+        }
+        out.reserve(2048);
+        for bi in 0..2048 {
+            out.push(nibs[bi * 2] | (nibs[bi * 2 + 1] << 4));
+        }
+        Ok(())
+    }
+
     fn decode_light_body(&mut self, mode: u8, cn: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         match mode {
             1 => {
@@ -2164,6 +3153,16 @@ impl<'a> ColumnDecoder<'a> {
             0 => {
                 let mut nibs = [0u8; 4096];
                 let sky = usize::from(cn == b"SkyLight");
+                let zero_base = if self.v2 {
+                    V2_CTX_LIGHT_ZERO
+                } else {
+                    CTX_LIGHT_ZERO_BASE
+                };
+                let nz_base = if self.v2 {
+                    V2_CTX_LIGHT_NZ
+                } else {
+                    CTX_LIGHT_NZ_BASE
+                };
                 let mut zero_run = 0u32;
                 for step in 0..4096 {
                     let y_scan = step >> 8;
@@ -2207,14 +3206,13 @@ impl<'a> ColumnDecoder<'a> {
                         _ => 3,
                     };
                     let extreme = usize::from(pred == 0 || pred == 15);
-                    let zctx =
-                        CTX_LIGHT_ZERO_BASE + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb;
+                    let zctx = zero_base + (sky << 4) + (all_eq << 3) + (extreme << 2) + rb;
                     let delta = if self.rc.decode(zctx) == 0 {
                         zero_run += 1;
                         0u8
                     } else {
                         zero_run = 0;
-                        (self.rc.decode(CTX_LIGHT_NZ_BASE + (sky << 1) + all_eq) + 1) as u8
+                        (self.rc.decode(nz_base + (sky << 1) + all_eq) + 1) as u8
                     };
                     nibs[i] = pred.wrapping_add(delta) & 0xF;
                 }
@@ -2231,11 +3229,24 @@ impl<'a> ColumnDecoder<'a> {
         }
     }
 
+    fn take_bdict_state(&mut self, key: &[u8]) -> io::Result<u32> {
+        let cursor = self
+            .fields
+            .get_mut(key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing bdict field"))?;
+        let idx = read_varint_u32(cursor.data, &mut cursor.pos)? as usize;
+        self.bdict
+            .get(idx)
+            .copied()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bdict index out of range"))
+    }
+
     #[expect(clippy::too_many_lines)]
     fn decode_chunk_pchk(&mut self) -> io::Result<Bytes> {
         let mut out = Vec::with_capacity(16 * 1024);
         out.extend_from_slice(b"PCHK");
         let hdr = self.take_field(b"pchk/hdr", 27)?;
+        let min_y = i32::from_be_bytes([hdr[13], hdr[14], hdr[15], hdr[16]]);
         let flags = hdr[18];
         out.extend_from_slice(hdr);
         let hm_specs: [(u8, &[u8]); 3] = [
@@ -2244,6 +3255,7 @@ impl<'a> ColumnDecoder<'a> {
             (8, b"MOTION_BLOCKING_NO_LEAVES"),
         ];
         let mut base_vals: Option<[u16; 256]> = None;
+        let mut world_surface_for_light: Option<[u16; 256]> = None;
         for (bit, name) in hm_specs {
             if (flags & bit) == 0 {
                 continue;
@@ -2286,27 +3298,59 @@ impl<'a> ColumnDecoder<'a> {
                     "invalid pchk hm mode",
                 ));
             }
+            if bit == 2 {
+                world_surface_for_light = Some(vals);
+            }
             pack_longs_raw(&vals, 9, &mut out);
         }
         let sc_b = self.take_field(b"pchk/sc", 2)?;
         let sc = usize::from(u16::from_be_bytes([sc_b[0], sc_b[1]]));
         out.extend_from_slice(sc_b);
-        for _ in 0..sc {
+        let mut indices = [0u8; 4096];
+        for sec_idx in 0..sc {
             let bmode = self.take_field_u8(b"pchk/bmode")?;
             out.push(bmode);
             let bw = if matches!(bmode, 3..=5) { 4 } else { 2 };
+            let mut light_plen = 0usize;
             match bmode {
-                0 | 3 => out.extend_from_slice(self.take_field(b"pchk/bhom", bw)?),
+                0 | 3 => {
+                    if self.v2 {
+                        let state_id = self.take_bdict_state(b"pchk/bhom")?;
+                        if bw == 4 {
+                            out.put_u32(state_id);
+                        } else {
+                            out.put_u16(state_id as u16);
+                        }
+                        indices.fill(0);
+                        light_plen = 1;
+                    } else {
+                        out.extend_from_slice(self.take_field(b"pchk/bhom", bw)?);
+                    }
+                }
                 1 | 4 => {
                     let plen_b = self.take_field(b"pchk/bplen", 2)?;
                     let plen = usize::from(u16::from_be_bytes([plen_b[0], plen_b[1]]));
                     out.extend_from_slice(plen_b);
                     let exact = self.take_field_u8(b"pchk/bcexact")? != 0;
-                    let pal_b = self.take_field(
-                        b"pchk/bpal",
-                        if exact { plen * bw } else { plen * (bw + 2) },
-                    )?;
-                    let mut indices = [0u8; 4096];
+                    let mut v2_pal_ids = [0u32; 256];
+                    let pal_b = if exact && self.v2 {
+                        if plen > 256 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid pchk palette length",
+                            ));
+                        }
+                        for slot in v2_pal_ids.iter_mut().take(plen) {
+                            *slot = self.take_bdict_state(b"pchk/bpal")?;
+                        }
+                        &[][..]
+                    } else {
+                        self.take_field(
+                            b"pchk/bpal",
+                            if exact { plen * bw } else { plen * (bw + 2) },
+                        )?
+                    };
+                    indices.fill(0);
                     if plen > 1 {
                         if self.block_meta.take_u8()? != 2 {
                             return Err(io::Error::new(
@@ -2325,9 +3369,18 @@ impl<'a> ColumnDecoder<'a> {
                             hist[usize::from(idx)] += 1;
                         }
                         for (k, c) in hist.iter().take(plen).enumerate() {
-                            out.extend_from_slice(&pal_b[k * bw..(k + 1) * bw]);
+                            if self.v2 {
+                                if bw == 4 {
+                                    out.put_u32(v2_pal_ids[k]);
+                                } else {
+                                    out.put_u16(v2_pal_ids[k] as u16);
+                                }
+                            } else {
+                                out.extend_from_slice(&pal_b[k * bw..(k + 1) * bw]);
+                            }
                             out.put_u16(*c);
                         }
+                        light_plen = plen;
                     } else {
                         out.extend_from_slice(pal_b);
                     }
@@ -2374,11 +3427,38 @@ impl<'a> ColumnDecoder<'a> {
             }
             let lf = self.take_field_u8(b"pchk/lflags")?;
             out.push(lf);
+            let sec_y0 = min_y + (sec_idx as i32) * 16;
             if (lf & 1) != 0 {
-                self.decode_light_bytes(b"BlockLight", &mut out)?;
+                if self.v2 {
+                    let vals_opt = (light_plen > 0).then_some(&indices);
+                    self.decode_light_bytes_v2(
+                        b"BlockLight",
+                        vals_opt,
+                        light_plen,
+                        None,
+                        min_y,
+                        sec_y0,
+                        &mut out,
+                    )?;
+                } else {
+                    self.decode_light_bytes(b"BlockLight", &mut out)?;
+                }
             }
             if (lf & 2) != 0 {
-                self.decode_light_bytes(b"SkyLight", &mut out)?;
+                if self.v2 {
+                    let vals_opt = (light_plen > 0).then_some(&indices);
+                    self.decode_light_bytes_v2(
+                        b"SkyLight",
+                        vals_opt,
+                        light_plen,
+                        world_surface_for_light.as_ref(),
+                        min_y,
+                        sec_y0,
+                        &mut out,
+                    )?;
+                } else {
+                    self.decode_light_bytes(b"SkyLight", &mut out)?;
+                }
             }
         }
         let tc = self
@@ -2465,9 +3545,12 @@ fn decode_chunk_bundle(
     let rc_bytes = &body[8..rc_end];
     let compressed_blob = &body[rc_end..];
 
+    let v2 = codec == CODEC_ZSTD_V2;
     let blob = match codec {
-        CODEC_ZSTD => zrip::decompress_with_limit(compressed_blob, uncompressed_len)
-            .map_err(|e| ChunkReadingError::IoError(io::Error::other(e)))?,
+        CODEC_ZSTD | CODEC_ZSTD_V2 => {
+            zrip::decompress_with_limit(compressed_blob, uncompressed_len)
+                .map_err(|e| ChunkReadingError::IoError(io::Error::other(e)))?
+        }
         CODEC_DEFLATE => {
             let decoder = DeflateDecoder::new(compressed_blob);
             let mut buf = Vec::with_capacity(uncompressed_len.min(1024 * 1024));
@@ -2560,10 +3643,28 @@ fn decode_chunk_bundle(
         fields.insert(key, StreamCursor::new(val));
     }
 
+    let mut bdict = Vec::new();
+    if v2 && let Some(mut dict_cur) = fields.remove(b"pchk/bdict".as_slice()) {
+        let count = read_varint_u32(dict_cur.data, &mut dict_cur.pos)
+            .map_err(ChunkReadingError::IoError)? as usize;
+        if count > 1_048_576 {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        bdict.reserve(count);
+        for _ in 0..count {
+            bdict.push(
+                read_varint_u32(dict_cur.data, &mut dict_cur.pos)
+                    .map_err(ChunkReadingError::IoError)?,
+            );
+        }
+    }
+
     let mut decoder = ColumnDecoder {
+        v2,
         fields,
         strings,
-        rc: RangeDecoder::new(rc_bytes),
+        bdict,
+        rc: RangeDecoder::new(rc_bytes, v2),
         literals_u8: StreamCursor::new(literals_u8),
         literals_u16: StreamCursor::new(literals_u16),
         block_meta: StreamCursor::new(block_meta),
@@ -2606,4 +3707,206 @@ fn decode_chunk_bundle(
     }
 
     Ok(chunks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[expect(clippy::too_many_lines)]
+    fn build_synthetic_pchk(chunk_x: i32, chunk_z: i32, wide_states: bool) -> Bytes {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"PCHK");
+        out.put_u8(1); // version
+        out.put_i32(4325); // data_version
+        out.put_i32(chunk_x);
+        out.put_i32(chunk_z);
+        out.put_i32(-64); // min_y
+        out.put_u8(9); // ChunkStatus::Full
+        out.put_u8(0x01 | 0x02 | 0x04); // light_correct + WORLD_SURFACE + MOTION_BLOCKING
+        out.put_u64(42); // inhabited_time
+
+        // WORLD_SURFACE & MOTION_BLOCKING heightmaps (9-bit packed, 37 i64s = 296 bytes each)
+        let mut ws = [0u16; 256];
+        for (i, slot) in ws.iter_mut().enumerate() {
+            let x = i & 15;
+            let z = i >> 4;
+            *slot = (70 + ((x + z) & 7)) as u16;
+        }
+        pack_longs_raw(&ws, 9, &mut out);
+        pack_longs_raw(&ws, 9, &mut out);
+
+        // 3 sections: homogeneous, heterogeneous with 5 entries + mixed/const light, homogeneous air
+        out.put_u16(3);
+
+        // Section 0: homogeneous stone (or wide modded state)
+        if wide_states {
+            out.put_u8(3);
+            out.put_u32(70_000 + (chunk_x.unsigned_abs() & 3));
+        } else {
+            out.put_u8(0);
+            out.put_u16(1);
+        }
+        out.put_u8(0); // biome homogeneous
+        out.put_u8(1); // plains
+        out.put_u8(0); // no light
+
+        // Section 1: heterogeneous with diagonal slope + cave + sky/block light
+        let pal: [u32; 5] = if wide_states {
+            [0, 1, 9, 70_123, 81_999]
+        } else {
+            [0, 1, 9, 10, 34]
+        };
+        let mut indices = [0u8; 4096];
+        let mut hist = [0u16; 5];
+        for y in 0usize..16 {
+            for z in 0usize..16 {
+                for x in 0usize..16 {
+                    let i = (y << 8) | (z << 4) | x;
+                    let idx = if y < 6 + ((x + z) >> 3) {
+                        if (x ^ z ^ y).trailing_zeros() >= 3 {
+                            3
+                        } else {
+                            1
+                        }
+                    } else if y == 6 + ((x + z) >> 3) {
+                        2
+                    } else if y == 7 && x == 8 && z == 8 {
+                        4
+                    } else {
+                        0
+                    };
+                    indices[i] = idx as u8;
+                    hist[idx] += 1;
+                }
+            }
+        }
+        out.put_u8(if wide_states { 4 } else { 1 });
+        out.put_u16(5);
+        for (k, &state) in pal.iter().enumerate() {
+            if wide_states {
+                out.put_u32(state);
+            } else {
+                out.put_u16(state as u16);
+            }
+            out.put_u16(hist[k]);
+        }
+        out.extend_from_slice(&indices);
+        out.put_u8(0); // biome homogeneous
+        out.put_u8(1);
+        out.put_u8(3); // both BlockLight and SkyLight
+        let mut block_light = [0u8; 2048];
+        let mut sky_light = [0u8; 2048];
+        for i in 0..4096 {
+            let bl = if indices[i] == 0 {
+                let x = i & 15;
+                let z = (i >> 4) & 15;
+                let y = i >> 8;
+                let dist = x.abs_diff(8) + z.abs_diff(8) + y.abs_diff(7);
+                14u8.saturating_sub(dist as u8)
+            } else if indices[i] == 4 {
+                15
+            } else {
+                0
+            };
+            let sl = if indices[i] == 0 { 15 } else { 0 };
+            if (i & 1) == 0 {
+                block_light[i >> 1] |= bl;
+                sky_light[i >> 1] |= sl;
+            } else {
+                block_light[i >> 1] |= bl << 4;
+                sky_light[i >> 1] |= sl << 4;
+            }
+        }
+        out.extend_from_slice(&block_light);
+        out.extend_from_slice(&sky_light);
+
+        // Section 2: homogeneous air with uniform sky light 15
+        out.put_u8(0);
+        out.put_u16(0);
+        out.put_u8(0);
+        out.put_u8(1);
+        out.put_u8(2);
+        out.extend_from_slice(&[0xFF; 2048]);
+
+        // Tail: 0 block ticks, 0 fluid ticks, 0 block entities
+        out.put_u32(0);
+        out.put_u32(0);
+        out.put_u32(0);
+        out.into()
+    }
+
+    #[test]
+    fn codec_v2_and_v1_lossless_roundtrip_pchk_narrow_and_wide() {
+        let chunks = vec![
+            V2Chunk {
+                index: 0,
+                timestamp: 1001,
+                payload: build_synthetic_pchk(0, 0, false),
+            },
+            V2Chunk {
+                index: 1,
+                timestamp: 1002,
+                payload: build_synthetic_pchk(1, 0, true),
+            },
+            V2Chunk {
+                index: 33,
+                timestamp: 1003,
+                payload: build_synthetic_pchk(1, 1, true),
+            },
+        ];
+
+        // V2 codec round-trip
+        let (codec_v2, body_v2) = encode_chunk_bundle_version(&chunks, true).unwrap();
+        assert_eq!(codec_v2, CODEC_ZSTD_V2);
+        let decoded_v2 = decode_chunk_bundle(chunks.len(), codec_v2, &body_v2).unwrap();
+        assert_eq!(decoded_v2.len(), chunks.len());
+        for (orig, dec) in chunks.iter().zip(&decoded_v2) {
+            assert_eq!(orig.index, dec.index);
+            assert_eq!(orig.timestamp, dec.timestamp);
+            assert_eq!(orig.payload, dec.payload);
+        }
+
+        // Legacy V1 codec decode compatibility
+        let (codec_v1, body_v1) = encode_chunk_bundle_version(&chunks, false).unwrap();
+        assert_eq!(codec_v1, CODEC_ZSTD);
+        let decoded_v1 = decode_chunk_bundle(chunks.len(), codec_v1, &body_v1).unwrap();
+        assert_eq!(decoded_v1.len(), chunks.len());
+        for (orig, dec) in chunks.iter().zip(&decoded_v1) {
+            assert_eq!(orig.payload, dec.payload);
+        }
+        assert!(
+            body_v2.len() < body_v1.len(),
+            "expected v2 ({} B) to compress smaller than v1 ({} B)",
+            body_v2.len(),
+            body_v1.len()
+        );
+    }
+
+    #[test]
+    fn chunk_modified_since_gen_tracks_mutations_and_disk_loads() {
+        use crate::chunk::{ChunkData, io::Dirtiable};
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let fresh = ChunkData::empty(0, 0);
+        assert!(!fresh.is_modified_since_gen());
+
+        // Block mutation flips modified_since_gen.
+        let _ = fresh.set_block_absolute_y(0, 64, 0, Block::STONE.default_state.id);
+        assert!(fresh.is_modified_since_gen());
+
+        // Clearing dirty does not clear modified_since_gen.
+        fresh.mark_dirty(false);
+        assert!(!fresh.is_dirty());
+        assert!(fresh.is_modified_since_gen());
+
+        // Chunks decoded from disk always start materialized (modified_since_gen = true).
+        let bytes = fresh.internal_to_pump_bytes();
+        let reloaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).unwrap();
+        assert!(reloaded.is_modified_since_gen());
+
+        // Default config keeps untouched-chunk elision disabled.
+        assert!(!pumpkin_config::world::LevelConfig::default().elide_untouched_chunks);
+    }
 }

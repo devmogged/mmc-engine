@@ -21,6 +21,11 @@ pub struct LevelConfig {
     /// Configuration for server-driven distant terrain LOD streaming (up to 2,048 chunks).
     #[serde(default)]
     pub distant_lod: DistantLodConfig,
+    /// Skip writing newly generated chunks that have never been modified by players or gameplay.
+    /// Off by default so explored and pregenerated worlds remain fully materialized on disk.
+    /// Any modified chunk is always saved as a complete materialized chunk.
+    #[serde(default)]
+    pub elide_untouched_chunks: bool,
     // TODO: More options
 }
 
@@ -224,6 +229,7 @@ impl Default for LevelConfig {
             autosave_ticks: default_autosave_ticks(),
             entity_islands: EntityIslandsConfig::default(),
             distant_lod: DistantLodConfig::default(),
+            elide_untouched_chunks: false,
         }
     }
 }
