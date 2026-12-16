@@ -126,12 +126,15 @@ impl DynamicRegistryManager {
         let mut synced_order = Vec::new();
 
         let base_regs = pumpkin_data::registry::Registry::get_synced(version);
-        for reg in base_regs {
+        for mut reg in base_regs {
             let reg_id = if reg.registry_id.contains(':') {
                 reg.registry_id.clone()
             } else {
                 format!("minecraft:{}", reg.registry_id)
             };
+            if reg_id == BIOME_REGISTRY {
+                strip_biome_server_fields(&mut reg.registry_entries);
+            }
             let dyn_reg = Arc::new(DynamicRegistry::new(reg_id.clone(), reg.registry_entries));
             registries.insert(reg_id.clone(), dyn_reg);
             synced_order.push(reg_id);
@@ -196,10 +199,13 @@ impl DynamicRegistryManager {
                 continue;
             }
             if let Some(existing) = reg_guard.get_mut(&reg_id) {
-                let merged = super::dynamic_registry_loader::merge_dynamic_registry_entries(
+                let mut merged = super::dynamic_registry_loader::merge_dynamic_registry_entries(
                     &existing.entries,
                     custom_entries,
                 );
+                if reg_id == BIOME_REGISTRY {
+                    strip_biome_server_fields(&mut merged);
+                }
                 *existing = Arc::new(DynamicRegistry::new(reg_id.clone(), merged));
             } else {
                 let mut entries: Vec<RegistryEntryData> = custom_entries
@@ -328,6 +334,14 @@ impl DynamicRegistryManager {
 
     #[must_use]
     pub fn get_synced_registries(&self) -> Vec<Registry> {
+        self.get_synced_registries_for_known_packs(false)
+    }
+
+    #[must_use]
+    pub fn get_synced_registries_for_known_packs(
+        &self,
+        client_knows_vanilla_core: bool,
+    ) -> Vec<Registry> {
         let order_guard = self
             .synced_order
             .read()
@@ -358,7 +372,46 @@ impl DynamicRegistryManager {
                 });
             }
         }
+        if client_knows_vanilla_core {
+            for registry in &mut result {
+                let Some(base_reg) = self.base_registries.get(&registry.registry_id) else {
+                    continue;
+                };
+                for entry in &mut registry.registry_entries {
+                    if entry.data.is_some()
+                        && base_reg.get_entry_data(&entry.entry_id) == entry.data.as_deref()
+                    {
+                        entry.data = None;
+                    }
+                }
+            }
+        }
         result
+    }
+}
+
+/// Strips server-only worldgen fields (`carvers`, `features`, `spawners`, `spawn_costs`) from
+/// synced `minecraft:worldgen/biome` NBT entries, matching vanilla `Biome.NETWORK_CODEC`.
+fn strip_biome_server_fields(entries: &mut [RegistryEntryData]) {
+    const SERVER_ONLY_FIELDS: [&str; 4] = ["carvers", "features", "spawners", "spawn_costs"];
+    for entry in entries {
+        let Some(data) = &entry.data else {
+            continue;
+        };
+        let Ok(mut nbt) = Nbt::read_unnamed(&mut NbtReadHelperJava::new(NbtStreamReader(
+            &mut std::io::Cursor::new(data.as_ref()),
+        ))) else {
+            continue;
+        };
+        let mut changed = false;
+        for field in SERVER_ONLY_FIELDS {
+            if nbt.root_tag.remove(field).is_some() {
+                changed = true;
+            }
+        }
+        if changed {
+            entry.data = Some(nbt.write_unnamed().to_vec().into_boxed_slice());
+        }
     }
 }
 

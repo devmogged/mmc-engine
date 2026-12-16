@@ -1113,7 +1113,17 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_all_synced_registries(&self) -> Vec<pumpkin_data::registry::Registry> {
-        let mut registries = self.dynamic_registry_manager.get_synced_registries();
+        self.get_all_synced_registries_for_known_packs(false)
+    }
+
+    #[must_use]
+    pub fn get_all_synced_registries_for_known_packs(
+        &self,
+        client_knows_vanilla_core: bool,
+    ) -> Vec<pumpkin_data::registry::Registry> {
+        let mut registries = self
+            .dynamic_registry_manager
+            .get_synced_registries_for_known_packs(client_knows_vanilla_core);
         if let Some(test_instances) = registries
             .iter_mut()
             .find(|registry| registry.registry_id == "minecraft:test_instance")

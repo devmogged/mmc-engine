@@ -681,7 +681,15 @@ impl PendingConnection {
                 }
             }
             id if id == SKnownPacks::to_id(version) => {
-                self.handle_known_packs(server).await;
+                let version_str = CURRENT_MC_VERSION.to_string();
+                let knows_vanilla_core = SKnownPacks::read(&mut payload, &version).is_ok_and(|p| {
+                    p.known_packs.iter().any(|pack| {
+                        pack.namespace == "minecraft"
+                            && pack.id == "core"
+                            && pack.version == version_str
+                    })
+                });
+                self.handle_known_packs(server, knows_vanilla_core).await;
                 Ok(None)
             }
             id if id == SKeepAlive::to_id(version) => {
