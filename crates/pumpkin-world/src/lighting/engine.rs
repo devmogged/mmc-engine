@@ -524,11 +524,25 @@ impl<P: LightProvider> LightPropagator<P> {
                             else {
                                 continue;
                             };
-                            let current_light = light_sec.get(p_lx, p_ly, p_lz);
+                            let p_idx = (p_ly << 8) | (p_lz << 4) | p_lx;
+                            let current_light = match light_sec {
+                                LightContainer::Empty(v) | LightContainer::Uniform(v) => *v,
+                                LightContainer::Full(data) => {
+                                    LightContainer::get_nibble_raw(data, p_idx)
+                                }
+                            };
                             if current_light <= 1 {
                                 continue;
                             }
+                            if let Some(u) = light_sec.uniform_value()
+                                && u >= current_light
+                            {
+                                continue;
+                            }
+                            let data = light_sec.as_full_mut();
                             let block_sec = c.flat_block_map.section_ref(section_idx);
+                            let is_air_sec =
+                                matches!(block_sec, None | Some(GenerationSection::Air));
                             let p_bit = self.visited.bit_index_in_bounds(px, py, pz);
                             let skip = entry.skip_direction;
                             let neighbors = [
@@ -540,6 +554,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly - 1,
                                     p_lz,
+                                    p_idx - 256,
                                     p_bit - stride_y,
                                 ),
                                 (
@@ -550,6 +565,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly + 1,
                                     p_lz,
+                                    p_idx + 256,
                                     p_bit + stride_y,
                                 ),
                                 (
@@ -560,6 +576,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly,
                                     p_lz - 1,
+                                    p_idx - 16,
                                     p_bit - stride_z,
                                 ),
                                 (
@@ -570,6 +587,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly,
                                     p_lz + 1,
+                                    p_idx + 16,
                                     p_bit + stride_z,
                                 ),
                                 (
@@ -580,6 +598,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx - 1,
                                     p_ly,
                                     p_lz,
+                                    p_idx - 1,
                                     p_bit - 1,
                                 ),
                                 (
@@ -590,41 +609,68 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx + 1,
                                     p_ly,
                                     p_lz,
+                                    p_idx + 1,
                                     p_bit + 1,
                                 ),
                             ];
-                            for (dir, nx, ny, nz, n_lx, n_ly, n_lz, bit_idx) in neighbors {
-                                if skip == Some(dir) || self.visited.is_visited_idx(bit_idx) {
-                                    continue;
-                                }
-                                let max_possible =
-                                    if current_light == 15 && dir == BlockDirection::Down {
-                                        15
-                                    } else {
-                                        current_light - 1
-                                    };
-                                let neighbor_light = light_sec.get(n_lx, n_ly, n_lz);
-                                if neighbor_light >= max_possible {
-                                    continue;
-                                }
-                                let opacity = match block_sec {
-                                    None | Some(GenerationSection::Air) => 0,
-                                    Some(sec) => {
-                                        light_opacity(opacity_table, sec.get(n_lx, n_ly, n_lz))
+                            if is_air_sec {
+                                for (dir, nx, ny, nz, _, _, _, n_idx, bit_idx) in neighbors {
+                                    if skip == Some(dir) {
+                                        continue;
                                     }
-                                };
-                                if opacity >= 15 {
-                                    self.visited.set_idx(bit_idx);
-                                    continue;
-                                }
-                                let new_level = P::propagate_level(current_light, opacity, dir);
-                                if new_level > neighbor_light {
-                                    light_sec.set(n_lx, n_ly, n_lz, new_level);
+                                    let new_level = P::propagate_level(current_light, 0, dir);
+                                    if LightContainer::get_nibble_raw(data, n_idx) >= new_level {
+                                        continue;
+                                    }
+                                    if self.visited.is_visited_idx(bit_idx) {
+                                        continue;
+                                    }
+                                    LightContainer::set_nibble_raw(data, n_idx, new_level);
                                     if new_level > 1 && self.visited.set_idx(bit_idx) {
                                         self.queue.push_back(PropagationEntry {
                                             pos: BlockPos(Vector3::new(nx, ny, nz)),
                                             skip_direction: Some(dir.opposite()),
                                         });
+                                    }
+                                }
+                            } else {
+                                let Some(sec) = block_sec else {
+                                    unreachable!();
+                                };
+                                for (dir, nx, ny, nz, n_lx, n_ly, n_lz, n_idx, bit_idx) in neighbors
+                                {
+                                    if skip == Some(dir) {
+                                        continue;
+                                    }
+                                    let max_possible =
+                                        if current_light == 15 && dir == BlockDirection::Down {
+                                            15
+                                        } else {
+                                            current_light - 1
+                                        };
+                                    let neighbor_light =
+                                        LightContainer::get_nibble_raw(data, n_idx);
+                                    if neighbor_light >= max_possible {
+                                        continue;
+                                    }
+                                    if self.visited.is_visited_idx(bit_idx) {
+                                        continue;
+                                    }
+                                    let opacity =
+                                        light_opacity(opacity_table, sec.get(n_lx, n_ly, n_lz));
+                                    if opacity >= 15 {
+                                        self.visited.set_idx(bit_idx);
+                                        continue;
+                                    }
+                                    let new_level = P::propagate_level(current_light, opacity, dir);
+                                    if new_level > neighbor_light {
+                                        LightContainer::set_nibble_raw(data, n_idx, new_level);
+                                        if new_level > 1 && self.visited.set_idx(bit_idx) {
+                                            self.queue.push_back(PropagationEntry {
+                                                pos: BlockPos(Vector3::new(nx, ny, nz)),
+                                                skip_direction: Some(dir.opposite()),
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -1216,16 +1262,28 @@ impl SkyLightPropagator {
                                 continue;
                             };
                             let w_sec = nw.and_then(|(nc, nlx, nlz)| {
-                                nc?.light.sky_light.get(section_idx).map(|s| (s, nlx, nlz))
+                                let nc = nc?;
+                                nc.light.sky_light.get(section_idx).map(|s| {
+                                    (s, nc.flat_block_map.section_ref(section_idx), nlx, nlz)
+                                })
                             });
                             let e_sec = ne.and_then(|(nc, nlx, nlz)| {
-                                nc?.light.sky_light.get(section_idx).map(|s| (s, nlx, nlz))
+                                let nc = nc?;
+                                nc.light.sky_light.get(section_idx).map(|s| {
+                                    (s, nc.flat_block_map.section_ref(section_idx), nlx, nlz)
+                                })
                             });
                             let n_sec = nn.and_then(|(nc, nlx, nlz)| {
-                                nc?.light.sky_light.get(section_idx).map(|s| (s, nlx, nlz))
+                                let nc = nc?;
+                                nc.light.sky_light.get(section_idx).map(|s| {
+                                    (s, nc.flat_block_map.section_ref(section_idx), nlx, nlz)
+                                })
                             });
                             let s_sec = ns.and_then(|(nc, nlx, nlz)| {
-                                nc?.light.sky_light.get(section_idx).map(|s| (s, nlx, nlz))
+                                let nc = nc?;
+                                nc.light.sky_light.get(section_idx).map(|s| {
+                                    (s, nc.flat_block_map.section_ref(section_idx), nlx, nlz)
+                                })
                             });
 
                             if let Some(cv) = center_sec.uniform_value() {
@@ -1239,15 +1297,27 @@ impl SkyLightPropagator {
                                     continue;
                                 }
                                 let target = cv - 1;
-                                if w_sec.is_none_or(|(s, _, _)| {
-                                    s.uniform_value().is_some_and(|v| v >= target)
-                                }) && e_sec.is_none_or(|(s, _, _)| {
-                                    s.uniform_value().is_some_and(|v| v >= target)
-                                }) && n_sec.is_none_or(|(s, _, _)| {
-                                    s.uniform_value().is_some_and(|v| v >= target)
-                                }) && s_sec.is_none_or(|(s, _, _)| {
-                                    s.uniform_value().is_some_and(|v| v >= target)
-                                }) {
+                                let sec_blocked = |opt: Option<(
+                                    &LightContainer,
+                                    Option<&GenerationSection>,
+                                    usize,
+                                    usize,
+                                )>| {
+                                    opt.is_none_or(|(s, bsec, _, _)| {
+                                        s.uniform_value().is_some_and(|v| v >= target)
+                                            || (cv == 15
+                                                && matches!(
+                                                    bsec,
+                                                    Some(GenerationSection::Uniform(id))
+                                                        if light_opacity(opacity_table, *id) >= 15
+                                                ))
+                                    })
+                                };
+                                if sec_blocked(w_sec)
+                                    && sec_blocked(e_sec)
+                                    && sec_blocked(n_sec)
+                                    && sec_blocked(s_sec)
+                                {
                                     continue;
                                 }
                             }
@@ -1261,15 +1331,40 @@ impl SkyLightPropagator {
                                     continue;
                                 }
                                 let target = light - 1;
-                                let needs_prop = w_sec
-                                    .is_some_and(|(s, nlx, nlz)| s.get(nlx, ly, nlz) < target)
-                                    || e_sec
-                                        .is_some_and(|(s, nlx, nlz)| s.get(nlx, ly, nlz) < target)
-                                    || n_sec
-                                        .is_some_and(|(s, nlx, nlz)| s.get(nlx, ly, nlz) < target)
-                                    || s_sec
-                                        .is_some_and(|(s, nlx, nlz)| s.get(nlx, ly, nlz) < target);
-                                if !needs_prop {
+                                // A cell at max sky light (15) can never be raised further during
+                                // BFS and already propagated downward in Pass 2, so if all of its
+                                // dark horizontal neighbors are fully opaque (opacity >= 15), it
+                                // cannot propagate light anywhere.
+                                let can_spread = |opt: Option<(
+                                    &LightContainer,
+                                    Option<&GenerationSection>,
+                                    usize,
+                                    usize,
+                                )>| {
+                                    opt.is_some_and(|(s, bsec, nlx, nlz)| {
+                                        if s.get(nlx, ly, nlz) >= target {
+                                            return false;
+                                        }
+                                        if light < 15 {
+                                            return true;
+                                        }
+                                        match bsec {
+                                            None | Some(GenerationSection::Air) => true,
+                                            Some(GenerationSection::Uniform(id)) => {
+                                                light_opacity(opacity_table, *id) < 15
+                                            }
+                                            Some(bs) => {
+                                                light_opacity(opacity_table, bs.get(nlx, ly, nlz))
+                                                    < 15
+                                            }
+                                        }
+                                    })
+                                };
+                                if !(can_spread(w_sec)
+                                    || can_spread(e_sec)
+                                    || can_spread(n_sec)
+                                    || can_spread(s_sec))
+                                {
                                     continue;
                                 }
                                 self.queue.push_back(PropagationEntry {
