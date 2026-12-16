@@ -184,7 +184,8 @@ pub(crate) fn take_eval_nodes_scratch() -> FxHashMap<Vector3<i32>, Node> {
 }
 
 pub(crate) fn return_eval_nodes_scratch(mut map: FxHashMap<Vector3<i32>, Node>) {
-    if map.capacity() == 0 {
+    const MAX_RETAINED_SCRATCH_CAP: usize = 2048;
+    if map.capacity() == 0 || map.capacity() > MAX_RETAINED_SCRATCH_CAP {
         return;
     }
     map.clear();

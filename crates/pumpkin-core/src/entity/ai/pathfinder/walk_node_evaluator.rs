@@ -429,7 +429,8 @@ pub(crate) fn take_walk_path_types_scratch() -> FxHashMap<Vector3<i32>, PathType
 }
 
 pub(crate) fn return_walk_path_types_scratch(mut map: FxHashMap<Vector3<i32>, PathType>) {
-    if map.capacity() == 0 {
+    const MAX_RETAINED_SCRATCH_CAP: usize = 2048;
+    if map.capacity() == 0 || map.capacity() > MAX_RETAINED_SCRATCH_CAP {
         return;
     }
     map.clear();

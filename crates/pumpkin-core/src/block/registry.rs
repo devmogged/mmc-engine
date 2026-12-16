@@ -683,6 +683,8 @@ pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
     fluids: FxHashMap<u16, Arc<dyn FluidBehaviour>>,
+    path_type_lut:
+        arc_swap::ArcSwapOption<crate::entity::ai::pathfinder::pathfinding_context::PathTypeLut>,
 }
 
 impl Default for BlockRegistry {
@@ -691,6 +693,7 @@ impl Default for BlockRegistry {
             block_indices: [NO_BEHAVIOUR; pumpkin_data::BlockId::COUNT as usize],
             behaviours: Vec::new(),
             fluids: FxHashMap::default(),
+            path_type_lut: arc_swap::ArcSwapOption::empty(),
         }
     }
 }
@@ -1881,6 +1884,7 @@ impl BlockRegistry {
         for i in ids {
             self.block_indices[i.as_u16() as usize] = idx;
         }
+        self.path_type_lut.store(None);
     }
 
     pub fn register_fluid<T: FluidBehaviour + FluidMetadata + 'static>(&mut self, fluid: T) {
@@ -1890,6 +1894,7 @@ impl BlockRegistry {
         for i in ids {
             self.fluids.insert(i, val.clone());
         }
+        self.path_type_lut.store(None);
     }
 
     pub fn on_synced_block_event(
@@ -2631,5 +2636,25 @@ impl BlockRegistry {
             },
             |pumpkin_block| pumpkin_block.is_pathfindable(state, computation_type),
         )
+    }
+
+    /// Returns an epoch-validated lookup table mapping every vanilla `BlockStateId` to its
+    /// static `PathType`. Automatically rebuilds whenever `tag_overlay::epoch()` advances
+    /// (mod registration or `/reload`).
+    #[must_use]
+    pub fn path_type_lut(
+        &self,
+    ) -> Arc<crate::entity::ai::pathfinder::pathfinding_context::PathTypeLut> {
+        let epoch = pumpkin_data::tag_overlay::epoch();
+        if let Some(lut) = self.path_type_lut.load_full()
+            && lut.epoch == epoch
+        {
+            return lut;
+        }
+        let lut = Arc::new(
+            crate::entity::ai::pathfinder::pathfinding_context::PathTypeLut::build(self, epoch),
+        );
+        self.path_type_lut.store(Some(Arc::clone(&lut)));
+        lut
     }
 }

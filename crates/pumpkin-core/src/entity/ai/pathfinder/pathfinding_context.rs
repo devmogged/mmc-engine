@@ -1,11 +1,14 @@
 use pumpkin_data::{
-    Block, BlockState,
+    Block, BlockState, BlockStateId,
     fluid::Fluid,
     tag::{self, Taggable},
 };
-use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{
+    boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
+};
 
 use crate::{
+    block::registry::BlockRegistry,
     entity::ai::pathfinder::{
         node::{Coordinate, PathComputationType, PathType},
         path_type_cache::PathTypeCache,
@@ -18,6 +21,141 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 const MAX_RETAINED_COLLISION_CAP: usize = 512;
+
+/// Epoch-validated lookup table from vanilla `BlockStateId` to static `PathType`.
+pub struct PathTypeLut {
+    pub(crate) epoch: u64,
+    pub(crate) table: Box<[PathType]>,
+}
+
+impl PathTypeLut {
+    #[must_use]
+    pub(crate) fn build(registry: &BlockRegistry, epoch: u64) -> Self {
+        let count = usize::from(BlockStateId::COUNT);
+        let mut table = Vec::with_capacity(count);
+        for raw in 0..BlockStateId::COUNT {
+            let state_id = BlockStateId::new(raw).unwrap_or(BlockStateId::AIR);
+            table.push(compute_path_type_for_state_id(registry, state_id));
+        }
+        Self {
+            epoch,
+            table: table.into_boxed_slice(),
+        }
+    }
+}
+
+/// Computes `PathType` purely from a block state ID and the world's `BlockRegistry`.
+/// Used both to populate [`PathTypeLut`] for vanilla states and directly for custom mod states.
+#[must_use]
+pub(crate) fn compute_path_type_for_state_id(
+    registry: &BlockRegistry,
+    state_id: BlockStateId,
+) -> PathType {
+    let (block, state) = BlockState::from_id_with_block(state_id);
+
+    if state.is_air() {
+        return PathType::Open;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS)
+        || block.id == Block::LILY_PAD.id
+        || block.id == Block::BIG_DRIPLEAF.id
+    {
+        return PathType::Trapdoor;
+    }
+
+    if block.id == Block::POWDER_SNOW.id {
+        return PathType::PowderSnow;
+    }
+
+    if block.id == Block::CACTUS.id || block.id == Block::SWEET_BERRY_BUSH.id {
+        return PathType::DamageOther;
+    }
+
+    if block.id == Block::HONEY_BLOCK.id {
+        return PathType::StickyHoney;
+    }
+
+    if block.id == Block::COCOA.id {
+        return PathType::Cocoa;
+    }
+
+    if block.id == Block::WITHER_ROSE.id || block.id == Block::POINTED_DRIPSTONE.id {
+        return PathType::DamageCautious;
+    }
+
+    let fluid = Fluid::from_state_id(state_id);
+    if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_LAVA)) {
+        return PathType::Lava;
+    }
+
+    if block.id == Block::FIRE.id
+        || block.id == Block::SOUL_FIRE.id
+        || block.id == Block::MAGMA_BLOCK.id
+        || block.id == Block::CAMPFIRE.id
+        || block.id == Block::SOUL_CAMPFIRE.id
+        || block.id == Block::LAVA_CAULDRON.id
+    {
+        return PathType::DamageFire;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+        if state.collision_shapes.is_empty() {
+            return PathType::DoorOpen;
+        }
+
+        return if block.id == Block::IRON_DOOR.id {
+            PathType::DoorIronClosed
+        } else {
+            PathType::DoorWoodClosed
+        };
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_RAILS) {
+        return PathType::Rail;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
+        return PathType::Leaves;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_FENCES) || block.has_tag(&tag::Block::MINECRAFT_WALLS) {
+        return PathType::Fence;
+    }
+
+    if block.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
+        return if state.collision_shapes.is_empty() {
+            if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
+                PathType::Water
+            } else {
+                PathType::Open
+            }
+        } else {
+            PathType::Fence
+        };
+    }
+
+    if !registry.is_pathfindable(block, state, PathComputationType::Land) {
+        return PathType::Blocked;
+    }
+
+    if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
+        return PathType::Water;
+    }
+
+    PathType::Open
+}
+
+#[inline]
+const fn neighbor_danger(neighbor_type: PathType) -> Option<PathType> {
+    match neighbor_type {
+        PathType::DamageOther => Some(PathType::DangerOther),
+        PathType::DamageFire | PathType::Lava => Some(PathType::DangerFire),
+        PathType::Water => Some(PathType::WaterBorder),
+        PathType::DamageCautious => Some(PathType::DamageCautious),
+        _ => None,
+    }
+}
 
 thread_local! {
     static COLLISION_CACHE_SCRATCH: RefCell<FxHashMap<[u64; 6], bool>> =
@@ -34,6 +172,7 @@ fn take_collision_cache_scratch() -> FxHashMap<[u64; 6], bool> {
 
 pub struct PathfindingContext {
     path_type_cache: Option<PathTypeCache>,
+    path_type_lut: Arc<PathTypeLut>,
     mob_position: Vector3<i32>,
     world: Arc<World>,
     collision_cache: FxHashMap<[u64; 6], bool>,
@@ -42,8 +181,10 @@ pub struct PathfindingContext {
 impl PathfindingContext {
     #[must_use]
     pub fn new(mob_position: Vector3<i32>, world: Arc<World>) -> Self {
+        let path_type_lut = world.block_registry.path_type_lut();
         Self {
             path_type_cache: Some(PathTypeCache::new()),
+            path_type_lut,
             mob_position,
             world,
             collision_cache: take_collision_cache_scratch(),
@@ -52,8 +193,10 @@ impl PathfindingContext {
 
     #[must_use]
     pub fn without_cache(mob_position: Vector3<i32>, world: Arc<World>) -> Self {
+        let path_type_lut = world.block_registry.path_type_lut();
         Self {
             path_type_cache: None,
+            path_type_lut,
             mob_position,
             world,
             collision_cache: take_collision_cache_scratch(),
@@ -62,8 +205,10 @@ impl PathfindingContext {
 
     #[must_use]
     pub fn with_cache(mob_position: Vector3<i32>, world: Arc<World>, cache: PathTypeCache) -> Self {
+        let path_type_lut = world.block_registry.path_type_lut();
         Self {
             path_type_cache: Some(cache),
+            path_type_lut,
             mob_position,
             world,
             collision_cache: take_collision_cache_scratch(),
@@ -90,6 +235,15 @@ impl PathfindingContext {
         self.world.sea_level
     }
 
+    #[inline]
+    fn path_type_for_state_id(&self, state_id: BlockStateId) -> PathType {
+        if state_id.is_vanilla() {
+            self.path_type_lut.table[state_id.as_u32() as usize]
+        } else {
+            compute_path_type_for_state_id(&self.world.block_registry, state_id)
+        }
+    }
+
     pub fn get_path_type_from_state(&mut self, pos: Vector3<i32>) -> PathType {
         if let Some(ref cache) = self.path_type_cache
             && let Some(pt) = cache.get(pos)
@@ -106,106 +260,11 @@ impl PathfindingContext {
         pt
     }
 
+    #[inline]
     #[must_use]
     pub fn compute_path_type_from_state(&self, pos: Vector3<i32>) -> PathType {
-        let block_pos = pos.as_blockpos();
-        let state_id = self.world.get_block_state_id(&block_pos);
-        let block = Block::from_state_id(state_id);
-        let state = BlockState::from_id(state_id);
-
-        if state.is_air() {
-            return PathType::Open;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_TRAPDOORS)
-            || block.id == Block::LILY_PAD.id
-            || block.id == Block::BIG_DRIPLEAF.id
-        {
-            return PathType::Trapdoor;
-        }
-
-        if block.id == Block::POWDER_SNOW.id {
-            return PathType::PowderSnow;
-        }
-
-        if block.id == Block::CACTUS.id || block.id == Block::SWEET_BERRY_BUSH.id {
-            return PathType::DamageOther;
-        }
-
-        if block.id == Block::HONEY_BLOCK.id {
-            return PathType::StickyHoney;
-        }
-
-        if block.id == Block::COCOA.id {
-            return PathType::Cocoa;
-        }
-
-        if block.id == Block::WITHER_ROSE.id || block.id == Block::POINTED_DRIPSTONE.id {
-            return PathType::DamageCautious;
-        }
-
-        let fluid = Fluid::from_state_id(state_id);
-        if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_LAVA)) {
-            return PathType::Lava;
-        }
-
-        if block.id == Block::FIRE.id
-            || block.id == Block::SOUL_FIRE.id
-            || block.id == Block::MAGMA_BLOCK.id
-            || block.id == Block::CAMPFIRE.id
-            || block.id == Block::SOUL_CAMPFIRE.id
-            || block.id == Block::LAVA_CAULDRON.id
-        {
-            return PathType::DamageFire;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
-            if state.collision_shapes.is_empty() {
-                return PathType::DoorOpen;
-            }
-
-            return if block.id == Block::IRON_DOOR.id {
-                PathType::DoorIronClosed
-            } else {
-                PathType::DoorWoodClosed
-            };
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_RAILS) {
-            return PathType::Rail;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
-            return PathType::Leaves;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_FENCES)
-            || block.has_tag(&tag::Block::MINECRAFT_WALLS)
-        {
-            return PathType::Fence;
-        }
-
-        if block.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
-            return if state.collision_shapes.is_empty() {
-                if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
-                    PathType::Water
-                } else {
-                    PathType::Open
-                }
-            } else {
-                PathType::Fence
-            };
-        }
-
-        if !self.is_pathfindable(&block_pos, PathComputationType::Land) {
-            return PathType::Blocked;
-        }
-
-        if fluid.is_some_and(|f| f.has_tag(&tag::Fluid::MINECRAFT_WATER)) {
-            return PathType::Water;
-        }
-
-        PathType::Open
+        let state_id = self.world.get_block_state_id(&pos.as_blockpos());
+        self.path_type_for_state_id(state_id)
     }
 
     pub fn get_land_node_type(&mut self, pos: Vector3<i32>) -> PathType {
@@ -235,6 +294,35 @@ impl PathfindingContext {
         pos: Vector3<i32>,
         fallback: PathType,
     ) -> PathType {
+        let rx = (pos.x & 15) as usize;
+        let rz = (pos.z & 15) as usize;
+        let min_y = self.world.get_bottom_y();
+        let top_y = self.world.get_top_y();
+
+        // Fast path: all 24 neighbors lie inside a single chunk and within vertical build limits.
+        // Acquires the chunk and section read lock once instead of 24 separate lookups.
+        if (1..=14).contains(&rx) && (1..=14).contains(&rz) && pos.y > min_y && pos.y + 1 < top_y {
+            let chunk_coord = Vector2::new(pos.x >> 4, pos.z >> 4);
+            let lut = &self.path_type_lut.table;
+            let registry = &self.world.block_registry;
+            let hit = self
+                .world
+                .with_cached_chunk(&chunk_coord, |chunk| {
+                    chunk
+                        .section
+                        .find_in_3x3x3_neighbors(rx, pos.y, rz, |state_id| {
+                            let pt = if state_id.is_vanilla() {
+                                lut[state_id.as_u32() as usize]
+                            } else {
+                                compute_path_type_for_state_id(registry, state_id)
+                            };
+                            neighbor_danger(pt)
+                        })
+                })
+                .flatten();
+            return hit.unwrap_or(fallback);
+        }
+
         for dy in -1..=1i32 {
             for dx in -1..=1i32 {
                 for dz in -1..=1i32 {
@@ -248,17 +336,8 @@ impl PathfindingContext {
                         pos.z + dz,
                     ));
 
-                    if neighbor_type == PathType::DamageOther {
-                        return PathType::DangerOther;
-                    }
-                    if neighbor_type == PathType::DamageFire || neighbor_type == PathType::Lava {
-                        return PathType::DangerFire;
-                    }
-                    if neighbor_type == PathType::Water {
-                        return PathType::WaterBorder;
-                    }
-                    if neighbor_type == PathType::DamageCautious {
-                        return PathType::DamageCautious;
+                    if let Some(danger) = neighbor_danger(neighbor_type) {
+                        return danger;
                     }
                 }
             }
@@ -359,17 +438,57 @@ impl PathfindingContext {
 
 impl Drop for PathfindingContext {
     fn drop(&mut self) {
-        if self.collision_cache.capacity() > 0
-            && self.collision_cache.capacity() <= MAX_RETAINED_COLLISION_CAP
-        {
-            let mut map = std::mem::take(&mut self.collision_cache);
-            map.clear();
-            let _ = COLLISION_CACHE_SCRATCH.try_with(|cell| {
-                let mut slot = cell.borrow_mut();
-                if slot.capacity() < map.capacity() {
-                    *slot = map;
-                }
-            });
+        let mut map = std::mem::take(&mut self.collision_cache);
+        if map.capacity() == 0 || map.capacity() > MAX_RETAINED_COLLISION_CAP {
+            return;
         }
+        map.clear();
+        let _ = COLLISION_CACHE_SCRATCH.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = map;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn path_type_lut_rebuilds_on_tag_overlay_epoch_change() {
+        let registry = BlockRegistry::default();
+        let lut_before = registry.path_type_lut();
+        let stone_id = Block::STONE.default_state.id;
+        assert_eq!(
+            lut_before.table[stone_id.as_u32() as usize],
+            compute_path_type_for_state_id(&registry, stone_id)
+        );
+        assert_eq!(
+            lut_before.table[stone_id.as_u32() as usize],
+            PathType::Blocked
+        );
+
+        let mut added = HashMap::new();
+        added.insert(
+            (
+                pumpkin_data::tag::RegistryKey::Block,
+                Block::STONE.id.as_u16(),
+            ),
+            vec!["minecraft:fences".into()],
+        );
+        pumpkin_data::tag_overlay::set(added, HashMap::new());
+
+        let lut_after = registry.path_type_lut();
+        assert_ne!(lut_after.epoch, lut_before.epoch);
+        assert_eq!(lut_after.table[stone_id.as_u32() as usize], PathType::Fence);
+
+        pumpkin_data::tag_overlay::set(HashMap::new(), HashMap::new());
+        let lut_restored = registry.path_type_lut();
+        assert_eq!(
+            lut_restored.table[stone_id.as_u32() as usize],
+            PathType::Blocked
+        );
     }
 }
