@@ -336,6 +336,43 @@ impl PumpFile {
                     bodies[gid] = body;
                 }
             }
+        } else if self.v3_index.is_none() && self.file.is_none() && self.v2_chunks.get().is_none() {
+            let mut group_slots: Vec<Vec<usize>> = vec![Vec::new(); gcount];
+            for &s in self.staged.keys() {
+                if s < CHUNK_COUNT && !self.v2_deleted.contains(&s) {
+                    group_slots[v3_group_id(s, gshift)].push(s);
+                }
+            }
+            for (gid, slots) in group_slots.into_iter().enumerate() {
+                if slots.is_empty() {
+                    continue;
+                }
+                let mut ch = Vec::with_capacity(slots.len());
+                for s in slots {
+                    if let Some(enc) = self.staged.get(&s) {
+                        let p = Self::decode_chunk(enc.clone())
+                            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+                        presence[s >> 3] |= 1u8 << (s & 7);
+                        ch.push(V2Chunk {
+                            index: s as u16,
+                            timestamp: ts,
+                            payload: p,
+                        });
+                    }
+                }
+                if !ch.is_empty() {
+                    ch.sort_unstable_by_key(|c| c.index);
+                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
+                    entries[gid] = V3GroupEntry {
+                        offset: 0,
+                        compressed_len: body.len() as u32,
+                        chunk_count: ch.len() as u16,
+                        codec,
+                        checksum: csum,
+                    };
+                    bodies[gid] = body;
+                }
+            }
         } else {
             let mut m: FxHashMap<usize, (u64, Bytes)> = if let Some(old) = self.v3_index.clone() {
                 let mut all = FxHashMap::default();
@@ -392,10 +429,10 @@ impl PumpFile {
                 }
             }
             for gid in 0..gcount {
-                let ch = &mut buckets[gid];
+                let mut ch = std::mem::take(&mut buckets[gid]);
                 if !ch.is_empty() {
                     ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(ch)?;
+                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
                     entries[gid] = V3GroupEntry {
                         offset: 0,
                         compressed_len: body.len() as u32,
