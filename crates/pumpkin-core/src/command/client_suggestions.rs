@@ -90,11 +90,8 @@ pub fn send_c_commands_packet(
             })
             .collect();
 
-        let allowed = filter_sent_commands(
-            player,
-            server,
-            usable.iter().filter_map(|(_, name)| *name),
-        );
+        let allowed =
+            filter_sent_commands(player, server, usable.iter().filter_map(|(_, name)| *name));
 
         usable
             .into_iter()
