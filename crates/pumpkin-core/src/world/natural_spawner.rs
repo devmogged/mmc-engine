@@ -23,7 +23,7 @@ use pumpkin_util::random::{RandomImpl, get_seed};
 use pumpkin_world::chunk::{ChunkData, ChunkHeightmapType};
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use rand::{RngExt, rng};
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -98,6 +98,114 @@ fn embedder_entries(biome: &'static Biome, category: &'static MobCategory) -> Ar
     )
 }
 
+#[inline]
+fn embedder_entries_opt(
+    biome: &'static Biome,
+    category: &'static MobCategory,
+) -> Option<Arc<[EmbedderSpawn]>> {
+    EMBEDDER_SPAWNS
+        .get()
+        .map(|spawns| (spawns.entries)(biome, category))
+        .filter(|entries| !entries.is_empty())
+}
+
+/// Snapshot of `Worldborder` bounds captured once per tick for lock-free spawn checks.
+#[derive(Clone, Copy)]
+pub(crate) struct BorderBounds {
+    min_x: f64,
+    max_x: f64,
+    min_z: f64,
+    max_z: f64,
+}
+
+impl BorderBounds {
+    #[must_use]
+    pub(crate) fn from_world(world: &World) -> Self {
+        let border = world
+            .worldborder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let half = border.new_diameter / 2.0;
+        Self {
+            min_x: border.center_x - half,
+            max_x: border.center_x + half,
+            min_z: border.center_z - half,
+            max_z: border.center_z + half,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    fn contains(self, x: f64, z: f64) -> bool {
+        x >= self.min_x && x < self.max_x && z >= self.min_z && z < self.max_z
+    }
+
+    #[inline]
+    #[must_use]
+    fn contains_block(self, x: i32, z: i32) -> bool {
+        self.contains(f64::from(x), f64::from(z))
+            && self.contains(f64::from(x + 1), f64::from(z + 1))
+    }
+}
+
+struct ResolvedVanillaPool {
+    entries: Box<[(&'static Spawner, &'static EntityType)]>,
+    total_weight: i64,
+}
+
+const RESOLVED_BIOME_CAP: usize = 128;
+static RESOLVED_VANILLA_POOLS: [[OnceLock<ResolvedVanillaPool>; 8]; RESOLVED_BIOME_CAP] =
+    [const { [const { OnceLock::new() }; 8] }; RESOLVED_BIOME_CAP];
+
+fn build_resolved_vanilla_pool(
+    biome: &'static Biome,
+    category: &'static MobCategory,
+) -> ResolvedVanillaPool {
+    let mut entries = Vec::new();
+    let mut total_weight = 0i64;
+    for spawner in pool(biome, category) {
+        if spawner.weight <= 0 {
+            continue;
+        }
+        let name = spawner
+            .r#type
+            .strip_prefix("minecraft:")
+            .unwrap_or(spawner.r#type);
+        if let Some(entity_type) = EntityType::from_name(name) {
+            total_weight += i64::from(spawner.weight);
+            entries.push((spawner, entity_type));
+        }
+    }
+    ResolvedVanillaPool {
+        entries: entries.into_boxed_slice(),
+        total_weight,
+    }
+}
+
+#[inline]
+fn resolved_vanilla_pool(
+    biome: &'static Biome,
+    category: &'static MobCategory,
+) -> Option<&'static ResolvedVanillaPool> {
+    let biome_idx = usize::from(biome.id);
+    if biome_idx >= RESOLVED_BIOME_CAP || category.id >= 8 {
+        return None;
+    }
+    Some(
+        RESOLVED_VANILLA_POOLS[biome_idx][category.id]
+            .get_or_init(|| build_resolved_vanilla_pool(biome, category)),
+    )
+}
+
+#[inline]
+const fn category_never_spawns_far(category: &'static MobCategory) -> bool {
+    category.id == MobCategory::AMBIENT.id
+        || category.id == MobCategory::AXOLOTLS.id
+        || category.id == MobCategory::UNDERGROUND_WATER_CREATURE.id
+        || category.id == MobCategory::WATER_CREATURE.id
+        || category.id == MobCategory::WATER_AMBIENT.id
+}
+
 /// One entry of a biome's spawn pool: vanilla, or an embedder's.
 #[derive(Clone, Copy)]
 pub enum SpawnEntry {
@@ -126,13 +234,6 @@ impl SpawnEntry {
         match self {
             Self::Vanilla(_, entity_type) => entity_type,
             Self::Embedder(spawn) => spawn.carrier,
-        }
-    }
-
-    const fn weight(self) -> i32 {
-        match self {
-            Self::Vanilla(spawner, _) => spawner.weight,
-            Self::Embedder(spawn) => spawn.weight,
         }
     }
 
@@ -301,31 +402,88 @@ fn choose_weighted(vanilla: &'static [Spawner], embedder: &[EmbedderSpawn]) -> O
     choose_weighted_with_rng(vanilla, embedder, &mut rng())
 }
 
+fn choose_weighted_resolved(
+    resolved: &ResolvedVanillaPool,
+    embedder: &[EmbedderSpawn],
+    rng: &mut impl rand::Rng,
+) -> Option<SpawnEntry> {
+    let mut total = resolved.total_weight;
+    for spawn in embedder {
+        if spawn.weight > 0 {
+            total += i64::from(spawn.weight);
+        }
+    }
+    if total <= 0 {
+        return None;
+    }
+    let mut roll = rng.random_range(0..total);
+    if roll < resolved.total_weight {
+        for &(spawner, entity_type) in &resolved.entries {
+            roll -= i64::from(spawner.weight);
+            if roll < 0 {
+                return Some(SpawnEntry::Vanilla(spawner, entity_type));
+            }
+        }
+    } else {
+        roll -= resolved.total_weight;
+        for &spawn in embedder {
+            if spawn.weight > 0 {
+                roll -= i64::from(spawn.weight);
+                if roll < 0 {
+                    return Some(SpawnEntry::Embedder(spawn));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn choose_weighted_with_rng(
     vanilla: &'static [Spawner],
     embedder: &[EmbedderSpawn],
     rng: &mut impl rand::Rng,
 ) -> Option<SpawnEntry> {
-    let entries = vanilla
-        .iter()
-        .filter_map(|spawner| {
-            let name = spawner
-                .r#type
-                .strip_prefix("minecraft:")
-                .unwrap_or(spawner.r#type);
-            EntityType::from_name(name).map(|entity_type| SpawnEntry::Vanilla(spawner, entity_type))
-        })
-        .chain(embedder.iter().copied().map(SpawnEntry::Embedder))
-        .filter(|entry| entry.weight() > 0);
-    let total: i64 = entries.clone().map(|entry| i64::from(entry.weight())).sum();
+    let mut resolved = Vec::with_capacity(vanilla.len());
+    let mut total = 0i64;
+    for spawner in vanilla {
+        if spawner.weight <= 0 {
+            continue;
+        }
+        let name = spawner
+            .r#type
+            .strip_prefix("minecraft:")
+            .unwrap_or(spawner.r#type);
+        if let Some(entity_type) = EntityType::from_name(name) {
+            total += i64::from(spawner.weight);
+            resolved.push((spawner, entity_type));
+        }
+    }
+    let vanilla_total = total;
+    for spawn in embedder {
+        if spawn.weight > 0 {
+            total += i64::from(spawn.weight);
+        }
+    }
     if total <= 0 {
         return None;
     }
     let mut roll = rng.random_range(0..total);
-    for entry in entries {
-        roll -= i64::from(entry.weight());
-        if roll < 0 {
-            return Some(entry);
+    if roll < vanilla_total {
+        for (spawner, entity_type) in resolved {
+            roll -= i64::from(spawner.weight);
+            if roll < 0 {
+                return Some(SpawnEntry::Vanilla(spawner, entity_type));
+            }
+        }
+    } else {
+        roll -= vanilla_total;
+        for &spawn in embedder {
+            if spawn.weight > 0 {
+                roll -= i64::from(spawn.weight);
+                if roll < 0 {
+                    return Some(SpawnEntry::Embedder(spawn));
+                }
+            }
         }
     }
     None
@@ -400,8 +558,7 @@ struct ActiveSpawnPlayer {
 
 pub struct LocalMobCapCalculator {
     player_mob_counts: DashMap<i32, MobCounts, FxBuildHasher>,
-    players_near_chunk: DashMap<Vector2<i32>, Arc<[i32]>, FxBuildHasher>,
-    active_players: Option<Arc<[ActiveSpawnPlayer]>>,
+    players: Option<Box<[(ActiveSpawnPlayer, MobCounts)]>>,
 }
 
 impl Clone for LocalMobCapCalculator {
@@ -410,14 +567,13 @@ impl Clone for LocalMobCapCalculator {
         for r in &self.player_mob_counts {
             player_mob_counts.insert(*r.key(), r.value().clone());
         }
-        let players_near_chunk = DashMap::with_hasher_and_shard_amount(FxBuildHasher, 8);
-        for r in &self.players_near_chunk {
-            players_near_chunk.insert(*r.key(), r.value().clone());
-        }
+        let players = self
+            .players
+            .as_ref()
+            .map(|slice| slice.iter().map(|(p, c)| (*p, c.clone())).collect());
         Self {
             player_mob_counts,
-            players_near_chunk,
-            active_players: self.active_players.clone(),
+            players,
         }
     }
 }
@@ -426,8 +582,7 @@ impl Default for LocalMobCapCalculator {
     fn default() -> Self {
         Self {
             player_mob_counts: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
-            players_near_chunk: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 8),
-            active_players: None,
+            players: None,
         }
     }
 }
@@ -435,44 +590,52 @@ impl Default for LocalMobCapCalculator {
 impl fmt::Debug for LocalMobCapCalculator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalMobCapCalculator")
-            .field("world", &"<skipped>")
+            .field("player_mob_counts", &self.player_mob_counts)
+            .field(
+                "player_count",
+                &self.players.as_ref().map_or(0, |p| p.len()),
+            )
             .finish()
     }
 }
 
 impl LocalMobCapCalculator {
-    fn for_world(world: &World) -> Self {
-        let players = world.players.load();
-        let mut active = Vec::with_capacity(players.len());
-        for player in players.iter() {
+    #[must_use]
+    pub fn for_world(world: &World) -> Self {
+        let world_players = world.players.load();
+        let mut active = Vec::with_capacity(world_players.len());
+        for player in world_players.iter() {
             if player.gamemode.load() == GameMode::Spectator {
                 continue;
             }
-            let entity = player.get_entity();
-            active.push(ActiveSpawnPlayer {
-                entity_id: player.entity_id(),
-                chunk_pos: entity.chunk_pos.load(),
-                pos: entity.pos.load(),
-            });
+            let entity = &player.living_entity.entity;
+            active.push((
+                ActiveSpawnPlayer {
+                    entity_id: entity.entity_id,
+                    chunk_pos: entity.chunk_pos.load(),
+                    pos: entity.pos.load(),
+                },
+                MobCounts::default(),
+            ));
         }
         Self {
             player_mob_counts: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
-            players_near_chunk: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 8),
-            active_players: Some(active.into()),
+            players: Some(active.into_boxed_slice()),
         }
     }
 
     const fn calc_distance(chunk_pos: Vector2<i32>, player_pos: &Vector3<f64>) -> f64 {
-        let dx = ((chunk_pos.x << 4) + 8) as f64 - player_pos.x;
-        let dy = ((chunk_pos.y << 4) + 8) as f64 - player_pos.z;
-        dx * dx + dy * dy
+        let dx = (chunk_pos.x * 16 + 8) as f64 - player_pos.x;
+        let dz = (chunk_pos.y * 16 + 8) as f64 - player_pos.z;
+        dx * dx + dz * dz
     }
 
+    #[inline]
     fn nearest_player_distance_sq(&self, world: &World, x: f64, y: f64, z: f64) -> Option<f64> {
         let mut min_dst_sq = f64::MAX;
         let mut found = false;
-        if let Some(active_players) = &self.active_players {
-            for p in active_players.iter() {
+        if let Some(players) = &self.players {
+            for (p, _) in players {
                 let dx = x - p.pos.x;
                 let dy = y - p.pos.y;
                 let dz = z - p.pos.z;
@@ -501,19 +664,49 @@ impl LocalMobCapCalculator {
         found.then_some(min_dst_sq)
     }
 
-    fn get_players_near(&self, world: &World, chunk_pos: Vector2<i32>) -> Arc<[i32]> {
-        if let Some(players) = self.players_near_chunk.get(&chunk_pos) {
-            return players.value().clone();
+    #[inline]
+    fn min_player_dy_sq(&self, world: &World, y: f64) -> Option<f64> {
+        let mut min_dy_sq = f64::MAX;
+        let mut found = false;
+        if let Some(players) = &self.players {
+            for (p, _) in players {
+                let dy = y - p.pos.y;
+                let dy_sq = dy * dy;
+                if dy_sq < min_dy_sq {
+                    min_dy_sq = dy_sq;
+                    found = true;
+                }
+            }
+        } else {
+            let players = world.players.load();
+            for player in players.iter() {
+                if player.gamemode.load() != GameMode::Spectator {
+                    let dy = y - player.position().y;
+                    let dy_sq = dy * dy;
+                    if dy_sq < min_dy_sq {
+                        min_dy_sq = dy_sq;
+                        found = true;
+                    }
+                }
+            }
         }
+        found.then_some(min_dy_sq)
+    }
 
-        let mut players = Vec::new();
-        if let Some(active_players) = &self.active_players {
-            for p in active_players.iter() {
+    #[inline]
+    fn allowed_categories_for_chunk(&self, world: &World, chunk_pos: Vector2<i32>) -> u8 {
+        let mut allowed = 0u8;
+        if let Some(players) = &self.players {
+            for (p, counts) in players {
                 if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
                     && (chunk_pos.y - p.chunk_pos.y).abs() <= 9
                     && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
                 {
-                    players.push(p.entity_id);
+                    for category in MobCategory::SPAWNING_CATEGORIES {
+                        if counts.can_spawn(category) {
+                            allowed |= 1u8 << category.id;
+                        }
+                    }
                 }
             }
         } else {
@@ -522,22 +715,40 @@ impl LocalMobCapCalculator {
                     continue;
                 }
                 if Self::calc_distance(chunk_pos, &player.position()) < 16384.0 {
-                    players.push(player.entity_id());
+                    let counts = self.player_mob_counts.get(&player.entity_id());
+                    for category in MobCategory::SPAWNING_CATEGORIES {
+                        if counts.as_ref().is_none_or(|c| c.can_spawn(category)) {
+                            allowed |= 1u8 << category.id;
+                        }
+                    }
                 }
             }
         }
-        let players: Arc<[i32]> = players.into();
-        self.players_near_chunk.insert(chunk_pos, players.clone());
-        players
+        allowed
     }
 
     pub fn add_mob(&self, chunk_pos: Vector2<i32>, world: &World, category: &'static MobCategory) {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
-            self.player_mob_counts
-                .entry(player)
-                .or_default()
-                .add(category);
+        if let Some(players) = &self.players {
+            for (p, counts) in players {
+                if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
+                    && (chunk_pos.y - p.chunk_pos.y).abs() <= 9
+                    && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
+                {
+                    counts.add(category);
+                }
+            }
+        } else {
+            for player in world.players.load().iter() {
+                if player.gamemode.load() == GameMode::Spectator {
+                    continue;
+                }
+                if Self::calc_distance(chunk_pos, &player.position()) < 16384.0 {
+                    self.player_mob_counts
+                        .entry(player.entity_id())
+                        .or_default()
+                        .add(category);
+                }
+            }
         }
     }
 
@@ -547,16 +758,43 @@ impl LocalMobCapCalculator {
         world: &World,
         category: &'static MobCategory,
     ) {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
-            if let Some(count) = self.player_mob_counts.get(&player) {
-                count.remove(category);
+        if let Some(players) = &self.players {
+            for (p, counts) in players {
+                if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
+                    && (chunk_pos.y - p.chunk_pos.y).abs() <= 9
+                    && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
+                {
+                    counts.remove(category);
+                }
+            }
+        } else {
+            for player in world.players.load().iter() {
+                if player.gamemode.load() == GameMode::Spectator {
+                    continue;
+                }
+                if Self::calc_distance(chunk_pos, &player.position()) < 16384.0
+                    && let Some(count) = self.player_mob_counts.get(&player.entity_id())
+                {
+                    count.remove(category);
+                }
             }
         }
     }
 
     #[must_use]
     pub fn can_spawn_for_players(&self, category: &'static MobCategory, players: &[i32]) -> bool {
+        if let Some(active) = &self.players {
+            for &player in players {
+                if let Some((_, counts)) = active.iter().find(|(p, _)| p.entity_id == player) {
+                    if counts.can_spawn(category) {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            }
+            return false;
+        }
         for &player in players {
             if let Some(count) = self.player_mob_counts.get(&player) {
                 if count.can_spawn(category) {
@@ -575,8 +813,32 @@ impl LocalMobCapCalculator {
         world: &World,
         chunk_pos: Vector2<i32>,
     ) -> bool {
-        let players = self.get_players_near(world, chunk_pos);
-        self.can_spawn_for_players(category, &players)
+        if let Some(players) = &self.players {
+            for (p, counts) in players {
+                if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
+                    && (chunk_pos.y - p.chunk_pos.y).abs() <= 9
+                    && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
+                    && counts.can_spawn(category)
+                {
+                    return true;
+                }
+            }
+        } else {
+            for player in world.players.load().iter() {
+                if player.gamemode.load() == GameMode::Spectator {
+                    continue;
+                }
+                if Self::calc_distance(chunk_pos, &player.position()) < 16384.0
+                    && self
+                        .player_mob_counts
+                        .get(&player.entity_id())
+                        .is_none_or(|c| c.can_spawn(category))
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -875,6 +1137,13 @@ pub fn spawn_for_chunk(
         let info = world.level_info.load();
         (info.spawn_x, info.spawn_y, info.spawn_z)
     });
+    let border = BorderBounds::from_world(world);
+    let active_chunks = Arc::clone(
+        &world
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     let mut rand_gen = rng();
     spawn_for_chunk_fast(
         world,
@@ -884,6 +1153,8 @@ pub fn spawn_for_chunk(
         spawn_list,
         is_thundering,
         spawn_origin,
+        border,
+        Some(&active_chunks),
         &mut rand_gen,
     );
 }
@@ -897,58 +1168,76 @@ pub(crate) fn spawn_for_chunk_fast(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
     spawn_origin: Option<(i32, i32, i32)>,
+    border: BorderBounds,
+    active_chunks: Option<&FxHashSet<Vector2<i32>>>,
     rand_gen: &mut impl rand::Rng,
 ) {
-    let players_near = spawn_state
+    let allowed_mask = spawn_state
         .local_mob_cap_calculator
-        .get_players_near(world, chunk_pos);
-    if players_near.is_empty() {
+        .allowed_categories_for_chunk(world, chunk_pos);
+    if allowed_mask == 0 {
         return;
     }
-    for category in spawn_list {
-        if spawn_state
-            .local_mob_cap_calculator
-            .can_spawn_for_players(category, &players_near)
-        {
-            let random_pos =
-                get_random_pos_within_with_rng(world.min_y, chunk_pos, chunk, rand_gen);
-            if random_pos.0.y > world.min_y {
-                spawn_category_for_position_fast(
-                    category,
-                    world,
-                    random_pos,
-                    chunk_pos,
-                    Some(chunk),
-                    spawn_state,
-                    is_thundering,
-                    spawn_origin,
-                    rand_gen,
-                );
+
+    let mut picks: [(&'static MobCategory, BlockPos); 8] =
+        [(&MobCategory::MISC, BlockPos::new(0, 0, 0)); 8];
+    let mut pick_count = 0usize;
+    let mut overflow = Vec::new();
+    {
+        let heightmap = chunk
+            .heightmap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &category in spawn_list {
+            if (allowed_mask & (1u8 << category.id)) == 0 {
+                continue;
+            }
+            let x = (chunk_pos.x << 4) + rand_gen.random_range(0..16);
+            let z = (chunk_pos.y << 4) + rand_gen.random_range(0..16);
+            let temp_y =
+                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y) + 1;
+            let y = if temp_y <= world.min_y {
+                world.min_y
+            } else {
+                rand_gen.random_range(world.min_y..=temp_y)
+            };
+            if y > world.min_y {
+                let pos = BlockPos::new(x, y, z);
+                if pick_count < picks.len() {
+                    picks[pick_count] = (category, pos);
+                    pick_count += 1;
+                } else {
+                    overflow.push((category, pos));
+                }
             }
         }
     }
-}
 
-fn get_random_pos_within_with_rng(
-    min_y: i32,
-    chunk_pos: Vector2<i32>,
-    chunk: &Arc<ChunkData>,
-    rng: &mut impl rand::Rng,
-) -> BlockPos {
-    let x = (chunk_pos.x << 4) + rng.random_range(0..16);
-    let z = (chunk_pos.y << 4) + rng.random_range(0..16);
-    let temp_y = chunk
-        .heightmap
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y)
-        + 1;
-    let y = if temp_y <= min_y {
-        min_y
-    } else {
-        rng.random_range(min_y..=temp_y)
-    };
-    BlockPos::new(x, y, z)
+    for &(category, random_pos) in picks[..pick_count].iter().chain(overflow.iter()) {
+        if category_never_spawns_far(category) {
+            let despawn = f64::from(category.despawn_distance);
+            if spawn_state
+                .local_mob_cap_calculator
+                .min_player_dy_sq(world, f64::from(random_pos.0.y))
+                .is_none_or(|dy_sq| dy_sq > despawn * despawn)
+            {
+                continue;
+            }
+        }
+        spawn_category_for_position_fast(
+            category,
+            world,
+            random_pos,
+            chunk_pos,
+            Some(chunk),
+            spawn_state,
+            is_thundering,
+            spawn_origin,
+            border,
+            active_chunks,
+            rand_gen,
+        );
+    }
 }
 
 pub fn get_random_pos_within(
@@ -1183,7 +1472,7 @@ pub fn spawn_category_for_position(
     category: &'static MobCategory,
     world: &Arc<World>,
     pos: BlockPos,
-    chunk_pos: &Vector2<i32>,
+    chunk_pos: Vector2<i32>,
     spawn_state: &SpawnState,
     is_thundering: bool,
 ) {
@@ -1191,16 +1480,25 @@ pub fn spawn_category_for_position(
         let info = world.level_info.load();
         (info.spawn_x, info.spawn_y, info.spawn_z)
     });
+    let border = BorderBounds::from_world(world);
+    let active_chunks = Arc::clone(
+        &world
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     let mut rand_gen = rng();
     spawn_category_for_position_fast(
         category,
         world,
         pos,
-        *chunk_pos,
+        chunk_pos,
         None,
         spawn_state,
         is_thundering,
         spawn_origin,
+        border,
+        Some(&active_chunks),
         &mut rand_gen,
     );
 }
@@ -1215,6 +1513,8 @@ fn spawn_category_for_position_fast(
     spawn_state: &SpawnState,
     is_thundering: bool,
     spawn_origin: Option<(i32, i32, i32)>,
+    border: BorderBounds,
+    active_chunks: Option<&FxHashSet<Vector2<i32>>>,
     rand_gen: &mut impl rand::Rng,
 ) {
     let y_start = pos.0.y;
@@ -1266,9 +1566,12 @@ fn spawn_category_for_position_fast(
                     chunk_pos,
                     player_distance_sq,
                     spawn_origin,
+                    border,
+                    active_chunks,
                 )
             {
-                if current_spawner.is_none() {
+                let just_chosen = current_spawner.is_none();
+                if just_chosen {
                     let Some(entry) = choose_spawn_entry_fast(
                         world, category, &check_pos, chunk_pos, chunk, rand_gen,
                     ) else {
@@ -1284,13 +1587,17 @@ fn spawn_category_for_position_fast(
                 };
                 let entity_type = entry.entity_type();
 
-                if is_valid_spawn_position_for_entry(
+                if is_valid_spawn_position_for_entry_fast(
                     world,
                     &check_pos,
+                    chunk_pos,
+                    chunk,
                     category,
                     entry,
                     player_distance_sq,
                     is_thundering,
+                    border,
+                    just_chosen,
                 ) && spawn_state.can_spawn(entity_type, &check_pos, world)
                     && let Some(entity) =
                         entry.create(world, Vector3::new(xx, f64::from(y_start), zz))
@@ -1363,11 +1670,12 @@ fn is_right_distance_fast(
     chunk_pos: Vector2<i32>,
     nearest_player_distance_sq: f64,
     spawn_origin: Option<(i32, i32, i32)>,
+    border: BorderBounds,
+    active_chunks: Option<&FxHashSet<Vector2<i32>>>,
 ) -> bool {
     if nearest_player_distance_sq <= 576.0 {
         return false;
     }
-
     if let Some((spawn_x, spawn_y, spawn_z)) = spawn_origin {
         let dx = f64::from(spawn_x - pos.0.x);
         let dy = (f64::from(spawn_y) + 0.5) - f64::from(pos.0.y);
@@ -1376,21 +1684,23 @@ fn is_right_distance_fast(
             return false;
         }
     }
-
-    let chunk_x = get_section_cord(pos.0.x);
-    let chunk_z = get_section_cord(pos.0.z);
-    let target_chunk = Vector2::new(chunk_x, chunk_z);
-    target_chunk == chunk_pos
-        || (world
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&target_chunk)
-            && world
-                .worldborder
-                .lock()
+    let target_chunk = Vector2::new(get_section_cord(pos.0.x), get_section_cord(pos.0.z));
+    if target_chunk == chunk_pos {
+        return true;
+    }
+    if !border.contains_block(pos.0.x, pos.0.z) {
+        return false;
+    }
+    active_chunks.map_or_else(
+        || {
+            world
+                .active_chunks
+                .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_block(pos.0.x, pos.0.z))
+                .contains(&target_chunk)
+        },
+        |active| active.contains(&target_chunk),
+    )
 }
 
 pub fn is_right_distance_to_player_and_spawn_point(
@@ -1446,7 +1756,7 @@ impl SpawnPool {
             let biome = biome();
             Self {
                 vanilla: pool(biome, category),
-                added: Some(embedder_entries(biome, category)),
+                added: embedder_entries_opt(biome, category),
             }
         })
     }
@@ -1621,7 +1931,21 @@ fn choose_spawn_entry_fast(
                     })
             },
         );
-        SpawnPool::resolve(structure_pool, || biome, category).choose()
+        if let Some(structure) = structure_pool {
+            choose_weighted_with_rng(
+                structure.vanilla,
+                structure.added.as_deref().unwrap_or_default(),
+                rand_gen,
+            )
+        } else {
+            let added = embedder_entries_opt(biome, category);
+            let added_slice = added.as_deref().unwrap_or_default();
+            if let Some(resolved) = resolved_vanilla_pool(biome, category) {
+                choose_weighted_resolved(resolved, added_slice, rand_gen)
+            } else {
+                choose_weighted_with_rng(pool(biome, category), added_slice, rand_gen)
+            }
+        }
     }
 }
 
@@ -1681,32 +2005,129 @@ pub fn is_valid_spawn_position_for_entry(
     distance: f64,
     is_thundering: bool,
 ) -> bool {
-    let entity_type = entry.entity_type();
-    if category == &MobCategory::MISC || entity_type.category == &MobCategory::MISC {
-        return false;
-    }
-    let (entry_category, can_spawn_far) = match entry {
-        SpawnEntry::Embedder(spawn) if spawn.category != entity_type.category => {
-            // EntityType.Builder defaults to allowing distant spawns for creatures and misc.
-            (
-                spawn.category,
-                spawn.category == &MobCategory::CREATURE || spawn.category == &MobCategory::MISC,
-            )
-        }
-        _ => (entity_type.category, entity_type.can_spawn_far_from_player),
-    };
-    let despawn_distance = f64::from(entry_category.despawn_distance);
-    if !can_spawn_far && distance > despawn_distance * despawn_distance {
-        return false;
-    }
-    let in_pool = match entry {
+    let border = BorderBounds::from_world(world);
+    is_valid_spawn_position_for_entry_fast(
+        world,
+        block_pos,
+        Vector2::new(
+            get_section_cord(block_pos.0.x),
+            get_section_cord(block_pos.0.z),
+        ),
+        None,
+        category,
+        entry,
+        distance,
+        is_thundering,
+        border,
+        false,
+    )
+}
+
+#[inline]
+fn structure_spawn_pool_fast(
+    world: &World,
+    category: &'static MobCategory,
+    block_pos: &BlockPos,
+    same_chunk: Option<&ChunkData>,
+) -> Option<SpawnPool> {
+    same_chunk.map_or_else(
+        || structure_spawn_pool_at(world, category, block_pos),
+        |chunk| {
+            world
+                .level
+                .with_chunk_structure_spawn_bounds(chunk, |bounds| {
+                    if bounds.is_empty() {
+                        return None;
+                    }
+                    let below_is_nether_bricks = category == &MobCategory::MONSTER
+                        && bounds.iter().any(|entry| {
+                            entry.structure == pumpkin_data::structures::StructureKeys::Fortress
+                        })
+                        && block_state_id_fast(world, &block_pos.down(), Some(chunk))
+                            .to_block()
+                            .id
+                            == Block::NETHER_BRICKS.id;
+                    structure_spawn_pool_in_bounds(
+                        bounds,
+                        category,
+                        block_pos,
+                        below_is_nether_bricks,
+                        EMBEDDER_STRUCTURE_SPAWNS.get().copied(),
+                    )
+                })
+        },
+    )
+}
+
+#[inline]
+fn rough_biome_fast(
+    world: &World,
+    block_pos: &BlockPos,
+    same_chunk: Option<&ChunkData>,
+) -> &'static Biome {
+    same_chunk.map_or_else(
+        || world.level.get_rough_biome(block_pos),
+        |chunk| {
+            let id = chunk.section.get_rough_biome_absolute_y(
+                (block_pos.0.x & 15) as usize,
+                block_pos.0.y,
+                (block_pos.0.z & 15) as usize,
+            );
+            Biome::from_id(id.unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
+        },
+    )
+}
+
+fn entry_in_pool_fast(
+    world: &World,
+    block_pos: &BlockPos,
+    category: &'static MobCategory,
+    entry: SpawnEntry,
+    entity_type: &'static EntityType,
+    same_chunk: Option<&ChunkData>,
+) -> bool {
+    match entry {
         SpawnEntry::Vanilla(spawner, _) => {
-            entity_type.summonable && can_spawn_mob_at(world, category, spawner.r#type, block_pos)
+            if !entity_type.summonable {
+                return false;
+            }
+            if let Some(structure) =
+                structure_spawn_pool_fast(world, category, block_pos, same_chunk)
+            {
+                let target = spawner
+                    .r#type
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(spawner.r#type);
+                structure.vanilla.iter().any(|s| {
+                    let name = s.r#type.strip_prefix("minecraft:").unwrap_or(s.r#type);
+                    name == target
+                })
+            } else {
+                let biome = rough_biome_fast(world, block_pos, same_chunk);
+                resolved_vanilla_pool(biome, category).map_or_else(
+                    || {
+                        let target = spawner
+                            .r#type
+                            .strip_prefix("minecraft:")
+                            .unwrap_or(spawner.r#type);
+                        pool(biome, category).iter().any(|s| {
+                            let name = s.r#type.strip_prefix("minecraft:").unwrap_or(s.r#type);
+                            name == target
+                        })
+                    },
+                    |resolved| {
+                        resolved
+                            .entries
+                            .iter()
+                            .any(|(_, et)| et.id == entity_type.id)
+                    },
+                )
+            }
         }
         SpawnEntry::Embedder(spawn) => {
             let spawns = SpawnPool::resolve(
-                structure_spawn_pool_at(world, category, block_pos),
-                || world.level.get_rough_biome(block_pos),
+                structure_spawn_pool_fast(world, category, block_pos, same_chunk),
+                || rough_biome_fast(world, block_pos, same_chunk),
                 category,
             );
             spawns.added.is_some_and(|added| {
@@ -1715,14 +2136,64 @@ pub fn is_valid_spawn_position_for_entry(
                 })
             })
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+fn is_valid_spawn_position_for_entry_fast(
+    world: &Arc<World>,
+    block_pos: &BlockPos,
+    chunk_pos: Vector2<i32>,
+    chunk: Option<&ChunkData>,
+    category: &'static MobCategory,
+    entry: SpawnEntry,
+    distance: f64,
+    is_thundering: bool,
+    border: BorderBounds,
+    just_chosen: bool,
+) -> bool {
+    let entity_type = entry.entity_type();
+    if category == &MobCategory::MISC || entity_type.category == &MobCategory::MISC {
+        return false;
+    }
+    let (entry_category, can_spawn_far) = match entry {
+        SpawnEntry::Embedder(spawn) if spawn.category != entity_type.category => (
+            spawn.category,
+            spawn.category == &MobCategory::CREATURE || spawn.category == &MobCategory::MISC,
+        ),
+        _ => (entity_type.category, entity_type.can_spawn_far_from_player),
+    };
+    let despawn_distance = f64::from(entry_category.despawn_distance);
+    if !can_spawn_far && distance > despawn_distance * despawn_distance {
+        return false;
+    }
+    let same_chunk = chunk.filter(|_| {
+        get_section_cord(block_pos.0.x) == chunk_pos.x
+            && get_section_cord(block_pos.0.z) == chunk_pos.y
+    });
+    let in_pool = if just_chosen {
+        match entry {
+            SpawnEntry::Vanilla(_, _) => entity_type.summonable,
+            SpawnEntry::Embedder(_) => true,
+        }
+    } else {
+        entry_in_pool_fast(world, block_pos, category, entry, entity_type, same_chunk)
     };
     if !in_pool {
         return false;
     }
     let valid_placement = entry.placement_type().map_or_else(
-        || on_ground_placement(world, block_pos, None),
+        || on_ground_placement_fast(world, block_pos, None, border, same_chunk),
         |placement_type| {
-            is_spawn_position_ok_at(world, block_pos, placement_type, entry.location())
+            is_spawn_position_ok_at_fast(
+                world,
+                block_pos,
+                placement_type,
+                entry.location(),
+                border,
+                same_chunk,
+            )
         },
     );
     if !valid_placement {
@@ -1731,14 +2202,119 @@ pub fn is_valid_spawn_position_for_entry(
     if !entry.check_rules(world, block_pos, is_thundering, EntitySpawnReason::Natural) {
         return false;
     }
-    if !world.is_space_empty(entry.spawn_bounds(Vector3::new(
+    world.is_space_empty(entry.spawn_bounds(Vector3::new(
         f64::from(block_pos.0.x) + 0.5,
         f64::from(block_pos.0.y),
         f64::from(block_pos.0.z) + 0.5,
-    ))) {
+    )))
+}
+
+#[inline]
+fn block_state_id_fast(
+    world: &World,
+    pos: &BlockPos,
+    same_chunk: Option<&ChunkData>,
+) -> pumpkin_data::BlockStateId {
+    same_chunk.map_or_else(
+        || world.get_block_state_id(pos),
+        |chunk| {
+            if !world.is_in_build_limit(*pos) {
+                return Block::AIR.default_state.id;
+            }
+            chunk
+                .section
+                .get_block_absolute_y((pos.0.x & 15) as usize, pos.0.y, (pos.0.z & 15) as usize)
+                .unwrap_or(Block::AIR.default_state.id)
+        },
+    )
+}
+
+#[inline]
+fn block_state_if_loaded_fast(
+    world: &World,
+    pos: &BlockPos,
+    same_chunk: Option<&ChunkData>,
+) -> Option<&'static BlockState> {
+    same_chunk.map_or_else(
+        || world.get_block_state_if_loaded(pos),
+        |chunk| {
+            if !world.is_in_build_limit(*pos) {
+                return None;
+            }
+            chunk
+                .section
+                .get_block_absolute_y((pos.0.x & 15) as usize, pos.0.y, (pos.0.z & 15) as usize)
+                .map(BlockState::from_id)
+        },
+    )
+}
+
+#[must_use]
+fn is_spawn_position_ok_at_fast(
+    world: &World,
+    block_pos: &BlockPos,
+    entity_type: &'static EntityType,
+    location: &SpawnLocation,
+    border: BorderBounds,
+    same_chunk: Option<&ChunkData>,
+) -> bool {
+    match location {
+        SpawnLocation::InLava => {
+            border.contains_block(block_pos.0.x, block_pos.0.z)
+                && pumpkin_data::fluid::Fluid::of_block_state(block_state_id_fast(
+                    world, block_pos, same_chunk,
+                ))
+                .has_tag(&MINECRAFT_LAVA)
+        }
+        SpawnLocation::InWater => {
+            if !border.contains_block(block_pos.0.x, block_pos.0.z) {
+                return false;
+            }
+            if !pumpkin_data::fluid::Fluid::of_block_state(block_state_id_fast(
+                world, block_pos, same_chunk,
+            ))
+            .has_tag(&MINECRAFT_WATER)
+            {
+                return false;
+            }
+            let above_state =
+                BlockState::from_id(block_state_id_fast(world, &block_pos.up(), same_chunk));
+            !above_state.is_solid_block()
+        }
+        SpawnLocation::OnGround => {
+            on_ground_placement_fast(world, block_pos, Some(entity_type), border, same_chunk)
+        }
+        SpawnLocation::Unrestricted => true,
+    }
+}
+
+fn on_ground_placement_fast(
+    world: &World,
+    pos: &BlockPos,
+    placement_type: Option<&EntityType>,
+    border: BorderBounds,
+    same_chunk: Option<&ChunkData>,
+) -> bool {
+    if !world.is_in_build_limit(*pos) || !border.contains(f64::from(pos.0.x), f64::from(pos.0.z)) {
         return false;
     }
-    true
+    let Some(floor) = block_state_if_loaded_fast(world, &pos.down(), same_chunk) else {
+        return false;
+    };
+    if !valid_spawn_floor(floor, placement_type) {
+        return false;
+    }
+    let Some(current) = block_state_if_loaded_fast(world, pos, same_chunk) else {
+        return false;
+    };
+    if !valid_spawn_cell(current, placement_type) {
+        return false;
+    }
+    if pos.0.y == world.get_top_y() {
+        return true;
+    }
+    block_state_if_loaded_fast(world, &pos.up(), same_chunk)
+        .is_some_and(|above| valid_spawn_cell(above, placement_type))
 }
 
 #[must_use]
@@ -2025,4 +2601,85 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
         || (block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_CAMPFIRES)
             && block.get_property(state.id, pumpkin_data::PropertyKey::Lit)
                 == Some(pumpkin_data::Property::Lit(true)))
+}
+
+#[cfg(test)]
+mod natural_spawner_hotpath_tests {
+    use super::*;
+
+    #[test]
+    fn resolved_vanilla_pools_match_raw_biome_spawners() {
+        for biome_id in 0u8..=127 {
+            let Some(biome) = Biome::from_id(biome_id) else {
+                continue;
+            };
+            for category in MobCategory::SPAWNING_CATEGORIES {
+                let resolved = resolved_vanilla_pool(biome, category).expect("biome/cat in table");
+                let mut expected_weight = 0i64;
+                let mut expected_count = 0usize;
+                for spawner in pool(biome, category) {
+                    if spawner.weight <= 0 {
+                        continue;
+                    }
+                    let name = spawner
+                        .r#type
+                        .strip_prefix("minecraft:")
+                        .unwrap_or(spawner.r#type);
+                    if let Some(et) = EntityType::from_name(name) {
+                        expected_weight += i64::from(spawner.weight);
+                        assert_eq!(resolved.entries[expected_count].1.id, et.id);
+                        expected_count += 1;
+                    }
+                }
+                assert_eq!(resolved.entries.len(), expected_count);
+                assert_eq!(resolved.total_weight, expected_weight);
+            }
+        }
+    }
+
+    #[test]
+    fn never_far_categories_have_no_distant_or_larger_despawn_entries() {
+        for biome_id in 0u8..=127 {
+            let Some(biome) = Biome::from_id(biome_id) else {
+                continue;
+            };
+            for category in MobCategory::SPAWNING_CATEGORIES {
+                if !category_never_spawns_far(category) {
+                    continue;
+                }
+                for spawner in pool(biome, category) {
+                    let name = spawner
+                        .r#type
+                        .strip_prefix("minecraft:")
+                        .unwrap_or(spawner.r#type);
+                    let Some(et) = EntityType::from_name(name) else {
+                        continue;
+                    };
+                    assert!(!et.can_spawn_far_from_player);
+                    assert!(et.category.despawn_distance <= category.despawn_distance);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn border_bounds_matches_worldborder_containment() {
+        let wb = crate::world::border::Worldborder::new(10.0, -20.0, 100.0, 0, 5, 15);
+        let half = wb.new_diameter / 2.0;
+        let bounds = BorderBounds {
+            min_x: wb.center_x - half,
+            max_x: wb.center_x + half,
+            min_z: wb.center_z - half,
+            max_z: wb.center_z + half,
+        };
+        for x in [-45, -40, 0, 59, 60, 65] {
+            for z in [-75, -70, -20, 29, 30, 35] {
+                assert_eq!(
+                    bounds.contains(f64::from(x), f64::from(z)),
+                    wb.contains(f64::from(x), f64::from(z))
+                );
+                assert_eq!(bounds.contains_block(x, z), wb.contains_block(x, z));
+            }
+        }
+    }
 }
