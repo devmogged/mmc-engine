@@ -137,6 +137,66 @@ impl<'a> MultiNoiseSampler<'a> {
         self.buffers = Some(buffers);
     }
 
+    #[inline]
+    #[must_use]
+    pub fn quantize_depth(depth: f32) -> i32 {
+        to_long(depth).clamp(-1_000_000_000, 1_000_000_000) as i32
+    }
+
+    /// Returns the 16 2D `(T, H, C, E, W)` climate columns (indexed by `x + z * 4`)
+    /// together with the 3D `depth` buffer, column stride (`size_y`), and starting
+    /// Y offset when this sampler holds a pre-filled 4xNx4 chunk volume whose five
+    /// non-depth channels are Y-invariant.
+    #[must_use]
+    pub fn chunk_2d_columns(
+        &self,
+        start_biome_x: i32,
+        start_biome_y: i32,
+        start_biome_z: i32,
+        y_len: usize,
+    ) -> Option<([[i32; 5]; 16], &[f32], usize, usize)> {
+        let (Some(volume), Some(buffers)) = (&self.volume, &self.buffers) else {
+            return None;
+        };
+        if volume.size_x != 4 || volume.size_z != 4 {
+            return None;
+        }
+        let bx = biome_coords::to_block(start_biome_x);
+        let by = biome_coords::to_block(start_biome_y);
+        let bz = biome_coords::to_block(start_biome_z);
+        if volume.min_block_x != bx
+            || volume.min_block_z != bz
+            || volume.step_block_x != 4
+            || volume.step_block_y != 4
+            || volume.step_block_z != 4
+        {
+            return None;
+        }
+        let base_idx = volume.index_of_block(bx, by, bz)?;
+        if base_idx + y_len > volume.size_y {
+            return None;
+        }
+        let SampledParameter::Volume3D(depth_buf) = &buffers[4] else {
+            return None;
+        };
+        for slot in [0usize, 1, 2, 3, 5] {
+            if matches!(buffers[slot], SampledParameter::Volume3D(_)) {
+                return None;
+            }
+        }
+        let mut cols = [[0i32; 5]; 16];
+        for (col, dst) in cols.iter_mut().enumerate() {
+            *dst = [
+                buffers[0].get(0, col).clamp(-1_000_000_000, 1_000_000_000) as i32,
+                buffers[1].get(0, col).clamp(-1_000_000_000, 1_000_000_000) as i32,
+                buffers[2].get(0, col).clamp(-1_000_000_000, 1_000_000_000) as i32,
+                buffers[3].get(0, col).clamp(-1_000_000_000, 1_000_000_000) as i32,
+                buffers[5].get(0, col).clamp(-1_000_000_000, 1_000_000_000) as i32,
+            ];
+        }
+        Some((cols, depth_buf, volume.size_y, base_idx))
+    }
+
     pub fn sample(&mut self, biome_x: i32, biome_y: i32, biome_z: i32) -> NoiseValuePoint {
         let block_x = biome_coords::to_block(biome_x);
         let block_y = biome_coords::to_block(biome_y);

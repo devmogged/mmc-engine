@@ -15,6 +15,7 @@ use self::position_finder::default_distance_metric;
 use crate::generation::{
     native_biomes::Selection, noise::router::multi_noise_sampler::MultiNoiseSampler,
 };
+mod depth_split;
 pub mod end;
 pub mod multi_noise;
 pub mod position_finder;
@@ -452,6 +453,92 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
         noise: &mut MultiNoiseSampler<'_>,
         mut write_biome: impl FnMut(i32, i32, i32, u8),
     ) {
+        if matches!(self.flat_kind, FlatTreeKind::Overworld)
+            && biomes_per_section == 4
+            && bottom_section <= top_section
+        {
+            let total_sections = (top_section - bottom_section + 1) as usize;
+            let y_len = total_sections * 4;
+            let start_biome_y = bottom_section * 4;
+            if y_len <= 128
+                && let Some((cols, depth_buf, size_y, y_offset)) =
+                    noise.chunk_2d_columns(start_biome_x, start_biome_y, start_biome_z, y_len)
+            {
+                let split = depth_split::overworld_depth_split();
+                let mut col_biomes = [[0u8; 128]; 16];
+                let mut prev_s0 = None;
+                let mut last_orig_node: Option<(usize, [i32; 7], u8)> = None;
+                let mut all_strict = true;
+
+                for x in 0..4usize {
+                    for z in 0..4usize {
+                        let col_idx = x + z * 4;
+                        let col_start = col_idx * size_y + y_offset;
+                        let depths = &depth_buf[col_start..col_start + y_len];
+                        let Some((surf_biome, orig_node_idx)) = split.try_fill_column(
+                            &cols[col_idx],
+                            depths,
+                            &mut prev_s0,
+                            &mut col_biomes[col_idx][..y_len],
+                        ) else {
+                            all_strict = false;
+                            break;
+                        };
+                        if x == 3 && z == 3 {
+                            let last_depth = MultiNoiseSampler::quantize_depth(depths[y_len - 1]);
+                            let p5 = cols[col_idx];
+                            if last_depth < 5000 && col_biomes[col_idx][y_len - 1] == surf_biome {
+                                last_orig_node = Some((
+                                    usize::from(orig_node_idx),
+                                    [p5[0], p5[1], p5[2], p5[3], last_depth, p5[4], 0],
+                                    surf_biome,
+                                ));
+                            } else {
+                                all_strict = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !all_strict {
+                        break;
+                    }
+                }
+
+                if all_strict {
+                    let base_y_rel = start_biome_y - min_biome_y;
+                    for sec in 0..total_sections {
+                        let sec_y0 = sec * 4;
+                        for x in 0..4usize {
+                            for y in 0..4usize {
+                                let y_idx = sec_y0 + y;
+                                let out_y = base_y_rel + y_idx as i32;
+                                for z in 0..4usize {
+                                    write_biome(
+                                        x as i32,
+                                        out_y,
+                                        z as i32,
+                                        col_biomes[x + z * 4][y_idx],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some((node_idx, point, biome_id)) = last_orig_node
+                        && let Some(biome) = Biome::from_id(biome_id)
+                    {
+                        LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+                            *last_result = Some(CachedFlatLeaf {
+                                kind: FlatTreeKind::Overworld,
+                                node_idx,
+                                point,
+                                biome,
+                            });
+                        });
+                    }
+                    return;
+                }
+            }
+        }
         LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
             for sec in bottom_section..=top_section {
                 let start_biome_y = sec * biomes_per_section;
