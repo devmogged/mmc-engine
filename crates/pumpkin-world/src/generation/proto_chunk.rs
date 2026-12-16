@@ -2037,10 +2037,19 @@ impl ProtoChunk {
             );
             let densities = noise_sampler.sample_density_volume(&volume);
 
+            let has_no_replacements = self.structure_replacements.is_none();
+            let min_y_i32 = i32::from(self.bottom_y());
+            let height_i32 = i32::from(self.height());
             for z in 0..volume.size_z {
                 let block_z = volume.block_z(z);
+                let local_z = block_z & 15;
                 for x in 0..volume.size_x {
                     let block_x = volume.block_x(x);
+                    let local_x = block_x & 15;
+                    let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
+                    let mut min_hm = self.heightmaps.as_ref().map_or(i16::MIN, |hm| {
+                        hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index])
+                    });
                     for y in (0..volume.size_y).rev() {
                         let block_y = volume.block_y(y);
                         let index = volume.index_unchecked(x, y, z);
@@ -2054,7 +2063,30 @@ impl ProtoChunk {
                         let block_state = block_state.unwrap_or(generator.default_block);
                         // Noise is the first stage to place blocks, so air is already there.
                         if block_state.id != BlockStateId::AIR {
-                            self.set_block_state(block_x, block_y, block_z, block_state);
+                            if has_no_replacements && (block_y as i16) < min_hm {
+                                let local_y = block_y - min_y_i32;
+                                if local_y >= 0 && local_y < height_i32 {
+                                    let flat_idx =
+                                        Self::local_pos_to_block_index(local_x, local_y, local_z);
+                                    if flat_idx < self.flat_block_map.len() {
+                                        self.flat_block_map
+                                            .set_if_changed(flat_idx, block_state.id);
+                                    } else {
+                                        self.set_resolved_block_state(
+                                            block_x,
+                                            block_y,
+                                            block_z,
+                                            block_state,
+                                        );
+                                    }
+                                }
+                            } else {
+                                self.set_block_state(block_x, block_y, block_z, block_state);
+                                if let Some(hm) = &self.heightmaps {
+                                    min_hm = hm.ocean_floor[hm_index]
+                                        .min(hm.motion_blocking_no_leaves[hm_index]);
+                                }
+                            }
                             if mark_fluid && block_state.is_liquid() {
                                 self.mark_pos_for_post_processing(BlockPos::new(
                                     block_x, block_y, block_z,
