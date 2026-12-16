@@ -91,6 +91,7 @@ pub(super) struct BehaviorSlot {
 }
 
 pub(super) struct ActivityBehaviors {
+    pub priority: i32,
     pub activity: pumpkin_data::environment_attribute::Activity,
     pub running_count: u32,
     pub behaviors: Vec<BehaviorSlot>,

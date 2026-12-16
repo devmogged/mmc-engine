@@ -441,6 +441,37 @@ impl TrackedEntity {
     }
 
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
+    /// Packs and broadcasts dirty `synched_data` directly to this tracked entity's
+    /// viewers (and self if player) using a thread-local scratch buffer, avoiding
+    /// `world.load()`, `entity_tracker` `DashMap` lookups, and per-packet heap allocations.
+    pub fn send_dirty_entity_data(&self, entity: &Entity, world: &World) {
+        if !entity.synched_data.is_dirty() {
+            return;
+        }
+        let self_player = self.entity.get_player();
+        if self_player.is_none() && self.viewer_count.load(Relaxed) == 0 {
+            entity.synched_data.clear_dirty();
+            return;
+        }
+        std::thread_local! {
+            static TRACKER_META_SCRATCH: std::cell::RefCell<Vec<u8>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        TRACKER_META_SCRATCH.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            if entity.synched_data.pack_dirty_and_clear_into(&mut buf) {
+                let packet = pumpkin_protocol::java::client::play::CSetEntityMetadataRef::new(
+                    VarInt(self.entity_id),
+                    &buf,
+                );
+                self.send_to_tracking_players(&packet, world);
+                if let Some(player) = self_player {
+                    player.try_send_client_packet(&packet);
+                }
+            }
+        });
+    }
+
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
         if entity.internal_flag(
@@ -481,7 +512,7 @@ impl TrackedEntity {
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
                 entity.last_sent_pos.store(entity.pos.load());
-                entity.send_dirty_entity_data();
+                self.send_dirty_entity_data(entity, world);
                 self.set_flag(TRACKED_FLAG_WAS_RIDING, true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
                 self.stop_predicted_pos(entity, world);
@@ -508,7 +539,7 @@ impl TrackedEntity {
                 } else {
                     self.stop_predicted_pos(entity, world);
                 }
-                entity.send_dirty_entity_data();
+                self.send_dirty_entity_data(entity, world);
                 if let Some(sync) = sync {
                     if sync.sends_position() {
                         entity.last_sent_pos.store(sent_pos);
@@ -710,7 +741,7 @@ impl TrackedEntity {
         rot_changed: bool,
         world: &World,
     ) {
-        entity.send_dirty_entity_data();
+        self.send_dirty_entity_data(entity, world);
         let pos = entity.pos.load();
         let steps = std::mem::take(&mut *steps.lock().unwrap_or_else(PoisonError::into_inner));
         let id = VarInt(self.entity_id);
@@ -2230,7 +2261,7 @@ impl EntityTracker {
                 }
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
+                tracked.send_dirty_entity_data(tracked.entity.get_entity(), world);
             }
         };
         if moved_snapshots.is_empty() {
