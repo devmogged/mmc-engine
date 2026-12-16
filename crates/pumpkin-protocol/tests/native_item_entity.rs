@@ -21,6 +21,7 @@ fn variant(name: &str) -> BlockDefinition {
         material: None,
         fire: None,
         experience: None,
+        lazy_entity: false,
         states: vec![StateDefinition {
             properties: Arc::default(),
             physical: Block::STONE.default_state,
