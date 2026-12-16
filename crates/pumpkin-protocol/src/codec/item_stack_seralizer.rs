@@ -21,7 +21,15 @@ pub struct ItemStackSerializer<'a>(pub Cow<'a, ItemStack>);
 const NATIVE_BLOCK_ENTITY_PAYLOAD: &str = "moddedmc:native_block_entity_data";
 
 fn native_block_entity_type(item: &pumpkin_data::content::ItemEntry) -> Option<&'static str> {
-    pumpkin_data::content::state(item.block?.default_state.id.as_u32())?.entity
+    let placed = pumpkin_data::content::state(item.block?.default_state.id.as_u32())?.entity?;
+    // Several placed variants can share one portable data type. Only the
+    // registered item default may declare it, never the incoming stack patch.
+    item.item
+        .get_component(DataComponent::BlockEntityData)
+        .and_then(|default| default.as_any().downcast_ref::<BlockEntityDataImpl>())
+        .and_then(|data| data.nbt.get_string("id"))
+        .and_then(pumpkin_data::content::entity_name)
+        .or(Some(placed))
 }
 
 pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
