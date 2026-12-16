@@ -3164,12 +3164,15 @@ impl World {
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
         let t_packets = std::time::Instant::now();
-        match self.players.load().as_slice() {
-            [] => {}
-            [player] => player.process_inbound_packets(),
-            many => many.par_iter().for_each(|player| {
+        let inbound_players = self.players.load();
+        if inbound_players.len() <= 16 {
+            for player in inbound_players.iter() {
                 player.process_inbound_packets();
-            }),
+            }
+        } else {
+            inbound_players.par_iter().for_each(|player| {
+                player.process_inbound_packets();
+            });
         }
         let packet_elapsed = t_packets.elapsed();
         let t_active = std::time::Instant::now();
@@ -3193,12 +3196,14 @@ impl World {
 
         let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
-        match players.as_slice() {
-            [] => {}
-            [player] => player.tick(server),
-            many => many.par_iter().for_each(|player| {
+        if players.len() <= 16 {
+            for player in players.iter() {
                 player.tick(server);
-            }),
+            }
+        } else {
+            players.par_iter().for_each(|player| {
+                player.tick(server);
+            });
         }
         if self.encoded_chunk_cache_dirty.load(Ordering::Acquire)
             && self.encoded_chunk_cache_dirty.swap(false, Ordering::AcqRel)

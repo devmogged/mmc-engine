@@ -505,10 +505,7 @@ impl ChunkSender {
     ) -> Vec<EncodedChunk> {
         let cached_map = &*cache;
 
-        let encoded_results: Vec<Option<EncodedChunk>> = batch
-            .chunks
-            .par_iter()
-            .map(|candidate| {
+        let encode_one = |candidate: &PreparedChunk| -> Option<EncodedChunk> {
                 let pos = candidate.position;
                 if let Some(cached) = cached_map.get(&pos)
                     && cached.is_fresh_for(candidate)
@@ -549,8 +546,12 @@ impl ChunkSender {
                     chunk_ref: Arc::downgrade(chunk),
                     revision,
                 })
-            })
-            .collect();
+        };
+        let encoded_results: Vec<Option<EncodedChunk>> = if batch.chunks.len() <= 4 {
+            batch.chunks.iter().map(encode_one).collect()
+        } else {
+            batch.chunks.par_iter().map(encode_one).collect()
+        };
 
         let mut output = Vec::with_capacity(encoded_results.len());
         for encoded in encoded_results.into_iter().flatten() {
@@ -566,10 +567,7 @@ impl ChunkSender {
         batch: &PreparedBatch,
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk, FxBuildHasher>,
     ) -> Vec<EncodedChunk> {
-        batch
-            .chunks
-            .par_iter()
-            .filter_map(|candidate| {
+        let encode_one = |candidate: &PreparedChunk| -> Option<EncodedChunk> {
                 let pos = candidate.position;
                 if let Some(cached) = cache.get(&pos)
                     && cached.is_fresh_for(candidate)
@@ -608,8 +606,12 @@ impl ChunkSender {
                 };
                 cache.insert(pos, encoded.clone());
                 Some(encoded)
-            })
-            .collect()
+        };
+        if batch.chunks.len() <= 4 {
+            batch.chunks.iter().filter_map(encode_one).collect()
+        } else {
+            batch.chunks.par_iter().filter_map(encode_one).collect()
+        }
     }
 
     #[must_use]
