@@ -356,11 +356,22 @@ fn run_features(
     let bottom_y = i32::from(chunk.bottom_y());
     let top_y = bottom_y + i32::from(chunk.height());
     let world_seed = generator.random_config.seed;
-    let mut biome_sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+    let mut biome_sampler: Option<MultiNoiseSampler<'_>> = None;
+    let mut last_quart: Option<([i32; 3], &'static Biome)> = None;
     let mut sample_biome = |pos: Vector3<i32>| {
-        generator
+        let quart = [pos.x >> 2, pos.y >> 2, pos.z >> 2];
+        if let Some((cached_quart, biome)) = last_quart
+            && cached_quart == quart
+        {
+            return biome;
+        }
+        let sampler = biome_sampler
+            .get_or_insert_with(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
+        let biome = generator
             .biome_supplier
-            .biome(pos.x >> 2, pos.y >> 2, pos.z >> 2, &mut biome_sampler)
+            .biome(quart[0], quart[1], quart[2], sampler);
+        last_quart = Some((quart, biome));
+        biome
     };
     let mut heights = None;
     for feature in features {
