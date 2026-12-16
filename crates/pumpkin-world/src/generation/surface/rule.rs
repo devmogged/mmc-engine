@@ -164,6 +164,13 @@ enum FoldedCond {
     Dynamic(u32),
 }
 
+#[derive(Clone, Copy)]
+pub enum BelowPrelimYAction {
+    None,
+    Const(&'static BlockState),
+    Dynamic,
+}
+
 pub struct CompiledSurfaceRule {
     nodes: Vec<CompiledRule>,
     children: Vec<u32>,
@@ -172,6 +179,8 @@ pub struct CompiledSurfaceRule {
     below_prelim_root: Option<u32>,
     below_prelim_min_y: i32,
     below_prelim_max_y: i32,
+    below_prelim_uses_column_state: bool,
+    below_prelim_y_table: Vec<BelowPrelimYAction>,
     uses_preliminary_surface: bool,
     uses_ceiling: bool,
 }
@@ -210,6 +219,8 @@ impl CompiledSurfaceRule {
             below_prelim_root: None,
             below_prelim_min_y: i32::MIN,
             below_prelim_max_y: i32::MAX,
+            below_prelim_uses_column_state: false,
+            below_prelim_y_table: Vec::new(),
             uses_preliminary_surface,
             uses_ceiling: false,
         };
@@ -219,9 +230,36 @@ impl CompiledSurfaceRule {
             compiled.below_prelim_root =
                 compiled.compile_rule(rule, surface_biomes, has_ore_vein, context, Some(false));
             if let Some(below_root) = compiled.below_prelim_root {
-                let (min_y, max_y) = compiled.rule_y_bounds(below_root);
-                compiled.below_prelim_min_y = min_y;
-                compiled.below_prelim_max_y = max_y;
+                compiled.below_prelim_uses_column_state =
+                    compiled.rule_uses_column_state(below_root);
+                let (rmin, rmax) = compiled.rule_y_bounds(below_root);
+                let cmin = i32::from(context.min_y);
+                let cmax = cmin + i32::from(context.height) - 1;
+                let (lo, hi) = (rmin.max(cmin), rmax.min(cmax));
+                if lo <= hi {
+                    let table: Vec<_> = (lo..=hi)
+                        .map(|y| compiled.eval_rule_const_y(below_root, y))
+                        .collect();
+                    let first = table
+                        .iter()
+                        .position(|a| !matches!(a, BelowPrelimYAction::None));
+                    let last = table
+                        .iter()
+                        .rposition(|a| !matches!(a, BelowPrelimYAction::None));
+                    if let (Some(f), Some(l)) = (first, last) {
+                        compiled.below_prelim_min_y = lo + f as i32;
+                        compiled.below_prelim_max_y = lo + l as i32;
+                        compiled.below_prelim_y_table = table[f..=l].to_vec();
+                    } else {
+                        compiled.below_prelim_root = None;
+                        compiled.below_prelim_min_y = i32::MAX;
+                        compiled.below_prelim_max_y = i32::MIN;
+                    }
+                } else {
+                    compiled.below_prelim_root = None;
+                    compiled.below_prelim_min_y = i32::MAX;
+                    compiled.below_prelim_max_y = i32::MIN;
+                }
             } else {
                 compiled.below_prelim_min_y = i32::MAX;
                 compiled.below_prelim_max_y = i32::MIN;
@@ -232,6 +270,42 @@ impl CompiledSurfaceRule {
             compiled.below_prelim_root = compiled.root;
         }
         compiled
+    }
+
+    #[inline]
+    pub const fn below_prelim_uses_column_state(&self) -> bool {
+        self.below_prelim_uses_column_state
+    }
+
+    #[inline]
+    pub const fn below_prelim_bounds(&self) -> (i32, i32) {
+        (self.below_prelim_min_y, self.below_prelim_max_y)
+    }
+
+    #[inline]
+    pub fn below_prelim_action(&self, y: i32) -> BelowPrelimYAction {
+        if y < self.below_prelim_min_y || y > self.below_prelim_max_y {
+            return BelowPrelimYAction::None;
+        }
+        self.below_prelim_y_table
+            .get((y - self.below_prelim_min_y) as usize)
+            .copied()
+            .unwrap_or(BelowPrelimYAction::Dynamic)
+    }
+
+    #[inline]
+    pub fn eval_below_prelim(
+        &self,
+        chunk: &mut ProtoChunk,
+        context: &mut MaterialRuleContext,
+        surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
+    ) -> Option<&'static BlockState> {
+        self.eval_rule(
+            self.below_prelim_root?,
+            chunk,
+            context,
+            surface_height_estimate_sampler,
+        )
     }
 
     #[inline]
@@ -258,11 +332,91 @@ impl CompiledSurfaceRule {
         }
     }
 
+    fn cond_uses_column_state(&self, cond_idx: u32) -> bool {
+        match &self.conditions[cond_idx as usize] {
+            CompiledCondition::StoneDepth { .. } | CompiledCondition::Water { .. } => true,
+            CompiledCondition::YAbove {
+                add_stone_depth, ..
+            } => *add_stone_depth,
+            CompiledCondition::Not(inner) => self.cond_uses_column_state(*inner),
+            _ => false,
+        }
+    }
+
+    fn rule_uses_column_state(&self, node_idx: u32) -> bool {
+        match self.nodes[node_idx as usize] {
+            CompiledRule::Block(_) | CompiledRule::Badlands | CompiledRule::OreVein(_) => false,
+            CompiledRule::Condition { cond, then_run } => {
+                self.cond_uses_column_state(cond) || self.rule_uses_column_state(then_run)
+            }
+            CompiledRule::Sequence { start, len } => {
+                let s = start as usize;
+                self.children[s..s + len as usize]
+                    .iter()
+                    .any(|&c| self.rule_uses_column_state(c))
+            }
+        }
+    }
+
+    fn eval_cond_const_y(&self, cond_idx: u32, y: i32) -> Option<bool> {
+        match &self.conditions[cond_idx as usize] {
+            CompiledCondition::VerticalGradient {
+                true_at, false_at, ..
+            } => {
+                if y <= *true_at {
+                    Some(true)
+                } else if y >= *false_at {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            CompiledCondition::YAbove {
+                anchor_y,
+                surface_depth_multiplier: 0,
+                add_stone_depth: false,
+            } => Some(y >= *anchor_y),
+            CompiledCondition::Not(inner) => self.eval_cond_const_y(*inner, y).map(|v| !v),
+            _ => None,
+        }
+    }
+
+    fn eval_rule_const_y(&self, node_idx: u32, y: i32) -> BelowPrelimYAction {
+        match self.nodes[node_idx as usize] {
+            CompiledRule::Block(state) => BelowPrelimYAction::Const(state),
+            CompiledRule::Badlands => BelowPrelimYAction::Dynamic,
+            CompiledRule::OreVein(ov) => {
+                if y < ov.min_y || y >= ov.max_y {
+                    BelowPrelimYAction::None
+                } else {
+                    BelowPrelimYAction::Dynamic
+                }
+            }
+            CompiledRule::Condition { cond, then_run } => match self.eval_cond_const_y(cond, y) {
+                Some(true) => self.eval_rule_const_y(then_run, y),
+                Some(false) => BelowPrelimYAction::None,
+                None => match self.eval_rule_const_y(then_run, y) {
+                    BelowPrelimYAction::None => BelowPrelimYAction::None,
+                    _ => BelowPrelimYAction::Dynamic,
+                },
+            },
+            CompiledRule::Sequence { start, len } => {
+                let s = start as usize;
+                for &child in &self.children[s..s + len as usize] {
+                    match self.eval_rule_const_y(child, y) {
+                        BelowPrelimYAction::None => {}
+                        action => return action,
+                    }
+                }
+                BelowPrelimYAction::None
+            }
+        }
+    }
+
     fn rule_y_bounds(&self, node_idx: u32) -> (i32, i32) {
         match self.nodes[node_idx as usize] {
-            CompiledRule::Block(_) | CompiledRule::Badlands | CompiledRule::OreVein(_) => {
-                (i32::MIN, i32::MAX)
-            }
+            CompiledRule::Block(_) | CompiledRule::Badlands => (i32::MIN, i32::MAX),
+            CompiledRule::OreVein(ov) => (ov.min_y, ov.max_y - 1),
             CompiledRule::Condition { cond, then_run } => {
                 let (c_min, c_max) = self.cond_y_bounds(cond);
                 let (r_min, r_max) = self.rule_y_bounds(then_run);
@@ -548,16 +702,16 @@ impl CompiledSurfaceRule {
         if above_prelim {
             self.eval_rule(self.root?, chunk, context, surface_height_estimate_sampler)
         } else {
-            let y = context.block_pos_y;
-            if y > self.below_prelim_max_y || y < self.below_prelim_min_y {
-                return None;
+            match self.below_prelim_action(context.block_pos_y) {
+                BelowPrelimYAction::None => None,
+                BelowPrelimYAction::Const(state) => Some(state),
+                BelowPrelimYAction::Dynamic => self.eval_rule(
+                    self.below_prelim_root?,
+                    chunk,
+                    context,
+                    surface_height_estimate_sampler,
+                ),
             }
-            self.eval_rule(
-                self.below_prelim_root?,
-                chunk,
-                context,
-                surface_height_estimate_sampler,
-            )
         }
     }
 

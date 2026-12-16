@@ -55,7 +55,7 @@ use crate::generation::structure::placement::should_generate_structure;
 use crate::generation::structure::structures::{
     StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
 };
-use crate::generation::surface::rule::CompiledSurfaceRule;
+use crate::generation::surface::rule::{BelowPrelimYAction, CompiledSurfaceRule};
 use crate::{
     chunk::CHUNK_AREA,
     generation::{biome, positions::chunk_pos},
@@ -2254,7 +2254,13 @@ impl ProtoChunk {
                 context.init_horizontal(x, z);
 
                 let uses_prelim = compiled_rule.uses_preliminary_surface();
+                let fast_below_prelim = uses_prelim
+                    && native_surface_rules.is_none()
+                    && !uses_ceiling
+                    && !compiled_rule.below_prelim_uses_column_state();
+                let (below_min_y, below_max_y) = compiled_rule.below_prelim_bounds();
                 let mut prelim_y: Option<i32> = None;
+                let mut below_prelim_start: Option<i32> = None;
                 let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
                 let mut min_hm = self.heightmaps.as_ref().map_or(i16::MIN, |hm| {
                     hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index])
@@ -2264,6 +2270,13 @@ impl ProtoChunk {
                 let mut fluid_height = i32::MIN;
                 let y_start = top_block.min(max_y_inclusive);
                 for y in (min_y_i32..=y_start).rev() {
+                    if fast_below_prelim
+                        && let Some(py) = prelim_y
+                        && y < py
+                    {
+                        below_prelim_start = Some(y);
+                        break;
+                    }
                     let state_id = self.get_block_state_raw(local_x, y - min_y_i32, local_z);
                     if state_id == BlockStateId::AIR {
                         stone_depth_above = 0;
@@ -2307,6 +2320,15 @@ impl ProtoChunk {
                         }
                     }
 
+                    if fast_below_prelim {
+                        let py = *prelim_y.get_or_insert_with(|| {
+                            estimate_surface_height(&mut context, surface_height_estimate_sampler)
+                        });
+                        if y < py {
+                            below_prelim_start = Some(y);
+                            break;
+                        }
+                    }
                     stone_depth_above += 1;
                     let stone_depth_below = if uses_ceiling { y - min + 1 } else { 1 };
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
@@ -2386,6 +2408,61 @@ impl ProtoChunk {
                         }
                         if state.is_liquid() || state.is_waterlogged() {
                             self.mark_pos_for_post_processing(BlockPos::new(x, y, z));
+                        }
+                    }
+                }
+                if let Some(start_y) = below_prelim_start {
+                    let hi = start_y.min(below_max_y);
+                    let lo = min_y_i32.max(below_min_y);
+                    for by in (lo..=hi).rev() {
+                        let action = compiled_rule.below_prelim_action(by);
+                        if matches!(action, BelowPrelimYAction::None) {
+                            continue;
+                        }
+                        let state_id = self.get_block_state_raw(local_x, by - min_y_i32, local_z);
+                        if state_id == BlockStateId::AIR {
+                            continue;
+                        }
+                        if !(default_is_solid && state_id == default_block_id) {
+                            let state = state_id.to_state();
+                            if state.is_air() || state.is_liquid() {
+                                continue;
+                            }
+                        }
+                        let new_state = match action {
+                            BelowPrelimYAction::None => continue,
+                            BelowPrelimYAction::Const(state) => Some(state),
+                            BelowPrelimYAction::Dynamic => {
+                                context.init_vertical(1, 1, by, i32::MIN);
+                                compiled_rule.eval_below_prelim(
+                                    self,
+                                    &mut context,
+                                    surface_height_estimate_sampler,
+                                )
+                            }
+                        };
+                        if let Some(state) = new_state {
+                            if (by as i16) < min_hm {
+                                let idx = Self::local_pos_to_block_index(
+                                    local_x,
+                                    by - min_y_i32,
+                                    local_z,
+                                );
+                                if idx < self.flat_block_map.len() {
+                                    self.flat_block_map.set_if_changed(idx, state.id);
+                                } else {
+                                    self.set_block_state(x, by, z, state);
+                                }
+                            } else {
+                                self.set_block_state(x, by, z, state);
+                                if let Some(hm) = &self.heightmaps {
+                                    min_hm = hm.ocean_floor[hm_index]
+                                        .min(hm.motion_blocking_no_leaves[hm_index]);
+                                }
+                            }
+                            if state.is_liquid() || state.is_waterlogged() {
+                                self.mark_pos_for_post_processing(BlockPos::new(x, by, z));
+                            }
                         }
                     }
                 }
