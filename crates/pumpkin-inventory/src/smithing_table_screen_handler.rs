@@ -474,6 +474,26 @@ impl SmithingTableScreenHandler {
         true
     }
 
+    /// Resolve the transferred ID against the current inputs, never a cached result index.
+    pub fn select_recipe_by_id(&self, id: &str) -> bool {
+        let inputs = self.inputs();
+        let provider = self.recipe_provider.as_deref();
+        let revision = provider.and_then(RecipeProvider::recipe_revision);
+        let Some(choice) = matching_smithing(inputs.each_ref(), provider, |key| key == id, 1).pop()
+        else {
+            return false;
+        };
+        if revision != provider.and_then(RecipeProvider::recipe_revision)
+            || self.inputs().iter().zip(&inputs).any(|(now, before)| {
+                now.item_count != before.item_count || !now.are_items_and_components_equal(before)
+            })
+        {
+            return false;
+        }
+        self.apply_choice(choice);
+        true
+    }
+
     fn apply_choice(&self, choice: SmithingChoice) {
         self.owner.set_smithing_recipe_preference(Some(choice.id));
         self.output_inventory.set_stack(0, choice.result);

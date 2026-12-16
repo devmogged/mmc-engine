@@ -147,6 +147,15 @@ pub trait CookingBlockEntityBase:
     fn can_accept_recipe_output(&self, recipe: Option<&CookingRecipe>, max_count: u8) -> bool;
     fn craft_recipe(&self, recipe: &CookingRecipe, input: &ItemStack, revision: u64) -> bool;
     fn select_cooking_recipe(&self, server: &crate::server::Server, ordinal: usize) -> bool;
+    /// Pin a matching transfer without replacing the ingredients or restarting the same recipe.
+    fn select_cooking_recipe_by_id(&self, server: &crate::server::Server, id: &str) -> bool {
+        if !pumpkin_inventory::crafting::crafting_screen_handler::recipe_result_cycling_enabled() {
+            return false;
+        }
+        let input = self.get_input_item();
+        !input.is_empty() && self.place_cooking_recipe(server, &input, &input, id)
+    }
+
     fn place_cooking_recipe(
         &self,
         server: &crate::server::Server,
