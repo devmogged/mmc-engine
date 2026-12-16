@@ -26,6 +26,13 @@ type AbstractCube<T, const DIM: usize> = [[[T; DIM]; DIM]; DIM];
 #[inline]
 #[must_use]
 pub fn has_random_ticking_fluid(id: BlockStateId) -> bool {
+    if id.is_vanilla() {
+        if !is_liquid(id) {
+            return false;
+        }
+    } else if !id.to_state().is_liquid() {
+        return false;
+    }
     Fluid::from_state_id(id).is_some_and(|fluid| Fluid::same_fluid_type(fluid.id, Fluid::LAVA.id))
 }
 
@@ -559,6 +566,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             },
             PaletteStorage::Dense,
         );
+        entries.shrink_to_fit();
         Self::Heterogeneous(Box::new(HeterogeneousPaletteData { storage, entries }))
     }
 

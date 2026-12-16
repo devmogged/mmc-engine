@@ -10,6 +10,8 @@ use crate::{
     MAX_PACKET_SIZE, PacketEncodeError, VarInt, WritingError, ser::NetworkWriteExt,
 };
 
+const MAX_RETAINED_SCRATCH: usize = 64 * 1024;
+
 // raw -> compress -> encrypt
 
 /// Encoder: Server -> Client
@@ -56,6 +58,8 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     pub fn enable_stream_compression(&mut self, level: CompressionLevel) {
         self.stream_compressor = Some(Compress::new(Compression::new(level.max(6)), false));
         self.stream_dirty = false;
+        self.compressor = None;
+        self.compression_scratch = Vec::new();
     }
 
     #[must_use]
@@ -384,6 +388,10 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         out.extend_from_slice(header_bytes);
         out.extend_from_slice(payload_to_write);
 
+        if self.compression_scratch.capacity() > MAX_RETAINED_SCRATCH {
+            self.compression_scratch = Vec::new();
+        }
+
         Ok(())
     }
 
@@ -397,7 +405,11 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
                 Ok(()) => Ok(()),
                 Err(err) => Err(err),
             };
-            self.frame_scratch = tail;
+            if tail.capacity() > MAX_RETAINED_SCRATCH {
+                self.frame_scratch = Vec::new();
+            } else {
+                self.frame_scratch = tail;
+            }
             write_res?;
         }
         self.writer

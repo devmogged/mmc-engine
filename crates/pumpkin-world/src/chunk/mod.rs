@@ -104,9 +104,10 @@ pub(crate) fn encode_structure_bounds<'a>(
         if !seen.insert((key, bounds)) {
             continue;
         }
-        let mut boxes = coordinates(bounds).to_vec();
+        let mut boxes = Vec::with_capacity((1 + guard.pieces.len()) * 6);
+        boxes.extend_from_slice(&coordinates(bounds));
         for piece in &guard.pieces {
-            boxes.extend(coordinates(piece.bounding_box()));
+            boxes.extend_from_slice(&coordinates(piece.bounding_box()));
         }
         let mut entry = NbtCompound::new();
         entry.put_string("id", key.to_name().to_owned());
