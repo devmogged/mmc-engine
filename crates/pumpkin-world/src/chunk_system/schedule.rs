@@ -482,11 +482,30 @@ impl GenerationSchedule {
         holder: &mut ChunkHolder,
         req_stage: StagedChunkEnum,
     ) -> [bool; StagedChunkEnum::COUNT] {
-        // Insert occupied_by edge head
-        holder.occupied_by = graph.edges.insert(crate::chunk_system::dag::Edge::new(
-            dependency_task,
-            holder.occupied_by,
-        ));
+        while !holder.occupied_by.is_null() {
+            let Some(edge) = graph.edges.get(holder.occupied_by) else {
+                holder.occupied_by = EdgeKey::null();
+                break;
+            };
+            if graph.nodes.contains_key(edge.to) {
+                break;
+            }
+            let next = edge.next;
+            graph.edges.remove(holder.occupied_by);
+            holder.occupied_by = next;
+        }
+        let already_head = !holder.occupied_by.is_null()
+            && graph
+                .edges
+                .get(holder.occupied_by)
+                .is_some_and(|e| e.to == dependency_task);
+        if !already_head {
+            // Insert occupied_by edge head
+            holder.occupied_by = graph.edges.insert(crate::chunk_system::dag::Edge::new(
+                dependency_task,
+                holder.occupied_by,
+            ));
+        }
 
         if !holder.occupied.is_null() {
             graph.add_edge(holder.occupied, dependency_task);
@@ -995,6 +1014,11 @@ impl GenerationSchedule {
                 holder.occupied_by = EdgeKey::null();
             }
         }
+        for holder in self.chunk_map.values_mut() {
+            if !holder.occupied_by.is_null() {
+                self.graph.prune_edge_chain(&mut holder.occupied_by);
+            }
+        }
         if self.chunk_map.capacity() > self.chunk_map.len().saturating_mul(2).max(2048) {
             self.chunk_map.shrink_to_fit();
         }
@@ -1492,7 +1516,12 @@ impl GenerationSchedule {
                     && self.last_heap_trim.elapsed() >= std::time::Duration::from_secs(5)
                 {
                     if self.running_task_count == 0 {
-                        if self.graph.nodes.is_empty() && self.graph.edges.is_empty() {
+                        if self.graph.nodes.is_empty() {
+                            if !self.graph.edges.is_empty() {
+                                for holder in self.chunk_map.values_mut() {
+                                    holder.occupied_by = EdgeKey::null();
+                                }
+                            }
                             self.graph = DAG::default();
                         }
                         if self.queue.is_empty() && self.queue.capacity() > 64 {
