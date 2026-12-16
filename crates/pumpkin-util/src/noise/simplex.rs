@@ -20,6 +20,8 @@ use super::GRADIENTS;
 pub struct SimplexNoiseSampler {
     /// Permutation table for hashing coordinates (size 256, duplicated for easy wrapping).
     permutation: [u8; 256],
+    /// Precomputed `permutation[i] % 12` table for branchless 2D/3D gradient lookup.
+    perm_mod12: [u8; 256],
     /// X-coordinate origin offset (randomized to avoid symmetry).
     x_origin: f64,
     /// Y-coordinate origin offset (randomized to avoid symmetry).
@@ -80,8 +82,14 @@ impl SimplexNoiseSampler {
             permutation.swap(i as usize, i as usize + j);
         }
 
+        let mut perm_mod12 = [0u8; 256];
+        for (dst, &p) in perm_mod12.iter_mut().zip(&permutation) {
+            *dst = p % 12;
+        }
+
         Self {
             permutation,
+            perm_mod12,
             x_origin,
             y_origin,
             z_origin,
@@ -98,6 +106,24 @@ impl SimplexNoiseSampler {
     #[inline]
     fn map(&self, input: i32) -> i32 {
         i32::from(self.permutation[(input & 0xFF) as usize])
+    }
+
+    #[inline]
+    fn map_mod12(&self, input: i32) -> usize {
+        usize::from(self.perm_mod12[(input & 0xFF) as usize])
+    }
+
+    #[inline]
+    #[expect(clippy::suboptimal_flops)]
+    const fn grad_2d(gradient_index: usize, x: f64, y: f64) -> f64 {
+        let d = 0.5 - x * x - y * y;
+        if d < 0f64 {
+            0f64
+        } else {
+            let d = d * d;
+            let g = &GRADIENTS[gradient_index];
+            d * d * (g.x * x + g.y * y)
+        }
     }
 
     /// Computes the contribution of a single simplex corner.
@@ -158,13 +184,13 @@ impl SimplexNoiseSampler {
         let r = i & 0xFF;
         let s = j & 0xFF;
 
-        let t = self.map(r.wrapping_add(self.map(s))) % 12;
-        let u = self.map(r.wrapping_add(l).wrapping_add(self.map(s.wrapping_add(m)))) % 12;
-        let v = self.map(r.wrapping_add(1).wrapping_add(self.map(s.wrapping_add(1)))) % 12;
+        let t = self.map_mod12(r.wrapping_add(self.map(s)));
+        let u = self.map_mod12(r.wrapping_add(l).wrapping_add(self.map(s.wrapping_add(m))));
+        let v = self.map_mod12(r.wrapping_add(1).wrapping_add(self.map(s.wrapping_add(1))));
 
-        let w = Self::grad(t as usize, h, k, 0.0, 0.5);
-        let z = Self::grad(u as usize, n, o, 0.0, 0.5);
-        let aa = Self::grad(v as usize, p, q, 0.0, 0.5);
+        let w = Self::grad_2d(t, h, k);
+        let z = Self::grad_2d(u, n, o);
+        let aa = Self::grad_2d(v, p, q);
 
         70.0 * (w + z + aa)
     }
@@ -271,13 +297,15 @@ impl SimplexNoiseSampler {
 /// Octave noise, also known as fractal noise, combines multiple octaves of Simplex noise
 /// with different frequencies and amplitudes to create more complex, natural-looking patterns.
 /// Each octave adds finer detail to the overall noise.
+struct ActiveOctave {
+    sampler: SimplexNoiseSampler,
+    freq: f64,
+    amp: f64,
+}
+
 pub struct OctaveSimplexNoiseSampler {
-    /// The list of samplers for each octave (None for unused octaves).
-    octave_samplers: Vec<Option<SimplexNoiseSampler>>,
-    /// The persistence factor (amplitude scaling between octaves).
-    persistence: f64,
-    /// The lacunarity factor (frequency scaling between octaves).
-    lacunarity: f64,
+    /// Active octave samplers paired with their precomputed frequency and amplitude.
+    octaves: Vec<ActiveOctave>,
 }
 
 impl OctaveSimplexNoiseSampler {
@@ -299,9 +327,7 @@ impl OctaveSimplexNoiseSampler {
 
         let (Some(&&first), Some(&&last)) = (octaves.first(), octaves.last()) else {
             return Self {
-                octave_samplers: Vec::new(),
-                persistence: 0.0,
-                lacunarity: 0.0,
+                octaves: Vec::new(),
             };
         };
         let i = -first;
@@ -343,11 +369,17 @@ impl OctaveSimplexNoiseSampler {
             samplers[j as usize] = Some(sampler);
         }
 
-        Self {
-            octave_samplers: samplers,
-            persistence: 1.0 / (2.0.pow(k) - 1.0),
-            lacunarity: 2.0.pow(j),
+        let mut freq = 2.0.pow(j);
+        let mut amp = 1.0 / (2.0.pow(k) - 1.0);
+        let mut active = Vec::with_capacity(octaves.len());
+        for sampler in samplers {
+            if let Some(sampler) = sampler {
+                active.push(ActiveOctave { sampler, freq, amp });
+            }
+            freq /= 2.0;
+            amp *= 2.0;
         }
+        Self { octaves: active }
     }
 
     /// Samples 2D octave Simplex noise at the given coordinates.
@@ -363,25 +395,57 @@ impl OctaveSimplexNoiseSampler {
     /// # Returns
     /// The combined noise value from all octaves.
     #[must_use]
-    #[expect(clippy::many_single_char_names)]
     #[expect(clippy::suboptimal_flops)]
     pub fn sample(&self, x: f64, y: f64, use_origin: bool) -> f64 {
-        let mut d = 0.0;
-        let mut e = self.lacunarity;
-        let mut f = self.persistence;
-
-        for sampler in &self.octave_samplers {
-            if let Some(sampler) = sampler {
-                d += sampler.sample_2d(
-                    x * e + if use_origin { sampler.x_origin } else { 0.0 },
-                    y * e + if use_origin { sampler.y_origin } else { 0.0 },
-                ) * f;
+        let mut sum = 0.0;
+        if use_origin {
+            for oct in &self.octaves {
+                sum += oct.sampler.sample_2d(
+                    x * oct.freq + oct.sampler.x_origin,
+                    y * oct.freq + oct.sampler.y_origin,
+                ) * oct.amp;
             }
-
-            e /= 2.0;
-            f *= 2.0;
+        } else {
+            for oct in &self.octaves {
+                sum += oct.sampler.sample_2d(x * oct.freq, y * oct.freq) * oct.amp;
+            }
         }
+        sum
+    }
+}
 
-        d
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn octave_simplex_matches_java_reference_values() {
+        let mut random = LegacyRand::from_seed((-1_504_156_436i64).cast_unsigned());
+        let octaves: Vec<i32> = (-4..=4).collect();
+        let noise = OctaveSimplexNoiseSampler::new(&mut random, &octaves);
+        let plain = noise.sample(-23.75, 292.8125, false);
+        let shifted = noise.sample(0.375, -5.25, true);
+        assert!((plain - -0.328_338_579_653_619_4).abs() < 1e-12, "{plain}");
+        assert!(
+            (shifted - 0.258_827_848_693_489_9).abs() < 1e-12,
+            "{shifted}"
+        );
+    }
+
+    #[test]
+    fn sample_2d_grad_2d_matches_3d_grad() {
+        let mut random = LegacyRand::from_seed(42);
+        let sampler = SimplexNoiseSampler::new(&mut random);
+        for i in -50..50 {
+            let x = f64::from(i) * 0.37;
+            let y = f64::from(i) * -0.53 + 1.25;
+            for g in 0..12 {
+                assert_eq!(
+                    SimplexNoiseSampler::grad_2d(g, x, y).to_bits(),
+                    SimplexNoiseSampler::grad(g, x, y, 0.0, 0.5).to_bits()
+                );
+            }
+            assert_eq!(sampler.map(i) % 12, sampler.map_mod12(i) as i32);
+        }
     }
 }
