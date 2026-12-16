@@ -141,6 +141,71 @@ struct CachedFlatLeaf {
 }
 
 #[inline]
+fn flat_tree_get_clamped(
+    tree: &StaticFlatBiomeTree,
+    kind: FlatTreeKind,
+    p: &[i32; 7],
+    cache: &mut Option<CachedFlatLeaf>,
+) -> (&'static Biome, usize) {
+    if let Some(prev) = cache
+        && prev.kind == kind
+        && *p == prev.point
+    {
+        return (prev.biome, prev.node_idx);
+    }
+    let lb = flat_node_squared_distance(root_bounds_for(kind), p);
+    let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
+        && prev.kind == kind
+    {
+        let node = &tree.nodes[prev.node_idx];
+        let dist = flat_node_squared_distance(node, p);
+        if dist == lb {
+            if let Some(c) = cache {
+                c.point = *p;
+            }
+            return (prev.biome, prev.node_idx);
+        }
+        (dist, prev.node_idx)
+    } else {
+        (i64::MAX, 0)
+    };
+    #[cfg(target_arch = "x86_64")]
+    if *HAS_AVX2 {
+        // SAFETY: HAS_AVX2 guarantees AVX2 is supported on this CPU.
+        unsafe { flat_tree_search_avx2_entry(tree, p, lb, &mut best_dist, &mut best_idx) };
+    } else {
+        flat_tree_search(
+            tree.nodes,
+            0,
+            tree.root_len,
+            p,
+            lb,
+            &mut best_dist,
+            &mut best_idx,
+        );
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    flat_tree_search(
+        tree.nodes,
+        0,
+        tree.root_len,
+        p,
+        lb,
+        &mut best_dist,
+        &mut best_idx,
+    );
+    let biome_id = (!tree.nodes[best_idx].child_or_leaf) as u8;
+    let biome = Biome::vanilla_from_id(biome_id).unwrap_or(&Biome::THE_VOID);
+    *cache = Some(CachedFlatLeaf {
+        kind,
+        node_idx: best_idx,
+        point: *p,
+        biome,
+    });
+    (biome, best_idx)
+}
+
+#[inline]
 fn flat_tree_get(
     tree: &StaticFlatBiomeTree,
     kind: FlatTreeKind,
@@ -156,62 +221,7 @@ fn flat_tree_get(
         p64[5].clamp(-1_000_000_000, 1_000_000_000) as i32,
         p64[6].clamp(-1_000_000_000, 1_000_000_000) as i32,
     ];
-    if let Some(prev) = cache
-        && prev.kind == kind
-        && p == prev.point
-    {
-        return prev.biome;
-    }
-    let lb = flat_node_squared_distance(root_bounds_for(kind), &p);
-    let (mut best_dist, mut best_idx) = if let Some(prev) = *cache
-        && prev.kind == kind
-    {
-        let node = &tree.nodes[prev.node_idx];
-        let dist = flat_node_squared_distance(node, &p);
-        if dist == lb {
-            if let Some(c) = cache {
-                c.point = p;
-            }
-            return prev.biome;
-        }
-        (dist, prev.node_idx)
-    } else {
-        (i64::MAX, 0)
-    };
-    #[cfg(target_arch = "x86_64")]
-    if *HAS_AVX2 {
-        // SAFETY: HAS_AVX2 guarantees AVX2 is supported on this CPU.
-        unsafe { flat_tree_search_avx2_entry(tree, &p, lb, &mut best_dist, &mut best_idx) };
-    } else {
-        flat_tree_search(
-            tree.nodes,
-            0,
-            tree.root_len,
-            &p,
-            lb,
-            &mut best_dist,
-            &mut best_idx,
-        );
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    flat_tree_search(
-        tree.nodes,
-        0,
-        tree.root_len,
-        &p,
-        lb,
-        &mut best_dist,
-        &mut best_idx,
-    );
-    let biome_id = (!tree.nodes[best_idx].child_or_leaf) as u8;
-    let biome = Biome::vanilla_from_id(biome_id).unwrap_or(&Biome::THE_VOID);
-    *cache = Some(CachedFlatLeaf {
-        kind,
-        node_idx: best_idx,
-        point: p,
-        biome,
-    });
-    biome
+    flat_tree_get_clamped(tree, kind, &p, cache).0
 }
 
 #[inline]
@@ -441,6 +451,7 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
         self.biome_at_point(&noise.sample(x, y, z))
     }
 
+    #[expect(clippy::too_many_lines)]
     fn fill_chunk_biomes(
         &self,
         start_biome_x: i32,
@@ -452,6 +463,126 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
         noise: &mut MultiNoiseSampler<'_>,
         mut write_biome: impl FnMut(i32, i32, i32, u8),
     ) {
+        let total_y = ((top_section - bottom_section + 1).max(0) * biomes_per_section) as usize;
+        if min_biome_y == bottom_section * biomes_per_section
+            && biomes_per_section > 0
+            && let Some(vol) = noise.column_2d_with_depth(
+                start_biome_x,
+                start_biome_z,
+                min_biome_y,
+                biomes_per_section as usize,
+                total_y,
+            )
+        {
+            #[derive(Clone, Copy)]
+            struct DepthLock {
+                d0: i32,
+                prev_node: Option<usize>,
+                best_node: usize,
+                biome: &'static Biome,
+            }
+            let root = root_bounds_for(self.flat_kind);
+            let root_min_depth = i32::from(root.min[4]);
+            let root_max_depth = i32::from(root.max[4]);
+            let cols_i32: [[i32; 5]; 16] = std::array::from_fn(|i| {
+                let c = vol.cols[i];
+                [
+                    c[0].clamp(-1_000_000_000, 1_000_000_000) as i32,
+                    c[1].clamp(-1_000_000_000, 1_000_000_000) as i32,
+                    c[2].clamp(-1_000_000_000, 1_000_000_000) as i32,
+                    c[3].clamp(-1_000_000_000, 1_000_000_000) as i32,
+                    c[4].clamp(-1_000_000_000, 1_000_000_000) as i32,
+                ]
+            });
+            // Exact monotonicity lock preserving vanilla's `sec -> x -> y -> z`
+            // `lastResult` tie-break history: `(d0, entry_prev_node, best_node, biome)`.
+            // When `entry_prev_node` matches and `depth <= d0 <= root_min_depth` with
+            // `best.min[4] == root_min_depth`, every other leaf L (including `prev`)
+            // satisfies `L.min[4] >= best.min[4]`, so `dist(L) - dist(best)` can only
+            // grow as `depth` decreases; `best` and tie-breaking are bit-identical.
+            // Symmetric for `depth >= d0 >= root_max_depth` with `best.max[4] == root_max_depth`.
+            let mut surface_locks: [Option<DepthLock>; 16] = [None; 16];
+            let mut deep_locks: [Option<DepthLock>; 16] = [None; 16];
+
+            LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+                for sec in bottom_section..=top_section {
+                    let start_rel_y = ((sec - bottom_section) * biomes_per_section) as usize;
+                    for x in 0..vol.size_x {
+                        for y in 0..biomes_per_section as usize {
+                            let rel_y = start_rel_y + y;
+                            for z in 0..vol.size_z {
+                                let col_idx = x + z * vol.size_x;
+                                let c = cols_i32[col_idx];
+                                let depth =
+                                    multi_noise::to_long(vol.depth[col_idx * vol.size_y + rel_y])
+                                        .clamp(-1_000_000_000, 1_000_000_000)
+                                        as i32;
+                                let p: [i32; 7] = [c[0], c[1], c[2], c[3], depth, c[4], 0];
+                                let entry_prev = last_result
+                                    .filter(|prev| prev.kind == self.flat_kind)
+                                    .map(|prev| prev.node_idx);
+
+                                if let Some(lock) = surface_locks[col_idx]
+                                    && depth <= lock.d0
+                                    && entry_prev == lock.prev_node
+                                {
+                                    *last_result = Some(CachedFlatLeaf {
+                                        kind: self.flat_kind,
+                                        node_idx: lock.best_node,
+                                        point: p,
+                                        biome: lock.biome,
+                                    });
+                                    write_biome(x as i32, rel_y as i32, z as i32, lock.biome.id);
+                                    continue;
+                                }
+                                if let Some(lock) = deep_locks[col_idx]
+                                    && depth >= lock.d0
+                                    && entry_prev == lock.prev_node
+                                {
+                                    *last_result = Some(CachedFlatLeaf {
+                                        kind: self.flat_kind,
+                                        node_idx: lock.best_node,
+                                        point: p,
+                                        biome: lock.biome,
+                                    });
+                                    write_biome(x as i32, rel_y as i32, z as i32, lock.biome.id);
+                                    continue;
+                                }
+
+                                let (biome, node_idx) = flat_tree_get_clamped(
+                                    &self.tree,
+                                    self.flat_kind,
+                                    &p,
+                                    last_result,
+                                );
+                                let node = &self.tree.nodes[node_idx];
+                                if depth <= root_min_depth
+                                    && i32::from(node.min[4]) == root_min_depth
+                                {
+                                    surface_locks[col_idx] = Some(DepthLock {
+                                        d0: depth,
+                                        prev_node: entry_prev,
+                                        best_node: node_idx,
+                                        biome,
+                                    });
+                                } else if depth >= root_max_depth
+                                    && i32::from(node.max[4]) == root_max_depth
+                                {
+                                    deep_locks[col_idx] = Some(DepthLock {
+                                        d0: depth,
+                                        prev_node: entry_prev,
+                                        best_node: node_idx,
+                                        biome,
+                                    });
+                                }
+                                write_biome(x as i32, rel_y as i32, z as i32, biome.id);
+                            }
+                        }
+                    }
+                }
+            });
+            return;
+        }
         LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
             for sec in bottom_section..=top_section {
                 let start_biome_y = sec * biomes_per_section;
@@ -838,4 +969,98 @@ pub fn hash_seed(seed: u64) -> i64 {
     let mut bytes = [0u8; 8];
     bytes.copy_from_slice(&result[..8]);
     i64::from_le_bytes(bytes)
+}
+
+#[cfg(test)]
+mod column_fastpath_tests {
+    use super::*;
+
+    #[test]
+    fn fill_chunk_biomes_column_fastpath_matches_point_sampling() {
+        use crate::generation::noise::router::density_volume::DensityVolume;
+        use crate::generation::noise::router::proto_noise_router::ProtoNoiseRouters;
+        use crate::generation::{GlobalRandomConfig, biome_coords};
+
+        let random_config = GlobalRandomConfig::new(42, false);
+        let base_router = ProtoNoiseRouters::generate(
+            &pumpkin_data::noise_router::OVERWORLD_BASE_NOISE_ROUTER,
+            &random_config,
+        );
+        let min_y: i32 = -64;
+        let height: i32 = 384;
+        let bottom_section = min_y >> 4;
+        let top_section = (min_y + height - 1) >> 4;
+        let min_biome_y = biome_coords::from_block(min_y);
+        let biomes_per_section = 4;
+        let total_y = ((top_section - bottom_section + 1) * biomes_per_section) as usize;
+        let supplier = MultiNoiseBiomeSupplier::OVERWORLD;
+
+        for cz in -2..2 {
+            for cx in -2..2 {
+                let start_block_x = cx * 16;
+                let start_block_z = cz * 16;
+                let start_biome_x = biome_coords::from_block(start_block_x);
+                let start_biome_z = biome_coords::from_block(start_block_z);
+
+                let mut sampler = MultiNoiseSampler::generate(&base_router.multi_noise);
+                sampler.fill_volume(DensityVolume::new(
+                    4,
+                    total_y,
+                    4,
+                    start_block_x,
+                    min_y,
+                    start_block_z,
+                    4,
+                    4,
+                    4,
+                ));
+                assert!(
+                    sampler
+                        .column_2d_with_depth(start_biome_x, start_biome_z, min_biome_y, 4, total_y)
+                        .is_some(),
+                    "expected Overworld column_2d_with_depth fast path to activate"
+                );
+
+                LAST_FLAT_LEAF.with_borrow_mut(|c| *c = None);
+                let mut fast = vec![0u8; 4 * 4 * total_y];
+                supplier.fill_chunk_biomes(
+                    start_biome_x,
+                    start_biome_z,
+                    bottom_section,
+                    top_section,
+                    min_biome_y,
+                    biomes_per_section,
+                    &mut sampler,
+                    |x, rel_y, z, id| {
+                        fast[((rel_y as usize) << 4) | ((z as usize) << 2) | (x as usize)] = id;
+                    },
+                );
+
+                LAST_FLAT_LEAF.with_borrow_mut(|c| *c = None);
+                for sec in bottom_section..=top_section {
+                    let start_biome_y = sec * biomes_per_section;
+                    for x in 0..biomes_per_section {
+                        for y in 0..biomes_per_section {
+                            let rel_y = (start_biome_y + y - min_biome_y) as usize;
+                            for z in 0..biomes_per_section {
+                                let expected = supplier
+                                    .biome(
+                                        start_biome_x + x,
+                                        start_biome_y + y,
+                                        start_biome_z + z,
+                                        &mut sampler,
+                                    )
+                                    .id;
+                                let got = fast[(rel_y << 4) | ((z as usize) << 2) | (x as usize)];
+                                assert_eq!(
+                                    got, expected,
+                                    "biome mismatch at chunk ({cx},{cz}) local ({x},{rel_y},{z})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
