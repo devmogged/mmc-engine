@@ -29,6 +29,7 @@ const MAX_ENCODE_ATTEMPTS: u8 = 3;
 /// Ticks a chunk cancelled by `ChunkSend` waits before it is offered again.
 const CANCELLED_RETRY_TICKS: u64 = 20;
 
+#[derive(Clone)]
 pub struct PreparedChunk {
     pub position: Vector2<i32>,
     pub chunk: SyncChunk,

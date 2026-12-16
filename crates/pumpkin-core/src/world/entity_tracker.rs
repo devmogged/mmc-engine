@@ -283,8 +283,6 @@ pub struct TrackedEntity {
     predicted_pos_ticks: AtomicU8,
     /// Slot index in `EntityTracker::active_list`, or `usize::MAX` when not in `active_list`.
     active_slot: AtomicUsize,
-    /// Cached nearest-viewer distance tier for mobs: 0 (<=24), 1 (24..=48), 2 (>48).
-    distance_tier: AtomicU8,
     bedrock_sync: std::sync::OnceLock<Box<BedrockSyncState>>,
 }
 
@@ -363,7 +361,6 @@ impl TrackedEntity {
             last_move_tick: AtomicU32::new(u32::MAX),
             predicted_pos_ticks: AtomicU8::new(0),
             active_slot: AtomicUsize::new(usize::MAX),
-            distance_tier: AtomicU8::new(0),
             bedrock_sync: std::sync::OnceLock::new(),
         }
     }
@@ -443,40 +440,7 @@ impl TrackedEntity {
         (self.flags.fetch_and(!bit, order) & bit) != 0
     }
 
-    fn refresh_distance_tier(&self, entity: &Entity) -> u8 {
-        if !entity.entity_type.mob || self.viewer_count.load(Relaxed) == 0 {
-            return 0;
-        }
-        let pos = entity.pos.load();
-        let guard = self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut min_dist_sq = f64::INFINITY;
-        for player in guard.values() {
-            let d2 = player
-                .living_entity
-                .entity
-                .pos
-                .load()
-                .squared_distance_to_vec(&pos);
-            if d2 < min_dist_sq {
-                min_dist_sq = d2;
-            }
-        }
-        let tier = if min_dist_sq <= 24.0 * 24.0 {
-            0
-        } else if min_dist_sq <= 48.0 * 48.0 {
-            1
-        } else {
-            2
-        };
-        self.distance_tier.store(tier, Relaxed);
-        tier
-    }
-
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
-    #[expect(clippy::too_many_lines)]
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
         if entity.internal_flag(
@@ -496,27 +460,8 @@ impl TrackedEntity {
         let tick = self.tick_count.fetch_add(1, Relaxed);
         let needs_sync = entity.velocity_dirty.load(Relaxed)
             && entity.velocity_dirty.swap(false, Ordering::SeqCst);
-        let distance_tier = if entity.entity_type.mob {
-            if tick.is_multiple_of(16) {
-                self.refresh_distance_tier(entity)
-            } else {
-                self.distance_tier.load(Relaxed)
-            }
-        } else {
-            0
-        };
-        let base_interval = self.update_interval.max(1);
-        let effective_interval = match distance_tier {
-            0 => base_interval,
-            1 => base_interval.saturating_mul(3).max(9),
-            _ => base_interval.saturating_mul(8).max(24),
-        };
-        let rot_deadband: u8 = match distance_tier {
-            0 => 1,
-            1 => 4,
-            _ => 8,
-        };
-        if tick.is_multiple_of(effective_interval)
+        // Head yaw stays live every tick, only position/rotation sync uses vanilla update_interval.
+        if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
             || entity.synched_data.is_dirty()
             || (self.pos_delta_streak.load(Relaxed) >= 2
@@ -524,16 +469,8 @@ impl TrackedEntity {
         {
             let yaw = pack_degrees(entity.yaw.load());
             let pitch = pack_degrees(entity.pitch.load());
-            let rot_changed = yaw
-                .wrapping_sub(entity.last_sent_yaw.load(Relaxed))
-                .cast_signed()
-                .unsigned_abs()
-                >= rot_deadband
-                || pitch
-                    .wrapping_sub(entity.last_sent_pitch.load(Relaxed))
-                    .cast_signed()
-                    .unsigned_abs()
-                    >= rot_deadband;
+            let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
+                || pitch != entity.last_sent_pitch.load(Relaxed);
 
             if entity.internal_flag(crate::entity::INTERNAL_FLAG_HAS_VEHICLE, Relaxed) {
                 self.stop_predicted_pos(entity, world);
@@ -592,28 +529,17 @@ impl TrackedEntity {
             self.send_motion(entity, world, true, true);
         }
 
-        // Java `CHeadRot` is throttled with the entity's update interval and distance tier.
+        // Java `CHeadRot` is per-tick (matches Vanilla `ServerEntity.sendChanges`).
         // Bedrock watchers of this entity get head yaw from `send_bedrock_move` (`MoveActorDelta`).
-        if tick.is_multiple_of(effective_interval) || needs_sync {
-            let raw_head_yaw = entity.head_yaw.load();
-            let head_yaw = if raw_head_yaw == 0.0 {
-                0
-            } else {
-                pack_degrees(raw_head_yaw)
-            };
-            let last_head = entity.last_sent_head_yaw.load(Relaxed);
-            if head_yaw
-                .wrapping_sub(last_head)
-                .cast_signed()
-                .unsigned_abs()
-                >= rot_deadband
-            {
-                self.send_to_tracking_players(
-                    &CHeadRot::new(VarInt(self.entity_id), head_yaw),
-                    world,
-                );
-                entity.last_sent_head_yaw.store(head_yaw, Relaxed);
-            }
+        let raw_head_yaw = entity.head_yaw.load();
+        let head_yaw = if raw_head_yaw == 0.0 {
+            0
+        } else {
+            pack_degrees(raw_head_yaw)
+        };
+        if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
+            self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
+            entity.last_sent_head_yaw.store(head_yaw, Relaxed);
         }
 
         if entity.is_sleeping() && self.can_enter_tracker_sleep(entity) {
@@ -838,9 +764,7 @@ impl TrackedEntity {
                 && velocity.y <= 0.0
                 && velocity.y >= -0.2;
             let grounded_resting = grounded_resting_mob || grounded_resting_drop;
-            if (grounded_resting && self.all_viewers_have_flag(COMPACT_ENTITY_ANIMATION_FLAG))
-                || (grounded_resting_mob && self.distance_tier.load(Relaxed) >= 1)
-            {
+            if grounded_resting && self.all_viewers_have_flag(COMPACT_ENTITY_ANIMATION_FLAG) {
                 return;
             }
             let je_packet = CEntityVelocity::new(VarInt(self.entity_id), velocity);

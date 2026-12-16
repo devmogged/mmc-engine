@@ -3919,7 +3919,7 @@ impl Player {
             ClientPlatform::SimulatedPlayer(_) => JavaMinecraftVersion::Unknown,
         };
 
-        if let Some(mut ready) = self
+        if let Some(ready) = self
             .ready_chunk_batch
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3932,7 +3932,7 @@ impl Player {
                     sender.cancel_pending(&ready.batch, current_epoch, &ready.cancelled);
                     match ready.encoded {
                         ReadyEncodedBatch::Standard(mut encoded) => {
-                            let stale_positions: Vec<Vector2<i32>> = ready
+                            let stale_chunks: Vec<_> = ready
                                 .batch
                                 .chunks
                                 .iter()
@@ -3940,14 +3940,23 @@ impl Player {
                                 .filter(|(c, rev)| {
                                     c.chunk.revision.load(Ordering::Acquire) != **rev
                                 })
-                                .map(|(c, _)| c.position)
+                                .map(|(c, _)| c.clone())
                                 .collect();
-                            if !stale_positions.is_empty() {
-                                ready
-                                    .batch
-                                    .chunks
-                                    .retain(|c| !stale_positions.contains(&c.position));
-                                encoded.retain(|e| !stale_positions.contains(&e.position));
+                            if !stale_chunks.is_empty() {
+                                encoded.retain(|e| {
+                                    !stale_chunks.iter().any(|c| c.position == e.position)
+                                });
+                                let stale_batch = crate::net::chunk_sender::PreparedBatch {
+                                    chunks: stale_chunks,
+                                    epoch_snapshot: ready.batch.epoch_snapshot,
+                                    target_version: ready.batch.target_version,
+                                };
+                                let reencoded =
+                                    crate::net::chunk_sender::ChunkSender::encode_batch_shared(
+                                        &stale_batch,
+                                        &ready.world.encoded_chunk_cache,
+                                    );
+                                encoded.extend(reencoded);
                             }
                             sender.commit_batch(&ready.batch, &encoded, &self.client, current_epoch)
                         }
