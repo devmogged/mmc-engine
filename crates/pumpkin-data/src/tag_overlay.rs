@@ -1,12 +1,14 @@
 //! Tag memberships that datapacks add on top of the generated vanilla tags, including the ones in
 //! each mod's `data/`. Tag checks in [`crate::tag::Taggable`] consult them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use arc_swap::ArcSwapOption;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::tag::{RegistryKey, get_tag_ids};
 
@@ -14,7 +16,46 @@ const REGISTRY_KEY_COUNT: usize = RegistryKey::ALL.len();
 const _: () = assert!(REGISTRY_KEY_COUNT <= 32, "RegistryKey bitmask fits in u32");
 
 type BlockTags = HashMap<String, Vec<u16>>;
-type TagMembersByKey = Box<[FxHashMap<Box<str>, Box<[u16]>>]>;
+
+const TAG_BLOOM_WORDS: usize = 32;
+const TAG_BLOOM_MASK: usize = TAG_BLOOM_WORDS * 64 - 1;
+
+#[inline]
+fn tag_bloom_bits(tag: &str) -> (usize, u64, usize, u64) {
+    let mut hasher = FxHasher::default();
+    tag.hash(&mut hasher);
+    let h = hasher.finish();
+    let b1 = (h as usize) & TAG_BLOOM_MASK;
+    let b2 = (((h >> 32) ^ (h >> 16)) as usize) & TAG_BLOOM_MASK;
+    (b1 >> 6, 1u64 << (b1 & 63), b2 >> 6, 1u64 << (b2 & 63))
+}
+
+struct KeyTagIndex {
+    tags: FxHashMap<Box<str>, Box<[u16]>>,
+    /// Bit `id` is set iff `id` appears in at least one tag for this `RegistryKey`.
+    id_bits: Box<[u64]>,
+    /// 2048-bit Bloom filter over tag names in `tags`.
+    tag_bloom: [u64; TAG_BLOOM_WORDS],
+}
+
+impl KeyTagIndex {
+    #[inline]
+    fn contains(&self, id: u16, tag: &str) -> bool {
+        let word = (id as usize) >> 6;
+        if word >= self.id_bits.len() || (self.id_bits[word] & (1u64 << (id & 63))) == 0 {
+            return false;
+        }
+        let (w1, m1, w2, m2) = tag_bloom_bits(tag);
+        if (self.tag_bloom[w1] & m1) == 0 || (self.tag_bloom[w2] & m2) == 0 {
+            return false;
+        }
+        self.tags
+            .get(tag)
+            .is_some_and(|ids| ids.binary_search(&id).is_ok())
+    }
+}
+
+type TagMembersByKey = Box<[KeyTagIndex]>;
 
 struct Overlay {
     added_by_key: TagMembersByKey,
@@ -26,6 +67,23 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 static ADDED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
 static REMOVED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
 static EXTRA: LazyLock<ArcSwapOption<Overlay>> = LazyLock::new(ArcSwapOption::empty);
+
+thread_local! {
+    static TLS_OVERLAY: RefCell<(u64, Option<Arc<Overlay>>)> = const { RefCell::new((u64::MAX, None)) };
+}
+
+#[inline]
+fn with_overlay<R>(f: impl FnOnce(Option<&Overlay>) -> R) -> R {
+    let epoch = EPOCH.load(Ordering::Acquire);
+    TLS_OVERLAY.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.0 != epoch {
+            slot.1 = EXTRA.load_full();
+            slot.0 = epoch;
+        }
+        f(slot.1.as_deref())
+    })
+}
 static ITEM_TAGS: LazyLock<ArcSwapOption<FxHashMap<Box<str>, Box<[u16]>>>> =
     LazyLock::new(ArcSwapOption::empty);
 static ENCHANTMENT_SUPPORT: RwLock<Option<HashMap<String, HashMap<String, bool>>>> =
@@ -213,12 +271,33 @@ fn invert_memberships(
         }
         let mut map: FxHashMap<Box<str>, Box<[u16]>> =
             FxHashMap::with_capacity_and_hasher(bucket.len(), Default::default());
+        let mut max_id: Option<u16> = None;
+        let mut tag_bloom = [0u64; TAG_BLOOM_WORDS];
         for (tag, mut ids) in bucket {
             ids.sort_unstable();
             ids.dedup();
+            if let Some(&last) = ids.last() {
+                max_id = Some(max_id.map_or(last, |m| m.max(last)));
+            }
+            let (w1, m1, w2, m2) = tag_bloom_bits(&tag);
+            tag_bloom[w1] |= m1;
+            tag_bloom[w2] |= m2;
             map.insert(tag.into_boxed_str(), ids.into_boxed_slice());
         }
-        out.push(map);
+        let mut id_bits = match max_id {
+            Some(m) => vec![0u64; (usize::from(m) >> 6) + 1].into_boxed_slice(),
+            None => Box::new([]),
+        };
+        for ids in map.values() {
+            for &id in ids {
+                id_bits[(id as usize) >> 6] |= 1u64 << (id & 63);
+            }
+        }
+        out.push(KeyTagIndex {
+            tags: map,
+            id_bits,
+            tag_bloom,
+        });
     }
     (out.into_boxed_slice(), mask)
 }
@@ -253,11 +332,8 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
     if (REMOVED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
         return false;
     }
-    let guard = EXTRA.load();
-    guard.as_deref().is_some_and(|overlay| {
-        overlay.removed_by_key[key as usize]
-            .get(tag)
-            .is_some_and(|ids| ids.binary_search(&id).is_ok())
+    with_overlay(|overlay| {
+        overlay.is_some_and(|o| o.removed_by_key[key as usize].contains(id, tag))
     })
 }
 
@@ -268,12 +344,7 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
     if (ADDED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
         return false;
     }
-    let guard = EXTRA.load();
-    guard.as_deref().is_some_and(|overlay| {
-        overlay.added_by_key[key as usize]
-            .get(tag)
-            .is_some_and(|ids| ids.binary_search(&id).is_ok())
-    })
+    with_overlay(|overlay| overlay.is_some_and(|o| o.added_by_key[key as usize].contains(id, tag)))
 }
 
 /// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
@@ -282,12 +353,12 @@ pub fn members(key: RegistryKey, tag: &str) -> Vec<u16> {
     if (ADDED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
         return Vec::new();
     }
-    let guard = EXTRA.load();
-    guard
-        .as_deref()
-        .and_then(|overlay| overlay.added_by_key[key as usize].get(tag))
-        .map(|ids| ids.to_vec())
-        .unwrap_or_default()
+    with_overlay(|overlay| {
+        overlay
+            .and_then(|o| o.added_by_key[key as usize].tags.get(tag))
+            .map(|ids| ids.to_vec())
+            .unwrap_or_default()
+    })
 }
 
 /// Resolved runtime block tag, including known empty tags. Absent tags may be
@@ -354,5 +425,46 @@ mod tests {
 
         set_with_removals(HashMap::new(), HashMap::new(), HashMap::new());
         assert!(!contains(RegistryKey::Block, 42, "minecraft:fences"));
+    }
+
+    #[test]
+    fn overlay_index_and_epoch_refresh_are_exact() {
+        let mut added = HashMap::new();
+        added.insert(
+            (RegistryKey::Block, 7),
+            vec!["mod:custom_a".to_owned(), "minecraft:logs".to_owned()],
+        );
+        added.insert((RegistryKey::Block, 513), vec!["mod:custom_b".to_owned()]);
+        let mut removed = HashMap::new();
+        removed.insert(
+            (RegistryKey::Block, 42),
+            vec!["minecraft:leaves".to_owned()],
+        );
+
+        set_with_removals(added, HashMap::new(), removed);
+
+        assert!(contains(RegistryKey::Block, 7, "mod:custom_a"));
+        assert!(contains(RegistryKey::Block, 7, "minecraft:logs"));
+        assert!(contains(RegistryKey::Block, 513, "mod:custom_b"));
+        assert!(!contains(RegistryKey::Block, 7, "mod:custom_b"));
+        assert!(!contains(RegistryKey::Block, 8, "mod:custom_a"));
+        assert!(!contains(RegistryKey::Block, 9999, "mod:custom_a"));
+        assert!(!contains(RegistryKey::EntityType, 7, "mod:custom_a"));
+        assert!(is_removed(RegistryKey::Block, 42, "minecraft:leaves"));
+        assert!(!is_removed(RegistryKey::Block, 43, "minecraft:leaves"));
+        assert_eq!(members(RegistryKey::Block, "mod:custom_a"), vec![7]);
+
+        // Reload with new membership and confirm thread-local cache invalidates.
+        let mut added2 = HashMap::new();
+        added2.insert((RegistryKey::Block, 99), vec!["mod:reloaded".to_owned()]);
+        set_with_removals(added2, HashMap::new(), HashMap::new());
+
+        assert!(!contains(RegistryKey::Block, 7, "mod:custom_a"));
+        assert!(!is_removed(RegistryKey::Block, 42, "minecraft:leaves"));
+        assert!(contains(RegistryKey::Block, 99, "mod:reloaded"));
+
+        // Reset clean
+        set_with_removals(HashMap::new(), HashMap::new(), HashMap::new());
+        assert!(!contains(RegistryKey::Block, 99, "mod:reloaded"));
     }
 }
