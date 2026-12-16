@@ -113,7 +113,7 @@ impl PlanningBudget {
     }
 }
 
-const MIN_PARALLEL_ENTITIES: usize = 16;
+const MIN_PARALLEL_ENTITIES: usize = 128;
 const SERIAL_PROBE_INTERVAL: u8 = 20;
 const PARALLEL_SHARE_DIVISOR: usize = 4;
 

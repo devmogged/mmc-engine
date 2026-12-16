@@ -155,12 +155,26 @@ impl GoalRegistry {
 }
 
 /// Owns registrations and completes lifecycle callbacks outside the registry lock.
-#[derive(Default)]
 pub struct GoalSelector {
     inner: OnceLock<Box<GoalSelectorInner>>,
     has_goals: AtomicBool,
     running_every_tick: AtomicU16,
     disabled_controls: AtomicCell<Controls>,
+    /// Packed 4x u16 lanes (one per `Controls` index): `0xFFFF` = empty,
+    /// otherwise `(u16::from(priority) << 1) | u16::from(managed)`.
+    control_state: AtomicU64,
+}
+
+impl Default for GoalSelector {
+    fn default() -> Self {
+        Self {
+            inner: OnceLock::new(),
+            has_goals: AtomicBool::new(false),
+            running_every_tick: AtomicU16::new(0),
+            disabled_controls: AtomicCell::new(Controls::empty()),
+            control_state: AtomicU64::new(u64::MAX),
+        }
+    }
 }
 
 impl GoalSelector {
@@ -306,6 +320,7 @@ impl GoalSelector {
             false
         });
         registry.release_controls(|entry| entry.registered.load(Relaxed));
+        self.sync_control_state(&registry);
         self.has_goals.store(!registry.goals.is_empty(), Release);
         if !retired.is_empty() {
             inner.generation.fetch_add(1, Release);
@@ -439,10 +454,49 @@ impl GoalSelector {
         result
     }
 
+    #[inline]
+    fn sync_control_state(&self, state: &GoalRegistry) {
+        let mut packed = 0u64;
+        for control in Controls::ITER {
+            let idx = control.idx();
+            let lane = state.goals_by_control[idx]
+                .as_ref()
+                .map_or(0xFFFF, |owner| {
+                    (u16::from(owner.priority) << 1) | u16::from(owner.managed)
+                });
+            packed |= u64::from(lane) << (idx * 16);
+        }
+        self.control_state.store(packed, Release);
+    }
+
     fn can_replace_all(selector: &Self, entry: &RegisteredGoal, mob: &dyn Mob) -> bool {
         let controls = entry.controls.load();
         if controls.is_empty() {
             return entry.registered.load(Relaxed) && !entry.running.load(Relaxed);
+        }
+        if !Self::candidate(entry, selector.disabled_controls.load()) {
+            return false;
+        }
+        let packed = selector.control_state.load(Acquire);
+        let mut any_occupied = false;
+        for control in Controls::ITER {
+            if !controls.get(control) {
+                continue;
+            }
+            let lane = ((packed >> (control.idx() * 16)) & 0xFFFF) as u16;
+            if lane != 0xFFFF {
+                let owner_priority = (lane >> 1) as u8;
+                let owner_managed = (lane & 1) != 0;
+                if owner_priority < entry.priority
+                    || (owner_priority == entry.priority && (!entry.before_native || owner_managed))
+                {
+                    return false;
+                }
+                any_occupied = true;
+            }
+        }
+        if !any_occupied {
+            return true;
         }
         let owners = {
             let state = Self::lock(selector);
@@ -526,6 +580,7 @@ impl GoalSelector {
                         state.goals_by_control[control.idx()] = Some(entry.clone());
                     }
                 }
+                selector.sync_control_state(&state);
                 true
             } else {
                 false
@@ -581,7 +636,10 @@ impl GoalSelector {
             }
             // Goals displaced by `start_candidate` keep their other controls until this release,
             // which vanilla's `GoalSelector.tick` runs every pass.
-            state.release_controls(RegisteredGoal::is_running);
+            if selector.control_state.load(Acquire) != u64::MAX {
+                state.release_controls(RegisteredGoal::is_running);
+                selector.sync_control_state(&state);
+            }
             (state.goals.clone(), inner.generation.load(Acquire))
         };
         let mut any_stopped = false;
@@ -600,6 +658,7 @@ impl GoalSelector {
             let mut state = Self::lock_inner(inner);
             if any_stopped {
                 state.release_controls(RegisteredGoal::is_running);
+                selector.sync_control_state(&state);
             }
             if current_gen != snapshot_gen {
                 entries = state.goals.clone();

@@ -111,9 +111,13 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
 
     #[inline]
     fn get(&self, x: usize, y: usize, z: usize) -> V {
+        const { assert!(DIM.is_power_of_two()) };
         debug_assert!(x < DIM);
         debug_assert!(y < DIM);
         debug_assert!(z < DIM);
+        let x = x & (DIM - 1);
+        let y = y & (DIM - 1);
+        let z = z & (DIM - 1);
 
         match &self.storage {
             PaletteStorage::Dense(cube) => cube[y][z][x],

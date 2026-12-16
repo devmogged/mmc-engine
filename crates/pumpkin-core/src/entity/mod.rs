@@ -1994,6 +1994,7 @@ struct EntityCold {
     stable_seats: std::sync::Mutex<Option<StableSeats>>,
     custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
     ground_side_dismount: AtomicBool,
+    has_leash: AtomicBool,
     leashed_to: std::sync::Mutex<Option<LeashLink>>,
     delayed_leash: std::sync::Mutex<Option<DelayedLeash>>,
     leash_angular_momentum: AtomicCell<f64>,
@@ -2362,6 +2363,12 @@ impl Entity {
         self.cold().map_or_else(Vector3::default, |cold| {
             cold.push_impulse.swap(Vector3::default())
         })
+    }
+
+    #[inline]
+    pub(crate) fn has_leash_hint(&self) -> bool {
+        self.cold()
+            .is_some_and(|cold| cold.has_leash.load(Ordering::Acquire))
     }
 
     #[inline]
@@ -2743,6 +2750,7 @@ impl Entity {
             metadata.set_flag(entity_data_key::FLAGS, entity_data_flag::RIDING as u8, true);
         }
         if let Some(cold) = self.cold()
+            && cold.has_leash.load(Ordering::Acquire)
             && let Ok(leash_guard) = cold.leashed_to.try_lock()
             && let Some(holder) = leash_guard.as_ref().and_then(LeashLink::holder)
         {
@@ -6258,21 +6266,26 @@ impl Entity {
         } else {
             None
         };
-        let mut current = self
-            .cold_or_init()
+        let cold = self.cold_or_init();
+        let mut current = cold
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.is_removed() || target.is_removed() || !condition(current.as_ref()) {
             return Err(());
         }
-        Ok(current.replace(LeashLink::Live(Arc::downgrade(holder))))
+        let prev = current.replace(LeashLink::Live(Arc::downgrade(holder)));
+        cold.has_leash.store(true, Ordering::Release);
+        Ok(prev)
     }
 
     pub(crate) fn suspend_unloading_knot_leash(&self) {
         let Some(cold) = self.cold() else {
             return;
         };
+        if !cold.has_leash.load(Ordering::Acquire) {
+            return;
+        }
         let mut current = cold
             .leashed_to
             .lock()
@@ -6654,8 +6667,11 @@ impl Entity {
 
     /// Distinguish no connection from a connection without a live holder.
     pub fn leash_connection(&self) -> Option<Option<Arc<dyn EntityBase>>> {
-        self.cold()?
-            .leashed_to
+        let cold = self.cold()?;
+        if !cold.has_leash.load(Ordering::Acquire) {
+            return None;
+        }
+        cold.leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
@@ -6671,10 +6687,12 @@ impl Entity {
 
     pub fn has_leash_data(&self) -> bool {
         self.cold().is_some_and(|cold| {
-            cold.leashed_to
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
+            cold.has_leash.load(Ordering::Acquire)
+                && cold
+                    .leashed_to
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
         })
     }
 
@@ -6743,6 +6761,9 @@ impl Entity {
         let Some(cold) = self.cold() else {
             return;
         };
+        if !cold.has_leash.load(Ordering::Acquire) {
+            return;
+        }
         let leash = {
             let current = cold
                 .leashed_to
@@ -6786,14 +6807,17 @@ impl Entity {
         if leash.is_none() {
             self.remove_leash();
             if let Some(cold) = self.cold() {
-                *cold
+                let mut current = cold
                     .leashed_to
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                *cold
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut delayed = cold
                     .delayed_leash
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *current = None;
+                *delayed = None;
+                cold.has_leash.store(false, Ordering::Release);
             }
             return;
         }
@@ -6802,10 +6826,12 @@ impl Entity {
             .leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *cold
+        let mut delayed = cold
             .delayed_leash
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = leash;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *delayed = leash;
+        cold.has_leash.store(true, Ordering::Release);
     }
 
     fn restore_leash_from_save(&self, delayed: DelayedLeash) {
@@ -6871,6 +6897,9 @@ impl Entity {
         let Some(cold) = self.cold() else {
             return LeashTick::NotLeashed;
         };
+        if !cold.has_leash.load(Ordering::Acquire) {
+            return LeashTick::NotLeashed;
+        }
         let delayed = *cold
             .delayed_leash
             .lock()
@@ -6886,7 +6915,13 @@ impl Entity {
             match guard.as_ref() {
                 Some(LeashLink::Live(holder)) => Ok(holder.upgrade()),
                 Some(LeashLink::SuspendedKnot(knot)) => Err(*knot),
-                None => return LeashTick::NotLeashed,
+                None => {
+                    if delayed.is_none() && cold.delayed_leash.try_lock().is_ok_and(|d| d.is_none())
+                    {
+                        cold.has_leash.store(false, Ordering::Release);
+                    }
+                    return LeashTick::NotLeashed;
+                }
             }
         };
         let holder = match holder {
@@ -7558,17 +7593,22 @@ impl Entity {
 
     pub fn is_leashed(&self) -> bool {
         self.cold().is_some_and(|cold| {
-            cold.leashed_to
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .is_some_and(|link| matches!(link, LeashLink::Live(h) if h.strong_count() > 0))
+            cold.has_leash.load(Ordering::Acquire)
+                && cold
+                    .leashed_to
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|link| matches!(link, LeashLink::Live(h) if h.strong_count() > 0))
         })
     }
 
     pub fn get_leash_holder(&self) -> Option<Arc<dyn EntityBase>> {
-        self.cold()?
-            .leashed_to
+        let cold = self.cold()?;
+        if !cold.has_leash.load(Ordering::Acquire) {
+            return None;
+        }
+        cold.leashed_to
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
@@ -7579,6 +7619,9 @@ impl Entity {
         let Some(cold) = self.cold() else {
             return (None, None);
         };
+        if !cold.has_leash.load(Ordering::Acquire) {
+            return (None, None);
+        }
         let holder = {
             let current = cold
                 .leashed_to

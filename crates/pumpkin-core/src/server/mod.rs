@@ -2019,7 +2019,19 @@ impl Server {
         self.sync_game_time();
 
         let worlds = self.worlds.load();
-        let samples: Vec<_> = worlds.par_iter().map(|world| world.tick(self)).collect();
+        let active_worlds = worlds
+            .iter()
+            .filter(|world| {
+                !world.players.load().is_empty()
+                    || !world.entities.load().is_empty()
+                    || world.level.loaded_chunk_count() > 0
+            })
+            .count();
+        let samples: Vec<_> = if active_worlds > 1 {
+            worlds.par_iter().map(|world| world.tick(self)).collect()
+        } else {
+            worlds.iter().map(|world| world.tick(self)).collect()
+        };
         // Drop-in block callbacks can change the world. Run them in dimension order
         // once world workers have joined, and recheck each sampled state at dispatch.
         for (world, samples) in worlds.iter().zip(samples) {

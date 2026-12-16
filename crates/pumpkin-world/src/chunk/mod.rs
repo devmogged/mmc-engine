@@ -738,6 +738,38 @@ impl ChunkSections {
         }
     }
 
+    /// Reads `(y - 1, y, y + 1)` at the same `(relative_x, relative_z)` under a single
+    /// `block_sections` read lock.
+    #[must_use]
+    pub fn get_vertical_triple_absolute_y(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+    ) -> (
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+    ) {
+        debug_assert!(relative_x < BlockPalette::SIZE);
+        debug_assert!(relative_z < BlockPalette::SIZE);
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let read_y = |abs_y: i32| -> Option<BlockStateId> {
+            let rel = abs_y - self.min_y;
+            if rel < 0 {
+                return None;
+            }
+            let rel = rel as usize;
+            sections
+                .get(rel / BlockPalette::SIZE)
+                .map(|section| section.get(relative_x, rel % BlockPalette::SIZE, relative_z))
+        };
+        (read_y(y - 1), read_y(y), read_y(y + 1))
+    }
+
     /// Visit every block in a chunk-local `[min_rx..=max_rx, min_y..=max_y, min_rz..=max_rz]`
     /// box while holding `block_sections` read lock once, skipping homogeneous sections
     /// that match `skip_homogeneous`.

@@ -782,7 +782,7 @@ impl LivingEntity {
             .find(|(attr, _)| attr.id == Attributes::MAX_HEALTH.id)
             .map_or(20.0, |(_, base)| *base as f32);
         Self {
-            attributes: LazyAttributes::new(entity.entity_type.attributes),
+            attributes: LazyAttributes::new_for_entity(entity.entity_type),
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
             hurt_cooldown: AtomicI32::new(0),
@@ -1713,10 +1713,7 @@ impl LivingEntity {
         attribute: &Attributes,
         f: F,
     ) {
-        let mut map = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.attributes.write_single(attribute.id);
 
         let inst = map.entry(attribute.id).or_insert_with(|| {
             let base = self
@@ -1916,10 +1913,7 @@ impl LivingEntity {
     /// Update or insert the base value for an attribute on this entity.
     /// If the attribute doesn't exist locally yet, it will be inserted.
     pub fn set_attribute_base(&self, attribute: &Attributes, new_base: f64) {
-        let mut map = self
-            .attributes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.attributes.write_single(attribute.id);
         if let Some(inst) = map.get_mut(&attribute.id) {
             inst.base_value = new_base;
             inst.mark_dirty();

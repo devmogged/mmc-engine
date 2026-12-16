@@ -207,6 +207,9 @@ impl LeashKnotEntity {
             if base.is_removed() || entity.get_mob().is_none() {
                 return false;
             }
+            if !base.has_leash_hint() {
+                return false;
+            }
             let Some(leashed_to) = base.cold_leashed_to() else {
                 return false;
             };

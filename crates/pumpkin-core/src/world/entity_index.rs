@@ -614,27 +614,27 @@ impl Index {
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<usize> {
-        let matches = |slot: &usize| matches(self.types[*slot]);
+        let matches_box = |slot: &usize| matches(self.types[*slot]) && self.intersects(*slot, area);
         let Some(range) = CellRange::of(area) else {
             return (0..self.entries.len())
-                .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
+                .filter(|&slot| self.entries[slot].is_some() && matches_box(&slot))
                 .collect();
         };
         let mut slots = Vec::new();
         if !self.oversized.is_empty() {
-            slots.extend(self.oversized.iter().copied().filter(matches));
+            slots.extend(self.oversized.iter().copied().filter(matches_box));
         }
         let cell_count = range.count();
         if cell_count <= self.cells.len() as u64 {
             for cell in range.cells() {
                 if let Some(members) = self.cells.get(&cell) {
-                    slots.extend(members.iter().copied().filter(matches));
+                    slots.extend(members.iter().copied().filter(matches_box));
                 }
             }
         } else {
             for (&cell, members) in &self.cells {
                 if range.contains(cell) {
-                    slots.extend(members.iter().copied().filter(matches));
+                    slots.extend(members.iter().copied().filter(matches_box));
                 }
             }
         }
@@ -915,7 +915,6 @@ impl EntityIndex {
             let slots = index.candidates(&area, matches);
             slots
                 .into_iter()
-                .filter(|&slot| index.intersects(slot, &area))
                 .filter_map(|slot| index.get(slot))
                 .collect::<Vec<_>>()
         });

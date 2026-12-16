@@ -51,13 +51,33 @@ struct PendingLights {
 /// repeated `DashMap` lookups when BFS steps stay inside the same few chunks.
 struct LightChunkCache<'a> {
     slots: [Option<(Vector2<i32>, SyncChunk)>; 8],
+    dirty_mask: u8,
     changed_chunks: &'a SegQueue<Vector2<i32>>,
+}
+
+impl Drop for LightChunkCache<'_> {
+    fn drop(&mut self) {
+        let mut mask = self.dirty_mask;
+        while mask != 0 {
+            let idx = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if let Some((_, chunk)) = self.slots[idx].as_ref() {
+                chunk
+                    .revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+                if !chunk.is_dirty() {
+                    chunk.mark_dirty(true);
+                }
+            }
+        }
+    }
 }
 
 impl<'a> LightChunkCache<'a> {
     const fn new(changed_chunks: &'a SegQueue<Vector2<i32>>) -> Self {
         Self {
             slots: [const { None }; 8],
+            dirty_mask: 0,
             changed_chunks,
         }
     }
@@ -68,14 +88,36 @@ impl<'a> LightChunkCache<'a> {
     }
 
     #[inline]
-    fn get(&mut self, level: &Level, pos: Vector2<i32>) -> Option<&SyncChunk> {
+    fn flush_slot_if_dirty(&mut self, idx: usize) {
+        let bit = 1u8 << idx;
+        if self.dirty_mask & bit != 0 {
+            self.dirty_mask &= !bit;
+            if let Some((_, chunk)) = self.slots[idx].as_ref() {
+                chunk
+                    .revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+                if !chunk.is_dirty() {
+                    chunk.mark_dirty(true);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn get_with_slot(&mut self, level: &Level, pos: Vector2<i32>) -> Option<(usize, &SyncChunk)> {
         let idx = Self::slot_index(pos);
         let hit = self.slots[idx].as_ref().is_some_and(|(p, _)| *p == pos);
         if !hit {
             let chunk = level.read_chunk_sync(&pos, Arc::clone)?;
+            self.flush_slot_if_dirty(idx);
             self.slots[idx] = Some((pos, chunk));
         }
-        self.slots[idx].as_ref().map(|(_, c)| c)
+        self.slots[idx].as_ref().map(|(_, c)| (idx, c))
+    }
+
+    #[inline]
+    fn get(&mut self, level: &Level, pos: Vector2<i32>) -> Option<&SyncChunk> {
+        self.get_with_slot(level, pos).map(|(_, c)| c)
     }
 
     #[inline]
@@ -138,11 +180,55 @@ impl<'a> LightChunkCache<'a> {
             }
             return (center, neighbors);
         }
-        let center = self.get_block_light(level, pos);
         let dirs = BlockDirection::all();
         let mut neighbors = [None; 6];
-        for (i, dir) in dirs.iter().enumerate() {
-            let npos = pos.offset(dir.to_offset());
+        let mut cross_mask = 0u8;
+        let center = if let Some(chunk) = self.get(level, chunk_pos) {
+            let chunk_min_y = chunk.section.min_y;
+            let light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let read_at = |x: usize, y: i32, z: usize| -> Option<u8> {
+                if y < min_y || y >= max_y {
+                    return None;
+                }
+                let y_off = y - chunk_min_y;
+                if y_off < 0 {
+                    return None;
+                }
+                light
+                    .block_light
+                    .get((y_off as usize) >> 4)
+                    .map(|s| s.get(x, (y_off as usize) & 15, z))
+            };
+            let center = read_at(lx, rel.y, lz);
+            for (i, dir) in dirs.iter().enumerate() {
+                let off = dir.to_offset();
+                let nx = lx as i32 + off.x;
+                let nz = lz as i32 + off.z;
+                if (0..16).contains(&nx) && (0..16).contains(&nz) {
+                    neighbors[i] = read_at(nx as usize, rel.y + off.y, nz as usize);
+                } else {
+                    cross_mask |= 1u8 << i;
+                }
+            }
+            center
+        } else {
+            for (i, dir) in dirs.iter().enumerate() {
+                let off = dir.to_offset();
+                if !((0..16).contains(&(lx as i32 + off.x))
+                    && (0..16).contains(&(lz as i32 + off.z)))
+                {
+                    cross_mask |= 1u8 << i;
+                }
+            }
+            None
+        };
+        while cross_mask != 0 {
+            let i = cross_mask.trailing_zeros() as usize;
+            cross_mask &= cross_mask - 1;
+            let npos = pos.offset(dirs[i].to_offset());
             if npos.0.y >= min_y && npos.0.y < max_y {
                 neighbors[i] = self.get_block_light(level, &npos);
             }
@@ -176,7 +262,7 @@ impl<'a> LightChunkCache<'a> {
     fn set_block_light(&mut self, level: &Level, pos: &BlockPos, value: u8) -> bool {
         let changed_chunks = self.changed_chunks;
         let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
-        let Some(chunk) = self.get(level, chunk_pos) else {
+        let Some((slot_idx, chunk)) = self.get_with_slot(level, chunk_pos) else {
             return false;
         };
         let y_off = rel.y - chunk.section.min_y;
@@ -200,12 +286,7 @@ impl<'a> LightChunkCache<'a> {
             changed_chunks.push(chunk_pos);
         }
         drop(light);
-        chunk
-            .revision
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
-        if !chunk.is_dirty() {
-            chunk.mark_dirty(true);
-        }
+        self.dirty_mask |= 1u8 << slot_idx;
         true
     }
 
@@ -236,7 +317,7 @@ impl<'a> LightChunkCache<'a> {
     fn set_sky_light(&mut self, level: &Level, pos: &BlockPos, value: u8) -> bool {
         let changed_chunks = self.changed_chunks;
         let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
-        let Some(chunk) = self.get(level, chunk_pos) else {
+        let Some((slot_idx, chunk)) = self.get_with_slot(level, chunk_pos) else {
             return false;
         };
         let y_off = rel.y - chunk.section.min_y;
@@ -260,12 +341,7 @@ impl<'a> LightChunkCache<'a> {
             changed_chunks.push(chunk_pos);
         }
         drop(light);
-        chunk
-            .revision
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
-        if !chunk.is_dirty() {
-            chunk.mark_dirty(true);
-        }
+        self.dirty_mask |= 1u8 << slot_idx;
         true
     }
 }
@@ -655,11 +731,13 @@ impl DynamicLightEngine {
                 round += 1;
             }
             while let Some((pos, light_level)) = inc.pop_front() {
-                if cache.get_block_light(level, &pos) != Some(light_level) {
+                if light_level <= 1 {
                     continue;
                 }
-                self.propagate_block_light_increase_cached(cache, level, &pos, light_level, inc);
-                round += 1;
+                if self.propagate_block_light_increase_cached(cache, level, &pos, light_level, inc)
+                {
+                    round += 1;
+                }
             }
             updates += round;
             if round == 0 {
@@ -669,6 +747,7 @@ impl DynamicLightEngine {
         updates
     }
 
+    #[expect(clippy::too_many_lines)]
     fn propagate_block_light_increase_cached(
         &self,
         cache: &mut LightChunkCache<'_>,
@@ -676,12 +755,98 @@ impl DynamicLightEngine {
         pos: &BlockPos,
         light_level: u8,
         inc: &mut VecDeque<(BlockPos, u8)>,
-    ) {
-        if light_level <= 1 {
-            return;
+    ) -> bool {
+        let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
+        let lx = rel.x as usize;
+        let lz = rel.z as usize;
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let changed_chunks = cache.changed_chunks;
+            let Some((slot_idx, chunk)) = cache.get_with_slot(level, chunk_pos) else {
+                return false;
+            };
+            let chunk_min_y = chunk.section.min_y;
+            let mut light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cy_off = rel.y - chunk_min_y;
+            if cy_off < 0
+                || light
+                    .block_light
+                    .get((cy_off as usize) >> 4)
+                    .map(|s| s.get(lx, (cy_off as usize) & 15, lz))
+                    != Some(light_level)
+            {
+                return false;
+            }
+            let mut cands = [(0usize, 0usize, 0i32, 0usize, 0u8, *pos); 6];
+            let mut n = 0usize;
+            for dir in BlockDirection::all() {
+                let off = dir.to_offset();
+                let ny = rel.y + off.y;
+                if ny < self.min_y || ny >= self.max_y {
+                    continue;
+                }
+                let y_off = ny - chunk_min_y;
+                if y_off < 0 {
+                    continue;
+                }
+                let sec = (y_off as usize) >> 4;
+                let nx = (lx as i32 + off.x) as usize;
+                let nz = (lz as i32 + off.z) as usize;
+                let Some(nl) = light
+                    .block_light
+                    .get(sec)
+                    .map(|s| s.get(nx, (y_off as usize) & 15, nz))
+                else {
+                    continue;
+                };
+                if nl + 1 < light_level {
+                    cands[n] = (nx, nz, y_off, sec, nl, pos.offset(off));
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                return true;
+            }
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut mutated = false;
+            for &(nx, nz, y_off, sec, nl, npos) in &cands[..n] {
+                let ly = (y_off as usize) & 15;
+                let Some(bsec) = sections.get(sec) else {
+                    continue;
+                };
+                let new_light =
+                    light_level.saturating_sub(bsec.get(nx, ly, nz).to_state().opacity.max(1));
+                if new_light > nl
+                    && let Some(lsec) = light.block_light.get_mut(sec)
+                {
+                    lsec.set(nx, ly, nz, new_light);
+                    if light.pending_updates.record(sec, false) {
+                        changed_chunks.push(chunk_pos);
+                    }
+                    mutated = true;
+                    if new_light > 1 {
+                        inc.push_back((npos, new_light));
+                    }
+                }
+            }
+            drop(sections);
+            drop(light);
+            if mutated {
+                cache.dirty_mask |= 1u8 << slot_idx;
+            }
+            return true;
         }
-        let (_, neighbor_lights) =
+        let (center_light, neighbor_lights) =
             cache.get_block_light_and_neighbors(level, pos, self.min_y, self.max_y);
+        if center_light != Some(light_level) {
+            return false;
+        }
         for (i, dir) in BlockDirection::all().iter().enumerate() {
             let Some(neighbor_light) = neighbor_lights[i] else {
                 continue;
@@ -702,8 +867,10 @@ impl DynamicLightEngine {
                 inc.push_back((neighbor_pos, new_light));
             }
         }
+        true
     }
 
+    #[expect(clippy::too_many_lines)]
     fn propagate_block_light_decrease_cached(
         &self,
         cache: &mut LightChunkCache<'_>,
@@ -714,6 +881,99 @@ impl DynamicLightEngine {
         inc: &mut VecDeque<(BlockPos, u8)>,
     ) {
         if removed_light_level == 0 {
+            return;
+        }
+        let (chunk_pos, rel) = pos.chunk_and_chunk_relative_position();
+        let lx = rel.x as usize;
+        let lz = rel.z as usize;
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let changed_chunks = cache.changed_chunks;
+            let Some((slot_idx, chunk)) = cache.get_with_slot(level, chunk_pos) else {
+                return;
+            };
+            let chunk_min_y = chunk.section.min_y;
+            let mut light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cy_off = rel.y - chunk_min_y;
+            if cy_off >= 0
+                && light
+                    .block_light
+                    .get((cy_off as usize) >> 4)
+                    .map_or(0, |s| s.get(lx, (cy_off as usize) & 15, lz))
+                    != 0
+            {
+                return;
+            }
+            let mut cands = [(0usize, 0usize, 0i32, 0usize, 0u8, *pos); 6];
+            let mut n = 0usize;
+            for dir in BlockDirection::all() {
+                let off = dir.to_offset();
+                let ny = rel.y + off.y;
+                if ny < self.min_y || ny >= self.max_y {
+                    continue;
+                }
+                let y_off = ny - chunk_min_y;
+                if y_off < 0 {
+                    continue;
+                }
+                let sec = (y_off as usize) >> 4;
+                let nx = (lx as i32 + off.x) as usize;
+                let nz = (lz as i32 + off.z) as usize;
+                let Some(nl) = light
+                    .block_light
+                    .get(sec)
+                    .map(|s| s.get(nx, (y_off as usize) & 15, nz))
+                else {
+                    continue;
+                };
+                if nl > 0 {
+                    cands[n] = (nx, nz, y_off, sec, nl, pos.offset(off));
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                return;
+            }
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut mutated = false;
+            for &(nx, nz, y_off, sec, nl, npos) in &cands[..n] {
+                let ly = (y_off as usize) & 15;
+                let Some(bsec) = sections.get(sec) else {
+                    continue;
+                };
+                let state = bsec.get(nx, ly, nz).to_state();
+                let expected = removed_light_level.saturating_sub(state.opacity.max(1));
+                if nl <= expected {
+                    let lum = state.luminance;
+                    if let Some(lsec) = light.block_light.get_mut(sec)
+                        && lsec.get(nx, ly, nz) != lum
+                    {
+                        lsec.set(nx, ly, nz, lum);
+                        if light.pending_updates.record(sec, false) {
+                            changed_chunks.push(chunk_pos);
+                        }
+                        mutated = true;
+                    }
+                    if lum == 0 {
+                        dec.push_back((npos, nl));
+                    } else {
+                        inc.push_back((npos, lum));
+                    }
+                } else {
+                    inc.push_back((npos, nl));
+                }
+            }
+            drop(sections);
+            drop(light);
+            if mutated {
+                cache.dirty_mask |= 1u8 << slot_idx;
+            }
             return;
         }
         let (center_light, neighbor_lights) =
@@ -1439,6 +1699,14 @@ impl DynamicLightEngine {
         let Some(neighbor_light) = cache.get_sky_light(level, &neighbor_pos) else {
             return;
         };
+        let max_possible = if light_level == 15 && dir == BlockDirection::Down {
+            15
+        } else {
+            light_level.saturating_sub(1)
+        };
+        if neighbor_light >= max_possible {
+            return;
+        }
         let Some(neighbor_state) = cache.get_block_state(level, &neighbor_pos) else {
             return;
         };

@@ -248,6 +248,9 @@ pub fn pack_attributes(living: &LivingEntity) -> Vec<NbtTag> {
 }
 
 pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
+    if packed.is_empty() {
+        return;
+    }
     let mut attributes = living
         .attributes
         .write()
@@ -274,6 +277,22 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
 pub(crate) fn java_attribute_snapshot(
     living: &LivingEntity,
 ) -> Vec<pumpkin_protocol::java::client::play::Property> {
+    if !living.attributes.is_initialized() {
+        use pumpkin_protocol::java::client::play::Property;
+        let defaults = living.attributes.defaults();
+        return Attributes::ALL
+            .iter()
+            .filter(|attribute| attribute.client_syncable)
+            .filter_map(|attribute| {
+                let (_, base) = defaults.iter().find(|(a, _)| a.id == attribute.id)?;
+                Some(Property::new(
+                    i32::from(attribute.id).into(),
+                    *base,
+                    Vec::new(),
+                ))
+            })
+            .collect();
+    }
     let attributes = living
         .attributes
         .read()
@@ -501,11 +520,44 @@ impl AttributeRegistry {
     }
 }
 
-use std::sync::{LockResult, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{LockResult, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+const MAX_FAST_ATTRIBUTES: usize = 64;
+
+fn entity_default_attr_tables() -> &'static [[f64; MAX_FAST_ATTRIBUTES]] {
+    static TABLES: OnceLock<Box<[[f64; MAX_FAST_ATTRIBUTES]]>> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let max_id = EntityType::ALL
+            .iter()
+            .map(|ty| usize::from(ty.id))
+            .max()
+            .unwrap_or(0);
+        let mut base_row = [0.0f64; MAX_FAST_ATTRIBUTES];
+        for attr in Attributes::ALL {
+            let idx = usize::from(attr.id);
+            if idx < MAX_FAST_ATTRIBUTES {
+                base_row[idx] = attr.default_value;
+            }
+        }
+        let mut tables = vec![base_row; max_id + 1].into_boxed_slice();
+        for ty in EntityType::ALL {
+            let row = &mut tables[usize::from(ty.id)];
+            for (attr, val) in ty.attributes {
+                let idx = usize::from(attr.id);
+                if idx < MAX_FAST_ATTRIBUTES {
+                    row[idx] = *val;
+                }
+            }
+        }
+        tables
+    })
+}
 
 /// Lazy, lock-free-on-unmodified-reads attribute storage for `LivingEntity`.
 pub struct LazyAttributes {
     defaults: &'static [(Attributes, f64)],
+    default_table: Option<&'static [f64; MAX_FAST_ATTRIBUTES]>,
+    override_mask: AtomicU64,
     initialized: AtomicBool,
     dirty: AtomicBool,
     inner: RwLock<FxHashMap<u8, AttributeInstance>>,
@@ -516,6 +568,21 @@ impl LazyAttributes {
     pub fn new(defaults: &'static [(Attributes, f64)]) -> Self {
         Self {
             defaults,
+            default_table: None,
+            override_mask: AtomicU64::new(0),
+            initialized: AtomicBool::new(false),
+            dirty: AtomicBool::new(false),
+            inner: RwLock::new(FxHashMap::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn new_for_entity(entity_type: &'static EntityType) -> Self {
+        let default_table = entity_default_attr_tables().get(usize::from(entity_type.id));
+        Self {
+            defaults: entity_type.attributes,
+            default_table,
+            override_mask: AtomicU64::new(0),
             initialized: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             inner: RwLock::new(FxHashMap::default()),
@@ -524,7 +591,25 @@ impl LazyAttributes {
 
     #[inline]
     #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.initialized.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn defaults(&self) -> &'static [(Attributes, f64)] {
+        self.defaults
+    }
+
+    #[inline]
+    #[must_use]
     pub fn default_base(&self, attribute: &Attributes) -> f64 {
+        let idx = usize::from(attribute.id);
+        if idx < MAX_FAST_ATTRIBUTES
+            && let Some(table) = self.default_table
+        {
+            return table[idx];
+        }
         self.defaults
             .iter()
             .find(|a| a.0.id == attribute.id)
@@ -564,6 +649,7 @@ impl LazyAttributes {
     pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, FxHashMap<u8, AttributeInstance>>> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         self.ensure_initialized_locked(&mut guard);
+        self.override_mask.store(u64::MAX, Ordering::Release);
         self.dirty.store(true, Ordering::Release);
         Ok(guard)
     }
@@ -571,6 +657,23 @@ impl LazyAttributes {
     pub fn write_ignore_poison(&self) -> RwLockWriteGuard<'_, FxHashMap<u8, AttributeInstance>> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         self.ensure_initialized_locked(&mut guard);
+        self.override_mask.store(u64::MAX, Ordering::Release);
+        self.dirty.store(true, Ordering::Release);
+        guard
+    }
+
+    pub fn write_single(
+        &self,
+        attr_id: u8,
+    ) -> RwLockWriteGuard<'_, FxHashMap<u8, AttributeInstance>> {
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        self.ensure_initialized_locked(&mut guard);
+        let bit = if usize::from(attr_id) < MAX_FAST_ATTRIBUTES {
+            1u64 << attr_id
+        } else {
+            u64::MAX
+        };
+        self.override_mask.fetch_or(bit, Ordering::Release);
         self.dirty.store(true, Ordering::Release);
         guard
     }
@@ -583,6 +686,12 @@ impl LazyAttributes {
     #[inline]
     #[must_use]
     pub fn get_value(&self, attribute: &Attributes) -> f64 {
+        let idx = usize::from(attribute.id);
+        if idx < MAX_FAST_ATTRIBUTES
+            && (self.override_mask.load(Ordering::Acquire) & (1u64 << idx)) == 0
+        {
+            return attribute.sanitize_value(self.default_base(attribute));
+        }
         if !self.initialized.load(Ordering::Acquire) {
             return attribute.sanitize_value(self.default_base(attribute));
         }
@@ -596,6 +705,12 @@ impl LazyAttributes {
     #[inline]
     #[must_use]
     pub fn get_base(&self, attribute: &Attributes) -> f64 {
+        let idx = usize::from(attribute.id);
+        if idx < MAX_FAST_ATTRIBUTES
+            && (self.override_mask.load(Ordering::Acquire) & (1u64 << idx)) == 0
+        {
+            return self.default_base(attribute);
+        }
         if !self.initialized.load(Ordering::Acquire) {
             return self.default_base(attribute);
         }

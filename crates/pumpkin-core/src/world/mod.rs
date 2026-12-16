@@ -2433,7 +2433,7 @@ impl World {
 
         let dbg_timing = tracing::enabled!(tracing::Level::DEBUG);
         let t0 = dbg_timing.then(std::time::Instant::now);
-        if events.len() > 8
+        if events.len() >= 64
             && let Some(islands) = partition_positions_into_islands(events.len(), |i| events[i].pos)
         {
             let t_part = t0.map(|t| t.elapsed());
@@ -3536,37 +3536,53 @@ impl World {
                     })
             } else {
                 let islands = (|| {
-                    let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
-                        .par_chunks(256)
-                        .map_init(
-                            || {
-                                (
-                                    self.enter_chunk_lookup_cache(),
-                                    entity_islands::ContactSectionCacheGuard::enter(),
-                                )
-                            },
-                            |_guards, chunk| {
-                                let mut reps = Vec::with_capacity(chunk.len());
-                                let mut checks = Vec::with_capacity(chunk.len());
-                                for entity in chunk {
-                                    let report = entity_islands::EntityReach::of(
-                                        entity.as_ref(),
-                                        islands_config,
-                                    );
-                                    let check = report.block_write_check(entity.as_ref());
-                                    reps.push(report);
-                                    checks.push(check);
-                                }
-                                (reps, checks)
-                            },
-                        )
-                        .collect();
-                    let mut reports = Vec::with_capacity(tickable.len());
-                    let mut block_write_checks = Vec::with_capacity(tickable.len());
-                    for (reps, checks) in chunk_pairs {
-                        reports.extend(reps);
-                        block_write_checks.extend(checks);
-                    }
+                    let (reports, block_write_checks) = if tickable.len() >= 512 {
+                        let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
+                            .par_chunks(256)
+                            .map_init(
+                                || {
+                                    (
+                                        self.enter_chunk_lookup_cache(),
+                                        entity_islands::ContactSectionCacheGuard::enter(),
+                                    )
+                                },
+                                |_guards, chunk| {
+                                    let mut reps = Vec::with_capacity(chunk.len());
+                                    let mut checks = Vec::with_capacity(chunk.len());
+                                    for entity in chunk {
+                                        let report = entity_islands::EntityReach::of(
+                                            entity.as_ref(),
+                                            islands_config,
+                                        );
+                                        let check = report.block_write_check(entity.as_ref());
+                                        reps.push(report);
+                                        checks.push(check);
+                                    }
+                                    (reps, checks)
+                                },
+                            )
+                            .collect();
+                        let mut reports = Vec::with_capacity(tickable.len());
+                        let mut block_write_checks = Vec::with_capacity(tickable.len());
+                        for (reps, checks) in chunk_pairs {
+                            reports.extend(reps);
+                            block_write_checks.extend(checks);
+                        }
+                        (reports, block_write_checks)
+                    } else {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
+                        let mut reports = Vec::with_capacity(tickable.len());
+                        let mut block_write_checks = Vec::with_capacity(tickable.len());
+                        for entity in &tickable {
+                            let report =
+                                entity_islands::EntityReach::of(entity.as_ref(), islands_config);
+                            let check = report.block_write_check(entity.as_ref());
+                            reports.push(report);
+                            block_write_checks.push(check);
+                        }
+                        (reports, block_write_checks)
+                    };
                     let (mut reaches, mut flags) =
                         entity_islands::resolve_with_flags(reports, islands_config)?;
                     if flags.has_block_writes {
@@ -4573,7 +4589,8 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) -> Vec<(BlockPos, BlockStateId)> {
-        const BATCH_SIZE: usize = 32;
+        const PAR_TICK_MIN: usize = 256;
+        const PAR_TICK_CHUNK: usize = 128;
         const INHABITED_TIME_BATCH_SIZE: usize = 1024;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
@@ -4681,12 +4698,13 @@ impl World {
                 }
             }
         };
-        if tick_data.fluid_ticks.len() > BATCH_SIZE {
+        if tick_data.fluid_ticks.len() >= PAR_TICK_MIN {
             tick_data
                 .fluid_ticks
-                .par_chunks(BATCH_SIZE)
+                .par_chunks(PAR_TICK_CHUNK)
                 .for_each(run_fluid_batch);
         } else if !tick_data.fluid_ticks.is_empty() {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
             run_fluid_batch(&tick_data.fluid_ticks);
         }
 
@@ -4722,12 +4740,13 @@ impl World {
                 }
             }
         };
-        if tick_data.random_ticks.len() > BATCH_SIZE {
+        if tick_data.random_ticks.len() >= PAR_TICK_MIN {
             tick_data
                 .random_ticks
-                .par_chunks(BATCH_SIZE)
+                .par_chunks(PAR_TICK_CHUNK)
                 .for_each(run_random_batch);
         } else if !tick_data.random_ticks.is_empty() {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
             run_random_batch(&tick_data.random_ticks);
         }
 
@@ -4769,6 +4788,7 @@ impl World {
                 (info.spawn_x, info.spawn_y, info.spawn_z)
             });
             let thundering = self.is_thundering();
+            let border = natural_spawner::BorderBounds::from_world(self);
             active_loaded.shuffle(&mut tick_rng);
 
             for (pos, chunk) in &active_loaded {
@@ -4780,6 +4800,7 @@ impl World {
                     &spawn_list,
                     thundering,
                     spawn_origin,
+                    border,
                     &mut tick_rng,
                 );
             }
@@ -11747,6 +11768,24 @@ impl World {
     pub fn get_block_state_if_loaded(&self, position: &BlockPos) -> Option<&'static BlockState> {
         self.get_block_state_id_if_loaded(position)
             .map(BlockState::from_id)
+    }
+
+    pub(crate) fn get_vertical_triple_if_loaded(
+        &self,
+        position: &BlockPos,
+    ) -> Option<(
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+    )> {
+        let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
+        self.with_cached_chunk(&chunk_coordinate, |chunk| {
+            chunk.section.get_vertical_triple_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+            )
+        })
     }
 
     #[must_use]
