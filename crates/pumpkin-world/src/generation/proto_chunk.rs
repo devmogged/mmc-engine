@@ -1688,6 +1688,21 @@ impl ProtoChunk {
     }
 
     #[inline]
+    fn set_noise_block_no_hm(
+        &mut self,
+        local_x: i32,
+        local_y: i32,
+        local_z: i32,
+        state_id: BlockStateId,
+    ) {
+        let index = Self::local_pos_to_block_index(local_x, local_y, local_z);
+        if index >= self.flat_block_map.len() {
+            self.reserve_block_section(local_y);
+        }
+        self.flat_block_map.set_if_changed(index, state_id);
+    }
+
+    #[inline]
     #[must_use]
     pub fn get_biome(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         Biome::from_id(self.get_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
@@ -2007,6 +2022,7 @@ impl ProtoChunk {
         );
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn populate_noise(
         &mut self,
         generator: &super::generator::VanillaGenerator,
@@ -2018,6 +2034,22 @@ impl ProtoChunk {
         let cell_y = (noise_sampler.vertical_cell_block_count() as usize).max(1);
         let slab_height = 32usize.max(cell_y).next_multiple_of(cell_y);
 
+        let default_block = generator.default_block;
+        let sea_level = generator.settings.sea_level;
+        let skip_sampling_above_y =
+            noise_sampler.skip_sampling_above_y(surface_height_estimate_sampler);
+        let no_structure_replacements = self.structure_replacements.is_none();
+        let default_block_sets_all_hm = {
+            let block = BlockId::from_state_id(default_block.id);
+            !default_block.is_air()
+                && !default_block.is_liquid()
+                && blocks_movement(default_block, block)
+                && !block.has_tag(tag::Block::MINECRAFT_LEAVES)
+        };
+        let bottom_y = self.bottom_y() as i32;
+        let chunk_height = self.height() as i32;
+        let mut col_hm_done = [false; CHUNK_AREA];
+
         let mut y_end = full_volume.size_y;
         while y_end > 0 {
             let rem = y_end % slab_height;
@@ -2025,12 +2057,13 @@ impl ProtoChunk {
             let y_start = y_end - slab_len;
             y_end = y_start;
 
+            let slab_min_y = full_volume.min_block_y + y_start as i32 * full_volume.step_block_y;
             let volume = crate::generation::noise::router::density_volume::DensityVolume::new(
                 full_volume.size_x,
                 slab_len,
                 full_volume.size_z,
                 full_volume.min_block_x,
-                full_volume.min_block_y + y_start as i32 * full_volume.step_block_y,
+                slab_min_y,
                 full_volume.min_block_z,
                 full_volume.step_block_x,
                 full_volume.step_block_y,
@@ -2038,24 +2071,83 @@ impl ProtoChunk {
             );
             let densities = noise_sampler.sample_density_volume(&volume);
 
+            if slab_min_y > skip_sampling_above_y
+                && slab_min_y >= sea_level
+                && densities.density.iter().all(|&d| d <= 0.0)
+            {
+                continue;
+            }
+
+            let veins_ref = densities.veins.as_ref();
+
             for z in 0..volume.size_z {
                 let block_z = volume.block_z(z);
+                let local_z = block_z & 15;
                 for x in 0..volume.size_x {
                     let block_x = volume.block_x(x);
+                    let local_x = block_x & 15;
+                    let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
                     for y in (0..volume.size_y).rev() {
                         let block_y = volume.block_y(y);
                         let index = volume.index_unchecked(x, y, z);
-                        let (block_state, mark_fluid) = noise_sampler.sample_block_state(
-                            ore_random_deriver,
-                            &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
-                            surface_height_estimate_sampler,
-                        );
-                        let block_state = block_state.unwrap_or(generator.default_block);
-                        // Noise is the first stage to place blocks, so air is already there.
+                        let density = densities.density[index];
+
+                        let (block_state, mark_fluid) = if density > 0.0 {
+                            if let Some([toggle, ridged]) = veins_ref {
+                                let t = toggle[index];
+                                let r = ridged[index];
+                                if t.abs() >= 0.4 && r < 0.0 {
+                                    let vein = crate::generation::noise::VeinSample {
+                                        toggle: t,
+                                        ridged: r,
+                                    };
+                                    let (sampled, mark) = noise_sampler.sample_block_state(
+                                        ore_random_deriver,
+                                        &Vector3::new(block_x, block_y, block_z),
+                                        density,
+                                        Some(&vein),
+                                        surface_height_estimate_sampler,
+                                    );
+                                    (sampled.unwrap_or(default_block), mark)
+                                } else {
+                                    (default_block, false)
+                                }
+                            } else {
+                                (default_block, false)
+                            }
+                        } else if block_y > skip_sampling_above_y && block_y >= sea_level {
+                            continue;
+                        } else {
+                            let (sampled, mark) = noise_sampler.sample_block_state(
+                                ore_random_deriver,
+                                &Vector3::new(block_x, block_y, block_z),
+                                density,
+                                None,
+                                surface_height_estimate_sampler,
+                            );
+                            (sampled.unwrap_or(default_block), mark)
+                        };
+
                         if block_state.id != BlockStateId::AIR {
-                            self.set_block_state(block_x, block_y, block_z, block_state);
+                            if no_structure_replacements && col_hm_done[hm_index] {
+                                let local_y = block_y - bottom_y;
+                                if (0..chunk_height).contains(&local_y) {
+                                    self.set_noise_block_no_hm(
+                                        local_x,
+                                        local_y,
+                                        local_z,
+                                        block_state.id,
+                                    );
+                                }
+                            } else {
+                                self.set_block_state(block_x, block_y, block_z, block_state);
+                                if no_structure_replacements
+                                    && default_block_sets_all_hm
+                                    && block_state.id == default_block.id
+                                {
+                                    col_hm_done[hm_index] = true;
+                                }
+                            }
                             if mark_fluid && block_state.is_liquid() {
                                 self.mark_pos_for_post_processing(BlockPos::new(
                                     block_x, block_y, block_z,

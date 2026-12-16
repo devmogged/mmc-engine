@@ -40,7 +40,7 @@ pub struct VeinSample {
 
 pub struct ChunkDensities {
     pub density: DensityBuffer,
-    veins: Option<[DensityBuffer; 2]>,
+    pub(crate) veins: Option<[DensityBuffer; 2]>,
 }
 
 impl ChunkDensities {
@@ -250,6 +250,18 @@ impl<'a> ChunkNoiseGenerator<'a> {
     #[must_use]
     pub const fn height(&self) -> u16 {
         self.generation_shape.height
+    }
+
+    pub(crate) fn skip_sampling_above_y(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        for sampler in &mut self.state_sampler.samplers {
+            if let BlockStateSampler::Aquifer(aquifer) = sampler {
+                return aquifer.skip_sampling_above_y_cached(height_estimator);
+            }
+        }
+        i32::MAX
     }
 
     #[must_use]

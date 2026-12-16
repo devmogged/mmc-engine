@@ -223,8 +223,10 @@ struct AquiferCellCache {
     px: [i32; 16],
     py: [i32; 16],
     pz: [i32; 16],
+    xz_dist2: [i32; 16],
     indices: [usize; 12],
     cell: (i32, i32, i32),
+    xz_pos: (i32, i32),
     valid: bool,
 }
 
@@ -234,8 +236,10 @@ impl AquiferCellCache {
             px: [0; 16],
             py: [0; 16],
             pz: [0; 16],
+            xz_dist2: [0; 16],
             indices: [0; 12],
             cell: (i32::MIN, i32::MIN, i32::MIN),
+            xz_pos: (i32::MIN, i32::MIN),
             valid: false,
         }
     }
@@ -528,6 +532,145 @@ impl WorldAquiferSampler {
             }
         }
         nearest
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn compute_xz_dist2_avx2(
+        px: &[i32; 16],
+        pz: &[i32; 16],
+        sx: i32,
+        sz: i32,
+        out: &mut [i32; 16],
+    ) {
+        use std::arch::x86_64::{
+            __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_mullo_epi32, _mm256_set1_epi32,
+            _mm256_storeu_si256, _mm256_sub_epi32,
+        };
+        let vsx = _mm256_set1_epi32(sx);
+        let vsz = _mm256_set1_epi32(sz);
+        // SAFETY: px/pz/out are [i32; 16] (64 bytes); unaligned 32-byte loads/stores at 0 and 8 are in bounds.
+        #[expect(clippy::cast_ptr_alignment)]
+        unsafe {
+            let px0 = _mm256_loadu_si256(px.as_ptr().cast::<__m256i>());
+            let pz0 = _mm256_loadu_si256(pz.as_ptr().cast::<__m256i>());
+            let px1 = _mm256_loadu_si256(px.as_ptr().add(8).cast::<__m256i>());
+            let pz1 = _mm256_loadu_si256(pz.as_ptr().add(8).cast::<__m256i>());
+            let dx0 = _mm256_sub_epi32(px0, vsx);
+            let dz0 = _mm256_sub_epi32(pz0, vsz);
+            let dx1 = _mm256_sub_epi32(px1, vsx);
+            let dz1 = _mm256_sub_epi32(pz1, vsz);
+            let xz0 = _mm256_add_epi32(_mm256_mullo_epi32(dx0, dx0), _mm256_mullo_epi32(dz0, dz0));
+            let xz1 = _mm256_add_epi32(_mm256_mullo_epi32(dx1, dx1), _mm256_mullo_epi32(dz1, dz1));
+            _mm256_storeu_si256(out.as_mut_ptr().cast::<__m256i>(), xz0);
+            _mm256_storeu_si256(out.as_mut_ptr().add(8).cast::<__m256i>(), xz1);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn find_nearest_avx2_xz(py: &[i32; 16], xz: &[i32; 16], sy_val: i32) -> [i32; 4] {
+        use std::arch::x86_64::{
+            __m256i, _mm_cvtsi128_si32, _mm_min_epi32, _mm_shuffle_epi32, _mm256_add_epi32,
+            _mm256_blend_epi32, _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpeq_epi32,
+            _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_min_epi32, _mm256_mullo_epi32,
+            _mm256_or_si256, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_slli_epi32,
+            _mm256_sub_epi32,
+        };
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        fn hmin8(v: __m256i) -> i32 {
+            let hi = _mm256_extracti128_si256::<1>(v);
+            let lo = _mm256_castsi256_si128(v);
+            let m4 = _mm_min_epi32(lo, hi);
+            let m2 = _mm_min_epi32(m4, _mm_shuffle_epi32::<0b01_00_11_10>(m4));
+            let m1 = _mm_min_epi32(m2, _mm_shuffle_epi32::<0b10_11_00_01>(m2));
+            _mm_cvtsi128_si32(m1)
+        }
+        let sy = _mm256_set1_epi32(sy_val);
+        // SAFETY: py/xz are [i32; 16] (64 bytes); unaligned 32-byte loads at 0 and 8 are in bounds.
+        #[expect(clippy::cast_ptr_alignment)]
+        let (py0, xz0, py1, xz1) = unsafe {
+            (
+                _mm256_loadu_si256(py.as_ptr().cast::<__m256i>()),
+                _mm256_loadu_si256(xz.as_ptr().cast::<__m256i>()),
+                _mm256_loadu_si256(py.as_ptr().add(8).cast::<__m256i>()),
+                _mm256_loadu_si256(xz.as_ptr().add(8).cast::<__m256i>()),
+            )
+        };
+        let dy0 = _mm256_sub_epi32(py0, sy);
+        let h0 = _mm256_add_epi32(xz0, _mm256_mullo_epi32(dy0, dy0));
+        let dy1 = _mm256_sub_epi32(py1, sy);
+        let h1 = _mm256_add_epi32(xz1, _mm256_mullo_epi32(dy1, dy1));
+
+        let lanes0 = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let lanes1 = _mm256_setr_epi32(8, 9, 10, 11, 0, 0, 0, 0);
+        let max_v = _mm256_set1_epi32(i32::MAX);
+        let mut k0 = _mm256_or_si256(_mm256_slli_epi32::<4>(h0), lanes0);
+        let mut k1 =
+            _mm256_blend_epi32::<0xF0>(_mm256_or_si256(_mm256_slli_epi32::<4>(h1), lanes1), max_v);
+
+        let best0 = hmin8(_mm256_min_epi32(k0, k1));
+        let b0 = _mm256_set1_epi32(best0);
+        k0 = _mm256_blendv_epi8(k0, max_v, _mm256_cmpeq_epi32(k0, b0));
+        k1 = _mm256_blendv_epi8(k1, max_v, _mm256_cmpeq_epi32(k1, b0));
+        let best1 = hmin8(_mm256_min_epi32(k0, k1));
+        if (best1 >> 4) - (best0 >> 4) >= 25 {
+            return [best0, best1, 0, 0];
+        }
+        let b1 = _mm256_set1_epi32(best1);
+        k0 = _mm256_blendv_epi8(k0, max_v, _mm256_cmpeq_epi32(k0, b1));
+        k1 = _mm256_blendv_epi8(k1, max_v, _mm256_cmpeq_epi32(k1, b1));
+        let best2 = hmin8(_mm256_min_epi32(k0, k1));
+        let b2 = _mm256_set1_epi32(best2);
+        k0 = _mm256_blendv_epi8(k0, max_v, _mm256_cmpeq_epi32(k0, b2));
+        k1 = _mm256_blendv_epi8(k1, max_v, _mm256_cmpeq_epi32(k1, b2));
+        let best3 = hmin8(_mm256_min_epi32(k0, k1));
+        [best0, best1, best2, best3]
+    }
+
+    fn compute_xz_dist2_scalar(
+        px: &[i32; 16],
+        pz: &[i32; 16],
+        sx: i32,
+        sz: i32,
+        out: &mut [i32; 16],
+    ) {
+        for i in 0..12 {
+            let dx = px[i] - sx;
+            let dz = pz[i] - sz;
+            out[i] = dx * dx + dz * dz;
+        }
+    }
+
+    fn find_nearest_scalar_xz(
+        indices: &[usize; 12],
+        py: &[i32; 16],
+        xz: &[i32; 16],
+        sy: i32,
+    ) -> [(usize, i32); 4] {
+        let mut best = [(0usize, i32::MAX); 4];
+        for i in 0..12 {
+            let dy = py[i] - sy;
+            let h = xz[i] + dy * dy;
+            let idx = indices[i];
+            if h < best[0].1 {
+                best[3] = best[2];
+                best[2] = best[1];
+                best[1] = best[0];
+                best[0] = (idx, h);
+            } else if h < best[1].1 {
+                best[3] = best[2];
+                best[2] = best[1];
+                best[1] = (idx, h);
+            } else if h < best[2].1 {
+                best[3] = best[2];
+                best[2] = (idx, h);
+            } else if h < best[3].1 {
+                best[3] = (idx, h);
+            }
+        }
+        best
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -885,6 +1028,7 @@ impl WorldAquiferSampler {
         let cell = (scaled_x, scaled_y, scaled_z);
         if self.cell_cache.cell != cell {
             self.cell_cache.cell = cell;
+            self.cell_cache.xz_pos = (i32::MIN, i32::MIN);
             if let Some(indices) = self.random_indices_for_pos(scaled_x, scaled_y, scaled_z) {
                 let cache = &mut *self.cell_cache;
                 cache.valid = true;
@@ -902,15 +1046,46 @@ impl WorldAquiferSampler {
             return (Some(fluid_level.get_block(sample_y).default_state), false);
         }
 
+        let xz_pos = (sample_x, sample_z);
+        if self.cell_cache.xz_pos != xz_pos {
+            let cache = &mut *self.cell_cache;
+            cache.xz_pos = xz_pos;
+            #[cfg(target_arch = "x86_64")]
+            if self.has_avx2 {
+                // SAFETY: self.has_avx2 guarantees AVX2 is supported on this CPU.
+                unsafe {
+                    Self::compute_xz_dist2_avx2(
+                        &cache.px,
+                        &cache.pz,
+                        sample_x,
+                        sample_z,
+                        &mut cache.xz_dist2,
+                    );
+                }
+            } else {
+                Self::compute_xz_dist2_scalar(
+                    &cache.px,
+                    &cache.pz,
+                    sample_x,
+                    sample_z,
+                    &mut cache.xz_dist2,
+                );
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Self::compute_xz_dist2_scalar(
+                &cache.px,
+                &cache.pz,
+                sample_x,
+                sample_z,
+                &mut cache.xz_dist2,
+            );
+        }
+
         let cache = &*self.cell_cache;
         #[cfg(target_arch = "x86_64")]
         let nearest = if self.has_avx2 {
             // SAFETY: self.has_avx2 guarantees AVX2 is supported on this CPU.
-            let keys = unsafe {
-                Self::find_nearest_avx2(
-                    &cache.px, &cache.py, &cache.pz, sample_x, sample_y, sample_z,
-                )
-            };
+            let keys = unsafe { Self::find_nearest_avx2_xz(&cache.py, &cache.xz_dist2, sample_y) };
             [
                 (cache.indices[(keys[0] & 15) as usize], keys[0] >> 4),
                 (cache.indices[(keys[1] & 15) as usize], keys[1] >> 4),
@@ -918,26 +1093,11 @@ impl WorldAquiferSampler {
                 (cache.indices[(keys[3] & 15) as usize], keys[3] >> 4),
             ]
         } else {
-            Self::find_nearest_scalar(
-                &cache.indices,
-                &cache.px,
-                &cache.py,
-                &cache.pz,
-                sample_x,
-                sample_y,
-                sample_z,
-            )
+            Self::find_nearest_scalar_xz(&cache.indices, &cache.py, &cache.xz_dist2, sample_y)
         };
         #[cfg(not(target_arch = "x86_64"))]
-        let nearest = Self::find_nearest_scalar(
-            &cache.indices,
-            &cache.px,
-            &cache.py,
-            &cache.pz,
-            sample_x,
-            sample_y,
-            sample_z,
-        );
+        let nearest =
+            Self::find_nearest_scalar_xz(&cache.indices, &cache.py, &cache.xz_dist2, sample_y);
 
         let fluid_level2 = self.get_water_level(nearest[0].0, router, height_estimator);
         let block_state = fluid_level2.get_block(sample_y);
@@ -1032,6 +1192,32 @@ impl WorldAquiferSampler {
         };
 
         (Some(block_state.default_state), should_schedule)
+    }
+
+    pub(crate) fn skip_sampling_above_y_cached(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        Self::skip_sampling_above_y(
+            &mut self.skip_sampling_above_y,
+            self.surface_level_sample_min_x,
+            self.surface_level_sample_min_z,
+            self.surface_level_sample_max_x,
+            self.surface_level_sample_max_z,
+            height_estimator,
+        )
+    }
+}
+
+impl AquiferSampler {
+    pub(crate) fn skip_sampling_above_y_cached(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        match self {
+            Self::SeaLevel(_) => i32::MIN,
+            Self::Aquifer(aquifer) => aquifer.skip_sampling_above_y_cached(height_estimator),
+        }
     }
 }
 
