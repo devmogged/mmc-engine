@@ -29,6 +29,28 @@ const ERROR_INVALID_POSITION: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_TELEPORT_INVALIDPOSITION,
 );
 
+fn teleport_target(
+    target: &dyn EntityBase,
+    pos: Vector3<f64>,
+    yaw: f32,
+    pitch: f32,
+    world: &Arc<World>,
+) -> bool {
+    // Command teleports are never passenger transitions. Avoid sending a
+    // normal dismount position before the requested destination.
+    let entity = target.get_entity();
+    if let Some(vehicle) = entity.get_vehicle() {
+        vehicle
+            .get_entity()
+            .remove_passenger_before_teleport(entity.entity_id);
+        if entity.get_vehicle().is_some() {
+            return false; // A plugin cancelled the dismount.
+        }
+    }
+    target.teleport(pos, Some(yaw), Some(pitch), world.clone());
+    true
+}
+
 fn yaw_pitch_facing_position(
     looking_from: &Vector3<f64>,
     looking_towards: &Vector3<f64>,
@@ -70,7 +92,9 @@ impl CommandExecutor for SelfToPosExecutor {
         let yaw = entity.get_entity().yaw.load();
         let pitch = entity.get_entity().pitch.load();
         let world = context.source.world();
-        entity.teleport(pos, Some(yaw), Some(pitch), world.clone());
+        if !teleport_target(entity.as_ref(), pos, yaw, pitch, world) {
+            return Ok(0);
+        }
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -107,7 +131,9 @@ impl CommandExecutor for SelfToEntityExecutor {
             return Err(ERROR_INVALID_POSITION.create_without_context());
         }
 
-        entity.teleport(pos, Some(yaw), Some(pitch), world);
+        if !teleport_target(entity.as_ref(), pos, yaw, pitch, &world) {
+            return Ok(0);
+        }
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -129,7 +155,7 @@ struct EntitiesToEntityExecutor;
 
 impl CommandExecutor for EntitiesToEntityExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = EntityArgumentType::get_entities(context, "targets")?;
+        let mut targets = EntityArgumentType::get_entities(context, "targets")?;
         let destination = EntityArgumentType::get_entity(context, "destination")?;
         let destination_entity = destination.get_entity();
         let pos = destination_entity.pos.load();
@@ -141,8 +167,9 @@ impl CommandExecutor for EntitiesToEntityExecutor {
             return Err(ERROR_INVALID_POSITION.create_without_context());
         }
 
-        for target in &targets {
-            target.teleport(pos, Some(yaw), Some(pitch), world.clone());
+        targets.retain(|target| teleport_target(target.as_ref(), pos, yaw, pitch, &world));
+        if targets.is_empty() {
+            return Ok(0);
         }
 
         let (key, target_arg) = success_key_and_arg(
@@ -167,7 +194,7 @@ struct EntitiesToPosExecutor;
 
 impl CommandExecutor for EntitiesToPosExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = EntityArgumentType::get_entities(context, "targets")?;
+        let mut targets = EntityArgumentType::get_entities(context, "targets")?;
         let pos = Vec3ArgumentType::get_coordinates(context, "location")?.resolve(&context.source);
 
         if !World::is_valid(BlockPos(pos.floor_to_i32())) {
@@ -175,10 +202,13 @@ impl CommandExecutor for EntitiesToPosExecutor {
         }
 
         let world = context.source.world();
-        for target in &targets {
+        targets.retain(|target| {
             let yaw = target.get_entity().yaw.load();
             let pitch = target.get_entity().pitch.load();
-            target.teleport(pos, Some(yaw), Some(pitch), world.clone());
+            teleport_target(target.as_ref(), pos, yaw, pitch, world)
+        });
+        if targets.is_empty() {
+            return Ok(0);
         }
 
         let (key, target_arg) = success_key_and_arg(
@@ -208,7 +238,7 @@ struct EntitiesToPosWithRotationExecutor;
 
 impl CommandExecutor for EntitiesToPosWithRotationExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = EntityArgumentType::get_entities(context, "targets")?;
+        let mut targets = EntityArgumentType::get_entities(context, "targets")?;
         let pos = Vec3ArgumentType::get_coordinates(context, "location")?.resolve(&context.source);
 
         if !World::is_valid(BlockPos(pos.floor_to_i32())) {
@@ -220,8 +250,9 @@ impl CommandExecutor for EntitiesToPosWithRotationExecutor {
         let pitch = rot.x;
         let world = context.source.world();
 
-        for target in &targets {
-            target.teleport(pos, Some(yaw), Some(pitch), world.clone());
+        targets.retain(|target| teleport_target(target.as_ref(), pos, yaw, pitch, world));
+        if targets.is_empty() {
+            return Ok(0);
         }
 
         let (key, target_arg) = success_key_and_arg(
@@ -251,7 +282,7 @@ struct EntitiesToPosFacingPosExecutor;
 
 impl CommandExecutor for EntitiesToPosFacingPosExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = EntityArgumentType::get_entities(context, "targets")?;
+        let mut targets = EntityArgumentType::get_entities(context, "targets")?;
         let pos = Vec3ArgumentType::get_coordinates(context, "location")?.resolve(&context.source);
 
         if !World::is_valid(BlockPos(pos.floor_to_i32())) {
@@ -262,14 +293,17 @@ impl CommandExecutor for EntitiesToPosFacingPosExecutor {
             Vec3ArgumentType::get_coordinates(context, "facingLocation")?.resolve(&context.source);
         let world = context.source.world();
 
-        for target in &targets {
+        targets.retain(|target| {
             let eye_offset = match context.source.entity_anchor {
                 EntityAnchor::Feet => 0.0,
                 EntityAnchor::Eyes => target.get_entity().get_eye_height(),
             };
             let looking_from = Vector3::new(pos.x, pos.y + eye_offset, pos.z);
             let (yaw, pitch) = yaw_pitch_facing_position(&looking_from, &facing_pos);
-            target.teleport(pos, Some(yaw), Some(pitch), world.clone());
+            teleport_target(target.as_ref(), pos, yaw, pitch, world)
+        });
+        if targets.is_empty() {
+            return Ok(0);
         }
 
         let (key, target_arg) = success_key_and_arg(
@@ -301,7 +335,7 @@ struct EntitiesToPosFacingEntityExecutor {
 
 impl CommandExecutor for EntitiesToPosFacingEntityExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = EntityArgumentType::get_entities(context, "targets")?;
+        let mut targets = EntityArgumentType::get_entities(context, "targets")?;
         let pos = Vec3ArgumentType::get_coordinates(context, "location")?.resolve(&context.source);
 
         if !World::is_valid(BlockPos(pos.floor_to_i32())) {
@@ -318,14 +352,17 @@ impl CommandExecutor for EntitiesToPosFacingEntityExecutor {
         let facing_pos = anchor.position_at_entity(facing_entity.get_entity());
         let world = context.source.world();
 
-        for target in &targets {
+        targets.retain(|target| {
             let eye_offset = match context.source.entity_anchor {
                 EntityAnchor::Feet => 0.0,
                 EntityAnchor::Eyes => target.get_entity().get_eye_height(),
             };
             let looking_from = Vector3::new(pos.x, pos.y + eye_offset, pos.z);
             let (yaw, pitch) = yaw_pitch_facing_position(&looking_from, &facing_pos);
-            target.teleport(pos, Some(yaw), Some(pitch), world.clone());
+            teleport_target(target.as_ref(), pos, yaw, pitch, world)
+        });
+        if targets.is_empty() {
+            return Ok(0);
         }
 
         let (key, target_arg) = success_key_and_arg(
