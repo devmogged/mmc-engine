@@ -2204,7 +2204,11 @@ impl ProtoChunk {
             context.vein_context.is_some(),
             &context,
         );
-        let uses_ceiling = compiled_rule.uses_ceiling() || generator.native_surface_rules.is_some();
+        let native_surface_rules = generator
+            .native_surface_rules
+            .as_ref()
+            .filter(|rules| rules.may_apply_in_neighborhood(surface_biomes.present_biomes()));
+        let uses_ceiling = compiled_rule.uses_ceiling() || native_surface_rules.is_some();
         let default_block_id = generator.default_block.id;
         let default_is_solid =
             !generator.default_block.is_air() && !generator.default_block.is_liquid();
@@ -2322,16 +2326,18 @@ impl ProtoChunk {
                         compiled_rule.try_apply(self, &mut context, surface_height_estimate_sampler)
                     };
 
-                    if let Some(rules) = &generator.native_surface_rules
+                    if let Some(rules) = native_surface_rules
                         && state_id == generator.default_block.id
                         && new_state.is_none_or(|state| state.id.to_block_id() != Block::BEDROCK.id)
                     {
                         let biome = context.get_biome(self);
                         if rules.replaces_biome(biome) {
-                            let preliminary_surface = estimate_surface_height(
-                                &mut context,
-                                surface_height_estimate_sampler,
-                            );
+                            let preliminary_surface = *prelim_y.get_or_insert_with(|| {
+                                estimate_surface_height(
+                                    &mut context,
+                                    surface_height_estimate_sampler,
+                                )
+                            });
                             let sample = super::native_biomes::SurfaceSample {
                                 seed: context.world_seed,
                                 dimension: generator.dimension.minecraft_name,
