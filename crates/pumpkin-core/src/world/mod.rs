@@ -678,6 +678,8 @@ pub struct World {
     synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: UnsentBlockChanges,
+    /// Light sources and occluders whose vanilla carrier cannot reproduce their lighting.
+    native_light_changes: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: PoiLock,
     /// Cached `(world_age, time_of_day, has_raids)` during the entity tick phase so parallel
@@ -1262,6 +1264,7 @@ impl World {
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
             unsent_block_changes: UnsentBlockChanges::new(),
+            native_light_changes: std::sync::Mutex::new(FxHashSet::default()),
             portal_poi: PoiLock::new(portal_poi),
             tick_snapshot_active: std::sync::atomic::AtomicBool::new(false),
             tick_world_age_snapshot: std::sync::atomic::AtomicI64::new(0),
@@ -4381,13 +4384,25 @@ impl World {
         }
     }
 
-    /// Matches vanilla `ChunkMap.isChunkOnTrackedBorder`: true iff `(pos.x, pos.y)` is
-    /// tracked by the player and at least one of its 8 immediate neighbor chunks is not.
+    fn wire_light_differs(state: &BlockState) -> bool {
+        if state.id.is_vanilla() {
+            return false;
+        }
+        let carrier = state.id.vanilla_view().to_state();
+        state.luminance != carrier.luminance
+            || state.opacity != carrier.opacity
+            || state.can_occlude() != carrier.can_occlude()
+            || state.is_solid_render() != carrier.is_solid_render()
+    }
+
+    /// Vanilla sends light only at the tracked border. A client cannot reconstruct
+    /// light from an interior native block whose carrier has different properties.
     #[inline]
-    fn is_chunk_on_tracked_border(
+    fn needs_light_update(
         watched: &pumpkin_world::cylindrical_chunk_iterator::Cylindrical,
         sender: &crate::net::chunk_sender::ChunkSender,
         pos: Vector2<i32>,
+        native_light: bool,
     ) -> bool {
         if !watched.is_within_distance(pos.x, pos.y)
             || sender.is_waiting_for_world_change()
@@ -4395,25 +4410,33 @@ impl World {
         {
             return false;
         }
-        (-1..=1).any(|dx| {
-            (-1..=1).any(|dz| {
-                (dx != 0 || dz != 0)
-                    && (!watched.is_within_distance(pos.x + dx, pos.y + dz)
-                        || !sender.is_chunk_ready(&Vector2::new(pos.x + dx, pos.y + dz)))
+        native_light
+            || (-1..=1).any(|dx| {
+                (-1..=1).any(|dz| {
+                    (dx != 0 || dz != 0)
+                        && (!watched.is_within_distance(pos.x + dx, pos.y + dz)
+                            || !sender.is_chunk_ready(&Vector2::new(pos.x + dx, pos.y + dz)))
+                })
             })
-        })
     }
 
     /// Publish the final changed light sections after block changes and chunk batches.
-    ///
-    /// Matches vanilla `ChunkHolder.broadcastChanges` (`playerProvider.getPlayers(pos, true)`):
-    /// Java clients recompute light locally from `CBlockUpdate` / `CMultiBlockUpdate`, so
-    /// `CLightUpdate` is only sent to players for whom the chunk lies on the tracked border
-    /// (`ChunkMap.isChunkOnTrackedBorder`), where light can cross from an untracked neighbor.
     pub(crate) fn flush_light_updates(&self) {
         self.level.light_engine.flush_updates(&self.level);
+        let native_changes = std::mem::take(
+            &mut *self
+                .native_light_changes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         let players = self.players.load();
         while let Some(pos) = self.level.light_engine.pop_changed_chunk() {
+            // A level-15 source can also light the eight adjacent chunks.
+            let native_light = !native_changes.is_empty()
+                && (-1..=1).any(|dx| {
+                    (-1..=1)
+                        .any(|dz| native_changes.contains(&Vector2::new(pos.x + dx, pos.y + dz)))
+                });
             let recipients: Vec<_> = players
                 .iter()
                 .filter_map(|player| {
@@ -4428,7 +4451,7 @@ impl World {
                         .chunk_sender
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    Self::is_chunk_on_tracked_border(&watched, &sender, pos).then_some(client)
+                    Self::needs_light_update(&watched, &sender, pos, native_light).then_some(client)
                 })
                 .collect();
             let packet = self
@@ -10436,6 +10459,12 @@ impl World {
             || old_state.can_occlude() != new_state.can_occlude()
             || old_state.is_solid_render() != new_state.is_solid_render();
         if block_light_changed || sky_light_changed {
+            if Self::wire_light_differs(old_state) || Self::wire_light_differs(new_state) {
+                self.native_light_changes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(position.chunk_position());
+            }
             self.level.light_engine.queue_lighting_at(
                 *position,
                 block_light_changed,
