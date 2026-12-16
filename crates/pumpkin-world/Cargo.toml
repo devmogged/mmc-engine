@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["gametest"]
+gametest = ["pumpkin-data/test_instance"]
+
 [dependencies]
 pumpkin-worldgen-model = { path = "../pumpkin-worldgen-model", features = ["runtime"] }
 pumpkin-nbt.workspace = true

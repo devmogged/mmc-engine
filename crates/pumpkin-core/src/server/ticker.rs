@@ -47,6 +47,7 @@ impl Ticker {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
+        #[cfg(feature = "gametest")]
         server.game_test_driver.set_ticker_running(true);
 
         let park_thread = std::thread::current();
@@ -91,6 +92,7 @@ impl Ticker {
                     .fire_blocking(server, ServerTickStartEvent::new(tick_number));
             }
 
+            #[cfg(feature = "gametest")]
             let should_tick_game_tests = server.game_test_driver.has_work(server);
 
             if sprinting {
@@ -104,6 +106,7 @@ impl Ticker {
                 server.tick();
             }
 
+            #[cfg(feature = "gametest")]
             if should_tick_game_tests {
                 server
                     .runtime
@@ -133,6 +136,7 @@ impl Ticker {
             }
         }
 
+        #[cfg(feature = "gametest")]
         server.game_test_driver.set_ticker_running(false);
         debug!("Ticker stopped");
     }

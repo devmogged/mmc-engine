@@ -1,9 +1,15 @@
+#[cfg(feature = "gametest")]
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
+use pumpkin_data::Rotation;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+#[cfg(feature = "gametest")]
 use pumpkin_data::translation::java as translation;
-use pumpkin_data::{Block, Mirror, Rotation};
+#[cfg(feature = "gametest")]
+use pumpkin_data::{Block, Mirror};
+#[cfg(feature = "gametest")]
 use pumpkin_gametest::{
     GameTestBatchReport, GameTestDefinition, GameTestReporter, GameTestRetryOptions,
     GameTestStructureTemplate, TestType,
@@ -11,31 +17,45 @@ use pumpkin_gametest::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
+#[cfg(feature = "gametest")]
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+#[cfg(feature = "gametest")]
 use pumpkin_util::text::color::NamedColor;
+#[cfg(feature = "gametest")]
 use pumpkin_world::world::BlockFlags;
 
+use crate::block::entities::structure_block::parse_structure_identifier;
+#[cfg(feature = "gametest")]
 use crate::block::entities::structure_block::{
-    StructurePlacementSettings, load_or_cache_structure_template, parse_structure_identifier,
+    StructurePlacementSettings, load_or_cache_structure_template,
     place_structure_template_in_world, save_structure_from_world,
 };
+#[cfg(feature = "gametest")]
 use crate::entity::player::Player;
+#[cfg(feature = "gametest")]
 use crate::server::Server;
+#[cfg(feature = "gametest")]
 use crate::server::server_test_manager::{GameTestQueueEntry, enqueue_game_test, stop_game_tests};
+#[cfg(feature = "gametest")]
 use crate::world::World;
 
 use super::BlockEntity;
 
+#[cfg(feature = "gametest")]
 const STRUCTURE_OFFSET: [i32; 3] = [0, 1, 1];
 pub const MAX_TEST_STRUCTURE_SIZE: i32 = 128;
+#[cfg(feature = "gametest")]
 const INVALID_TEST_TRANSLATION_KEY: &str = "test_instance_block.invalid_test";
+#[cfg(feature = "gametest")]
 const DEFAULT_TEST_DIMENSION: &str = "minecraft:overworld";
 
+#[cfg(feature = "gametest")]
 struct PlayerTestReporter {
     player: Arc<Player>,
 }
 
+#[cfg(feature = "gametest")]
 impl GameTestReporter for PlayerTestReporter {
     fn send_message(&self, message: TextComponent) {
         self.player.send_system_message(&message);
@@ -232,12 +252,14 @@ pub struct TestInstanceErrorMarker {
 }
 
 #[must_use]
+#[cfg(feature = "gametest")]
 pub fn lookup_test_instance(server: &Server, raw_test_id: &str) -> Option<GameTestDefinition> {
     let (_, _, canonical_id) = parse_structure_identifier(raw_test_id)?;
     server.datapack_manager.get_test_instance(&canonical_id)
 }
 
 #[must_use]
+#[cfg(feature = "gametest")]
 pub fn resolve_test_structure_size(
     world: &World,
     server: &Server,
@@ -250,12 +272,14 @@ pub fn resolve_test_structure_size(
     GameTestStructureTemplate::parse_empty_id(&test_instance.structure).map(|t| t.size())
 }
 
+#[cfg(feature = "gametest")]
 fn description_row(key: &'static str, value: TextComponent) -> TextComponent {
     TextComponent::translate(key, vec![value.color_named(NamedColor::Blue)])
         .add_child(TextComponent::text("\n"))
 }
 
 #[must_use]
+#[cfg(feature = "gametest")]
 pub fn describe_test_instance(test_instance: &GameTestDefinition) -> TextComponent {
     let mut description = match test_instance.instance_type {
         TestType::BlockBased => description_row(
@@ -301,6 +325,7 @@ pub fn describe_test_instance(test_instance: &GameTestDefinition) -> TextCompone
 }
 
 #[must_use]
+#[cfg(feature = "gametest")]
 pub const fn compute_start_corner(
     structure_pos: BlockPos,
     size: [i32; 3],
@@ -521,6 +546,7 @@ impl TestInstanceBlockBlockEntity {
     }
 
     #[must_use]
+    #[cfg(feature = "gametest")]
     pub fn test_name_component(&self) -> TextComponent {
         self.read_data().test.map_or_else(
             || TextComponent::translate(INVALID_TEST_TRANSLATION_KEY, Vec::new()),
@@ -529,6 +555,7 @@ impl TestInstanceBlockBlockEntity {
     }
 
     #[must_use]
+    #[cfg(feature = "gametest")]
     pub const fn structure_pos(&self, padding: i32) -> BlockPos {
         BlockPos::new(
             self.position.0.x + padding + STRUCTURE_OFFSET[0],
@@ -537,6 +564,7 @@ impl TestInstanceBlockBlockEntity {
         )
     }
 
+    #[cfg(feature = "gametest")]
     fn effective_rotation_and_meta(&self, world: &World) -> (Rotation, i32, bool) {
         let data = self.read_data();
         let test_def = data.test.as_deref().and_then(|test_id| {
@@ -555,6 +583,7 @@ impl TestInstanceBlockBlockEntity {
         (combined, padding, sky_access)
     }
 
+    #[cfg(feature = "gametest")]
     pub fn remove_barriers(&self, world: &Arc<World>) {
         let data = self.read_data();
         if data.size.iter().any(|&s| s <= 0) {
@@ -604,6 +633,7 @@ impl TestInstanceBlockBlockEntity {
         }
     }
 
+    #[cfg(feature = "gametest")]
     pub fn place_structure(&self, world: &Arc<World>) -> bool {
         let Some(server) = world.server.upgrade() else {
             return false;
@@ -679,6 +709,7 @@ impl TestInstanceBlockBlockEntity {
         true
     }
 
+    #[cfg(feature = "gametest")]
     pub fn reset_test(&self, world: &Arc<World>) -> Option<TextComponent> {
         self.remove_barriers(world);
         self.clear_error_markers();
@@ -694,6 +725,7 @@ impl TestInstanceBlockBlockEntity {
         feedback
     }
 
+    #[cfg(feature = "gametest")]
     pub fn save_test(&self, world: &Arc<World>) -> Result<String, TextComponent> {
         let data = self.read_data();
         let target_structure_id = data.test.as_deref().and_then(|test_id| {
@@ -729,6 +761,7 @@ impl TestInstanceBlockBlockEntity {
         Ok(structure_id)
     }
 
+    #[cfg(feature = "gametest")]
     pub fn run_test(&self, world: &Arc<World>, player: &Arc<Player>) -> TextComponent {
         let Some(server) = world.server.upgrade() else {
             return self.positional_error_message(translation::TEST_INSTANCE_BLOCK_ERROR_NO_TEST);
@@ -775,6 +808,7 @@ impl TestInstanceBlockBlockEntity {
         )
     }
 
+    #[cfg(feature = "gametest")]
     fn positional_error_message(&self, key: &'static str) -> TextComponent {
         TextComponent::translate(
             key,
@@ -788,6 +822,7 @@ impl TestInstanceBlockBlockEntity {
     }
 }
 
+#[cfg(feature = "gametest")]
 fn clear_non_player_entities_in_bounds(world: &World, min: BlockPos, max: BlockPos) {
     let min_x = f64::from(min.0.x);
     let min_y = f64::from(min.0.y);
@@ -817,6 +852,7 @@ fn clear_non_player_entities_in_bounds(world: &World, min: BlockPos, max: BlockP
     }
 }
 
+#[cfg(feature = "gametest")]
 fn clear_space_for_test_structure(
     world: &Arc<World>,
     controller_pos: BlockPos,

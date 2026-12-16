@@ -238,6 +238,7 @@ use uuid::Uuid;
 use weather::Weather;
 
 const MAX_LIGHT_LEVEL: u8 = 15;
+#[cfg(feature = "gametest")]
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
 const LEVEL_EVENT_RADIUS_SQ: f64 = 64.0 * 64.0;
@@ -1660,9 +1661,12 @@ impl World {
         } else {
             0
         };
+        #[cfg(feature = "gametest")]
         for pos in loaded_for_poi {
             self.index_test_instance_pois(pos);
         }
+        #[cfg(not(feature = "gametest"))]
+        let _ = loaded_for_poi;
         for (pos, loaded) in content_chunk_changes {
             crate::block::entities::content::notify_chunk(self, pos, loaded);
         }
@@ -13267,6 +13271,7 @@ impl World {
         let _ = removed;
     }
 
+    #[cfg(feature = "gametest")]
     fn index_test_instance_pois(&self, chunk_pos: Vector2<i32>) {
         let positions = self
             .level

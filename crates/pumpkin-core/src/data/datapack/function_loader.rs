@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+#[cfg(feature = "gametest")]
 pub fn load_test_functions<S: std::hash::BuildHasher>(
     functions: &mut HashMap<String, Vec<String>, S>,
 ) -> usize {
@@ -12,6 +13,13 @@ pub fn load_test_functions<S: std::hash::BuildHasher>(
         }
     }
     functions.len() - before
+}
+
+#[cfg(not(feature = "gametest"))]
+pub const fn load_test_functions<S: std::hash::BuildHasher>(
+    _functions: &mut HashMap<String, Vec<String>, S>,
+) -> usize {
+    0
 }
 
 fn parse_function_content(content: &str) -> Vec<String> {
