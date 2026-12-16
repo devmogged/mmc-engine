@@ -405,7 +405,7 @@ fn strip_biome_server_fields(entries: &mut [RegistryEntryData]) {
         };
         let mut changed = false;
         for field in SERVER_ONLY_FIELDS {
-            if nbt.root_tag.remove(field).is_some() {
+            if nbt.root_tag.child_tags.remove(field).is_some() {
                 changed = true;
             }
         }
