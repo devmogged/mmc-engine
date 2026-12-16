@@ -234,6 +234,10 @@ impl GoalSelector {
         for entry in self.retire_matching(|_| true) {
             entry.finish_retirement(mob);
         }
+        let mob_entity = mob.get_mob_entity();
+        if std::ptr::eq(self, &raw const mob_entity.goals_selector) {
+            mob_entity.suppress_carrier_brain();
+        }
     }
 
     /// Retire registrations of this native goal type, optionally at one priority.
