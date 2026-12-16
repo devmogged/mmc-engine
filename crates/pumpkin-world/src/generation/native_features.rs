@@ -343,6 +343,40 @@ pub(crate) fn run_step(
     run_features(cache, generator, features);
 }
 
+struct LazyQuartBiomeSampler<'a> {
+    generator: &'a VanillaGenerator,
+    sampler: Option<MultiNoiseSampler<'a>>,
+    last_quart: Option<([i32; 3], &'static Biome)>,
+}
+
+impl<'a> LazyQuartBiomeSampler<'a> {
+    const fn new(generator: &'a VanillaGenerator) -> Self {
+        Self {
+            generator,
+            sampler: None,
+            last_quart: None,
+        }
+    }
+
+    fn sample(&mut self, pos: Vector3<i32>) -> &'static Biome {
+        let quart = [pos.x >> 2, pos.y >> 2, pos.z >> 2];
+        if let Some((cached_quart, biome)) = self.last_quart
+            && cached_quart == quart
+        {
+            return biome;
+        }
+        let sampler = self.sampler.get_or_insert_with(|| {
+            MultiNoiseSampler::generate(&self.generator.base_router.multi_noise)
+        });
+        let biome = self
+            .generator
+            .biome_supplier
+            .biome(quart[0], quart[1], quart[2], sampler);
+        self.last_quart = Some((quart, biome));
+        biome
+    }
+}
+
 fn run_features(
     cache: &mut dyn GenerationCache,
     generator: &VanillaGenerator,
@@ -356,23 +390,8 @@ fn run_features(
     let bottom_y = i32::from(chunk.bottom_y());
     let top_y = bottom_y + i32::from(chunk.height());
     let world_seed = generator.random_config.seed;
-    let mut biome_sampler: Option<MultiNoiseSampler<'_>> = None;
-    let mut last_quart: Option<([i32; 3], &'static Biome)> = None;
-    let mut sample_biome = |pos: Vector3<i32>| {
-        let quart = [pos.x >> 2, pos.y >> 2, pos.z >> 2];
-        if let Some((cached_quart, biome)) = last_quart
-            && cached_quart == quart
-        {
-            return biome;
-        }
-        let sampler = biome_sampler
-            .get_or_insert_with(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
-        let biome = generator
-            .biome_supplier
-            .biome(quart[0], quart[1], quart[2], sampler);
-        last_quart = Some((quart, biome));
-        biome
-    };
+    let mut lazy_biomes = LazyQuartBiomeSampler::new(generator);
+    let mut sample_biome = |pos: Vector3<i32>| lazy_biomes.sample(pos);
     let mut heights = None;
     for feature in features {
         if !matches_id(&feature.dimensions, generator.dimension.minecraft_name)

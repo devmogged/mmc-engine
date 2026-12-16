@@ -440,9 +440,9 @@ impl VanillaGenerator {
             crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler<'a>,
         >,
     ) -> &'static pumpkin_data::chunk::Biome {
-        use std::sync::atomic::Ordering;
         use crate::biome::BiomeSupplier;
         use crate::generation::{biome_coords, section_coords};
+        use std::sync::atomic::Ordering;
 
         let in_range = carver_x.unsigned_abs() < CARVER_COORD_LIMIT
             && carver_z.unsigned_abs() < CARVER_COORD_LIMIT;
@@ -456,9 +456,7 @@ impl VanillaGenerator {
         let slot = (((carver_x as usize) & CARVER_TILE_MASK) << CARVER_TILE_BITS)
             | ((carver_z as usize) & CARVER_TILE_MASK);
 
-        if in_range
-            && let Some(cache) = &self.carver_biome_cache
-        {
+        if in_range && let Some(cache) = &self.carver_biome_cache {
             let entry = cache[slot].load(Ordering::Relaxed);
             if (entry & !0xFF) == tag
                 && let Some(biome) = pumpkin_data::chunk::Biome::from_id(entry as u8)
@@ -478,9 +476,7 @@ impl VanillaGenerator {
             biome_coords::from_block(section_coords::section_to_block(carver_z)),
             sampler,
         );
-        if in_range
-            && let Some(cache) = &self.carver_biome_cache
-        {
+        if in_range && let Some(cache) = &self.carver_biome_cache {
             cache[slot].store(tag | u64::from(biome.id), Ordering::Relaxed);
         }
         biome

@@ -506,46 +506,46 @@ impl ChunkSender {
         let cached_map = &*cache;
 
         let encode_one = |candidate: &PreparedChunk| -> Option<EncodedChunk> {
-                let pos = candidate.position;
-                if let Some(cached) = cached_map.get(&pos)
-                    && cached.is_fresh_for(candidate)
-                {
-                    return Some(cached.clone());
-                }
+            let pos = candidate.position;
+            if let Some(cached) = cached_map.get(&pos)
+                && cached.is_fresh_for(candidate)
+            {
+                return Some(cached.clone());
+            }
 
-                let chunk = &candidate.chunk;
-                let revision = chunk.revision.load(std::sync::atomic::Ordering::Acquire);
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
-                let mut logical_shapes = Vec::new();
-                if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
-                    chunk,
-                    &mut chunk_buf,
-                    CURRENT_MC_VERSION,
-                    Some(&mut logical_shapes),
-                )
+            let chunk = &candidate.chunk;
+            let revision = chunk.revision.load(std::sync::atomic::Ordering::Acquire);
+            let mut chunk_buf = Vec::with_capacity(32 * 1024);
+            if chunk_buf
+                .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
                 .is_err()
-                {
-                    return None;
-                }
+            {
+                return None;
+            }
+            let mut logical_shapes = Vec::new();
+            if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
+                chunk,
+                &mut chunk_buf,
+                CURRENT_MC_VERSION,
+                Some(&mut logical_shapes),
+            )
+            .is_err()
+            {
+                return None;
+            }
 
-                Some(EncodedChunk {
-                    position: pos,
-                    payload: {
-                        if chunk_buf.capacity().saturating_sub(chunk_buf.len()) > 4096 {
-                            chunk_buf.shrink_to_fit();
-                        }
-                        Bytes::from(chunk_buf)
-                    },
-                    logical_shapes: logical_shapes.into(),
-                    chunk_ref: Arc::downgrade(chunk),
-                    revision,
-                })
+            Some(EncodedChunk {
+                position: pos,
+                payload: {
+                    if chunk_buf.capacity().saturating_sub(chunk_buf.len()) > 4096 {
+                        chunk_buf.shrink_to_fit();
+                    }
+                    Bytes::from(chunk_buf)
+                },
+                logical_shapes: logical_shapes.into(),
+                chunk_ref: Arc::downgrade(chunk),
+                revision,
+            })
         };
         let encoded_results: Vec<Option<EncodedChunk>> = if batch.chunks.len() <= 4 {
             batch.chunks.iter().map(encode_one).collect()
@@ -568,44 +568,44 @@ impl ChunkSender {
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk, FxBuildHasher>,
     ) -> Vec<EncodedChunk> {
         let encode_one = |candidate: &PreparedChunk| -> Option<EncodedChunk> {
-                let pos = candidate.position;
-                if let Some(cached) = cache.get(&pos)
-                    && cached.is_fresh_for(candidate)
-                {
-                    return Some(cached.value().clone());
-                }
+            let pos = candidate.position;
+            if let Some(cached) = cache.get(&pos)
+                && cached.is_fresh_for(candidate)
+            {
+                return Some(cached.value().clone());
+            }
 
-                let chunk = &candidate.chunk;
-                let revision = chunk.revision.load(std::sync::atomic::Ordering::Acquire);
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                if chunk_buf
-                    .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                    .is_err()
-                {
-                    return None;
-                }
-                let mut logical_shapes = Vec::new();
-                if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
-                    chunk,
-                    &mut chunk_buf,
-                    CURRENT_MC_VERSION,
-                    Some(&mut logical_shapes),
-                )
+            let chunk = &candidate.chunk;
+            let revision = chunk.revision.load(std::sync::atomic::Ordering::Acquire);
+            let mut chunk_buf = Vec::with_capacity(32 * 1024);
+            if chunk_buf
+                .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
                 .is_err()
-                {
-                    return None;
-                }
+            {
+                return None;
+            }
+            let mut logical_shapes = Vec::new();
+            if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
+                chunk,
+                &mut chunk_buf,
+                CURRENT_MC_VERSION,
+                Some(&mut logical_shapes),
+            )
+            .is_err()
+            {
+                return None;
+            }
 
-                chunk_buf.shrink_to_fit();
-                let encoded = EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    logical_shapes: logical_shapes.into(),
-                    chunk_ref: Arc::downgrade(chunk),
-                    revision,
-                };
-                cache.insert(pos, encoded.clone());
-                Some(encoded)
+            chunk_buf.shrink_to_fit();
+            let encoded = EncodedChunk {
+                position: pos,
+                payload: Bytes::from(chunk_buf),
+                logical_shapes: logical_shapes.into(),
+                chunk_ref: Arc::downgrade(chunk),
+                revision,
+            };
+            cache.insert(pos, encoded.clone());
+            Some(encoded)
         };
         if batch.chunks.len() <= 4 {
             batch.chunks.iter().filter_map(encode_one).collect()

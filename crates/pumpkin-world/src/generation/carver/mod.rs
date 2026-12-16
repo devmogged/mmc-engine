@@ -3,7 +3,6 @@ pub mod cave;
 pub mod mask;
 
 use crate::ProtoChunk;
-use crate::biome::BiomeSupplier;
 use crate::generation::GlobalRandomConfig;
 use crate::generation::generator::VanillaGenerator;
 use crate::generation::noise::aquifer_sampler::CarverAquiferSampler;
@@ -15,7 +14,6 @@ use crate::generation::noise::router::surface_height_sampler::{
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::generation::surface::terrain::SurfaceTerrainBuilder;
 use crate::generation::surface::{MaterialRuleContext, steep_material_condition};
-use crate::generation::{biome_coords, section_coords};
 use pumpkin_data::block_state::BlockState;
 use pumpkin_data::carver::{CarverAdditionalConfig, CarverConfig};
 #[cfg(test)]
