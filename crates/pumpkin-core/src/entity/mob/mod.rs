@@ -341,6 +341,7 @@ pub(crate) const MOB_INTERNAL_WAS_LEASHED: u16 = 1 << 6;
 pub(crate) const MOB_INTERNAL_LOGICAL_BREEDING: u16 = 1 << 7;
 pub(crate) const MOB_INTERNAL_FORCED_CLIMBING: u16 = 1 << 8;
 pub(crate) const MOB_INTERNAL_FORCED_SLEEP: u16 = 1 << 9;
+pub(crate) const MOB_INTERNAL_BRAIN_SUPPRESSED: u16 = 1 << 10;
 
 pub struct MobEntity {
     pub living_entity: LivingEntity,
@@ -932,7 +933,9 @@ impl MobEntity {
         if mob.as_animal().is_some() && mob.as_ageable().is_some_and(|a| a.get_age() != 0) {
             self.reset_love_ticks();
         }
-        mob.custom_server_ai_step(caller);
+        if !self.internal_flag(MOB_INTERNAL_BRAIN_SUPPRESSED, Ordering::Acquire) {
+            mob.custom_server_ai_step(caller);
+        }
 
         let handled = self.carrier_behavior_disabled(carrier_behavior::MOVE_CONTROL)
             && EMBEDDED_MOB_MOVE
@@ -1266,7 +1269,43 @@ impl MobEntity {
         self.set_internal_flag(MOB_INTERNAL_BRAIN_REFRESH, true, Ordering::Release);
     }
 
+    #[inline]
+    fn is_brain_carrier(entity_type: &EntityType) -> bool {
+        const BRAIN_CARRIER_IDS: [u16; 13] = [
+            EntityType::ALLAY.id,
+            EntityType::ARMADILLO.id,
+            EntityType::AXOLOTL.id,
+            EntityType::CAMEL.id,
+            EntityType::COPPER_GOLEM.id,
+            EntityType::FROG.id,
+            EntityType::GOAT.id,
+            EntityType::HAPPY_GHAST.id,
+            EntityType::NAUTILUS.id,
+            EntityType::SNIFFER.id,
+            EntityType::TADPOLE.id,
+            EntityType::VILLAGER.id,
+            EntityType::ZOMBIE_NAUTILUS.id,
+        ];
+        BRAIN_CARRIER_IDS.contains(&entity_type.id)
+    }
+
+    /// Suppress carrier Brain AI when an embedder clears and replaces the mob's goals.
+    pub(crate) fn suppress_carrier_brain(&self) {
+        if !Self::is_brain_carrier(self.living_entity.entity.entity_type) {
+            return;
+        }
+        self.set_internal_flag(MOB_INTERNAL_BRAIN_SUPPRESSED, true, Ordering::Release);
+        if let Some(lock) = self.brain.get() {
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
     pub fn tick_brain(&self, mob: &dyn Mob) {
+        if self.internal_flag(MOB_INTERNAL_BRAIN_SUPPRESSED, Ordering::Acquire) {
+            return;
+        }
         let world = self.living_entity.entity.world.load_full();
         if self.run_brain_callbacks(mob, &world, Brain::begin_tick) == BrainCallbackResult::Complete
             && self.clear_internal_flag(MOB_INTERNAL_BRAIN_REFRESH, Ordering::AcqRel)
@@ -4462,4 +4501,47 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
             source_entity: Some(player.as_ref()),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brain_carrier_detection_matches_brain_mobs_only() {
+        for ty in [
+            &EntityType::ALLAY,
+            &EntityType::ARMADILLO,
+            &EntityType::AXOLOTL,
+            &EntityType::CAMEL,
+            &EntityType::COPPER_GOLEM,
+            &EntityType::FROG,
+            &EntityType::GOAT,
+            &EntityType::HAPPY_GHAST,
+            &EntityType::NAUTILUS,
+            &EntityType::SNIFFER,
+            &EntityType::TADPOLE,
+            &EntityType::VILLAGER,
+            &EntityType::ZOMBIE_NAUTILUS,
+        ] {
+            assert!(
+                MobEntity::is_brain_carrier(ty),
+                "expected brain carrier: {}",
+                ty.resource_name
+            );
+        }
+        for ty in [
+            &EntityType::PIG,
+            &EntityType::RABBIT,
+            &EntityType::BEE,
+            &EntityType::ZOMBIE,
+            &EntityType::WOLF,
+        ] {
+            assert!(
+                !MobEntity::is_brain_carrier(ty),
+                "unexpected brain carrier: {}",
+                ty.resource_name
+            );
+        }
+    }
 }
