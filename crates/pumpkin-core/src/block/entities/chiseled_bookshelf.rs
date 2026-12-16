@@ -23,7 +23,7 @@ use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 pub struct ChiseledBookshelfBlockEntity {
     pub position: BlockPos,
     world: std::sync::OnceLock<std::sync::Weak<World>>,
-    pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub items: RwLock<Option<Box<[ItemStack; Self::INVENTORY_SIZE]>>>,
     pub last_interacted_slot: AtomicI8,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
@@ -44,21 +44,22 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
     where
         Self: Sized,
     {
-        let mut bookshelf = Self {
+        let mut items = None;
+        if nbt.get_list("Items").is_some_and(|list| !list.is_empty()) {
+            let mut arr = Box::new(from_fn(|_| ItemStack::EMPTY.clone()));
+            pumpkin_inventory::sync_read_items_from_nbt(nbt, &mut *arr);
+            if arr.iter().any(|stack| !stack.is_empty()) {
+                items = Some(arr);
+            }
+        }
+        let bookshelf = Self {
             position,
             world: std::sync::OnceLock::new(),
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
+            items: RwLock::new(items),
             last_interacted_slot: AtomicI8::new(-1),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         };
-        pumpkin_inventory::sync_read_items_from_nbt(
-            nbt,
-            bookshelf
-                .items
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
         if let Some(slot) = nbt.get_int(LAST_INTERACTED_SLOT) {
             bookshelf
                 .last_interacted_slot
@@ -73,7 +74,11 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sync_write_items_to_nbt(items.as_slice(), nbt);
+        if let Some(arr) = items.as_deref() {
+            sync_write_items_to_nbt(arr, nbt);
+        } else {
+            sync_write_items_to_nbt(&[], nbt);
+        }
         nbt.put_int(
             LAST_INTERACTED_SLOT,
             i32::from(self.last_interacted_slot.load(Ordering::Relaxed)),
@@ -105,12 +110,13 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
         let items = self.items.try_read().ok()?;
+        let empty = from_fn::<ItemStack, { Self::INVENTORY_SIZE }, _>(|_| ItemStack::EMPTY.clone());
+        let slice = items
+            .as_deref()
+            .map_or(empty.as_slice(), |arr| arr.as_slice());
         Some(
             super::bedrock::BedrockBlockActorBuilder::new("ChiseledBookshelf", self.position)
-                .put_list(
-                    "Items",
-                    super::bedrock::build_bedrock_slot_items(items.as_slice()),
-                )
+                .put_list("Items", super::bedrock::build_bedrock_slot_items(slice))
                 .put_int(
                     "LastInteractedSlot",
                     i32::from(self.last_interacted_slot.load(Ordering::Relaxed)),
@@ -128,11 +134,17 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::apply_container_items_to_slice(stack, &mut *items);
+        if stack
+            .get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
+            .is_some_and(|c| !c.items.is_empty())
+        {
+            let mut items = self
+                .items
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let arr = items.get_or_insert_with(|| Box::new(from_fn(|_| ItemStack::EMPTY.clone())));
+            super::apply_container_items_to_slice(stack, &mut **arr);
+        }
     }
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
@@ -140,7 +152,9 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::collect_container_items_from_slice(&*items, stack);
+        if let Some(arr) = items.as_deref() {
+            super::collect_container_items_from_slice(arr, stack);
+        }
     }
 }
 
@@ -149,11 +163,11 @@ impl ChiseledBookshelfBlockEntity {
     pub const ID: &'static str = "minecraft:chiseled_bookshelf";
 
     #[must_use]
-    pub fn new(position: BlockPos) -> Self {
+    pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
             world: std::sync::OnceLock::new(),
-            items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
+            items: RwLock::new(None),
             last_interacted_slot: AtomicI8::new(-1),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -170,16 +184,25 @@ impl ChiseledBookshelfBlockEntity {
         }
         let mut properties = ChiseledBookshelfLikeProperties::from_state_id(state.id);
         {
-            let items = self
+            let guard = self
                 .items
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            properties.slot_0_occupied = !items[0].is_empty();
-            properties.slot_1_occupied = !items[1].is_empty();
-            properties.slot_2_occupied = !items[2].is_empty();
-            properties.slot_3_occupied = !items[3].is_empty();
-            properties.slot_4_occupied = !items[4].is_empty();
-            properties.slot_5_occupied = !items[5].is_empty();
+            if let Some(items) = guard.as_deref() {
+                properties.slot_0_occupied = !items[0].is_empty();
+                properties.slot_1_occupied = !items[1].is_empty();
+                properties.slot_2_occupied = !items[2].is_empty();
+                properties.slot_3_occupied = !items[3].is_empty();
+                properties.slot_4_occupied = !items[4].is_empty();
+                properties.slot_5_occupied = !items[5].is_empty();
+            } else {
+                properties.slot_0_occupied = false;
+                properties.slot_1_occupied = false;
+                properties.slot_2_occupied = false;
+                properties.slot_3_occupied = false;
+                properties.slot_4_occupied = false;
+                properties.slot_5_occupied = false;
+            }
         };
         self.last_interacted_slot
             .store(slot as i8, Ordering::Relaxed);
@@ -205,11 +228,12 @@ impl ChiseledBookshelfBlockEntity {
                 .store(slot as i8, Ordering::Relaxed);
             self.mark_dirty();
 
-            let occupied = !self
+            let occupied = self
                 .items
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[slot]
-                .is_empty();
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+                .is_some_and(|items| !items[slot].is_empty());
             match slot {
                 0 => properties.slot_0_occupied = occupied,
                 1 => properties.slot_1_occupied = occupied,
@@ -241,24 +265,37 @@ impl ChiseledBookshelfBlockEntity {
     }
 
     pub fn set_book(&self, slot: usize, stack: ItemStack) {
-        let mut items = self
+        let mut guard = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items[slot] = stack;
+        if stack.is_empty() {
+            if let Some(items) = guard.as_deref_mut() {
+                items[slot] = stack;
+            }
+        } else {
+            let items =
+                guard.get_or_insert_with(|| Box::new(from_fn(|_| ItemStack::EMPTY.clone())));
+            items[slot] = stack;
+        }
         self.mark_dirty();
     }
 
     pub fn remove_book(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut items = self
+        let mut guard = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let res = if !items[slot].is_empty() && amount > 0 {
-            items[slot].split(amount)
-        } else {
-            ItemStack::EMPTY.clone()
-        };
+        let res = guard.as_deref_mut().map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |items| {
+                if !items[slot].is_empty() && amount > 0 {
+                    items[slot].split(amount)
+                } else {
+                    ItemStack::EMPTY.clone()
+                }
+            },
+        );
         self.mark_dirty();
         res
     }
@@ -270,28 +307,35 @@ impl Inventory for ChiseledBookshelfBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
-        let items = self
+        let guard = self
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.iter().all(ItemStack::is_empty)
+        guard
+            .as_deref()
+            .is_none_or(|items| items.iter().all(ItemStack::is_empty))
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
-        let items = self
+        let guard = self
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items[slot].clone()
+        guard
+            .as_deref()
+            .map_or_else(|| ItemStack::EMPTY.clone(), |items| items[slot].clone())
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
         let removed = {
-            let mut items = self
+            let mut guard = self
                 .items
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone())
+            guard.as_deref_mut().map_or_else(
+                || ItemStack::EMPTY.clone(),
+                |items| std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone()),
+            )
         };
         if !removed.is_empty() {
             self.sync_state_if_attached(slot);
@@ -310,9 +354,14 @@ impl Inventory for ChiseledBookshelfBlockEntity {
             .item
             .has_tag(&pumpkin_data::tag::Item::MINECRAFT_BOOKSHELF_BOOKS)
         {
-            self.items
+            let mut guard = self
+                .items
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = stack;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let items =
+                guard.get_or_insert_with(|| Box::new(from_fn(|_| ItemStack::EMPTY.clone())));
+            items[slot] = stack;
+            drop(guard);
             self.sync_state_if_attached(slot);
             self.mark_dirty();
         } else if stack.is_empty() {
@@ -351,7 +400,7 @@ impl Inventory for ChiseledBookshelfBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, update);
+        let changed = pumpkin_inventory::update_lazy_locked_stack(&self.items, slot, update);
         // The lock is released, like `set_stack` the block state follows the slot.
         if changed {
             self.sync_state_if_attached(slot);
@@ -375,7 +424,7 @@ impl Clearable for ChiseledBookshelfBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.fill_with(|| ItemStack::EMPTY.clone());
+        *items = None;
         self.mark_dirty();
     }
 }
