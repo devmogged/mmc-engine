@@ -349,7 +349,8 @@ pub struct DynamicLightEngine {
     min_y: i32,
     max_y: i32,
     pending: [Mutex<Option<PendingLights>>; PENDING_LIGHT_SHARDS],
-    has_pending: AtomicBool,
+    has_pending_block: AtomicBool,
+    has_pending_sky: AtomicBool,
     block_decrease: SegQueue<(BlockPos, u8)>,
     block_increase: SegQueue<(BlockPos, u8)>,
     sky_decrease: SegQueue<(BlockPos, u8)>,
@@ -385,7 +386,8 @@ impl DynamicLightEngine {
             min_y,
             max_y,
             pending: [const { Mutex::new(None) }; PENDING_LIGHT_SHARDS],
-            has_pending: AtomicBool::new(false),
+            has_pending_block: AtomicBool::new(false),
+            has_pending_sky: AtomicBool::new(false),
             block_decrease: SegQueue::new(),
             block_increase: SegQueue::new(),
             sky_decrease: SegQueue::new(),
@@ -456,18 +458,29 @@ impl DynamicLightEngine {
                 pending.sky.insert(pos);
             }
         }
-        if !self.has_pending.load(Ordering::Relaxed) {
-            self.has_pending.store(true, Ordering::Release);
+        if block_changed && !self.has_pending_block.load(Ordering::Relaxed) {
+            self.has_pending_block.store(true, Ordering::Release);
+        }
+        if sky_changed && !self.has_pending_sky.load(Ordering::Relaxed) {
+            self.has_pending_sky.store(true, Ordering::Release);
         }
     }
 
     /// Processes all queued block and sky light updates in a single chunk-cached pass.
     pub fn flush_updates(&self, level: &Arc<Level>) {
-        self.flush_updates_inner(level, true);
+        self.flush_updates_inner(level, true, true, true);
     }
 
-    fn flush_updates_inner(&self, level: &Arc<Level>, allow_parallel: bool) {
-        if !self.has_pending.swap(false, Ordering::AcqRel) {
+    fn flush_updates_inner(
+        &self,
+        level: &Arc<Level>,
+        allow_parallel: bool,
+        flush_block: bool,
+        flush_sky: bool,
+    ) {
+        let do_block = flush_block && self.has_pending_block.swap(false, Ordering::AcqRel);
+        let do_sky = flush_sky && self.has_pending_sky.swap(false, Ordering::AcqRel);
+        if !do_block && !do_sky {
             return;
         }
 
@@ -483,15 +496,19 @@ impl DynamicLightEngine {
             let Some(pending) = guard.as_mut() else {
                 continue;
             };
-            if dirty_block.is_empty() {
-                dirty_block = std::mem::take(&mut pending.block);
-            } else if !pending.block.is_empty() {
-                dirty_block.extend(pending.block.drain());
+            if do_block {
+                if dirty_block.is_empty() {
+                    dirty_block = std::mem::take(&mut pending.block);
+                } else if !pending.block.is_empty() {
+                    dirty_block.extend(pending.block.drain());
+                }
             }
-            if dirty_sky.is_empty() {
-                dirty_sky = std::mem::take(&mut pending.sky);
-            } else if !pending.sky.is_empty() {
-                dirty_sky.extend(pending.sky.drain());
+            if do_sky {
+                if dirty_sky.is_empty() {
+                    dirty_sky = std::mem::take(&mut pending.sky);
+                } else if !pending.sky.is_empty() {
+                    dirty_sky.extend(pending.sky.drain());
+                }
             }
         }
 
@@ -614,7 +631,7 @@ impl DynamicLightEngine {
     /// This updates Block Light, Sky Light, and ensures the source block is valid.
     pub fn update_lighting_at(&self, level: &Arc<Level>, pos: BlockPos) {
         self.queue_lighting_at(pos, true, true);
-        self.flush_updates_inner(level, false);
+        self.flush_updates_inner(level, false, true, true);
     }
 
     pub fn queue_block_light_decrease(&self, pos: BlockPos, level: u8) {
@@ -1788,8 +1805,8 @@ impl DynamicLightEngine {
     }
 
     pub fn get_block_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> Option<u8> {
-        if self.has_pending.load(Ordering::Acquire) {
-            self.flush_updates_inner(level, false);
+        if self.has_pending_block.load(Ordering::Acquire) {
+            self.flush_updates_inner(level, false, true, false);
         }
         self.get_block_light_level_sync(level, position)
     }
@@ -1842,8 +1859,8 @@ impl DynamicLightEngine {
     }
 
     pub fn get_sky_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> u8 {
-        if self.has_pending.load(Ordering::Acquire) {
-            self.flush_updates_inner(level, false);
+        if self.has_pending_sky.load(Ordering::Acquire) {
+            self.flush_updates_inner(level, false, false, true);
         }
         self.get_sky_light_level_sync(level, position)
     }

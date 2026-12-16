@@ -516,25 +516,13 @@ pub fn traverse_blocks<T>(
         },
     );
 
+    let frac_x = d_from.x - f64::from(block.0.x);
+    let frac_y = d_from.y - f64::from(block.0.y);
+    let frac_z = d_from.z - f64::from(block.0.z);
     let mut next = Vector3::new(
-        delta.x
-            * if step.x > 0 {
-                1.0 - (d_from.x - d_from.x.floor())
-            } else {
-                d_from.x - d_from.x.floor()
-            },
-        delta.y
-            * if step.y > 0 {
-                1.0 - (d_from.y - d_from.y.floor())
-            } else {
-                d_from.y - d_from.y.floor()
-            },
-        delta.z
-            * if step.z > 0 {
-                1.0 - (d_from.z - d_from.z.floor())
-            } else {
-                d_from.z - d_from.z.floor()
-            },
+        delta.x * if step.x > 0 { 1.0 - frac_x } else { frac_x },
+        delta.y * if step.y > 0 { 1.0 - frac_y } else { frac_y },
+        delta.z * if step.z > 0 { 1.0 - frac_z } else { frac_z },
     );
 
     while next.x <= 1.0 || next.y <= 1.0 || next.z <= 1.0 {
