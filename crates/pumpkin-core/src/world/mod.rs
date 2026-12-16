@@ -2796,9 +2796,29 @@ impl World {
         particle_count: i32,
         particle: Particle,
     ) {
-        for player in self.players.load().iter() {
-            player.spawn_particle(position, offset, max_speed, particle_count, particle);
+        // Vanilla `ServerLevel.sendParticles` (overrideLimiter = false): 32.0 block 3D radius.
+        const PARTICLE_RADIUS_SQ: f64 = 32.0 * 32.0;
+        let players = self.players.load();
+        if !players
+            .iter()
+            .any(|p| p.position().squared_distance_to_vec(&position) <= PARTICLE_RADIUS_SQ)
+        {
+            return;
         }
+        let packet = CParticle::new(
+            false,
+            false,
+            position,
+            offset,
+            max_speed,
+            particle_count,
+            VarInt(particle as i32),
+            &[],
+        );
+        let recipients = players
+            .iter()
+            .filter(|p| p.position().squared_distance_to_vec(&position) <= PARTICLE_RADIUS_SQ);
+        Self::broadcast_java_players(&packet, recipients);
     }
 
     /// Spawns `minecraft:block` particles textured like the given block state.
@@ -2810,6 +2830,15 @@ impl World {
         particle_count: i32,
         state_id: BlockStateId,
     ) {
+        // Vanilla `ServerLevel.sendParticles` (overrideLimiter = false): 32.0 block 3D radius.
+        const PARTICLE_RADIUS_SQ: f64 = 32.0 * 32.0;
+        let players = self.players.load();
+        if !players
+            .iter()
+            .any(|p| p.position().squared_distance_to_vec(&position) <= PARTICLE_RADIUS_SQ)
+        {
+            return;
+        }
         let mut data = Vec::new();
         if VarInt(i32::from(state_id.vanilla_view().as_u16()))
             .encode(&mut data)
@@ -2827,7 +2856,10 @@ impl World {
             (pumpkin_data::particle::Particle::Block.to_id() as i32).into(),
             &data,
         );
-        self.broadcast_packet_all(&packet);
+        let recipients = players
+            .iter()
+            .filter(|p| p.position().squared_distance_to_vec(&position) <= PARTICLE_RADIUS_SQ);
+        Self::broadcast_java_players(&packet, recipients);
     }
 
     /// Spawns `minecraft:item` particles textured like `stack`.
@@ -2839,6 +2871,15 @@ impl World {
         particle_count: i32,
         stack: &ItemStack,
     ) {
+        // Vanilla `ServerLevel.sendParticles` (overrideLimiter = false): 32.0 block 3D radius.
+        const PARTICLE_RADIUS_SQ: f64 = 32.0 * 32.0;
+        let players = self.players.load();
+        if !players
+            .iter()
+            .any(|p| p.position().squared_distance_to_vec(&position) <= PARTICLE_RADIUS_SQ)
+        {
+            return;
+        }
         let mut data = Vec::new();
         if ItemStackSerializer::from(stack.clone())
             .write(&mut data)
@@ -2856,7 +2897,10 @@ impl World {
             (pumpkin_data::particle::Particle::Item.to_id() as i32).into(),
             &data,
         );
-        self.broadcast_packet_all(&packet);
+        let recipients = players
+            .iter()
+            .filter(|p| p.position().squared_distance_to_vec(&position) <= PARTICLE_RADIUS_SQ);
+        Self::broadcast_java_players(&packet, recipients);
     }
 
     pub fn play_sound(&self, sound: Sound, category: SoundCategory, position: &Vector3<f64>) {
