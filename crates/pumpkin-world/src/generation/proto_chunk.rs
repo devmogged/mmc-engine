@@ -458,7 +458,6 @@ impl GenerationBlockMap {
     }
 
     #[inline]
-    #[inline]
     fn set_uniform_section(&mut self, section_index: usize, state: BlockStateId) {
         if section_index >= self.sections.len() {
             self.sections
@@ -2234,10 +2233,9 @@ impl ProtoChunk {
                                             densities.vein_sample(idx).as_ref(),
                                             surface_height_estimate_sampler,
                                         );
-                                        match bs {
-                                            Some(state) => (state, mf, None),
-                                            None => (default_block, mf, default_compact),
-                                        }
+                                        bs.map_or((default_block, mf, default_compact), |state| {
+                                            (state, mf, None)
+                                        })
                                     };
                                 if block_state.id != BlockStateId::AIR {
                                     if !section_reserved {

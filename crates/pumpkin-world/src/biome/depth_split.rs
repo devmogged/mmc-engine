@@ -2,9 +2,9 @@ use std::sync::LazyLock;
 
 use pumpkin_data::chunk::{FlatBiomeNode, OVERWORLD_FLAT_BIOME_TREE};
 
-use super::{flat_node_squared_distance, flat_tree_search};
 #[cfg(target_arch = "x86_64")]
 use super::{HAS_AVX2, flat_tree_search_avx2};
+use super::{flat_node_squared_distance, flat_tree_search};
 
 pub(super) struct CaveLeaf {
     pub(super) node: FlatBiomeNode,
@@ -26,7 +26,11 @@ pub(super) struct OverworldDepthSplit {
 
 impl SubFlatTree {
     #[inline]
-    fn search_strict_interior(&self, p5: &[i32; 5], prev_idx: &mut Option<usize>) -> Option<(u8, u16)> {
+    fn search_strict_interior(
+        &self,
+        p5: &[i32; 5],
+        prev_idx: &mut Option<usize>,
+    ) -> Option<(u8, u16)> {
         let p = [p5[0], p5[1], p5[2], p5[3], 0, p5[4], 0];
         if flat_node_squared_distance(&self.root_bounds, &p) != 0 {
             return None;
@@ -35,11 +39,8 @@ impl SubFlatTree {
             let node = &self.nodes[idx];
             let dist = flat_node_squared_distance(node, &p);
             if dist == 0 {
-                return if is_strict_interior_5d(node, p5) {
-                    Some(((!node.child_or_leaf) as u8, self.orig_node_idx[idx]))
-                } else {
-                    None
-                };
+                return is_strict_interior_5d(node, p5)
+                    .then(|| ((!node.child_or_leaf) as u8, self.orig_node_idx[idx]));
             }
             (dist, idx)
         } else {
@@ -59,20 +60,33 @@ impl SubFlatTree {
                 );
             }
         } else {
-            flat_tree_search(&self.nodes, 0, self.root_len, &p, 0, &mut best_dist, &mut best_idx);
+            flat_tree_search(
+                &self.nodes,
+                0,
+                self.root_len,
+                &p,
+                0,
+                &mut best_dist,
+                &mut best_idx,
+            );
         }
         #[cfg(not(target_arch = "x86_64"))]
-        flat_tree_search(&self.nodes, 0, self.root_len, &p, 0, &mut best_dist, &mut best_idx);
+        flat_tree_search(
+            &self.nodes,
+            0,
+            self.root_len,
+            &p,
+            0,
+            &mut best_dist,
+            &mut best_idx,
+        );
         *prev_idx = Some(best_idx);
         if best_dist != 0 {
             return None;
         }
         let node = &self.nodes[best_idx];
-        if is_strict_interior_5d(node, p5) {
-            Some(((!node.child_or_leaf) as u8, self.orig_node_idx[best_idx]))
-        } else {
-            None
-        }
+        is_strict_interior_5d(node, p5)
+            .then(|| ((!node.child_or_leaf) as u8, self.orig_node_idx[best_idx]))
     }
 }
 
@@ -109,13 +123,22 @@ unsafe fn flat_tree_search_avx2_slice(
     let mask7 = _mm256_setr_epi32(-1, -1, -1, -1, -1, -1, -1, 0);
     // SAFETY: Caller guarantees AVX2 is enabled on this CPU.
     let _ = unsafe {
-        flat_tree_search_avx2(nodes, 0, root_len, pv, zero, mask7, lb, best_dist, best_node)
+        flat_tree_search_avx2(
+            nodes, 0, root_len, pv, zero, mask7, lb, best_dist, best_node,
+        )
     };
 }
 
 enum TempNode {
-    Leaf { node: FlatBiomeNode, orig_node_idx: u16 },
-    Branch { min: [i16; 7], max: [i16; 7], children: Vec<TempNode> },
+    Leaf {
+        node: FlatBiomeNode,
+        orig_node_idx: u16,
+    },
+    Branch {
+        min: [i16; 7],
+        max: [i16; 7],
+        children: Vec<Self>,
+    },
 }
 
 fn filter_s0_and_caves(
@@ -129,17 +152,19 @@ fn filter_s0_and_caves(
         let orig_idx = (start + offset) as u16;
         if node.child_or_leaf < 0 {
             if node.min[4] == 0 && node.max[4] == 0 {
-                out.push(TempNode::Leaf { node: *node, orig_node_idx: orig_idx });
+                out.push(TempNode::Leaf {
+                    node: *node,
+                    orig_node_idx: orig_idx,
+                });
             } else if !(node.min[4] == 10000 && node.max[4] == 10000) {
-                caves.push(CaveLeaf { node: *node, biome_id: (!node.child_or_leaf) as u8 });
+                caves.push(CaveLeaf {
+                    node: *node,
+                    biome_id: (!node.child_or_leaf) as u8,
+                });
             }
         } else {
-            let children = filter_s0_and_caves(
-                nodes,
-                node.child_or_leaf as usize,
-                node.len as usize,
-                caves,
-            );
+            let children =
+                filter_s0_and_caves(nodes, node.child_or_leaf as usize, node.len as usize, caves);
             if children.len() == 1 {
                 if let Some(only) = children.into_iter().next() {
                     out.push(only);
@@ -174,14 +199,22 @@ fn flatten_sub_tree(roots: Vec<TempNode>) -> SubFlatTree {
         let count = items.len();
         nodes.resize(
             start + count,
-            FlatBiomeNode { min: [0; 7], max: [0; 7], child_or_leaf: 0, len: 0 },
+            FlatBiomeNode {
+                min: [0; 7],
+                max: [0; 7],
+                child_or_leaf: 0,
+                len: 0,
+            },
         );
         orig_node_idx.resize(start + count, 0);
         let mut branches: Vec<(usize, Vec<TempNode>)> = Vec::new();
         for (i, item) in items.into_iter().enumerate() {
             let slot = start + i;
             match item {
-                TempNode::Leaf { node, orig_node_idx: orig } => {
+                TempNode::Leaf {
+                    node,
+                    orig_node_idx: orig,
+                } => {
                     nodes[slot] = node;
                     orig_node_idx[slot] = orig;
                 }
@@ -219,7 +252,12 @@ fn flatten_sub_tree(roots: Vec<TempNode>) -> SubFlatTree {
         nodes: nodes.into_boxed_slice(),
         orig_node_idx: orig_node_idx.into_boxed_slice(),
         root_len,
-        root_bounds: FlatBiomeNode { min, max, child_or_leaf: 0, len: 0 },
+        root_bounds: FlatBiomeNode {
+            min,
+            max,
+            child_or_leaf: 0,
+            len: 0,
+        },
     }
 }
 
@@ -231,7 +269,11 @@ pub(super) static OVERWORLD_DEPTH_SPLIT: LazyLock<OverworldDepthSplit> = LazyLoc
         OVERWORLD_FLAT_BIOME_TREE.root_len,
         &mut caves,
     );
-    let min_cave_depth = caves.iter().map(|c| i32::from(c.node.min[4])).min().unwrap_or(i32::MAX);
+    let min_cave_depth = caves
+        .iter()
+        .map(|c| i32::from(c.node.min[4]))
+        .min()
+        .unwrap_or(i32::MAX);
     OverworldDepthSplit {
         s0: flatten_sub_tree(s0_roots),
         caves: caves.into_boxed_slice(),
@@ -241,11 +283,21 @@ pub(super) static OVERWORLD_DEPTH_SPLIT: LazyLock<OverworldDepthSplit> = LazyLoc
 
 #[inline]
 fn cave_dist5(node: &FlatBiomeNode, p5: &[i32; 5]) -> i64 {
-    let d0 = (p5[0] - i32::from(node.max[0])).max(i32::from(node.min[0]) - p5[0]).max(0) as i64;
-    let d1 = (p5[1] - i32::from(node.max[1])).max(i32::from(node.min[1]) - p5[1]).max(0) as i64;
-    let d2 = (p5[2] - i32::from(node.max[2])).max(i32::from(node.min[2]) - p5[2]).max(0) as i64;
-    let d3 = (p5[3] - i32::from(node.max[3])).max(i32::from(node.min[3]) - p5[3]).max(0) as i64;
-    let d5 = (p5[4] - i32::from(node.max[5])).max(i32::from(node.min[5]) - p5[4]).max(0) as i64;
+    let d0 = (p5[0] - i32::from(node.max[0]))
+        .max(i32::from(node.min[0]) - p5[0])
+        .max(0) as i64;
+    let d1 = (p5[1] - i32::from(node.max[1]))
+        .max(i32::from(node.min[1]) - p5[1])
+        .max(0) as i64;
+    let d2 = (p5[2] - i32::from(node.max[2]))
+        .max(i32::from(node.min[2]) - p5[2])
+        .max(0) as i64;
+    let d3 = (p5[3] - i32::from(node.max[3]))
+        .max(i32::from(node.min[3]) - p5[3])
+        .max(0) as i64;
+    let d5 = (p5[4] - i32::from(node.max[5]))
+        .max(i32::from(node.min[5]) - p5[4])
+        .max(0) as i64;
     let d6 = (-i32::from(node.max[6])).max(i32::from(node.min[6])).max(0) as i64;
     d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d5 * d5 + d6 * d6
 }
@@ -383,6 +435,9 @@ mod tests {
                 }
             }
         }
-        assert!(hits > total * 70 / 100, "expected >70% fast-path hit rate: {hits}/{total}");
+        assert!(
+            hits > total * 70 / 100,
+            "expected >70% fast-path hit rate: {hits}/{total}"
+        );
     }
 }

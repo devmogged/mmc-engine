@@ -205,6 +205,7 @@ pub struct PropagationEntry {
 pub struct VisitedBitSet {
     bits: Vec<u64>,
     dirty_words: Vec<usize>,
+    track_dirty: bool,
     min_x: i32,
     min_y: i32,
     min_z: i32,
@@ -225,6 +226,7 @@ impl VisitedBitSet {
         Self {
             bits: Vec::new(),
             dirty_words: Vec::new(),
+            track_dirty: false,
             min_x: 0,
             min_y: 0,
             min_z: 0,
@@ -258,14 +260,19 @@ impl VisitedBitSet {
             self.bits.clear();
             self.bits.resize(words, 0);
         }
+        self.track_dirty = words > 4096;
     }
 
     #[inline]
     pub fn clear(&mut self) {
-        for &word in &self.dirty_words {
-            self.bits[word] = 0;
+        if self.track_dirty {
+            for &word in &self.dirty_words {
+                self.bits[word] = 0;
+            }
+            self.dirty_words.clear();
+        } else {
+            self.bits.fill(0);
         }
-        self.dirty_words.clear();
     }
 
     #[inline]
@@ -284,7 +291,7 @@ impl VisitedBitSet {
             if prev & mask != 0 {
                 return false;
             }
-            if prev == 0 {
+            if prev == 0 && self.track_dirty {
                 self.dirty_words.push(word);
             }
             *w = prev | mask;
@@ -325,7 +332,7 @@ impl VisitedBitSet {
         if prev & mask != 0 {
             return false;
         }
-        if prev == 0 {
+        if prev == 0 && self.track_dirty {
             self.dirty_words.push(word);
         }
         *w = prev | mask;
@@ -524,11 +531,24 @@ impl<P: LightProvider> LightPropagator<P> {
                             else {
                                 continue;
                             };
-                            let current_light = light_sec.get(p_lx, p_ly, p_lz);
+                            let Some(light_data) = light_sec.as_full_mut() else {
+                                continue;
+                            };
+                            let p_nib = LightContainer::nibble_index(p_lx, p_ly, p_lz);
+                            let current_light =
+                                (light_data[p_nib >> 1] >> ((p_nib & 1) << 2)) & 0x0F;
                             if current_light <= 1 {
                                 continue;
                             }
                             let block_sec = c.flat_block_map.section_ref(section_idx);
+                            let uniform_opacity = match block_sec {
+                                None | Some(GenerationSection::Air) => Some(0u8),
+                                Some(GenerationSection::Uniform(state)) => {
+                                    Some(light_opacity(opacity_table, *state))
+                                }
+                                _ => None,
+                            };
+                            let p_blk = (p_lx << 8) | (p_ly << 4) | p_lz;
                             let p_bit = self.visited.bit_index_in_bounds(px, py, pz);
                             let skip = entry.skip_direction;
                             let neighbors = [
@@ -540,6 +560,8 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly - 1,
                                     p_lz,
+                                    p_nib - 256,
+                                    p_blk - 16,
                                     p_bit - stride_y,
                                 ),
                                 (
@@ -550,6 +572,8 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly + 1,
                                     p_lz,
+                                    p_nib + 256,
+                                    p_blk + 16,
                                     p_bit + stride_y,
                                 ),
                                 (
@@ -560,6 +584,8 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly,
                                     p_lz - 1,
+                                    p_nib - 16,
+                                    p_blk - 1,
                                     p_bit - stride_z,
                                 ),
                                 (
@@ -570,6 +596,8 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx,
                                     p_ly,
                                     p_lz + 1,
+                                    p_nib + 16,
+                                    p_blk + 1,
                                     p_bit + stride_z,
                                 ),
                                 (
@@ -580,6 +608,8 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx - 1,
                                     p_ly,
                                     p_lz,
+                                    p_nib - 1,
+                                    p_blk - 256,
                                     p_bit - 1,
                                 ),
                                 (
@@ -590,10 +620,14 @@ impl<P: LightProvider> LightPropagator<P> {
                                     p_lx + 1,
                                     p_ly,
                                     p_lz,
+                                    p_nib + 1,
+                                    p_blk + 256,
                                     p_bit + 1,
                                 ),
                             ];
-                            for (dir, nx, ny, nz, n_lx, n_ly, n_lz, bit_idx) in neighbors {
+                            for (dir, nx, ny, nz, n_lx, n_ly, n_lz, n_nib, n_blk, bit_idx) in
+                                neighbors
+                            {
                                 if skip == Some(dir) || self.visited.is_visited_idx(bit_idx) {
                                     continue;
                                 }
@@ -603,23 +637,31 @@ impl<P: LightProvider> LightPropagator<P> {
                                     } else {
                                         current_light - 1
                                     };
-                                let neighbor_light = light_sec.get(n_lx, n_ly, n_lz);
+                                let n_byte = n_nib >> 1;
+                                let n_shift = (n_nib & 1) << 2;
+                                let raw_byte = light_data[n_byte];
+                                let neighbor_light = (raw_byte >> n_shift) & 0x0F;
                                 if neighbor_light >= max_possible {
                                     continue;
                                 }
-                                let opacity = match block_sec {
-                                    None | Some(GenerationSection::Air) => 0,
-                                    Some(sec) => {
-                                        light_opacity(opacity_table, sec.get(n_lx, n_ly, n_lz))
-                                    }
-                                };
+                                let opacity = uniform_opacity.unwrap_or_else(|| {
+                                    let state = match block_sec {
+                                        Some(GenerationSection::Compact(cells)) => {
+                                            cells[n_blk].widen()
+                                        }
+                                        Some(sec) => sec.get(n_lx, n_ly, n_lz),
+                                        None => BlockStateId::AIR,
+                                    };
+                                    light_opacity(opacity_table, state)
+                                });
                                 if opacity >= 15 {
                                     self.visited.set_idx(bit_idx);
                                     continue;
                                 }
                                 let new_level = P::propagate_level(current_light, opacity, dir);
                                 if new_level > neighbor_light {
-                                    light_sec.set(n_lx, n_ly, n_lz, new_level);
+                                    light_data[n_byte] =
+                                        (raw_byte & !(0x0F << n_shift)) | (new_level << n_shift);
                                     if new_level > 1 && self.visited.set_idx(bit_idx) {
                                         self.queue.push_back(PropagationEntry {
                                             pos: BlockPos(Vector3::new(nx, ny, nz)),
@@ -1091,22 +1133,54 @@ impl SkyLightPropagator {
                                     }
                                     continue;
                                 }
-                                for ly in (0..=ly_hi).rev() {
-                                    let state_id = c.get_block_state_in_section(
-                                        section_idx,
-                                        local_x,
-                                        ly,
-                                        local_z,
-                                    );
-                                    let opacity = i32::from(light_opacity(opacity_table, state_id));
-                                    light = light.saturating_sub(opacity);
-                                    let light_val = if light <= 0 { 0 } else { light as u8 };
-                                    if section_idx < sky_len {
-                                        c.light.sky_light[section_idx]
-                                            .set(local_x, ly, local_z, light_val);
+                                let block_sec = c.flat_block_map.section_ref(section_idx);
+                                let sky_sec = c.light.sky_light.get_mut(section_idx);
+                                let col_blk = (local_x << 8) | local_z;
+                                let col_nib_xz = (local_z << 4) | local_x;
+                                let col_shift = (local_x & 1) << 2;
+                                let col_mask = !(0x0F << col_shift);
+                                if let Some(sky_sec) = sky_sec {
+                                    for ly in (0..=ly_hi).rev() {
+                                        let state_id = match block_sec {
+                                            Some(GenerationSection::Compact(cells)) => {
+                                                cells[col_blk | (ly << 4)].widen()
+                                            }
+                                            Some(GenerationSection::Uniform(st)) => *st,
+                                            Some(sec) => sec.get(local_x, ly, local_z),
+                                            None => BlockStateId::AIR,
+                                        };
+                                        let opacity =
+                                            i32::from(light_opacity(opacity_table, state_id));
+                                        light = light.saturating_sub(opacity);
+                                        let light_val = if light <= 0 { 0 } else { light as u8 };
+                                        if let Some(data) = sky_sec.as_full_mut() {
+                                            let byte_idx = ((ly << 8) | col_nib_xz) >> 1;
+                                            let prev = data[byte_idx];
+                                            let next = (prev & col_mask) | (light_val << col_shift);
+                                            if next != prev {
+                                                data[byte_idx] = next;
+                                            }
+                                        } else {
+                                            sky_sec.set(local_x, ly, local_z, light_val);
+                                        }
+                                        if light <= 0 {
+                                            break 'col_sections;
+                                        }
                                     }
-                                    if light <= 0 {
-                                        break 'col_sections;
+                                } else {
+                                    for ly in (0..=ly_hi).rev() {
+                                        let state_id = c.get_block_state_in_section(
+                                            section_idx,
+                                            local_x,
+                                            ly,
+                                            local_z,
+                                        );
+                                        let opacity =
+                                            i32::from(light_opacity(opacity_table, state_id));
+                                        light = light.saturating_sub(opacity);
+                                        if light <= 0 {
+                                            break 'col_sections;
+                                        }
                                     }
                                 }
                             }

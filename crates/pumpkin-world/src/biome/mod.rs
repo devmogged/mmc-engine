@@ -442,6 +442,7 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
         self.biome_at_point(&noise.sample(x, y, z))
     }
 
+    #[expect(clippy::too_many_lines)]
     fn fill_chunk_biomes(
         &self,
         start_biome_x: i32,
@@ -461,8 +462,14 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
             let y_len = total_sections * 4;
             let start_biome_y = bottom_section * 4;
             if y_len <= 128
-                && let Some((cols, depth_buf, size_y, y_offset)) =
-                    noise.chunk_2d_columns(start_biome_x, start_biome_y, start_biome_z, y_len)
+                && let Some(
+                    crate::generation::noise::router::multi_noise_sampler::ChunkBiomeColumns {
+                        cols,
+                        depth_buf,
+                        size_y,
+                        y_offset,
+                    },
+                ) = noise.chunk_2d_columns(start_biome_x, start_biome_y, start_biome_z, y_len)
             {
                 let split = depth_split::overworld_depth_split();
                 let mut col_biomes = [[0u8; 128]; 16];

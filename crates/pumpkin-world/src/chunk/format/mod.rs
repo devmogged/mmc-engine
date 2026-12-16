@@ -1851,6 +1851,21 @@ impl LightContainer {
         ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
     }
 
+    #[inline]
+    #[must_use]
+    pub fn as_full_mut(&mut self) -> Option<&mut [u8; Self::ARRAY_SIZE]> {
+        match self {
+            Self::Full(data) => Some(data),
+            Self::Empty(_) | Self::Uniform(_) => None,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn nibble_index(x: usize, y: usize, z: usize) -> usize {
+        Self::index(x, y, z)
+    }
+
     /// Returns `Some(level)` in O(1) when this container is known to hold a single uniform
     /// light level (`Empty` or `Uniform`), or `None` for owned buffers.
     #[inline]

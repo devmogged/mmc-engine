@@ -47,6 +47,13 @@ impl SampledParameter {
     }
 }
 
+pub struct ChunkBiomeColumns<'a> {
+    pub cols: [[i32; 5]; 16],
+    pub depth_buf: &'a [f32],
+    pub size_y: usize,
+    pub y_offset: usize,
+}
+
 pub struct MultiNoiseSampler<'a> {
     temperature: usize,
     humidity: usize,
@@ -154,7 +161,7 @@ impl<'a> MultiNoiseSampler<'a> {
         start_biome_y: i32,
         start_biome_z: i32,
         y_len: usize,
-    ) -> Option<([[i32; 5]; 16], &[f32], usize, usize)> {
+    ) -> Option<ChunkBiomeColumns<'_>> {
         let (Some(volume), Some(buffers)) = (&self.volume, &self.buffers) else {
             return None;
         };
@@ -194,7 +201,12 @@ impl<'a> MultiNoiseSampler<'a> {
                 buffers[5].get(0, col).clamp(-1_000_000_000, 1_000_000_000) as i32,
             ];
         }
-        Some((cols, depth_buf, volume.size_y, base_idx))
+        Some(ChunkBiomeColumns {
+            cols,
+            depth_buf,
+            size_y: volume.size_y,
+            y_offset: base_idx,
+        })
     }
 
     pub fn sample(&mut self, biome_x: i32, biome_y: i32, biome_z: i32) -> NoiseValuePoint {
