@@ -44,6 +44,12 @@ pub struct ChunkDensities {
 }
 
 impl ChunkDensities {
+    #[inline]
+    #[must_use]
+    pub const fn has_veins(&self) -> bool {
+        self.veins.is_some()
+    }
+
     #[must_use]
     pub fn vein_sample(&self, index: usize) -> Option<VeinSample> {
         self.veins.as_ref().map(|[toggle, ridged]| VeinSample {
@@ -220,6 +226,35 @@ impl<'a> ChunkNoiseGenerator<'a> {
             })
             .flatten();
         ChunkDensities { density, veins }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn always_air_above_y(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> Option<i32> {
+        let is_standard = self
+            .state_sampler
+            .samplers
+            .iter()
+            .all(|s| matches!(s, BlockStateSampler::Aquifer(_) | BlockStateSampler::Ore(_)));
+        if !is_standard {
+            return None;
+        }
+        match self.state_sampler.samplers.first_mut() {
+            Some(BlockStateSampler::Aquifer(aq)) => Some(aq.always_air_above_y(height_estimator)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn positive_density_is_default_without_veins(&self) -> bool {
+        self.state_sampler
+            .samplers
+            .iter()
+            .all(|s| matches!(s, BlockStateSampler::Aquifer(_) | BlockStateSampler::Ore(_)))
     }
 
     pub fn sample_block_state(

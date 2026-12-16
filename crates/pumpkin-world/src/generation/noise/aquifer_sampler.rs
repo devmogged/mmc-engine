@@ -54,6 +54,19 @@ pub enum AquiferSampler {
     Aquifer(WorldAquiferSampler),
 }
 
+impl AquiferSampler {
+    #[inline]
+    pub fn always_air_above_y(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        match self {
+            Self::SeaLevel(s) => s.always_air_above_y(),
+            Self::Aquifer(a) => a.always_air_above_y(height_estimator),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarverAquiferResult {
     pub state: Option<&'static BlockState>,
@@ -418,6 +431,22 @@ impl WorldAquiferSampler {
             #[cfg(target_arch = "x86_64")]
             has_avx2: std::arch::is_x86_feature_detected!("avx2"),
         }
+    }
+
+    #[inline]
+    pub fn always_air_above_y(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        let skip = Self::skip_sampling_above_y(
+            &mut self.skip_sampling_above_y,
+            self.surface_level_sample_min_x,
+            self.surface_level_sample_min_z,
+            self.surface_level_sample_max_x,
+            self.surface_level_sample_max_z,
+            height_estimator,
+        );
+        skip.max(self.fluid_level_sampler.max_fluid_y_exclusive() - 1)
     }
 
     fn skip_sampling_above_y(
@@ -1056,6 +1085,12 @@ impl SeaLevelAquiferSampler {
     #[must_use]
     pub const fn new(level_sampler: StandardChunkFluidLevelSampler) -> Self {
         Self { level_sampler }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn always_air_above_y(&self) -> i32 {
+        self.level_sampler.max_fluid_y_exclusive() - 1
     }
 }
 

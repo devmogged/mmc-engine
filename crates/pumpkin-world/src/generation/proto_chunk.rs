@@ -174,6 +174,14 @@ impl StandardChunkFluidLevelSampler {
             bottom_y,
         }
     }
+
+    #[inline]
+    #[must_use]
+    pub const fn max_fluid_y_exclusive(&self) -> i32 {
+        let top = self.top_fluid.max_y_exclusive();
+        let bottom = self.bottom_fluid.max_y_exclusive();
+        if top > bottom { top } else { bottom }
+    }
 }
 
 impl FluidLevelSamplerImpl for StandardChunkFluidLevelSampler {
@@ -450,6 +458,54 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    #[inline]
+    fn set_uniform_section(&mut self, section_index: usize, state: BlockStateId) {
+        if section_index >= self.sections.len() {
+            self.sections
+                .resize_with(section_index + 1, || GenerationSection::Air);
+        }
+        self.sections[section_index] = if state == BlockStateId::AIR {
+            GenerationSection::Air
+        } else {
+            GenerationSection::Uniform(state)
+        };
+    }
+
+    #[inline]
+    fn set_in_section_if_changed(
+        &mut self,
+        section_index: usize,
+        local: usize,
+        state: BlockStateId,
+        compact_hint: Option<CompactBlockStateId>,
+    ) -> bool {
+        let section = &mut self.sections[section_index];
+        match section {
+            GenerationSection::Compact(cells) => {
+                if let Some(compact) =
+                    compact_hint.or_else(|| CompactBlockStateId::try_from_state(state))
+                {
+                    if cells[local] == compact {
+                        return false;
+                    }
+                    cells[local] = compact;
+                    return true;
+                }
+            }
+            GenerationSection::Air if state == BlockStateId::AIR => return false,
+            GenerationSection::Uniform(fill) if *fill == state => return false,
+            GenerationSection::Wide(cells) => {
+                if cells[local] == state {
+                    return false;
+                }
+                cells[local] = state;
+                return true;
+            }
+            _ => {}
+        }
+        Self::set_slow(section, local, state)
+    }
+
     fn set_if_changed(&mut self, index: usize, state: BlockStateId) -> bool {
         let section = &mut self.sections[index / BlockPalette::VOLUME];
         let local = index % BlockPalette::VOLUME;
@@ -2006,6 +2062,7 @@ impl ProtoChunk {
         );
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn populate_noise(
         &mut self,
         generator: &super::generator::VanillaGenerator,
@@ -2016,6 +2073,33 @@ impl ProtoChunk {
         let full_volume = *noise_sampler.volume();
         let cell_y = (noise_sampler.vertical_cell_block_count() as usize).max(1);
         let slab_height = 32usize.max(cell_y).next_multiple_of(cell_y);
+        let air_above_y = noise_sampler
+            .always_air_above_y(surface_height_estimate_sampler)
+            .unwrap_or(i32::MAX);
+        let pos_is_default = noise_sampler.positive_density_is_default_without_veins();
+        let default_block = generator.default_block;
+        let default_compact = CompactBlockStateId::try_from_state(default_block.id);
+        let has_struct_rep = self.structure_replacements.is_some();
+        let bottom_y = i32::from(self.bottom_y());
+        let chunk_height = i32::from(self.height());
+
+        let default_not_air = !default_block.is_air();
+        let (default_ocean_floor, default_mb, default_mb_no_leaves) = if default_not_air {
+            let block = BlockId::from_state_id(default_block.id);
+            let ocean_floor = blocks_movement(default_block, block);
+            let mb = ocean_floor || default_block.is_liquid();
+            let mb_no_leaves = mb && !block.has_tag(tag::Block::MINECRAFT_LEAVES);
+            (ocean_floor, mb, mb_no_leaves)
+        } else {
+            (false, false, false)
+        };
+
+        let aligned_chunk_volume = !has_struct_rep
+            && full_volume.size_x == 16
+            && full_volume.size_z == 16
+            && full_volume.step_block_x == 1
+            && full_volume.step_block_y == 1
+            && full_volume.step_block_z == 1;
 
         let mut y_end = full_volume.size_y;
         while y_end > 0 {
@@ -2024,35 +2108,200 @@ impl ProtoChunk {
             let y_start = y_end - slab_len;
             y_end = y_start;
 
+            let slab_min_y = full_volume.min_block_y + y_start as i32 * full_volume.step_block_y;
             let volume = crate::generation::noise::router::density_volume::DensityVolume::new(
                 full_volume.size_x,
                 slab_len,
                 full_volume.size_z,
                 full_volume.min_block_x,
-                full_volume.min_block_y + y_start as i32 * full_volume.step_block_y,
+                slab_min_y,
                 full_volume.min_block_z,
                 full_volume.step_block_x,
                 full_volume.step_block_y,
                 full_volume.step_block_z,
             );
             let densities = noise_sampler.sample_density_volume(&volume);
+            let has_veins = densities.has_veins();
+
+            if slab_min_y > air_above_y && densities.density.iter().all(|&d| d <= 0.0) {
+                continue;
+            }
+
+            let can_use_section_fast_path = aligned_chunk_volume
+                && slab_min_y >= bottom_y
+                && slab_min_y + slab_len as i32 <= bottom_y + chunk_height
+                && (slab_min_y - bottom_y) % 16 == 0
+                && slab_len.is_multiple_of(16);
+
+            if can_use_section_fast_path {
+                for sec_rel in (0..(slab_len >> 4)).rev() {
+                    let y0 = sec_rel << 4;
+                    let sec_min_y = slab_min_y + y0 as i32;
+                    let local_y0 = (sec_min_y - bottom_y) as usize;
+                    let sec_idx = local_y0 >> 4;
+
+                    if sec_min_y > air_above_y {
+                        let mut all_non_pos = true;
+                        for col in 0..256usize {
+                            let base = col * slab_len + y0;
+                            if densities.density[base..base + 16].iter().any(|&d| d > 0.0) {
+                                all_non_pos = false;
+                                break;
+                            }
+                        }
+                        if all_non_pos {
+                            continue;
+                        }
+                    }
+
+                    if pos_is_default
+                        && !has_veins
+                        && default_block.id != BlockStateId::AIR
+                        && self.flat_block_map.is_section_air(sec_idx)
+                    {
+                        let mut all_pos = true;
+                        for col in 0..256usize {
+                            let base = col * slab_len + y0;
+                            if densities.density[base..base + 16].iter().any(|&d| d <= 0.0) {
+                                all_pos = false;
+                                break;
+                            }
+                        }
+                        if all_pos {
+                            self.flat_block_map
+                                .set_uniform_section(sec_idx, default_block.id);
+                            if default_not_air {
+                                let sec_top_y = (sec_min_y + 15) as i16;
+                                let bottom_y_i8 = self.bottom_y;
+                                let hm = self.heightmaps.get_or_insert_with(|| {
+                                    Box::new(ProtoHeightmaps::new(bottom_y_i8))
+                                });
+                                for idx in 0..CHUNK_AREA {
+                                    if sec_top_y > hm.surface[idx] {
+                                        hm.surface[idx] = sec_top_y;
+                                    }
+                                    if default_ocean_floor && sec_top_y > hm.ocean_floor[idx] {
+                                        hm.ocean_floor[idx] = sec_top_y;
+                                    }
+                                    if default_mb && sec_top_y > hm.motion_blocking[idx] {
+                                        hm.motion_blocking[idx] = sec_top_y;
+                                    }
+                                    if default_mb_no_leaves
+                                        && sec_top_y > hm.motion_blocking_no_leaves[idx]
+                                    {
+                                        hm.motion_blocking_no_leaves[idx] = sec_top_y;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
+                    let mut section_reserved =
+                        (sec_idx + 1) * BlockPalette::VOLUME <= self.flat_block_map.len();
+                    for z in 0..16usize {
+                        let block_z = volume.block_z(z);
+                        let local_z = (block_z & 15) as usize;
+                        for x in 0..16usize {
+                            let block_x = volume.block_x(x);
+                            let local_x = (block_x & 15) as usize;
+                            let col_base = volume.index_unchecked(x, 0, z);
+                            let col_density = &densities.density[col_base + y0..col_base + y0 + 16];
+                            let xz_local = (local_x << 8) | local_z;
+                            let hm_index = Self::local_position_to_height_map_index(
+                                local_x as i32,
+                                local_z as i32,
+                            );
+                            let mut col_hm_min = self.heightmaps.as_ref().map_or(i16::MIN, |hm| {
+                                hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index])
+                            });
+
+                            for ly in (0..16usize).rev() {
+                                let d = col_density[ly];
+                                let block_y = sec_min_y + ly as i32;
+                                if d <= 0.0 && block_y > air_above_y {
+                                    continue;
+                                }
+                                let (block_state, mark_fluid, compact_hint) =
+                                    if d > 0.0 && pos_is_default && !has_veins {
+                                        (default_block, false, default_compact)
+                                    } else {
+                                        let idx = col_base + y0 + ly;
+                                        let (bs, mf) = noise_sampler.sample_block_state(
+                                            ore_random_deriver,
+                                            &Vector3::new(block_x, block_y, block_z),
+                                            d,
+                                            densities.vein_sample(idx).as_ref(),
+                                            surface_height_estimate_sampler,
+                                        );
+                                        match bs {
+                                            Some(state) => (state, mf, None),
+                                            None => (default_block, mf, default_compact),
+                                        }
+                                    };
+                                if block_state.id != BlockStateId::AIR {
+                                    if !section_reserved {
+                                        self.reserve_block_section((local_y0 + ly) as i32);
+                                        section_reserved = true;
+                                    }
+                                    let local = xz_local | (ly << 4);
+                                    if self.flat_block_map.set_in_section_if_changed(
+                                        sec_idx,
+                                        local,
+                                        block_state.id,
+                                        compact_hint,
+                                    ) && (block_y as i16) >= col_hm_min
+                                    {
+                                        self.update_height_map_column(
+                                            hm_index,
+                                            local_x as i32,
+                                            (local_y0 + ly) as i32,
+                                            local_z as i32,
+                                            block_y as i16,
+                                            block_state,
+                                        );
+                                        if let Some(hm) = &self.heightmaps {
+                                            col_hm_min = hm.ocean_floor[hm_index]
+                                                .min(hm.motion_blocking_no_leaves[hm_index]);
+                                        }
+                                    }
+                                    if mark_fluid && block_state.is_liquid() {
+                                        self.mark_pos_for_post_processing(BlockPos::new(
+                                            block_x, block_y, block_z,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
 
             for z in 0..volume.size_z {
                 let block_z = volume.block_z(z);
                 for x in 0..volume.size_x {
                     let block_x = volume.block_x(x);
+                    let col_base = volume.index_unchecked(x, 0, z);
                     for y in (0..volume.size_y).rev() {
                         let block_y = volume.block_y(y);
-                        let index = volume.index_unchecked(x, y, z);
-                        let (block_state, mark_fluid) = noise_sampler.sample_block_state(
-                            ore_random_deriver,
-                            &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
-                            surface_height_estimate_sampler,
-                        );
-                        let block_state = block_state.unwrap_or(generator.default_block);
-                        // Noise is the first stage to place blocks, so air is already there.
+                        let index = col_base + y;
+                        let d = densities.density[index];
+                        if d <= 0.0 && block_y > air_above_y {
+                            continue;
+                        }
+                        let (block_state, mark_fluid) = if d > 0.0 && pos_is_default && !has_veins {
+                            (default_block, false)
+                        } else {
+                            let (bs, mf) = noise_sampler.sample_block_state(
+                                ore_random_deriver,
+                                &Vector3::new(block_x, block_y, block_z),
+                                d,
+                                densities.vein_sample(index).as_ref(),
+                                surface_height_estimate_sampler,
+                            );
+                            (bs.unwrap_or(default_block), mf)
+                        };
                         if block_state.id != BlockStateId::AIR {
                             self.set_block_state(block_x, block_y, block_z, block_state);
                             if mark_fluid && block_state.is_liquid() {
