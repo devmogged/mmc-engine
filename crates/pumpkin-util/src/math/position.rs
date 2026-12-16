@@ -434,12 +434,22 @@ impl BlockPos {
     ///
     /// # Returns
     /// A `BlockPos` with each coordinate floored to the nearest integer.
+    #[inline]
+    const fn floor_i32(value: f64) -> i32 {
+        let i = value as i32;
+        if value < (i as f64) {
+            i.saturating_sub(1)
+        } else {
+            i
+        }
+    }
+
     #[must_use]
     pub const fn floored(x: f64, y: f64, z: f64) -> Self {
         Self(Vector3::new(
-            x.floor() as i32,
-            y.floor() as i32,
-            z.floor() as i32,
+            Self::floor_i32(x),
+            Self::floor_i32(y),
+            Self::floor_i32(z),
         ))
     }
 
@@ -453,9 +463,9 @@ impl BlockPos {
     #[must_use]
     pub const fn floored_v(pos: Vector3<f64>) -> Self {
         Self(Vector3::new(
-            pos.x.floor() as i32,
-            pos.y.floor() as i32,
-            pos.z.floor() as i32,
+            Self::floor_i32(pos.x),
+            Self::floor_i32(pos.y),
+            Self::floor_i32(pos.z),
         ))
     }
 

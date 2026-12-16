@@ -94,6 +94,7 @@ pub struct EncodedChunk {
     pub payload: Bytes,
     logical_shapes: Arc<[crate::net::java::logical_shapes::SectionSnapshot]>,
     pub chunk_ref: Weak<ChunkData>,
+    pub revision: u64,
 }
 
 impl EncodedChunk {
@@ -103,7 +104,13 @@ impl EncodedChunk {
             return false;
         };
 
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
+        self.position == candidate.position
+            && Arc::ptr_eq(&held, &candidate.chunk)
+            && self.revision
+                == candidate
+                    .chunk
+                    .revision
+                    .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -510,6 +517,7 @@ impl ChunkSender {
                 }
 
                 let chunk = &candidate.chunk;
+                let revision = chunk.revision.load(std::sync::atomic::Ordering::Acquire);
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
                 if chunk_buf
                     .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
@@ -532,13 +540,14 @@ impl ChunkSender {
                 Some(EncodedChunk {
                     position: pos,
                     payload: {
-                        if chunk_buf.len() * 2 < chunk_buf.capacity() {
+                        if chunk_buf.capacity().saturating_sub(chunk_buf.len()) > 4096 {
                             chunk_buf.shrink_to_fit();
                         }
                         Bytes::from(chunk_buf)
                     },
                     logical_shapes: logical_shapes.into(),
                     chunk_ref: Arc::downgrade(chunk),
+                    revision,
                 })
             })
             .collect();
@@ -569,6 +578,7 @@ impl ChunkSender {
                 }
 
                 let chunk = &candidate.chunk;
+                let revision = chunk.revision.load(std::sync::atomic::Ordering::Acquire);
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
                 if chunk_buf
                     .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
@@ -594,6 +604,7 @@ impl ChunkSender {
                     payload: Bytes::from(chunk_buf),
                     logical_shapes: logical_shapes.into(),
                     chunk_ref: Arc::downgrade(chunk),
+                    revision,
                 };
                 cache.insert(pos, encoded.clone());
                 Some(encoded)

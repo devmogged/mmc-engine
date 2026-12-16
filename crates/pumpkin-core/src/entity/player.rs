@@ -3951,6 +3951,10 @@ impl Player {
                                     epoch_snapshot: ready.batch.epoch_snapshot,
                                     target_version: ready.batch.target_version,
                                 };
+                                ready
+                                    .world
+                                    .encoded_chunk_cache_dirty
+                                    .store(true, Ordering::Release);
                                 let reencoded =
                                     crate::net::chunk_sender::ChunkSender::encode_batch_shared(
                                         &stale_batch,

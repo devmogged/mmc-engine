@@ -18,7 +18,7 @@ const DEFAULT_NAMESPACE: &str = "minecraft";
 
 /// Maximum parsed templates per generation in the 2-generation swap cache (up to 2x live).
 /// Evicted templates are cheaply re-parsed on demand from embedded or dynamic raw NBT bytes.
-const MAX_HOT_TEMPLATES: usize = 24;
+const MAX_HOT_TEMPLATES: usize = 8;
 
 /// Canonicalizes a resource id to fully-qualified `namespace:path` form.
 ///

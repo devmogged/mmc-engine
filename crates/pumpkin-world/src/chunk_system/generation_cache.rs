@@ -152,6 +152,12 @@ impl SurfaceBiomeNeighborhood {
 
     #[inline]
     #[must_use]
+    pub(crate) const fn present_biomes(&self) -> [u64; 4] {
+        self.present_biomes
+    }
+
+    #[inline]
+    #[must_use]
     pub(crate) const fn single_biome(&self) -> Option<u8> {
         self.single_biome
     }

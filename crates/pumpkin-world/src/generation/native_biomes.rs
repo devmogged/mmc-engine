@@ -217,6 +217,8 @@ pub fn install_surfaces(mut rules: Vec<SurfaceRule>) -> Result<(), &'static str>
 pub(crate) struct SurfaceRules {
     dimension: &'static str,
     rules: Vec<(&'static SurfaceRule, Vec<u8>)>,
+    biome_mask: [u64; 4],
+    has_wildcard: bool,
 }
 
 impl SurfaceRules {
@@ -248,13 +250,43 @@ impl SurfaceRules {
                 (rule.biomes.is_empty() || !biomes.is_empty()).then_some((rule, biomes))
             })
             .collect::<Vec<_>>();
-        (!rules.is_empty()).then_some(Self { dimension, rules })
+        (!rules.is_empty()).then(|| Self::from_resolved(dimension, rules))
     }
 
-    pub(crate) fn replaces_biome(&self, biome: &Biome) -> bool {
-        self.rules
-            .iter()
-            .any(|(_, ids)| ids.is_empty() || ids.contains(&biome.id))
+    fn from_resolved(dimension: &'static str, rules: Vec<(&'static SurfaceRule, Vec<u8>)>) -> Self {
+        let mut biome_mask = [0u64; 4];
+        let mut has_wildcard = false;
+        for (_, ids) in &rules {
+            if ids.is_empty() {
+                has_wildcard = true;
+            } else {
+                for &id in ids {
+                    biome_mask[(id >> 6) as usize] |= 1u64 << (id & 63);
+                }
+            }
+        }
+        Self {
+            dimension,
+            rules,
+            biome_mask,
+            has_wildcard,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn may_apply_in_neighborhood(&self, present_biomes: [u64; 4]) -> bool {
+        self.has_wildcard
+            || ((self.biome_mask[0] & present_biomes[0])
+                | (self.biome_mask[1] & present_biomes[1])
+                | (self.biome_mask[2] & present_biomes[2])
+                | (self.biome_mask[3] & present_biomes[3]))
+                != 0
+    }
+
+    #[inline]
+    pub(crate) const fn replaces_biome(&self, biome: &Biome) -> bool {
+        self.has_wildcard
+            || (self.biome_mask[(biome.id >> 6) as usize] & (1u64 << (biome.id & 63))) != 0
     }
 
     pub(crate) fn replace(&self, sample: SurfaceSample) -> Option<BlockStateId> {
@@ -266,5 +298,45 @@ impl SurfaceRules {
             .iter()
             .filter(|(_, ids)| ids.is_empty() || ids.contains(&sample.biome.id))
             .find_map(|(rule, _)| rule.handler.replace(sample))
+    }
+}
+
+#[cfg(test)]
+mod surface_rule_mask_tests {
+    use super::*;
+
+    struct NoopSurface;
+    impl SurfaceHandler for NoopSurface {
+        fn replace(&self, _sample: SurfaceSample) -> Option<BlockStateId> {
+            None
+        }
+    }
+
+    #[test]
+    fn biome_mask_filters_non_matching_neighborhoods() {
+        let rule: &'static SurfaceRule = Box::leak(Box::new(SurfaceRule {
+            id: "test:cave".to_owned(),
+            dimensions: vec!["minecraft:overworld".to_owned()],
+            biomes: vec!["minecraft:plains".to_owned()],
+            handler: Box::new(NoopSurface),
+        }));
+        let plains = &Biome::PLAINS;
+        let desert = &Biome::DESERT;
+        let rules =
+            SurfaceRules::from_resolved("minecraft:overworld", vec![(rule, vec![plains.id])]);
+        assert!(rules.replaces_biome(plains));
+        assert!(!rules.replaces_biome(desert));
+
+        let mut desert_only = [0u64; 4];
+        desert_only[(desert.id >> 6) as usize] |= 1u64 << (desert.id & 63);
+        assert!(!rules.may_apply_in_neighborhood(desert_only));
+
+        let mut with_plains = desert_only;
+        with_plains[(plains.id >> 6) as usize] |= 1u64 << (plains.id & 63);
+        assert!(rules.may_apply_in_neighborhood(with_plains));
+
+        let wild = SurfaceRules::from_resolved("minecraft:overworld", vec![(rule, Vec::new())]);
+        assert!(wild.replaces_biome(desert));
+        assert!(wild.may_apply_in_neighborhood(desert_only));
     }
 }

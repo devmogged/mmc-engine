@@ -1536,6 +1536,13 @@ impl GenerationSchedule {
                     reclaim_os_heap();
                     self.heap_trim_pending = false;
                     self.last_heap_trim = std::time::Instant::now();
+                } else if self.heap_trim_pending
+                    && self.last_heap_trim.elapsed() >= std::time::Duration::from_secs(5)
+                {
+                    level.evict_idle_io_caches();
+                    reclaim_os_heap();
+                    self.heap_trim_pending = false;
+                    self.last_heap_trim = std::time::Instant::now();
                 }
                 self.last_unload = std::time::Instant::now();
             }

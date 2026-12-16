@@ -3204,6 +3204,9 @@ impl World {
             && self.encoded_chunk_cache_dirty.swap(false, Ordering::AcqRel)
         {
             self.encoded_chunk_cache.clear();
+            if self.encoded_chunk_cache.capacity() > 64 {
+                self.encoded_chunk_cache.shrink_to_fit();
+            }
         }
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
@@ -4769,6 +4772,13 @@ impl World {
                 (info.spawn_x, info.spawn_y, info.spawn_z)
             });
             let thundering = self.is_thundering();
+            let border = natural_spawner::BorderBounds::from_world(self);
+            let active_chunks = Arc::clone(
+                &self
+                    .active_chunks
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
             active_loaded.shuffle(&mut tick_rng);
 
             for (pos, chunk) in &active_loaded {
@@ -4780,6 +4790,8 @@ impl World {
                     &spawn_list,
                     thundering,
                     spawn_origin,
+                    border,
+                    Some(&active_chunks),
                     &mut tick_rng,
                 );
             }
