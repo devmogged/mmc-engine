@@ -39,6 +39,38 @@ pub fn probability(config: &Value, key: &str) -> Result<f32, String> {
     }
 }
 
+/// Legacy random patches share a placed child and bounded attempt parameters.
+pub struct RandomPatch<'a> {
+    pub tries: u8,
+    pub xz_spread: u8,
+    pub y_spread: u8,
+    pub feature: &'a Value,
+}
+
+impl<'a> RandomPatch<'a> {
+    pub fn parse(config: &'a Value) -> Result<Self, String> {
+        let number = |key: &str, default| {
+            config.get(key).map_or(Ok(default), |value| {
+                u8::deserialize(value).map_err(|error| format!("{key}: {error}"))
+            })
+        };
+        let tries = number("tries", 128)?;
+        if tries == 0 {
+            return Err("random patch tries must be positive".into());
+        }
+        let feature = &config["feature"];
+        if !feature.is_string() {
+            PlacedFeature::parse(feature)?;
+        }
+        Ok(Self {
+            tries,
+            xz_spread: number("xz_spread", 7)?,
+            y_spread: number("y_spread", 3)?,
+            feature,
+        })
+    }
+}
+
 /// A configured feature's dispatch key and parameters.
 pub struct ConfiguredFeature<'a> {
     pub kind: &'a str,

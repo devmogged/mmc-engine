@@ -177,7 +177,7 @@ impl<'files, 'data> FeatureLoader<'files, 'data> {
             F::WaterloggedVegetationPatch(feature) => check(&feature.base.vegetation_feature),
             F::SingleBlockPillar(feature) => feature.cap_feature.as_ref().map_or(Ok(()), check),
             F::Flower(feature) | F::NoBonemealFlower(feature) | F::RandomPatch(feature) => {
-                self.check_configured_child(&feature.feature)
+                check(&feature.feature)
             }
             F::RootSystem(feature) => self.check_configured_child(&feature.feature),
             _ => Ok(()),
@@ -218,5 +218,55 @@ impl<'files, 'data> FeatureLoader<'files, 'data> {
         let result = decode(self);
         self.depth -= 1;
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_patches_resolve_their_child_and_reject_truncation() -> Result<(), String> {
+        let paths = BTreeMap::new();
+        let files = FeatureFiles {
+            configured: &paths,
+            placed: &paths,
+            providers: &paths,
+            block_tags: &BTreeMap::new(),
+        };
+        let mut loader = FeatureLoader::new(&files);
+        let mut json = json!({
+            "type": "minecraft:random_patch",
+            "config": {
+                "feature": { "feature": { "type": "minecraft:no_op" }, "placement": [] }
+            }
+        });
+        let feature = loader.decode_configured(&json)?;
+        let ConfiguredFeature::RandomPatch(patch) = feature.as_ref() else {
+            return Err("expected a random patch".into());
+        };
+        assert_eq!((patch.tries, patch.xz_spread, patch.y_spread), (128, 7, 3));
+        assert!(matches!(patch.feature, PlacedFeatureWrapper::Direct(_)));
+        for (key, value) in [
+            ("tries", 0),
+            ("tries", 256),
+            ("y_spread", -1),
+            ("xz_spread", 256),
+        ] {
+            let mut invalid = json.clone();
+            invalid["config"][key] = json!(value);
+            assert!(loader.decode_configured(&invalid).is_err());
+        }
+        json["type"] = json!("minecraft:flower");
+        json["config"]["feature"] = json!("minecraft:ore_gravel");
+        let named = loader.decode_configured(&json)?;
+        let ConfiguredFeature::Flower(flower) = named.as_ref() else {
+            return Err("expected a flower patch".into());
+        };
+        assert!(matches!(flower.feature, PlacedFeatureWrapper::Named(_)));
+        json["config"]["feature"] = json!("example:missing");
+        assert!(loader.decode_configured(&json).is_err());
+        Ok(())
     }
 }

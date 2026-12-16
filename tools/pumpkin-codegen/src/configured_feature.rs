@@ -494,10 +494,10 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             }
         }
         "minecraft:random_patch" | "minecraft:flower" | "minecraft:no_bonemeal_flower" => {
-            let tries = config["tries"].as_u64().unwrap_or(128) as u8;
-            let xz = config["xz_spread"].as_u64().unwrap_or(7) as u8;
-            let y = config["y_spread"].as_u64().unwrap_or(3) as u8;
-            let feature = value_to_inline_placed_feature(&config["feature"]);
+            let patch = pumpkin_worldgen_model::feature_data::RandomPatch::parse(config)
+                .expect("invalid vanilla random patch");
+            let (tries, xz, y) = (patch.tries, patch.xz_spread, patch.y_spread);
+            let feature = value_to_placed_feature_wrapper(patch.feature);
             let variant = match type_str {
                 "minecraft:flower" => quote! { ConfiguredFeature::Flower },
                 "minecraft:no_bonemeal_flower" => quote! { ConfiguredFeature::NoBonemealFlower },
@@ -508,7 +508,7 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
                     tries: #tries,
                     xz_spread: #xz,
                     y_spread: #y,
-                    feature: Box::new(#feature),
+                    feature: #feature,
                 })
             }
         }

@@ -1,5 +1,5 @@
 use pumpkin_util::math::vertical_surface_type::VerticalSurfaceType;
-use pumpkin_worldgen_model::feature_data::probability;
+use pumpkin_worldgen_model::feature_data::{RandomPatch, probability};
 use serde_json::Value;
 
 use super::{
@@ -9,6 +9,7 @@ use super::{
         features::{
             disk::DiskFeature,
             random_boolean_selector::RandomBooleanFeature,
+            random_patch::RandomPatchFeature,
             random_selector::{RandomFeature, RandomFeatureEntry},
             sequence::SequenceFeature,
             simple_random_selector::SimpleRandomFeature,
@@ -29,6 +30,7 @@ pub(super) fn compile(
     placed: &mut impl FnMut(&Value) -> Result<PlacedFeatureWrapper, String>,
 ) -> Result<ConfiguredFeature, String> {
     Ok(match kind {
+        "random_patch" | "flower" | "no_bonemeal_flower" => random_patch(kind, config, placed)?,
         "random_selector" => ConfiguredFeature::RandomSelector(RandomFeature {
             features: entries(config)?
                 .iter()
@@ -124,9 +126,27 @@ pub(super) fn compile(
                 })
             }
         }
-        _ => {
-            return super::worldgen_terrain_feature::compile(kind, config, tags, state_provider);
-        }
+        _ => super::worldgen_terrain_feature::compile(kind, config, tags, state_provider)?,
+    })
+}
+
+// Legacy patches consume two random draws per axis, unlike a single offset.
+fn random_patch(
+    kind: &str,
+    config: &Value,
+    placed: &mut impl FnMut(&Value) -> Result<PlacedFeatureWrapper, String>,
+) -> Result<ConfiguredFeature, String> {
+    let data = RandomPatch::parse(config)?;
+    let patch = RandomPatchFeature {
+        tries: data.tries,
+        xz_spread: data.xz_spread,
+        y_spread: data.y_spread,
+        feature: placed(data.feature)?,
+    };
+    Ok(match kind {
+        "flower" => ConfiguredFeature::Flower(patch),
+        "no_bonemeal_flower" => ConfiguredFeature::NoBonemealFlower(patch),
+        _ => ConfiguredFeature::RandomPatch(patch),
     })
 }
 
