@@ -1,5 +1,5 @@
 //! Projection of detached consumption before a cross-file commit.
-use super::{LivingEntity, consume_effect_probability_applies};
+use super::{FxHashMap, LivingEntity, consume_effect_probability_applies};
 use crate::{
     entity::{
         Entity, EntityBase,
@@ -505,12 +505,7 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let has_effects = !active_effects.is_empty();
-        *shadow
-            .active_effects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = active_effects;
-        shadow.set_has_active_effects(has_effects);
+        shadow.replace_potion_effects(active_effects);
         let hidden_effects = self.cold_lock().map(|cold| cold.hidden_effects.clone());
         if let Some(hidden_effects) = hidden_effects
             && !hidden_effects.is_empty()
@@ -616,6 +611,15 @@ impl LivingEntity {
         }
     }
 
+    fn replace_potion_effects(&self, effects: FxHashMap<&'static StatusEffect, Effect>) {
+        let mut active = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *active = effects;
+        self.set_has_active_effects(!active.is_empty());
+    }
+
     fn publish_potion(&self, shadow: Self, updates: &[EffectUpdate]) {
         let health = shadow.health.load();
         let absorption = shadow.get_absorption();
@@ -627,13 +631,12 @@ impl LivingEntity {
             self.entity
                 .set_synced_data(tracked_data::player::DATA_PLAYER_ABSORPTION_ID, absorption);
         }
-        *self
-            .active_effects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = shadow
-            .active_effects
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
+        self.replace_potion_effects(
+            shadow
+                .active_effects
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         let shadow_hidden = shadow
             .cold
             .into_inner()
@@ -859,15 +862,15 @@ impl PreparedConsumption {
         if let Some(mut cold) = shadow.cold_lock() {
             cold.hidden_effects.remove(effect);
         }
-        if shadow
+        let mut effects = shadow
             .active_effects
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(effect)
-            .is_none()
-        {
+            .unwrap_or_else(PoisonError::into_inner);
+        if effects.remove(effect).is_none() {
             return;
         }
+        shadow.set_has_active_effects(!effects.is_empty());
+        drop(effects);
         for modifier in effect.attribute_modifiers {
             shadow.update_attribute(modifier.attribute, |attr| {
                 attr.remove_modifier(modifier.id);
