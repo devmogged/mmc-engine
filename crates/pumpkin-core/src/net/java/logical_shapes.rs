@@ -253,6 +253,7 @@ mod tests {
             pane: false,
             properties: Arc::new(BTreeMap::new()),
             entity: None,
+            lazy_entity: false,
             shape: Arc::from([]),
             outline_shape: None,
         };

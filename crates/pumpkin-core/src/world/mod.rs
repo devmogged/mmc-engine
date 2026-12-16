@@ -1663,11 +1663,11 @@ impl World {
         for pos in loaded_for_poi {
             self.index_test_instance_pois(pos);
         }
-        for pos in migrations {
-            self.migrate_pending_block_entities(pos);
-        }
         for (pos, loaded) in content_chunk_changes {
             crate::block::entities::content::notify_chunk(self, pos, loaded);
+        }
+        for pos in migrations {
+            self.migrate_pending_block_entities(pos);
         }
 
         for pos in forced_to_spawn {
@@ -10405,6 +10405,7 @@ impl World {
         } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
             && is_new_block
             && new_block.default_state.block_entity_type != u16::MAX
+            && !pumpkin_data::content::is_lazy_entity(block_state_id)
             && self.get_block_entity(position).is_none()
             && let Some(entity) =
                 crate::block::entities::create_block_entity_for_state(block_state_id, *position)
@@ -12087,7 +12088,7 @@ impl World {
         tag: &NbtCompound,
     ) -> Option<bool> {
         let _mutation = self.block_mutation();
-        let existing = self.get_block_entity(&pos)?;
+        let existing = self.ensure_content_block_entity(&pos)?;
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
 
@@ -12364,7 +12365,7 @@ impl World {
         pos: &BlockPos,
     ) -> Option<(BlockStateId, u64, NbtCompound)> {
         use crate::block::entities::content::ContentBlockEntity;
-        let entity = self.get_block_entity(pos)?;
+        let entity = self.ensure_content_block_entity(pos)?;
         let _mutation = self.block_mutation();
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         self.level
@@ -12624,6 +12625,7 @@ impl World {
         let prototype = create_block_entity_for_state(destination, *pos);
         let next = match (prototype, replacement) {
             (None, None) => None,
+            (Some(_), None) if pumpkin_data::content::is_lazy_entity(destination) => None,
             (Some(prototype), Some(saved))
                 if saved.get_string("id") == Some(prototype.resource_location())
                     && saved.get_int("x") == Some(pos.0.x)
@@ -12918,6 +12920,79 @@ impl World {
             );
         }
         Some(entity)
+    }
+
+    /// Returns an existing block entity at `block_pos`, or lazily materializes one when the
+    /// loaded block state is a lazy custom content block entity.
+    ///
+    /// Lazily materialized entities are inserted into both the live map and the chunk's pending
+    /// map (keeping checkpoint/CAS invariants consistent) without marking the chunk dirty until
+    /// actual data is written.
+    #[must_use]
+    pub fn ensure_content_block_entity(
+        &self,
+        block_pos: &BlockPos,
+    ) -> Option<Arc<dyn BlockEntity>> {
+        if let Some(entity) = self.get_block_entity(block_pos) {
+            return Some(entity);
+        }
+        let chunk_pos = block_pos.chunk_position();
+        let relative = block_pos.chunk_relative_position();
+        let outcome = {
+            let _mutation = self.block_mutation();
+            self.level
+                .read_chunk_sync(&chunk_pos, |chunk| {
+                    let mut pending = chunk
+                        .pending_block_entities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(entity) = self
+                        .block_entities
+                        .get(&chunk_pos)
+                        .and_then(|entities| entities.get(block_pos).cloned())
+                    {
+                        return Ok(Some(entity));
+                    }
+                    let Some(state) = chunk.section.get_block_absolute_y(
+                        relative.x as usize,
+                        relative.y,
+                        relative.z as usize,
+                    ) else {
+                        return Ok(None);
+                    };
+                    let Some(entry) = pumpkin_data::content::state(state.as_u32()) else {
+                        return Ok(None);
+                    };
+                    if !entry.lazy_entity {
+                        return Ok(None);
+                    }
+                    let Some(id) = entry.entity else {
+                        return Ok(None);
+                    };
+                    if pending.get(block_pos).and_then(|nbt| nbt.get_string("id")) == Some(id) {
+                        return Err(());
+                    }
+                    let entity: Arc<dyn BlockEntity> = Arc::new(
+                        crate::block::entities::content::ContentBlockEntity::new(id, *block_pos),
+                    );
+                    if let Some(weak) = self.weak_self() {
+                        entity.set_world(weak);
+                    }
+                    let saved = block_entity_nbt(entity.as_ref());
+                    pending.insert(*block_pos, saved);
+                    self.block_entities
+                        .entry(chunk_pos)
+                        .or_default()
+                        .insert(*block_pos, entity.clone());
+                    self.track_tickable_block_entity(chunk_pos, *block_pos, &entity);
+                    Ok(Some(entity))
+                })
+                .unwrap_or(Ok(None))
+        };
+        match outcome {
+            Ok(entity) => entity,
+            Err(()) => self.get_block_entity(block_pos),
+        }
     }
 
     fn bedrock_block_entity_data(

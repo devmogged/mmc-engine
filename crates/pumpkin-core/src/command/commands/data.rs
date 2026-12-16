@@ -297,7 +297,11 @@ pub struct BlockDataAccessor {
 
 impl BlockDataAccessor {
     pub fn new(pos: BlockPos, world: Arc<World>) -> Result<Self, CommandSyntaxError> {
-        if world.get_block_entity(&pos).is_none() {
+        if world.get_block_entity(&pos).is_none()
+            && !world
+                .get_block_state_id_if_loaded(&pos)
+                .is_some_and(pumpkin_data::content::is_lazy_entity)
+        {
             return Err(ERROR_BLOCK_INVALID.create_without_context());
         }
         Ok(Self { pos, world })
@@ -318,6 +322,19 @@ impl DataAccessor for BlockDataAccessor {
         if let Some(block_entity) = self.world.get_block_entity(&self.pos) {
             let mut nbt = NbtCompound::new();
             block_entity.write_internal(&mut nbt);
+            Ok(nbt)
+        } else if let Some(id) = self
+            .world
+            .get_block_state_id_if_loaded(&self.pos)
+            .and_then(|state| pumpkin_data::content::state(state.as_u32()))
+            .filter(|entry| entry.lazy_entity)
+            .and_then(|entry| entry.entity)
+        {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", id.to_owned());
+            nbt.put_int("x", self.pos.0.x);
+            nbt.put_int("y", self.pos.0.y);
+            nbt.put_int("z", self.pos.0.z);
             Ok(nbt)
         } else {
             Err(ERROR_BLOCK_INVALID.create_without_context())

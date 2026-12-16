@@ -2229,6 +2229,7 @@ impl BlockRegistry {
     ) -> bool {
         let state = BlockState::from_id(state_id);
         if state.has_block_entity()
+            && !pumpkin_data::content::is_lazy_entity(state.id)
             && world.get_block_entity(position).is_none()
             && let Some(entity) =
                 crate::block::entities::create_block_entity_for_state(state.id, *position)

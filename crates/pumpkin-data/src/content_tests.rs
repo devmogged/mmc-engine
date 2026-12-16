@@ -416,6 +416,7 @@ fn definition(name: &str) -> BlockDefinition {
         name: name.into(),
         display_name: name.into(),
         entity: None,
+        lazy_entity: false,
         item_carrier: &Item::PAPER,
         item_alias: None,
         item_components: Vec::new(),
