@@ -272,6 +272,18 @@ impl GenerationBlockMap {
     }
 
     #[inline]
+    pub(crate) fn section_palette(&self, section_index: usize) -> Option<&[BlockStateId]> {
+        const AIR_PALETTE: &[BlockStateId] = &[BlockStateId::AIR];
+        match self.sections.get(section_index) {
+            None | Some(GenerationSection::Air) => Some(AIR_PALETTE),
+            Some(GenerationSection::Uniform(state)) => Some(std::slice::from_ref(state)),
+            Some(GenerationSection::Packed4(p)) => Some(&p.palette[..usize::from(p.palette_len)]),
+            Some(GenerationSection::Indexed8 { palette, .. }) => Some(palette),
+            Some(GenerationSection::Compact(_) | GenerationSection::Wide(_)) => None,
+        }
+    }
+
+    #[inline]
     pub(crate) fn section_ref(&self, section_index: usize) -> Option<&GenerationSection> {
         self.sections.get(section_index)
     }
@@ -460,6 +472,25 @@ impl GenerationBlockMap {
                         return false;
                     }
                     cells[local] = compact;
+                    return true;
+                }
+            }
+            GenerationSection::Packed4(p) => {
+                let byte = p.nibbles[local >> 1];
+                let shift = (local & 1) << 2;
+                let cur_idx = (byte >> shift) & 0x0F;
+                if p.palette[usize::from(cur_idx)] == state {
+                    return false;
+                }
+                let plen = usize::from(p.palette_len);
+                if let Some(pos) = p.palette[..plen].iter().position(|&id| id == state) {
+                    p.nibbles[local >> 1] = (byte & !(0x0F << shift)) | ((pos as u8) << shift);
+                    return true;
+                }
+                if plen < 16 {
+                    p.palette[plen] = state;
+                    p.palette_len = (plen + 1) as u8;
+                    p.nibbles[local >> 1] = (byte & !(0x0F << shift)) | ((plen as u8) << shift);
                     return true;
                 }
             }
@@ -1625,6 +1656,12 @@ impl ProtoChunk {
     ) -> BlockStateId {
         self.flat_block_map
             .get_in_section(section_index, local_x, local_y, local_z)
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn section_palette(&self, section_index: usize) -> Option<&[BlockStateId]> {
+        self.flat_block_map.section_palette(section_index)
     }
 
     #[inline]
