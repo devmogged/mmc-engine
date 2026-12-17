@@ -202,7 +202,6 @@ impl BlockBehaviour for BedBlock {
 }
 
 impl BedBlock {
-    #[expect(clippy::too_many_lines)]
     fn use_bed(
         world: &Arc<World>,
         player: &Arc<Player>,
@@ -237,9 +236,50 @@ impl BedBlock {
             return BlockActionResult::SuccessServer;
         }
 
+        Self::try_sleep(
+            world,
+            player,
+            bed_head_pos,
+            bed_foot_pos,
+            bed_props.occupied,
+            true,
+            || {
+                Self::set_occupied(true, world, block, position, state_id);
+                true
+            },
+        );
+        BlockActionResult::SuccessServer
+    }
+
+    /// Runs the bed rules for a temporary sleeping place without changing respawn.
+    /// The caller checks occupancy first. After the cancellable event, the claim
+    /// must check both halves again and return false if they are no longer usable.
+    pub fn sleep_without_spawn(
+        player: &Arc<Player>,
+        head: BlockPos,
+        foot: BlockPos,
+        claim: impl FnOnce() -> bool,
+    ) -> bool {
+        let world = player.world();
+        if world.dimension.bed_rule.destroy_on_use || player.is_sleeping() {
+            return false;
+        }
+        Self::try_sleep(&world, player, head, foot, false, false, claim)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn try_sleep(
+        world: &Arc<World>,
+        player: &Arc<Player>,
+        bed_head_pos: BlockPos,
+        bed_foot_pos: BlockPos,
+        occupied: bool,
+        allow_spawn: bool,
+        claim: impl FnOnce() -> bool,
+    ) -> bool {
         let is_dark = world.is_dark_outside();
         let can_sleep = world.dimension.bed_rule.can_sleep(is_dark);
-        let can_set_spawn = world.dimension.bed_rule.can_set_spawn(is_dark);
+        let can_set_spawn = allow_spawn && world.dimension.bed_rule.can_set_spawn(is_dark);
 
         if !can_set_spawn && !can_sleep {
             player.send_system_message_raw(
@@ -249,7 +289,7 @@ impl BedBlock {
                 ),
                 true,
             );
-            return BlockActionResult::SuccessServer;
+            return false;
         }
 
         // Make sure the bed is not obstructed
@@ -263,11 +303,11 @@ impl BedBlock {
                 ),
                 true,
             );
-            return BlockActionResult::SuccessServer;
+            return false;
         }
 
         // Make sure the bed is not occupied
-        if bed_props.occupied {
+        if occupied {
             // Mirror `AbstractBedBlock#kickVillagerOutOfBed()` by waking a sleeping
             // villager from an occupied bed.
             //
@@ -291,7 +331,7 @@ impl BedBlock {
                     true,
                 );
             }
-            return BlockActionResult::SuccessServer;
+            return false;
         }
 
         // Make sure player is close enough
@@ -309,7 +349,7 @@ impl BedBlock {
                 ),
                 true,
             );
-            return BlockActionResult::SuccessServer;
+            return false;
         }
 
         // Set respawn point
@@ -337,7 +377,7 @@ impl BedBlock {
                 ),
                 true,
             );
-            return BlockActionResult::SuccessServer;
+            return false;
         }
 
         // Make sure there are no monsters nearby
@@ -361,7 +401,7 @@ impl BedBlock {
                     ),
                     true,
                 );
-                return BlockActionResult::SuccessServer;
+                return false;
             }
         }
 
@@ -373,11 +413,13 @@ impl BedBlock {
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
-                return BlockActionResult::SuccessServer;
+                return false;
             }
         }
 
-        Self::set_occupied(true, world, block, position, state_id);
+        if !claim() {
+            return false;
+        }
         player.sleep(bed_head_pos);
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::SleptInBed,
@@ -388,7 +430,7 @@ impl BedBlock {
             1,
         );
 
-        BlockActionResult::SuccessServer
+        true
     }
 }
 
