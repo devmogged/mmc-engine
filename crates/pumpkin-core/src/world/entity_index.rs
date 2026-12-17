@@ -727,8 +727,7 @@ impl Index {
         for cell in range.cells() {
             if let Some(members) = self.cells.get(&cell) {
                 for &slot in members {
-                    if self.collidables.binary_search(&slot).is_ok()
-                        && self.intersects(slot, area)
+                    if self.collidables.binary_search(&slot).is_ok() && self.intersects(slot, area)
                     {
                         slots.push(slot);
                     }
@@ -1051,7 +1050,9 @@ impl EntityIndex {
         if store.is_empty() {
             return false;
         }
-        self.with_index(store, |index| index.has_other_in_box(area, exclude_entity_id))
+        self.with_index(store, |index| {
+            index.has_other_in_box(area, exclude_entity_id)
+        })
     }
 
     pub fn has_collidable_in_box(&self, store: &EntityStore, area: &BoundingBox) -> bool {

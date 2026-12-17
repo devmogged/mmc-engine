@@ -578,10 +578,8 @@ impl EntityBase for ExperienceOrbEntity {
         let fluid_push = super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
         let horizontal = velocity.x.hypot(velocity.z) + fluid_push;
-        let vertical = velocity.y.abs()
-            + self.get_gravity()
-            + SURFACE_UPWARD_ACCELERATION
-            + fluid_push;
+        let vertical =
+            velocity.y.abs() + self.get_gravity() + SURFACE_UPWARD_ACCELERATION + fluid_push;
         let moved_box = entity
             .bounding_box
             .load()

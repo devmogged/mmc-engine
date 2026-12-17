@@ -95,7 +95,11 @@ impl TargetMatch {
                         .iter()
                         .filter(|player| {
                             if !area.players_anywhere
-                                && !player.get_entity().bounding_box.load().intersects(&area.area)
+                                && !player
+                                    .get_entity()
+                                    .bounding_box
+                                    .load()
+                                    .intersects(&area.area)
                             {
                                 return false;
                             }
