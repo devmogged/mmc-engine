@@ -1,7 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeMap, hash_map::Entry},
     fs,
+    hash::Hasher,
     io::{self, BufWriter, Write},
+    marker::PhantomData,
     path::Path,
     sync::{Arc, OnceLock},
 };
@@ -10,7 +12,8 @@ mod fluids;
 pub use fluids::*;
 
 use pumpkin_util::math::{boundingbox::BoundingBox, experience::Experience};
-use serde::{Deserialize, Serialize};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use serde::{Deserialize, Deserializer, de};
 
 use crate::{
     Block, BlockId, BlockState, BlockStateId, Property,
@@ -259,47 +262,207 @@ pub struct ItemEntry {
 /// Frozen extensions to the vanilla lookup tables for this server's world.
 #[derive(Default)]
 pub struct Registry {
-    blocks: HashMap<u16, &'static Block>,
-    names: HashMap<&'static str, &'static Block>,
+    blocks: FxHashMap<u16, &'static Block>,
+    names: FxHashMap<&'static str, &'static Block>,
     /// Direct lookup for contiguous custom state IDs (`id - BlockStateId::COUNT -> index + 1`).
     state_slots: Vec<u32>,
     /// Sparse fallback for any custom state ID outside `state_slots`.
-    state_indices: HashMap<u32, usize>,
+    state_indices: FxHashMap<u32, usize>,
     states: Vec<StateEntry>,
-    shape_pool: HashMap<Vec<[u64; 6]>, Arc<[BoundingBox]>>,
+    empty_shape: Arc<[BoundingBox]>,
+    shape_pool: FxHashMap<u64, Vec<(Arc<[BoundingBox]>, bool)>>,
     collision_padding: [[f64; 3]; 2],
-    items: HashMap<u16, ItemEntry>,
-    item_names: HashMap<&'static str, &'static Item>,
-    entity_names: HashMap<&'static str, &'static str>,
-    copper: HashMap<BlockId, ([BlockId; 8], usize)>,
-    pots_by_item: HashMap<u16, BlockId>,
-    plants_by_pot: HashMap<BlockId, &'static Item>,
-    state_map_colors: HashMap<BlockStateId, u8>,
-    stripped_blocks: HashMap<BlockId, BlockId>,
+    items: FxHashMap<u16, ItemEntry>,
+    item_names: FxHashMap<&'static str, &'static Item>,
+    entity_names: FxHashMap<&'static str, &'static str>,
+    copper: FxHashMap<BlockId, ([BlockId; 8], usize)>,
+    pots_by_item: FxHashMap<u16, BlockId>,
+    plants_by_pot: FxHashMap<BlockId, &'static Item>,
+    state_map_colors: FxHashMap<BlockStateId, u8>,
+    stripped_blocks: FxHashMap<BlockId, BlockId>,
     client_climbable: Vec<u16>,
-    replacements: HashMap<BlockStateId, BlockStateId>,
-    fire: HashMap<BlockId, BlockFire>,
-    mining_materials: HashMap<u16, u16>,
-    crafting_remainders: HashMap<u16, &'static Item>,
+    replacements: FxHashMap<BlockStateId, BlockStateId>,
+    fire: FxHashMap<BlockId, BlockFire>,
+    mining_materials: FxHashMap<u16, u16>,
+    crafting_remainders: FxHashMap<u16, &'static Item>,
     equippable_block_items: bool,
     fluids: fluids::FluidRegistry,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[inline]
+fn fx_hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = FxHasher::default();
+    hasher.write(bytes);
+    hasher.finish()
+}
+
+/// Flat-arena string-to-ID map backed by three contiguous buffers so large registries avoid
+/// hundreds of thousands of per-key heap allocations and release memory cleanly on drop.
+struct CompactIdMap<T> {
+    arena: Vec<u8>,
+    entries: Vec<(u32, u32, T)>,
+    /// Power-of-two open-addressed index storing `entry_index + 1` (`0` = empty).
+    slots: Vec<u32>,
+}
+
+impl<T> Default for CompactIdMap<T> {
+    fn default() -> Self {
+        Self {
+            arena: Vec::new(),
+            entries: Vec::new(),
+            slots: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy> CompactIdMap<T> {
+    fn with_capacity(entries: usize, avg_key_len: usize) -> Self {
+        if entries == 0 {
+            return Self::default();
+        }
+        let slot_cap = entries.saturating_mul(2).next_power_of_two().max(16);
+        Self {
+            arena: Vec::with_capacity(entries.saturating_mul(avg_key_len)),
+            entries: Vec::with_capacity(entries),
+            slots: vec![0; slot_cap],
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn reserve(&mut self, additional: usize, avg_key_len: usize) {
+        let target = self.entries.len().saturating_add(additional);
+        self.entries.reserve(additional);
+        self.arena.reserve(additional.saturating_mul(avg_key_len));
+        let needed_slots = target.saturating_mul(2).next_power_of_two().max(16);
+        if needed_slots > self.slots.len() {
+            self.rehash(needed_slots);
+        }
+    }
+
+    fn rehash(&mut self, new_slots: usize) {
+        let mut slots = vec![0u32; new_slots];
+        let mask = new_slots - 1;
+        for (i, &(start, len, _)) in self.entries.iter().enumerate() {
+            let key = &self.arena[start as usize..(start + len) as usize];
+            let mut idx = (fx_hash_bytes(key) as usize) & mask;
+            while slots[idx] != 0 {
+                idx = (idx + 1) & mask;
+            }
+            slots[idx] = (i + 1) as u32;
+        }
+        self.slots = slots;
+    }
+
+    #[inline]
+    fn grow_if_needed(&mut self) {
+        if self.slots.is_empty() || (self.entries.len() + 1) * 3 > self.slots.len() * 2 {
+            let new_cap = (self.slots.len() * 2).max(16);
+            self.rehash(new_cap);
+        }
+    }
+
+    #[inline]
+    fn get(&self, key: &str) -> Option<T> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let key_bytes = key.as_bytes();
+        let mask = self.slots.len() - 1;
+        let mut idx = (fx_hash_bytes(key_bytes) as usize) & mask;
+        loop {
+            let slot = self.slots[idx];
+            if slot == 0 {
+                return None;
+            }
+            let (start, len, val) = self.entries[(slot - 1) as usize];
+            if &self.arena[start as usize..(start + len) as usize] == key_bytes {
+                return Some(val);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, key: &str, val: T) -> Option<T> {
+        self.grow_if_needed();
+        let key_bytes = key.as_bytes();
+        let mask = self.slots.len() - 1;
+        let mut idx = (fx_hash_bytes(key_bytes) as usize) & mask;
+        loop {
+            let slot = self.slots[idx];
+            if slot == 0 {
+                let start = u32::try_from(self.arena.len()).ok()?;
+                let len = u32::try_from(key_bytes.len()).ok()?;
+                self.arena.extend_from_slice(key_bytes);
+                let entry_idx = self.entries.len();
+                self.entries.push((start, len, val));
+                self.slots[idx] = (entry_idx + 1) as u32;
+                return None;
+            }
+            let entry_idx = (slot - 1) as usize;
+            let (start, len, prev_val) = self.entries[entry_idx];
+            if &self.arena[start as usize..(start + len) as usize] == key_bytes {
+                self.entries[entry_idx].2 = val;
+                return Some(prev_val);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn values(&self) -> impl Iterator<Item = T> + '_ {
+        self.entries.iter().map(|&(_, _, val)| val)
+    }
+
+    fn sorted_entries(&self) -> Vec<(&[u8], T)> {
+        let mut out: Vec<(&[u8], T)> = self
+            .entries
+            .iter()
+            .map(|&(start, len, val)| (&self.arena[start as usize..(start + len) as usize], val))
+            .collect();
+        out.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        out
+    }
+}
+
+impl<'de, T: Copy + Deserialize<'de>> Deserialize<'de> for CompactIdMap<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor<T>(PhantomData<T>);
+        impl<'de, T: Copy + Deserialize<'de>> de::Visitor<'de> for MapVisitor<T> {
+            type Value = CompactIdMap<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of registry keys to numeric IDs")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut map = CompactIdMap::with_capacity(access.size_hint().unwrap_or(0), 40);
+                while let Some((key, val)) = access.next_entry::<String, T>()? {
+                    map.insert(&key, val);
+                }
+                Ok(map)
+            }
+        }
+        deserializer.deserialize_map(MapVisitor(PhantomData))
+    }
+}
+
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdMap {
-    #[serde(serialize_with = "sorted")]
-    blocks: HashMap<String, u16>,
-    #[serde(serialize_with = "sorted")]
-    states: HashMap<String, u32>,
-    #[serde(serialize_with = "sorted")]
-    items: HashMap<String, u16>,
-    #[serde(
-        default,
-        skip_serializing_if = "HashMap::is_empty",
-        serialize_with = "sorted"
-    )]
-    fluids: HashMap<String, u16>,
+    blocks: CompactIdMap<u16>,
+    states: CompactIdMap<u32>,
+    items: CompactIdMap<u16>,
+    #[serde(default)]
+    fluids: CompactIdMap<u16>,
 }
 
 /// Persistent registry ids read from disk, separate from [`Registry::open_with_saved_ids`] so
@@ -316,7 +479,7 @@ impl SavedIds {
                 if let Some(payload) = bytes.strip_prefix(&REGISTRY_COMPACT_MAGIC) {
                     use std::io::Read;
                     let mut dec = flate2::read::ZlibDecoder::new(payload);
-                    let mut raw = Vec::new();
+                    let mut raw = Vec::with_capacity(payload.len().saturating_mul(4));
                     dec.read_to_end(&mut raw)?;
                     let loaded = decode_id_map_binary(&raw)
                         .ok_or_else(|| invalid("corrupt compact registry id map"))?;
@@ -331,84 +494,99 @@ impl SavedIds {
     }
 }
 
-/// Saved ids are written in name order so the file only changes when ids are added.
-fn sorted<S: serde::Serializer, T: Serialize>(
-    ids: &HashMap<String, T>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_map(ids.iter().collect::<BTreeMap<_, _>>())
-}
-
 impl IdMap {
     fn len(&self) -> usize {
         self.blocks.len() + self.states.len() + self.items.len() + self.fluids.len()
     }
 }
 
+fn decode_compact_map<T: Copy>(
+    raw: &[u8],
+    pos: &mut usize,
+    min_entry_bytes: usize,
+    avg_key_len: usize,
+    read_val: impl Fn(&[u8], &mut usize) -> Option<T>,
+) -> Option<CompactIdMap<T>> {
+    let count = u32::from_le_bytes(raw.get(*pos..*pos + 4)?.try_into().ok()?) as usize;
+    *pos += 4;
+    if count > raw.len().saturating_sub(*pos) / min_entry_bytes {
+        return None;
+    }
+    let mut map = CompactIdMap::with_capacity(count, avg_key_len);
+    let mask = map.slots.len().saturating_sub(1);
+    let mut prev_start = 0usize;
+    let mut prev_len = 0usize;
+    for _ in 0..count {
+        let prefix = usize::from(u16::from_le_bytes(
+            raw.get(*pos..*pos + 2)?.try_into().ok()?,
+        ));
+        *pos += 2;
+        let suffix = usize::from(u16::from_le_bytes(
+            raw.get(*pos..*pos + 2)?.try_into().ok()?,
+        ));
+        *pos += 2;
+        if prefix > prev_len
+            || (prefix < prev_len && (map.arena[prev_start + prefix] & 0xC0) == 0x80)
+        {
+            return None;
+        }
+        let tail = std::str::from_utf8(raw.get(*pos..*pos + suffix)?).ok()?;
+        *pos += suffix;
+        let val = read_val(raw, pos)?;
+        let start = map.arena.len();
+        let total_len = prefix + suffix;
+        if start
+            .checked_add(total_len)
+            .is_none_or(|end| end > u32::MAX as usize)
+        {
+            return None;
+        }
+        map.arena
+            .extend_from_within(prev_start..prev_start + prefix);
+        map.arena.extend_from_slice(tail.as_bytes());
+        let key_bytes = &map.arena[start..start + total_len];
+        let mut idx = (fx_hash_bytes(key_bytes) as usize) & mask;
+        loop {
+            let slot = map.slots[idx];
+            if slot == 0 {
+                let entry_idx = map.entries.len();
+                map.entries.push((start as u32, total_len as u32, val));
+                map.slots[idx] = (entry_idx + 1) as u32;
+                prev_start = start;
+                prev_len = total_len;
+                break;
+            }
+            let entry_idx = (slot - 1) as usize;
+            let (e_start, e_len, _) = map.entries[entry_idx];
+            if &map.arena[e_start as usize..(e_start + e_len) as usize] == key_bytes {
+                map.entries[entry_idx].2 = val;
+                map.arena.truncate(start);
+                prev_start = e_start as usize;
+                prev_len = e_len as usize;
+                break;
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+    Some(map)
+}
+
 fn decode_id_map_binary(raw: &[u8]) -> Option<IdMap> {
     let mut pos = 0usize;
-    let read_u32 = |pos: &mut usize| -> Option<u32> {
-        let bytes: [u8; 4] = raw.get(*pos..*pos + 4)?.try_into().ok()?;
-        *pos += 4;
-        Some(u32::from_le_bytes(bytes))
+    let read_u16 = |buf: &[u8], p: &mut usize| -> Option<u16> {
+        let v = u16::from_le_bytes(buf.get(*p..*p + 2)?.try_into().ok()?);
+        *p += 2;
+        Some(v)
     };
-    let read_u16 = |pos: &mut usize| -> Option<u16> {
-        let bytes: [u8; 2] = raw.get(*pos..*pos + 2)?.try_into().ok()?;
-        *pos += 2;
-        Some(u16::from_le_bytes(bytes))
+    let read_u32 = |buf: &[u8], p: &mut usize| -> Option<u32> {
+        let v = u32::from_le_bytes(buf.get(*p..*p + 4)?.try_into().ok()?);
+        *p += 4;
+        Some(v)
     };
-    let read_u16_map = |pos: &mut usize| -> Option<HashMap<String, u16>> {
-        let count = read_u32(pos)? as usize;
-        if count > raw.len().saturating_sub(*pos) / 6 {
-            return None;
-        }
-        let mut map = HashMap::with_capacity(count);
-        let mut prev = String::new();
-        for _ in 0..count {
-            let prefix = usize::from(read_u16(pos)?);
-            let suffix = usize::from(read_u16(pos)?);
-            if prefix > prev.len() {
-                return None;
-            }
-            let tail = std::str::from_utf8(raw.get(*pos..*pos + suffix)?).ok()?;
-            *pos += suffix;
-            let mut key = String::with_capacity(prefix + suffix);
-            key.push_str(&prev[..prefix]);
-            key.push_str(tail);
-            let val = read_u16(pos)?;
-            prev.clone_from(&key);
-            map.insert(key, val);
-        }
-        Some(map)
-    };
-    let read_u32_map = |pos: &mut usize| -> Option<HashMap<String, u32>> {
-        let count = read_u32(pos)? as usize;
-        if count > raw.len().saturating_sub(*pos) / 8 {
-            return None;
-        }
-        let mut map = HashMap::with_capacity(count);
-        let mut prev = String::new();
-        for _ in 0..count {
-            let prefix = usize::from(read_u16(pos)?);
-            let suffix = usize::from(read_u16(pos)?);
-            if prefix > prev.len() {
-                return None;
-            }
-            let tail = std::str::from_utf8(raw.get(*pos..*pos + suffix)?).ok()?;
-            *pos += suffix;
-            let mut key = String::with_capacity(prefix + suffix);
-            key.push_str(&prev[..prefix]);
-            key.push_str(tail);
-            let val = read_u32(pos)?;
-            prev.clone_from(&key);
-            map.insert(key, val);
-        }
-        Some(map)
-    };
-    let blocks = read_u16_map(&mut pos)?;
-    let states = read_u32_map(&mut pos)?;
-    let items = read_u16_map(&mut pos)?;
-    let fluids = read_u16_map(&mut pos)?;
+    let blocks = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
+    let states = decode_compact_map(raw, &mut pos, 8, 56, read_u32)?;
+    let items = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
+    let fluids = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
     (pos == raw.len()).then_some(IdMap {
         blocks,
         states,
@@ -417,78 +595,117 @@ fn decode_id_map_binary(raw: &[u8]) -> Option<IdMap> {
     })
 }
 
-fn shared_prefix_len(a: &str, b: &str) -> usize {
-    let mut n = 0usize;
-    for (ca, cb) in a.chars().zip(b.chars()) {
-        if ca != cb {
-            break;
-        }
-        n += ca.len_utf8();
+#[inline]
+fn shared_prefix_len(a: &[u8], b: &[u8]) -> usize {
+    let limit = a.len().min(b.len()).min(usize::from(u16::MAX));
+    let mut n = a[..limit]
+        .iter()
+        .zip(&b[..limit])
+        .take_while(|(x, y)| x == y)
+        .count();
+    while n > 0 && n < a.len() && (a[n] & 0xC0) == 0x80 {
+        n -= 1;
     }
-    n.min(usize::from(u16::MAX))
+    n
+}
+
+fn write_compact_map<T: Copy>(
+    out: &mut Vec<u8>,
+    map: &CompactIdMap<T>,
+    write_val: impl Fn(&mut Vec<u8>, T),
+) {
+    let entries = map.sorted_entries();
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    let mut prev: &[u8] = &[];
+    for (k, v) in entries {
+        let prefix = shared_prefix_len(prev, k);
+        let tail = &k[prefix..];
+        out.extend_from_slice(&(prefix as u16).to_le_bytes());
+        out.extend_from_slice(&(tail.len() as u16).to_le_bytes());
+        out.extend_from_slice(tail);
+        write_val(out, v);
+        prev = k;
+    }
 }
 
 fn write_id_map_compact(w: &mut impl Write, ids: &IdMap) -> io::Result<()> {
+    let mut raw = Vec::with_capacity(ids.len().saturating_mul(24).saturating_add(64));
+    write_compact_map(&mut raw, &ids.blocks, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes())
+    });
+    write_compact_map(&mut raw, &ids.states, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes())
+    });
+    write_compact_map(&mut raw, &ids.items, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes())
+    });
+    write_compact_map(&mut raw, &ids.fluids, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes())
+    });
     w.write_all(&REGISTRY_COMPACT_MAGIC)?;
     let mut enc = flate2::write::ZlibEncoder::new(w, flate2::Compression::default());
-    let write_u16_map = |w: &mut flate2::write::ZlibEncoder<&mut _>,
-                         map: &HashMap<String, u16>|
-     -> io::Result<()> {
-        let mut entries: Vec<(&str, u16)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-        entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        w.write_all(&(entries.len() as u32).to_le_bytes())?;
-        let mut prev = "";
-        for (k, v) in entries {
-            let prefix = shared_prefix_len(prev, k);
-            let tail = &k.as_bytes()[prefix..];
-            w.write_all(&(prefix as u16).to_le_bytes())?;
-            w.write_all(&(tail.len() as u16).to_le_bytes())?;
-            w.write_all(tail)?;
-            w.write_all(&v.to_le_bytes())?;
-            prev = k;
-        }
-        Ok(())
-    };
-    let write_u32_map = |w: &mut flate2::write::ZlibEncoder<&mut _>,
-                         map: &HashMap<String, u32>|
-     -> io::Result<()> {
-        let mut entries: Vec<(&str, u32)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-        entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        w.write_all(&(entries.len() as u32).to_le_bytes())?;
-        let mut prev = "";
-        for (k, v) in entries {
-            let prefix = shared_prefix_len(prev, k);
-            let tail = &k.as_bytes()[prefix..];
-            w.write_all(&(prefix as u16).to_le_bytes())?;
-            w.write_all(&(tail.len() as u16).to_le_bytes())?;
-            w.write_all(tail)?;
-            w.write_all(&v.to_le_bytes())?;
-            prev = k;
-        }
-        Ok(())
-    };
-    write_u16_map(&mut enc, &ids.blocks)?;
-    write_u32_map(&mut enc, &ids.states)?;
-    write_u16_map(&mut enc, &ids.items)?;
-    write_u16_map(&mut enc, &ids.fluids)?;
+    enc.write_all(&raw)?;
     enc.finish()?;
     Ok(())
 }
 
-fn shape_key(boxes: &[BoundingBox]) -> Vec<[u64; 6]> {
-    boxes
-        .iter()
-        .map(|b| {
-            [
-                b.min.x.to_bits(),
-                b.min.y.to_bits(),
-                b.min.z.to_bits(),
-                b.max.x.to_bits(),
-                b.max.y.to_bits(),
-                b.max.z.to_bits(),
-            ]
+#[inline]
+fn hash_boxes(boxes: &[BoundingBox]) -> u64 {
+    let mut hasher = FxHasher::default();
+    hasher.write_usize(boxes.len());
+    for b in boxes {
+        hasher.write_u64(b.min.x.to_bits());
+        hasher.write_u64(b.min.y.to_bits());
+        hasher.write_u64(b.min.z.to_bits());
+        hasher.write_u64(b.max.x.to_bits());
+        hasher.write_u64(b.max.y.to_bits());
+        hasher.write_u64(b.max.z.to_bits());
+    }
+    hasher.finish()
+}
+
+#[inline]
+fn boxes_bits_eq(a: &[BoundingBox], b: &[BoundingBox]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.min.x.to_bits() == y.min.x.to_bits()
+                && x.min.y.to_bits() == y.min.y.to_bits()
+                && x.min.z.to_bits() == y.min.z.to_bits()
+                && x.max.x.to_bits() == y.max.x.to_bits()
+                && x.max.y.to_bits() == y.max.y.to_bits()
+                && x.max.z.to_bits() == y.max.z.to_bits()
         })
-        .collect()
+}
+
+fn format_properties_json(props: &BTreeMap<String, String>) -> io::Result<String> {
+    if props.is_empty() {
+        return Ok("{}".to_owned());
+    }
+    let simple = props.iter().all(|(k, v)| {
+        k.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\')
+            && v.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\')
+    });
+    if !simple {
+        return serde_json::to_string(props).map_err(io::Error::other);
+    }
+    let cap = 2 + props
+        .iter()
+        .map(|(k, v)| k.len() + v.len() + 6)
+        .sum::<usize>();
+    let mut out = String::with_capacity(cap);
+    out.push('{');
+    for (idx, (k, v)) in props.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(k);
+        out.push_str("\":\"");
+        out.push_str(v);
+        out.push('"');
+    }
+    out.push('}');
+    Ok(out)
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
@@ -675,23 +892,44 @@ impl Registry {
         physics: impl Fn(&str) -> Option<BlockPhysics>,
     ) -> io::Result<Self> {
         let saved_ids = ids.len();
-        let state_count = definitions.iter().map(|block| block.states.len()).sum();
+        let state_count: usize = definitions.iter().map(|block| block.states.len()).sum();
+        let live_item_cap = definitions.len() + item_definitions.len();
+        if ids.blocks.is_empty() && !definitions.is_empty() {
+            ids.blocks.reserve(definitions.len(), 32);
+        }
+        if ids.states.is_empty() && state_count > 0 {
+            ids.states.reserve(state_count, 56);
+        }
+        if ids.items.is_empty() && live_item_cap > 0 {
+            ids.items.reserve(live_item_cap, 32);
+        }
         let mut registry = Self {
+            blocks: FxHashMap::with_capacity_and_hasher(definitions.len(), Default::default()),
+            names: FxHashMap::with_capacity_and_hasher(definitions.len(), Default::default()),
+            items: FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default()),
+            item_names: FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default()),
             state_slots: Vec::with_capacity(state_count),
             states: Vec::with_capacity(state_count),
             ..Self::default()
         };
-        let mut property_sets = HashSet::<Arc<BTreeMap<String, String>>>::new();
+        let mut property_sets = FxHashMap::<Arc<BTreeMap<String, String>>, Arc<str>>::default();
         // States share property maps, so each distinct map is serialized and deduplicated once.
-        let mut known_properties =
-            HashMap::<*const BTreeMap<String, String>, (String, Arc<_>)>::new();
-        let mut state_key = String::new();
+        let mut known_properties = FxHashMap::<
+            *const BTreeMap<String, String>,
+            (Arc<str>, Arc<BTreeMap<String, String>>),
+        >::default();
+        let mut state_key = String::with_capacity(128);
+        let mut state_numbers = FxHashSet::<u32>::default();
+        let mut outputs = Vec::<Option<u8>>::new();
+        let mut state_props = Vec::<Arc<BTreeMap<String, String>>>::new();
+        let scaff_first = Block::SCAFFOLDING.states[0].id;
+        let scaff_last = Block::SCAFFOLDING.states[Block::SCAFFOLDING.states.len() - 1].id;
         let mut block_ids = IdAllocator::new(&mut ids.blocks, BlockId::COUNT)?;
         let mut state_ids = IdAllocator::new(&mut ids.states, u32::from(BlockStateId::COUNT))?;
         let mut item_ids = IdAllocator::new(&mut ids.items, Item::VANILLA_COUNT)?;
         // Reserve only live items, in the original allocation order, so aliases can
         // refer to items registered later without reviving removed item identities.
-        let mut live_items = HashMap::new();
+        let mut live_items = FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default());
         for name in definitions
             .iter()
             .filter(|def| def.item_alias.is_none())
@@ -761,10 +999,17 @@ impl Registry {
                     .ok_or_else(|| invalid("unknown custom block item alias"))?,
             };
             let mut states = Vec::with_capacity(def.states.len());
-            let mut state_numbers = HashSet::with_capacity(def.states.len());
-            let outputs: Vec<_> = (0..def.states.len())
-                .map(|index| comparator_output(&def.name, index))
-                .collect();
+            let multi_state = def.states.len() > 1;
+            if multi_state {
+                state_numbers.clear();
+            }
+            outputs.clear();
+            outputs.extend((0..def.states.len()).map(|index| comparator_output(&def.name, index)));
+            state_props.clear();
+            state_props.reserve(def.states.len());
+            state_key.clear();
+            state_key.push_str(&def.name);
+            let name_len = state_key.len();
             for (state, output) in def.states.iter().zip(&outputs) {
                 if output.is_some_and(|strength| strength > 15) {
                     return Err(invalid("invalid comparator output"));
@@ -775,25 +1020,29 @@ impl Registry {
                 if let Some(replacement) = state.carrier_replacement {
                     Self::reserve_carrier(&mut registry.replacements, state.carrier, replacement)?;
                 }
-                let (suffix, _) = match known_properties.entry(Arc::as_ptr(&state.properties)) {
+                let (suffix, shared) = match known_properties.entry(Arc::as_ptr(&state.properties))
+                {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        let suffix =
-                            serde_json::to_string(&*state.properties).map_err(io::Error::other)?;
-                        let shared = if let Some(shared) = property_sets.get(&*state.properties) {
-                            Arc::clone(shared)
+                        let (suffix, shared) = if let Some((shared, suffix)) =
+                            property_sets.get_key_value(&state.properties)
+                        {
+                            (Arc::clone(suffix), Arc::clone(shared))
                         } else {
-                            property_sets.insert(Arc::clone(&state.properties));
-                            Arc::clone(&state.properties)
+                            let suffix: Arc<str> =
+                                Arc::from(format_properties_json(&state.properties)?);
+                            let shared = Arc::clone(&state.properties);
+                            property_sets.insert(Arc::clone(&shared), Arc::clone(&suffix));
+                            (suffix, shared)
                         };
                         entry.insert((suffix, shared))
                     }
                 };
-                state_key.clear();
-                state_key.push_str(&def.name);
+                state_props.push(Arc::clone(shared));
+                state_key.truncate(name_len);
                 state_key.push_str(suffix);
                 let raw = state_ids.reserve(&state_key)?;
-                if !state_numbers.insert(raw) {
+                if multi_state && !state_numbers.insert(raw) {
                     return Err(invalid("duplicate custom block state"));
                 }
                 let mut physical = state.physical.clone();
@@ -925,8 +1174,11 @@ impl Registry {
                         state.shape.is_empty(),
                     )
                 });
-            for ((state, definition), comparator_output) in
-                states.iter().zip(&def.states).zip(outputs)
+            for (((state, definition), &comparator_output), properties) in states
+                .iter()
+                .zip(&def.states)
+                .zip(&outputs)
+                .zip(state_props.drain(..))
             {
                 let idx = registry.states.len();
                 let raw = state.id.as_u32();
@@ -940,7 +1192,9 @@ impl Registry {
                 } else {
                     registry.state_indices.insert(raw, idx);
                 }
-                let shape = registry.intern_shape(&definition.shape);
+                let shape = registry.intern_shape_inner(&definition.shape, true);
+                let is_scaffolding =
+                    definition.physical.id >= scaff_first && definition.physical.id <= scaff_last;
                 registry.states.push(StateEntry {
                     state,
                     physical_state: definition.physical.id,
@@ -953,12 +1207,10 @@ impl Registry {
                     carrier: definition.carrier,
                     block_display_carrier: None,
                     logical_model: false,
-                    scaffolding: (definition.physical.id.to_block() == &Block::SCAFFOLDING)
+                    scaffolding: is_scaffolding
                         .then(|| ScaffoldingLikeProperties::from_state_id(definition.physical.id)),
                     pane,
-                    properties: Arc::clone(
-                        &known_properties[&Arc::as_ptr(&definition.properties)].1,
-                    ),
+                    properties,
                     entity,
                     lazy_entity: def.lazy_entity && entity.is_some() && native.is_none(),
                     shape,
@@ -1073,12 +1325,35 @@ impl Registry {
     }
 
     fn intern_shape(&mut self, boxes: &[BoundingBox]) -> Arc<[BoundingBox]> {
-        let key = shape_key(boxes);
-        if let Some(existing) = self.shape_pool.get(&key) {
-            return Arc::clone(existing);
+        self.intern_shape_inner(boxes, false)
+    }
+
+    fn intern_shape_inner(
+        &mut self,
+        boxes: &[BoundingBox],
+        include_collision: bool,
+    ) -> Arc<[BoundingBox]> {
+        if boxes.is_empty() {
+            return Arc::clone(&self.empty_shape);
+        }
+        let hash = hash_boxes(boxes);
+        let bucket = self.shape_pool.entry(hash).or_default();
+        if let Some((existing, counted)) = bucket
+            .iter_mut()
+            .find(|(existing, _)| boxes_bits_eq(existing, boxes))
+        {
+            let arc = Arc::clone(existing);
+            if include_collision && !*counted {
+                *counted = true;
+                self.extend_collision_padding(shape_padding(boxes.iter()));
+            }
+            return arc;
         }
         let arc: Arc<[BoundingBox]> = Arc::from(boxes);
-        self.shape_pool.insert(key, Arc::clone(&arc));
+        bucket.push((Arc::clone(&arc), include_collision));
+        if include_collision {
+            self.extend_collision_padding(shape_padding(boxes.iter()));
+        }
         arc
     }
 
@@ -1101,9 +1376,6 @@ impl Registry {
 
     /// Publish the completed registry once, before opening the worlds.
     pub fn install(mut self) -> io::Result<()> {
-        self.extend_collision_padding(shape_padding(
-            self.states.iter().flat_map(|entry| entry.shape.iter()),
-        ));
         // Release temporary shape deduplication index and excess table capacity once frozen.
         self.shape_pool.clear();
         self.shape_pool.shrink_to_fit();
@@ -1323,7 +1595,7 @@ impl Registry {
     }
 
     fn reserve_carrier(
-        replacements: &mut HashMap<BlockStateId, BlockStateId>,
+        replacements: &mut FxHashMap<BlockStateId, BlockStateId>,
         carrier: BlockStateId,
         replacement: BlockStateId,
     ) -> io::Result<()> {
@@ -1342,7 +1614,7 @@ impl Registry {
 }
 
 struct IdAllocator<'a, T> {
-    ids: &'a mut HashMap<String, T>,
+    ids: &'a mut CompactIdMap<T>,
     next: u64,
 }
 
@@ -1350,20 +1622,41 @@ impl<'a, T> IdAllocator<'a, T>
 where
     T: Copy + Ord + std::hash::Hash + Into<u64> + TryFrom<u64>,
 {
-    fn new(ids: &'a mut HashMap<String, T>, first: T) -> io::Result<Self> {
-        let mut used = std::collections::HashSet::with_capacity(ids.len());
-        let mut next = first.into();
-        for &id in ids.values() {
-            if id < first || id.into() == u64::from(u32::MAX) || !used.insert(id) {
+    fn new(ids: &'a mut CompactIdMap<T>, first: T) -> io::Result<Self> {
+        let first_u64 = first.into();
+        let mut next = first_u64;
+        for id in ids.values() {
+            let v = id.into();
+            if v < first_u64 || v == u64::from(u32::MAX) {
                 return Err(invalid("invalid or duplicate saved registry id"));
             }
-            next = next.max(id.into() + 1);
+            next = next.max(v + 1);
+        }
+        let span = next - first_u64;
+        if span <= 2_000_000 {
+            let mut seen = vec![0u64; (span as usize).div_ceil(64)];
+            for id in ids.values() {
+                let off = (id.into() - first_u64) as usize;
+                let word = &mut seen[off >> 6];
+                let bit = 1u64 << (off & 63);
+                if (*word & bit) != 0 {
+                    return Err(invalid("invalid or duplicate saved registry id"));
+                }
+                *word |= bit;
+            }
+        } else {
+            let mut used = FxHashSet::with_capacity_and_hasher(ids.len(), Default::default());
+            for id in ids.values() {
+                if !used.insert(id) {
+                    return Err(invalid("invalid or duplicate saved registry id"));
+                }
+            }
         }
         Ok(Self { ids, next })
     }
 
     fn reserve(&mut self, name: &str) -> io::Result<T> {
-        if let Some(&id) = self.ids.get(name) {
+        if let Some(id) = self.ids.get(name) {
             return Ok(id);
         }
         // The native ABI reserves u32::MAX for unloaded cells.
@@ -1371,7 +1664,7 @@ where
             return Err(invalid("custom registry is full"));
         }
         let id = T::try_from(self.next).map_err(|_| invalid("custom registry is full"))?;
-        self.ids.insert(name.to_owned(), id);
+        self.ids.insert(name, id);
         self.next += 1;
         Ok(id)
     }
@@ -1612,6 +1905,97 @@ impl BlockProperties for ContentProperties {
     }
     fn from_props(props: &[Property], block: &Block) -> Self {
         Self::from_state_id(from_properties(block, props).to_state_id(block), block)
+    }
+}
+
+#[cfg(test)]
+mod compact_registry_tests {
+    use super::*;
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[test]
+    fn compact_id_map_round_trips_binary_and_utf8() {
+        let mut map = IdMap::default();
+        map.blocks.insert("mod:alpha", 2000);
+        map.blocks.insert("mod:café_block", 2001);
+        map.blocks.insert("mod:café_stairs", 2002);
+        map.states.insert("mod:alpha{}", 30_000);
+        map.states.insert("mod:alpha{\"facing\":\"north\"}", 30_001);
+        map.states
+            .insert("mod:café_block{\"variant\":\"é\"}", 30_002);
+        map.items.insert("mod:item", 4000);
+        map.fluids.insert("mod:oil", 50);
+
+        let mut encoded = Vec::new();
+        write_id_map_compact(&mut encoded, &map).unwrap();
+        let payload = encoded.strip_prefix(&REGISTRY_COMPACT_MAGIC).unwrap();
+        let mut dec = flate2::read::ZlibDecoder::new(payload);
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut dec, &mut raw).unwrap();
+        let decoded = decode_id_map_binary(&raw).unwrap();
+
+        assert_eq!(decoded.blocks.get("mod:alpha"), Some(2000));
+        assert_eq!(decoded.blocks.get("mod:café_block"), Some(2001));
+        assert_eq!(decoded.blocks.get("mod:café_stairs"), Some(2002));
+        assert_eq!(decoded.states.get("mod:alpha{}"), Some(30_000));
+        assert_eq!(
+            decoded.states.get("mod:alpha{\"facing\":\"north\"}"),
+            Some(30_001)
+        );
+        assert_eq!(
+            decoded.states.get("mod:café_block{\"variant\":\"é\"}"),
+            Some(30_002)
+        );
+        assert_eq!(decoded.items.get("mod:item"), Some(4000));
+        assert_eq!(decoded.fluids.get("mod:oil"), Some(50));
+        assert_eq!(decoded.len(), map.len());
+    }
+
+    #[test]
+    fn compact_id_map_deserializes_legacy_json() {
+        let json = r#"{"blocks":{"m:a":2000},"states":{"m:a{}":30000},"items":{"m:a":4000}}"#;
+        let loaded: IdMap = serde_json::from_str(json).unwrap();
+        assert_eq!(loaded.blocks.get("m:a"), Some(2000));
+        assert_eq!(loaded.states.get("m:a{}"), Some(30_000));
+        assert_eq!(loaded.items.get("m:a"), Some(4000));
+        assert!(loaded.fluids.is_empty());
+    }
+
+    #[test]
+    fn format_properties_json_matches_serde_json() {
+        let empty = BTreeMap::new();
+        assert_eq!(
+            format_properties_json(&empty).unwrap(),
+            serde_json::to_string(&empty).unwrap()
+        );
+        let mut simple = BTreeMap::new();
+        simple.insert("facing".to_owned(), "north".to_owned());
+        simple.insert("waterlogged".to_owned(), "false".to_owned());
+        assert_eq!(
+            format_properties_json(&simple).unwrap(),
+            serde_json::to_string(&simple).unwrap()
+        );
+        let mut escaped = BTreeMap::new();
+        escaped.insert("quote\"key".to_owned(), "back\\slash\nval".to_owned());
+        assert_eq!(
+            format_properties_json(&escaped).unwrap(),
+            serde_json::to_string(&escaped).unwrap()
+        );
+    }
+
+    #[test]
+    fn intern_shape_deduplicates_empty_and_non_empty() {
+        let mut reg = Registry::default();
+        let e1 = reg.intern_shape(&[]);
+        let e2 = reg.intern_shape(&[]);
+        assert!(Arc::ptr_eq(&e1, &e2));
+        let b = [BoundingBox::new(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.5, 1.0),
+        )];
+        let s1 = reg.intern_shape(&b);
+        let s2 = reg.intern_shape(&b);
+        assert!(Arc::ptr_eq(&s1, &s2));
     }
 }
 
