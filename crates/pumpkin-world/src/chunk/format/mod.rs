@@ -32,6 +32,7 @@ use super::{
     post_processing::PostProcessing,
 };
 pub mod anvil;
+mod layered_light;
 pub mod linear;
 pub mod pump;
 pub mod pump_v2;
@@ -756,9 +757,7 @@ impl ChunkData {
     pub fn internal_to_bytes(&self) -> Bytes {
         use pumpkin_nbt::tag::NbtTag;
 
-        fn extract_light_ref(light: Option<&LightContainer>) -> Option<&[u8]> {
-            light.and_then(LightContainer::full_bytes)
-        }
+        let mut light_scratch = [0u8; LightContainer::ARRAY_SIZE];
 
         let is_light_correct = self
             .light_populated
@@ -885,14 +884,20 @@ impl ChunkData {
             section_comp.put_compound("biomes", b_comp);
 
             // block_light
-            if let Some(light_data) = extract_light_ref(light_lock.block_light.get(i)) {
-                let bytes: Box<[i8]> = light_data.iter().map(|&x| x as i8).collect();
+            if let Some(lc) = light_lock.block_light.get(i)
+                && lc.is_full()
+            {
+                lc.write_nibble_array(&mut light_scratch);
+                let bytes: Box<[i8]> = light_scratch.iter().map(|&x| x as i8).collect();
                 section_comp.put("BlockLight", NbtTag::ByteArray(bytes));
             }
 
             // sky_light
-            if let Some(light_data) = extract_light_ref(light_lock.sky_light.get(i)) {
-                let bytes: Box<[i8]> = light_data.iter().map(|&x| x as i8).collect();
+            if let Some(lc) = light_lock.sky_light.get(i)
+                && lc.is_full()
+            {
+                lc.write_nibble_array(&mut light_scratch);
+                let bytes: Box<[i8]> = light_scratch.iter().map(|&x| x as i8).collect();
                 section_comp.put("SkyLight", NbtTag::ByteArray(bytes));
             }
 
@@ -1084,14 +1089,8 @@ impl ChunkData {
             block_lock[i].write_pump_binary(&mut out);
             biome_lock[i].write_pump_binary(&mut out);
 
-            let bl = light_lock
-                .block_light
-                .get(i)
-                .and_then(LightContainer::full_bytes);
-            let sl = light_lock
-                .sky_light
-                .get(i)
-                .and_then(LightContainer::full_bytes);
+            let bl = light_lock.block_light.get(i).filter(|lc| lc.is_full());
+            let sl = light_lock.sky_light.get(i).filter(|lc| lc.is_full());
             let mut light_flags = 0u8;
             if bl.is_some() {
                 light_flags |= 1;
@@ -1100,11 +1099,14 @@ impl ChunkData {
                 light_flags |= 2;
             }
             out.put_u8(light_flags);
-            if let Some(data) = bl {
-                out.extend_from_slice(data);
+            let mut light_scratch = [0u8; LightContainer::ARRAY_SIZE];
+            if let Some(lc) = bl {
+                lc.write_nibble_array(&mut light_scratch);
+                out.extend_from_slice(&light_scratch);
             }
-            if let Some(data) = sl {
-                out.extend_from_slice(data);
+            if let Some(lc) = sl {
+                lc.write_nibble_array(&mut light_scratch);
+                out.extend_from_slice(&light_scratch);
             }
         }
 
@@ -1729,10 +1731,11 @@ pub struct ChunkSectionBlockStates {
 pub enum LightContainer {
     Empty(u8),
     Uniform(u8),
+    Layered(Box<[u8]>),
     Full(Box<[u8; Self::ARRAY_SIZE]>),
 }
 
-const _: () = assert!(std::mem::size_of::<LightContainer>() == 16);
+const _: () = assert!(std::mem::size_of::<LightContainer>() <= 24);
 
 static UNIFORM_LIGHT_BYTES: [[u8; LightContainer::ARRAY_SIZE]; 16] = {
     let mut levels = [[0; LightContainer::ARRAY_SIZE]; 16];
@@ -1765,6 +1768,9 @@ impl LightContainer {
         if let Some(level) = Self::uniform_level(&data) {
             return Self::Uniform(level);
         }
+        if let Some(layered) = layered_light::try_encode(&data) {
+            return Self::Layered(layered);
+        }
         match Box::<[u8; Self::ARRAY_SIZE]>::try_from(data) {
             Ok(boxed) => Self::Full(boxed),
             Err(data) => Self::from_bytes(&data),
@@ -1781,14 +1787,16 @@ impl LightContainer {
         if let Some(level) = Self::uniform_level(data) {
             return Self::Uniform(level);
         }
+        if let Some(layered) = layered_light::try_encode(data) {
+            return Self::Layered(layered);
+        }
         let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
         boxed.copy_from_slice(data);
         Self::Full(boxed)
     }
 
     fn uniform_level(data: &[u8]) -> Option<u8> {
-        let byte = data[0];
-        let level = byte & 15;
+        let level = data[0] & 15;
         let uniform = UNIFORM_LIGHT_BYTES[usize::from(level)].as_slice();
         (data == uniform).then_some(level)
     }
@@ -1809,39 +1817,67 @@ impl LightContainer {
         !matches!(self, Self::Empty(_))
     }
 
-    /// Returns the 2048-byte nibble slice for populated (`Uniform` or `Full`) containers,
-    /// or `None` for `Empty`.
-    #[inline]
-    #[must_use]
-    pub fn full_bytes(&self) -> Option<&[u8]> {
+    pub fn write_nibble_array(&self, out: &mut [u8; Self::ARRAY_SIZE]) {
         match self {
-            Self::Empty(_) => None,
-            Self::Uniform(level) => Some(&UNIFORM_LIGHT_BYTES[usize::from(*level)]),
-            Self::Full(data) => Some(data.as_slice()),
+            Self::Empty(level) | Self::Uniform(level) => {
+                out.copy_from_slice(&UNIFORM_LIGHT_BYTES[usize::from(*level)]);
+            }
+            Self::Layered(data) => layered_light::decode(data, out),
+            Self::Full(data) => out.copy_from_slice(data.as_slice()),
         }
     }
 
-    /// Reclaims a heap-allocated `Full` array when all nibbles have returned to a uniform level
-    /// (compacting all-zero back to `Empty(0)` so live light updates emit empty-mask bits).
-    pub fn compact_if_uniform(&mut self) {
-        if let Self::Full(data) = self
-            && let Some(level) = Self::uniform_level(data.as_slice())
-        {
-            if level == 0 {
-                *self = Self::Empty(0);
-            } else {
-                *self = Self::Uniform(level);
+    #[must_use]
+    pub fn to_nibble_vec(&self) -> Vec<u8> {
+        match self {
+            Self::Empty(level) | Self::Uniform(level) => {
+                vec![(*level << 4) | *level; Self::ARRAY_SIZE]
+            }
+            Self::Full(data) => data.to_vec(),
+            Self::Layered(data) => {
+                let mut buf = vec![0u8; Self::ARRAY_SIZE];
+                if let Ok(arr) = <&mut [u8; Self::ARRAY_SIZE]>::try_from(buf.as_mut_slice()) {
+                    layered_light::decode(data, arr);
+                }
+                buf
             }
         }
     }
 
-    /// Returns `true` if every nibble in this section is zero.
+    #[must_use]
+    pub fn has_intermediate_levels(&self) -> bool {
+        match self {
+            Self::Empty(val) | Self::Uniform(val) => *val != 0 && *val != 15,
+            Self::Full(data) => data.iter().any(|&b| b != 0x00 && b != 0xFF),
+            Self::Layered(data) => {
+                let mut buf = [0u8; Self::ARRAY_SIZE];
+                layered_light::decode(data, &mut buf);
+                buf.iter().any(|&b| b != 0x00 && b != 0xFF)
+            }
+        }
+    }
+
+    pub fn compact_if_uniform(&mut self) {
+        if let Self::Full(data) = self {
+            if let Some(level) = Self::uniform_level(data.as_slice()) {
+                *self = if level == 0 {
+                    Self::Empty(0)
+                } else {
+                    Self::Uniform(level)
+                };
+            } else if let Some(layered) = layered_light::try_encode(data.as_slice()) {
+                *self = Self::Layered(layered);
+            }
+        }
+    }
+
     #[inline]
     #[must_use]
     pub fn is_all_zero(&self) -> bool {
         match self {
             Self::Empty(0) | Self::Uniform(0) => true,
             Self::Empty(_) | Self::Uniform(_) => false,
+            Self::Layered(data) => data[..layered_light::HEADER_LEN].iter().all(|&b| b == 0),
             Self::Full(data) => data.iter().all(|&b| b == 0),
         }
     }
@@ -1851,14 +1887,12 @@ impl LightContainer {
         ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
     }
 
-    /// Returns `Some(level)` in O(1) when this container is known to hold a single uniform
-    /// light level (`Empty` or `Uniform`), or `None` for owned buffers.
     #[inline]
     #[must_use]
     pub const fn uniform_value(&self) -> Option<u8> {
         match self {
             Self::Empty(default) | Self::Uniform(default) => Some(*default),
-            Self::Full(_) => None,
+            Self::Layered(_) | Self::Full(_) => None,
         }
     }
 
@@ -1875,11 +1909,29 @@ impl LightContainer {
     }
 
     #[inline]
+    #[must_use]
+    pub fn get_by_index(&self, idx: usize) -> u8 {
+        match self {
+            Self::Empty(default) | Self::Uniform(default) => *default,
+            Self::Layered(data) => layered_light::get_nibble(data, idx),
+            Self::Full(data) => Self::get_nibble_raw(data, idx),
+        }
+    }
+
+    #[inline]
     pub fn as_full_mut(&mut self) -> &mut [u8; Self::ARRAY_SIZE] {
         match self {
             Self::Full(data) => data,
             Self::Empty(default) | Self::Uniform(default) => {
-                let boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
+                *self = Self::Full(Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]));
+                match self {
+                    Self::Full(data) => data,
+                    _ => unreachable!(),
+                }
+            }
+            Self::Layered(data) => {
+                let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
+                layered_light::decode(data, &mut boxed);
                 *self = Self::Full(boxed);
                 match self {
                     Self::Full(data) => data,
@@ -1892,39 +1944,27 @@ impl LightContainer {
     #[inline]
     #[must_use]
     pub fn get(&self, x: usize, y: usize, z: usize) -> u8 {
-        match self {
-            Self::Full(data) => {
-                let index = Self::index(x, y, z);
-                let byte_idx = index >> 1;
-                let byte = data[byte_idx];
-                (byte >> (4 * (index & 1))) & 0x0F
-            }
-            Self::Empty(default) | Self::Uniform(default) => *default,
-        }
+        self.get_by_index(Self::index(x, y, z))
     }
 
     #[inline]
     pub fn set(&mut self, x: usize, y: usize, z: usize, value: u8) {
+        let index = Self::index(x, y, z);
         match self {
-            Self::Full(data) => {
-                let index = Self::index(x, y, z);
-                let byte_idx = index >> 1;
-                let shift = 4 * (index & 1);
-                let mask = 0x0F << shift;
-                let byte = data[byte_idx];
-                let updated = (byte & !mask) | (value << shift);
-                if updated != byte {
-                    data[byte_idx] = updated;
+            Self::Full(data) => Self::set_nibble_raw(data, index, value),
+            Self::Layered(data) => {
+                if layered_light::get_nibble(data, index) == (value & 0x0F) {
+                    return;
                 }
+                let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
+                layered_light::decode(data, &mut boxed);
+                Self::set_nibble_raw(&mut boxed, index, value);
+                *self = Self::Full(boxed);
             }
             Self::Empty(default) | Self::Uniform(default) => {
-                if value != *default {
+                if (value & 0x0F) != *default {
                     let mut boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
-                    let index = Self::index(x, y, z);
-                    let byte_idx = index >> 1;
-                    let shift = 4 * (index & 1);
-                    let mask = 0x0F << shift;
-                    boxed[byte_idx] = (boxed[byte_idx] & !mask) | (value << shift);
+                    Self::set_nibble_raw(&mut boxed, index, value);
                     *self = Self::Full(boxed);
                 }
             }
@@ -1945,36 +1985,21 @@ impl LightContainer {
             return;
         }
         let target = value & 0x0F;
-        match self {
-            Self::Empty(default) | Self::Uniform(default) => {
-                if target == *default {
-                    return;
-                }
-                let mut boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
-                let lx = x & 15;
-                let lz = z & 15;
-                let shift = 4 * (lx & 1);
-                let mask = 0x0F << shift;
-                let val = target << shift;
-                let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
-                for _ in y_start..y_end {
-                    boxed[byte_idx] = (boxed[byte_idx] & !mask) | val;
-                    byte_idx += 128;
-                }
-                *self = Self::Full(boxed);
-            }
-            Self::Full(data) => {
-                let lx = x & 15;
-                let lz = z & 15;
-                let shift = 4 * (lx & 1);
-                let mask = 0x0F << shift;
-                let val = target << shift;
-                let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
-                for _ in y_start..y_end {
-                    data[byte_idx] = (data[byte_idx] & !mask) | val;
-                    byte_idx += 128;
-                }
-            }
+        if let Some(default) = self.uniform_value()
+            && target == default
+        {
+            return;
+        }
+        let data = self.as_full_mut();
+        let lx = x & 15;
+        let lz = z & 15;
+        let shift = 4 * (lx & 1);
+        let mask = 0x0F << shift;
+        let val = target << shift;
+        let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
+        for _ in y_start..y_end {
+            data[byte_idx] = (data[byte_idx] & !mask) | val;
+            byte_idx += 128;
         }
     }
 
@@ -1983,13 +2008,24 @@ impl LightContainer {
         *self = Self::new_filled(value);
     }
 
-    /// Collapses uniform owned buffers back to `Uniform(level)` to reclaim heap memory.
     #[inline]
-    pub fn compact(&mut self) {
+    /// Collapses a `Full` section to `Uniform` without paying layered-encoding cost.
+    /// Used between generation stages where neighbor chunks may still mutate light.
+    pub fn compact_uniform(&mut self) {
         if let Self::Full(bytes) = self
             && let Some(level) = Self::uniform_level(bytes.as_slice())
         {
             *self = Self::Uniform(level);
+        }
+    }
+
+    pub fn compact(&mut self) {
+        if let Self::Full(bytes) = self {
+            if let Some(level) = Self::uniform_level(bytes.as_slice()) {
+                *self = Self::Uniform(level);
+            } else if let Some(layered) = layered_light::try_encode(bytes.as_slice()) {
+                *self = Self::Layered(layered);
+            }
         }
     }
 }

@@ -812,10 +812,10 @@ impl Cache {
                 for c in &mut self.chunks {
                     if let Chunk::Proto(proto) = c {
                         for section in &mut proto.light.sky_light {
-                            section.compact();
+                            section.compact_uniform();
                         }
                         for section in &mut proto.light.block_light {
-                            section.compact();
+                            section.compact_uniform();
                         }
                     }
                 }

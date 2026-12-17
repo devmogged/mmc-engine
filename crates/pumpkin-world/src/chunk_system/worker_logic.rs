@@ -44,13 +44,14 @@ fn needs_relighting(chunk: &crate::chunk::ChunkData, config: LightingEngineConfi
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     // Scan for any complex lighting data
-    let has_complex_light = engine.sky_light.iter().any(|lc| match lc {
-        LightContainer::Full(data) => data.iter().any(|&b| b != 0x00 && b != 0xFF),
-        LightContainer::Empty(val) | LightContainer::Uniform(val) => *val != 0 && *val != 15,
-    }) || engine.block_light.iter().any(|lc| match lc {
-        LightContainer::Full(data) => data.iter().any(|&b| b != 0x00 && b != 0xFF),
-        LightContainer::Empty(val) | LightContainer::Uniform(val) => *val != 0 && *val != 15,
-    });
+    let has_complex_light = engine
+        .sky_light
+        .iter()
+        .any(LightContainer::has_intermediate_levels)
+        || engine
+            .block_light
+            .iter()
+            .any(LightContainer::has_intermediate_levels);
 
     // If it has complex light, we don't need to relight.
     !has_complex_light
