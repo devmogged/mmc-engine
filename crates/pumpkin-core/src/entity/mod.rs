@@ -8620,48 +8620,21 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let mut namespace_data = custom_data
-            .child_tags
-            .remove(namespace)
-            .and_then(|tag| match tag {
-                NbtTag::Compound(compound) => Some(compound),
-                _ => None,
-            })
-            .unwrap_or_default();
-
-        namespace_data.child_tags.insert(key.into(), value);
-        custom_data
-            .child_tags
-            .insert(namespace.into(), NbtTag::Compound(namespace_data));
-        self.host_tag.store(0, Ordering::Release);
-    }
-
-    pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<NbtTag> {
-        let custom_data = self
-            .custom_data_if_present()?
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        custom_data
-            .get(namespace)?
-            .extract_compound()?
-            .get(key)
-            .cloned()
-    }
-
-    pub fn remove_custom_data(&self, namespace: &str, key: &str) {
-        let _mutation = self.checkpoint_mutation();
-        let mut custom_data = self
-            .custom_data()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let Some(NbtTag::Compound(mut namespace_data)) = custom_data.child_tags.remove(namespace)
-        else {
-            return;
-        };
-
-        namespace_data.child_tags.remove(key);
-        if !namespace_data.is_empty() {
+        if let Some(tag) = custom_data.child_tags.get_mut(namespace) {
+            if let NbtTag::Compound(namespace_data) = tag {
+                if let Some(slot) = namespace_data.child_tags.get_mut(key) {
+                    *slot = value;
+                } else {
+                    namespace_data.child_tags.insert(key.into(), value);
+                }
+            } else {
+                let mut namespace_data = NbtCompound::new();
+                namespace_data.child_tags.insert(key.into(), value);
+                *tag = NbtTag::Compound(namespace_data);
+            }
+        } else {
+            let mut namespace_data = NbtCompound::new();
+            namespace_data.child_tags.insert(key.into(), value);
             custom_data
                 .child_tags
                 .insert(namespace.into(), NbtTag::Compound(namespace_data));
@@ -8669,8 +8642,122 @@ impl Entity {
         self.host_tag.store(0, Ordering::Release);
     }
 
+    /// Updates a custom-data byte array in place when its bytes differ from `bytes`.
+    /// Returns `true` if the stored bytes changed, or `false` if already identical.
+    pub fn set_custom_data_byte_array_if_changed(
+        &self,
+        namespace: &str,
+        key: &str,
+        bytes: &[u8],
+    ) -> bool {
+        if let Some(mutex) = self.custom_data_if_present() {
+            let custom_data = mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(NbtTag::ByteArray(existing)) = custom_data
+                .get(namespace)
+                .and_then(NbtTag::extract_compound)
+                .and_then(|ns| ns.get(key))
+                && existing.len() == bytes.len()
+                && existing.iter().zip(bytes).all(|(&a, &b)| a == b as i8)
+            {
+                return false;
+            }
+        }
+
+        let _mutation = self.checkpoint_mutation();
+        let mut custom_data = self
+            .custom_data()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let make_box = || -> Box<[i8]> {
+            bytes
+                .iter()
+                .map(|&b| b as i8)
+                .collect::<Vec<i8>>()
+                .into_boxed_slice()
+        };
+
+        if let Some(tag) = custom_data.child_tags.get_mut(namespace) {
+            if let NbtTag::Compound(namespace_data) = tag {
+                if let Some(slot) = namespace_data.child_tags.get_mut(key) {
+                    if let NbtTag::ByteArray(existing) = slot
+                        && existing.len() == bytes.len()
+                    {
+                        for (dst, &src) in existing.iter_mut().zip(bytes) {
+                            *dst = src as i8;
+                        }
+                    } else {
+                        *slot = NbtTag::ByteArray(make_box());
+                    }
+                } else {
+                    namespace_data
+                        .child_tags
+                        .insert(key.into(), NbtTag::ByteArray(make_box()));
+                }
+            } else {
+                let mut namespace_data = NbtCompound::new();
+                namespace_data
+                    .child_tags
+                    .insert(key.into(), NbtTag::ByteArray(make_box()));
+                *tag = NbtTag::Compound(namespace_data);
+            }
+        } else {
+            let mut namespace_data = NbtCompound::new();
+            namespace_data
+                .child_tags
+                .insert(key.into(), NbtTag::ByteArray(make_box()));
+            custom_data
+                .child_tags
+                .insert(namespace.into(), NbtTag::Compound(namespace_data));
+        }
+        self.host_tag.store(0, Ordering::Release);
+        true
+    }
+
+    pub fn with_custom_data<R>(
+        &self,
+        namespace: &str,
+        key: &str,
+        f: impl FnOnce(&NbtTag) -> R,
+    ) -> Option<R> {
+        let custom_data = self
+            .custom_data_if_present()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tag = custom_data.get(namespace)?.extract_compound()?.get(key)?;
+        Some(f(tag))
+    }
+
+    pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<NbtTag> {
+        self.with_custom_data(namespace, key, Clone::clone)
+    }
+
+    pub fn remove_custom_data(&self, namespace: &str, key: &str) {
+        let _mutation = self.checkpoint_mutation();
+        let Some(mutex) = self.custom_data_if_present() else {
+            return;
+        };
+        let mut custom_data = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let remove_ns = match custom_data.child_tags.get_mut(namespace) {
+            Some(NbtTag::Compound(namespace_data)) => {
+                namespace_data.child_tags.remove(key);
+                namespace_data.is_empty()
+            }
+            _ => return,
+        };
+        if remove_ns {
+            custom_data.child_tags.remove(namespace);
+        }
+        self.host_tag.store(0, Ordering::Release);
+    }
+
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> bool {
-        self.get_custom_data(namespace, key).is_some()
+        self.with_custom_data(namespace, key, |_| ()).is_some()
     }
 }
 

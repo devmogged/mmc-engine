@@ -330,13 +330,15 @@ impl UnsentBlockChanges {
     }
 }
 
-const CHUNK_LOOKUP_SLOTS: usize = 128;
+const CHUNK_LOOKUP_SLOTS: usize = 1024;
+const CHUNK_LOOKUP_WORDS: usize = CHUNK_LOOKUP_SLOTS / 64;
+type ChunkLookupSlot = Option<(Vector2<i32>, pumpkin_world::level::SyncChunk)>;
 
 struct ChunkLookupCache {
     world_ptr: usize,
     depth: u32,
-    occupied: u128,
-    slots: [Option<(Vector2<i32>, pumpkin_world::level::SyncChunk)>; CHUNK_LOOKUP_SLOTS],
+    occupied: [u64; CHUNK_LOOKUP_WORDS],
+    slots: Option<Box<[ChunkLookupSlot]>>,
 }
 
 impl ChunkLookupCache {
@@ -344,25 +346,30 @@ impl ChunkLookupCache {
         Self {
             world_ptr: 0,
             depth: 0,
-            occupied: 0,
-            slots: [const { None }; CHUNK_LOOKUP_SLOTS],
+            occupied: [0; CHUNK_LOOKUP_WORDS],
+            slots: None,
         }
     }
 
     #[inline]
     const fn slot_index(pos: Vector2<i32>) -> usize {
-        // Maps any 8x16 chunk window (128x256 blocks) collision-free into 128 slots.
-        (((pos.x & 7) << 4) | (pos.y & 15)) as usize
+        // Maps any 32x32 chunk window (512x512 blocks) collision-free into 1024 slots.
+        (((pos.x & 31) << 5) | (pos.y & 31)) as usize
     }
 
     fn clear_slots(&mut self) {
-        let mut mask = self.occupied;
-        while mask != 0 {
-            let idx = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            self.slots[idx] = None;
+        let Some(slots) = self.slots.as_mut() else {
+            return;
+        };
+        for (word_idx, word) in self.occupied.iter_mut().enumerate() {
+            let mut mask = *word;
+            while mask != 0 {
+                let bit = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                slots[(word_idx << 6) | bit] = None;
+            }
+            *word = 0;
         }
-        self.occupied = 0;
     }
 }
 
@@ -10472,15 +10479,20 @@ impl World {
                 return self.level.read_chunk_sync(chunk_coordinate, f);
             }
             let idx = ChunkLookupCache::slot_index(*chunk_coordinate);
-            let hit = cache.slots[idx]
+            let ChunkLookupCache {
+                occupied, slots, ..
+            } = &mut *cache;
+            let slots =
+                slots.get_or_insert_with(|| vec![None; CHUNK_LOOKUP_SLOTS].into_boxed_slice());
+            let hit = slots[idx]
                 .as_ref()
                 .is_some_and(|(p, _)| *p == *chunk_coordinate);
             if !hit {
                 let chunk = self.level.read_chunk_sync(chunk_coordinate, Arc::clone)?;
-                cache.slots[idx] = Some((*chunk_coordinate, chunk));
-                cache.occupied |= 1u128 << idx;
+                slots[idx] = Some((*chunk_coordinate, chunk));
+                occupied[idx >> 6] |= 1u64 << (idx & 63);
             }
-            cache.slots[idx].as_ref().map(|(_, chunk)| f(chunk))
+            slots[idx].as_ref().map(|(_, chunk)| f(chunk))
         })
     }
 

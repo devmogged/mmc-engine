@@ -47,6 +47,19 @@ pub struct Placement {
 
 pub trait Handler: Send + Sync {
     fn sources(&self, source: Source) -> Vec<Vector3<i32>>;
+
+    /// Writes up to [`MAX_SOURCES`] anchor positions into `out`, returning the count written
+    /// or `None` if the source chunk exceeds `MAX_SOURCES`.
+    fn sources_into(&self, source: Source, out: &mut [Vector3<i32>; MAX_SOURCES]) -> Option<usize> {
+        let anchors = self.sources(source);
+        let len = anchors.len();
+        if len > MAX_SOURCES {
+            return None;
+        }
+        out[..len].copy_from_slice(&anchors);
+        Some(len)
+    }
+
     fn generate(&self, region: &mut Region<'_>, placement: Placement);
 }
 
@@ -299,12 +312,17 @@ pub(crate) fn replace_native_state(
     true
 }
 
+#[inline]
+fn feature_id_salt(id: &str) -> u64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
 /// Stable independent random stream; adding or reordering features never shifts
 /// a previously registered feature's stream or any vanilla decoration seed.
-fn feature_seed(world_seed: u64, id: &str, x: i32, z: i32) -> u64 {
-    let salt = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-    });
+#[inline]
+const fn feature_seed_with_salt(world_seed: u64, salt: u64, x: i32, z: i32) -> u64 {
     let mut seed = world_seed ^ salt ^ ((x as u32 as u64) << 32 | z as u32 as u64);
     seed = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     seed = (seed ^ (seed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -389,22 +407,23 @@ fn run_features(
             continue;
         }
         let chunk_radius = i32::from(feature.radius.div_ceil(16));
-        let target_seed = feature_seed(world_seed, &feature.id, cx, cz);
+        let id_salt = feature_id_salt(&feature.id);
+        let target_seed = feature_seed_with_salt(world_seed, id_salt, cx, cz);
+        let mut anchor_buf = [Vector3::new(0, 0, 0); MAX_SOURCES];
         for sx in cx - chunk_radius..=cx + chunk_radius {
             for sz in cz - chunk_radius..=cz + chunk_radius {
                 let source = Source {
                     world_seed,
-                    seed: feature_seed(world_seed, &feature.id, sx, sz),
+                    seed: feature_seed_with_salt(world_seed, id_salt, sx, sz),
                     chunk_x: sx,
                     chunk_z: sz,
                     bottom_y,
                     top_y,
                 };
-                let anchors = feature.handler.sources(source);
-                if anchors.len() > MAX_SOURCES {
+                let Some(anchor_len) = feature.handler.sources_into(source, &mut anchor_buf) else {
                     continue;
-                }
-                for anchor in anchors {
+                };
+                for &anchor in &anchor_buf[..anchor_len] {
                     if anchor.x >> 4 != sx
                         || anchor.z >> 4 != sz
                         || !(bottom_y..top_y).contains(&anchor.y)

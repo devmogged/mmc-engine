@@ -2066,9 +2066,10 @@ impl EntityTracker {
         player: &Player,
         mut f: F,
     ) {
-        for entry in &self.entity_map {
-            if entry.value().is_seen_by(&player.gameprofile.id) {
-                f(&entry.value().entity);
+        let entities = self.snapshot();
+        for tracked in entities.iter() {
+            if tracked.is_seen_by(&player.gameprofile.id) {
+                f(&tracked.entity);
             }
         }
     }
@@ -2100,9 +2101,10 @@ impl EntityTracker {
     /// Must only be called after the player's own `CLogin` packet has been sent.
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
         let entity_id = player_arc.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id {
-                entry.value().update_player(player_arc, world);
+        let entities = self.snapshot();
+        for tracked in entities.iter() {
+            if tracked.entity_id != entity_id {
+                tracked.update_player(player_arc, world);
             }
         }
     }
@@ -2120,10 +2122,11 @@ impl EntityTracker {
     /// Vanilla `PlayerList.respawn` recreates the player -> forget and re-pair it as a viewer.
     pub fn repair_respawned_player(&self, player: &Arc<Player>, world: &World) {
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id {
-                entry.value().forget_player(player);
-                entry.value().update_player(player, world);
+        let entities = self.snapshot();
+        for tracked in entities.iter() {
+            if tracked.entity_id != entity_id {
+                tracked.forget_player(player);
+                tracked.update_player(player, world);
             }
         }
     }
@@ -2138,13 +2141,33 @@ impl EntityTracker {
         if chunks.is_empty() {
             return;
         }
-        let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id
-                && chunks.contains(&entry.value().entity.get_entity().chunk_pos.load())
-            {
-                entry.value().update_player(player, world);
+        let entities = self.snapshot();
+        if let [only] = chunks {
+            let target = *only;
+            for tracked in entities.iter() {
+                if tracked.entity_id != entity_id
+                    && tracked.entity.get_entity().chunk_pos.load() == target
+                {
+                    tracked.update_player(player, world);
+                }
+            }
+        } else if chunks.len() <= 16 {
+            for tracked in entities.iter() {
+                if tracked.entity_id != entity_id
+                    && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
+                {
+                    tracked.update_player(player, world);
+                }
+            }
+        } else {
+            let chunk_set: FxHashSet<_> = chunks.iter().copied().collect();
+            for tracked in entities.iter() {
+                if tracked.entity_id != entity_id
+                    && chunk_set.contains(&tracked.entity.get_entity().chunk_pos.load())
+                {
+                    tracked.update_player(player, world);
+                }
             }
         }
     }
@@ -2152,8 +2175,9 @@ impl EntityTracker {
     pub fn remove_entity(&self, entity: &dyn EntityBase, world: &World) {
         let entity_id = entity.get_entity().entity_id;
         if let Some(player) = entity.get_player() {
-            for entry in &self.entity_map {
-                entry.value().remove_player(player);
+            let entities = self.snapshot();
+            for tracked in entities.iter() {
+                tracked.remove_player(player);
             }
         }
 

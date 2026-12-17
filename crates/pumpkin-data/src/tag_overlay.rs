@@ -17,36 +17,31 @@ const _: () = assert!(REGISTRY_KEY_COUNT <= 32, "RegistryKey bitmask fits in u32
 
 type BlockTags = HashMap<String, Vec<u16>>;
 
-const TAG_BLOOM_WORDS: usize = 32;
-const TAG_BLOOM_MASK: usize = TAG_BLOOM_WORDS * 64 - 1;
-
 #[inline]
-fn tag_bloom_bits(tag: &str) -> (usize, u64, usize, u64) {
+fn tag_id_bloom_mask(tag: &str) -> u64 {
     let mut hasher = FxHasher::default();
     tag.hash(&mut hasher);
     let h = hasher.finish();
-    let b1 = (h as usize) & TAG_BLOOM_MASK;
-    let b2 = (((h >> 32) ^ (h >> 16)) as usize) & TAG_BLOOM_MASK;
-    (b1 >> 6, 1u64 << (b1 & 63), b2 >> 6, 1u64 << (b2 & 63))
+    (1u64 << (h & 63)) | (1u64 << (((h >> 32) ^ (h >> 16)) & 63))
 }
 
 struct KeyTagIndex {
     tags: FxHashMap<Box<str>, Box<[u16]>>,
-    /// Bit `id` is set iff `id` appears in at least one tag for this `RegistryKey`.
-    id_bits: Box<[u64]>,
-    /// 2048-bit Bloom filter over tag names in `tags`.
-    tag_bloom: [u64; TAG_BLOOM_WORDS],
+    /// Per-ID 64-bit Bloom filter of the tags containing `id` (`0` if `id` is in no overlay tag).
+    id_tag_bloom: Box<[u64]>,
 }
 
 impl KeyTagIndex {
     #[inline]
     fn contains(&self, id: u16, tag: &str) -> bool {
-        let word = (id as usize) >> 6;
-        if word >= self.id_bits.len() || (self.id_bits[word] & (1u64 << (id & 63))) == 0 {
+        let Some(&bloom) = self.id_tag_bloom.get(usize::from(id)) else {
+            return false;
+        };
+        if bloom == 0 {
             return false;
         }
-        let (w1, m1, w2, m2) = tag_bloom_bits(tag);
-        if (self.tag_bloom[w1] & m1) == 0 || (self.tag_bloom[w2] & m2) == 0 {
+        let mask = tag_id_bloom_mask(tag);
+        if (bloom & mask) != mask {
             return false;
         }
         self.tags
@@ -272,31 +267,27 @@ fn invert_memberships(
         let mut map: FxHashMap<Box<str>, Box<[u16]>> =
             FxHashMap::with_capacity_and_hasher(bucket.len(), Default::default());
         let mut max_id: Option<u16> = None;
-        let mut tag_bloom = [0u64; TAG_BLOOM_WORDS];
         for (tag, mut ids) in bucket {
             ids.sort_unstable();
             ids.dedup();
             if let Some(&last) = ids.last() {
                 max_id = Some(max_id.map_or(last, |m| m.max(last)));
             }
-            let (w1, m1, w2, m2) = tag_bloom_bits(&tag);
-            tag_bloom[w1] |= m1;
-            tag_bloom[w2] |= m2;
             map.insert(tag.into_boxed_str(), ids.into_boxed_slice());
         }
-        let mut id_bits = match max_id {
-            Some(m) => vec![0u64; (usize::from(m) >> 6) + 1].into_boxed_slice(),
+        let mut id_tag_bloom = match max_id {
+            Some(m) => vec![0u64; usize::from(m) + 1].into_boxed_slice(),
             None => Box::new([]),
         };
-        for ids in map.values() {
+        for (tag, ids) in &map {
+            let mask = tag_id_bloom_mask(tag);
             for &id in ids {
-                id_bits[(id as usize) >> 6] |= 1u64 << (id & 63);
+                id_tag_bloom[usize::from(id)] |= mask;
             }
         }
         out.push(KeyTagIndex {
             tags: map,
-            id_bits,
-            tag_bloom,
+            id_tag_bloom,
         });
     }
     (out.into_boxed_slice(), mask)

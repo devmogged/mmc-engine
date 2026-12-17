@@ -637,7 +637,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             }));
         }
 
-        let mut indices = Box::new([[[0u8; DIM]; DIM]; DIM]);
+        let mut indices = [[[0u8; DIM]; DIM]; DIM];
         indices[diff_y][diff_z][diff_x] = 1;
         let mut dense_cube: Option<Box<[[[V; DIM]; DIM]; DIM]>> = None;
         let mut last_val = second;
@@ -728,7 +728,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     }
                     PaletteStorage::Packed4(nibbles)
                 } else {
-                    PaletteStorage::Indexed(indices)
+                    PaletteStorage::Indexed(Box::new(indices))
                 }
             },
             PaletteStorage::Dense,

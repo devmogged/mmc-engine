@@ -433,10 +433,10 @@ impl PlayerAdvancement {
             root,
             self,
             &mut |player_advancement, node| {
-                player_advancement
-                    .progress
-                    .get_mut_or_start_progress(node.value)
-                    .is_done()
+                player_advancement.progress.map.get(node.value).map_or_else(
+                    || node.value.requirements.is_empty(),
+                    AdvancementProgress::is_done,
+                )
             },
             &mut move |player_advancement, node, should_be_visible| {
                 let advancement = node.value;

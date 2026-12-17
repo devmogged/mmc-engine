@@ -262,6 +262,18 @@ impl RangeModel {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn rescale(&mut self, ctx: usize) {
+        let a = self.arity(ctx);
+        let mut sum = 0u16;
+        for slot in self.freqs[ctx].iter_mut().take(a) {
+            *slot = (*slot + 1) >> 1;
+            sum += *slot;
+        }
+        self.totals[ctx] = sum;
+    }
+
     #[inline]
     fn update(&mut self, ctx: usize, sym: usize) {
         let (inc, limit) = if self.v2 {
@@ -272,13 +284,7 @@ impl RangeModel {
         self.freqs[ctx][sym] += inc;
         self.totals[ctx] += inc;
         if self.totals[ctx] > limit {
-            let a = self.arity(ctx);
-            let mut sum = 0u16;
-            for slot in self.freqs[ctx].iter_mut().take(a) {
-                *slot = (*slot + 1) >> 1;
-                sum += *slot;
-            }
-            self.totals[ctx] = sum;
+            self.rescale(ctx);
         }
     }
 }
@@ -326,7 +332,8 @@ impl RangeEncoder {
         }
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn shift_low(&mut self) {
         let high = (self.low >> 32) as u8;
         let low32 = self.low as u32;
@@ -346,6 +353,18 @@ impl RangeEncoder {
             self.cache_size += 1;
         }
         self.low = u64::from(low32 << 8);
+    }
+
+    #[inline]
+    fn encode_zero(&mut self, ctx: usize) {
+        let tot = u32::from(self.model.totals[ctx]);
+        let step = div_range_by_total(self.range, tot);
+        self.range = u32::from(self.model.freqs[ctx][0]) * step;
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+        self.model.update(ctx, 0);
     }
 
     #[inline]
@@ -944,7 +963,17 @@ impl ColumnEncoder {
             self.encode_block_indices_v2(vals, palette_len);
             return;
         }
-        let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+        let mut mtf_stack = [0u16; 256];
+        let mut mtf_heap: Vec<u16>;
+        let mtf: &mut [u16] = if palette_len <= 256 {
+            for (idx, slot) in mtf_stack[..palette_len].iter_mut().enumerate() {
+                *slot = idx as u16;
+            }
+            &mut mtf_stack[..palette_len]
+        } else {
+            mtf_heap = (0..palette_len as u16).collect();
+            &mut mtf_heap
+        };
         let mut is_lit = [0u8; 4096];
         let mut run = 0u32;
         let mut prev_rank_nz = 0usize;
@@ -1036,7 +1065,11 @@ impl ColumnEncoder {
                     (c, 3)
                 }
             };
-            rc.encode(ctx, sym);
+            if sym == 0 {
+                rc.encode_zero(ctx);
+            } else {
+                rc.encode(ctx, sym);
+            }
             if is_lit[i] != 0 {
                 let target = vals[i];
                 let mut rank = 0usize;
@@ -1198,7 +1231,11 @@ impl ColumnEncoder {
                     (56 + sub, 3)
                 }
             };
-            rc.encode(ctx, sym);
+            if sym == 0 {
+                rc.encode_zero(ctx);
+            } else {
+                rc.encode(ctx, sym);
+            }
             if is_lit[i] != 0 {
                 let mut cands = [0u16; 8];
                 let mut nc = 0usize;
