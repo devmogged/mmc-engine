@@ -1062,25 +1062,65 @@ impl Level {
                 .iter()
                 .map(|p| *p)
                 .collect();
-            for pos in scheduled_chunk_pos {
-                if let Some(chunk) = self.loaded_chunks.get(&pos) {
-                    let chunk = chunk.value();
-                    let mut block = chunk.block_ticks.step_tick();
-                    let mut fluid = chunk.fluid_ticks.step_tick();
-                    let pending = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
-                    if pending || !block.is_empty() || !fluid.is_empty() {
-                        // The remaining delays and the removal of dispatched ticks are save data.
-                        chunk.mark_dirty(true);
-                    }
+            if scheduled_chunk_pos.len() >= 128 {
+                use rayon::prelude::{ParallelIterator, ParallelSlice};
+                let batches: Vec<_> = scheduled_chunk_pos
+                    .par_chunks(64)
+                    .map(|slice| {
+                        let mut local_block = Vec::new();
+                        let mut local_fluid = Vec::new();
+                        let mut to_remove = Vec::new();
+                        for &pos in slice {
+                            if let Some(chunk) = self.loaded_chunks.get(&pos) {
+                                let chunk = chunk.value();
+                                let mut block = chunk.block_ticks.step_tick();
+                                let mut fluid = chunk.fluid_ticks.step_tick();
+                                let pending =
+                                    chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
+                                if pending || !block.is_empty() || !fluid.is_empty() {
+                                    chunk.mark_dirty(true);
+                                }
+                                local_block.append(&mut block);
+                                local_fluid.append(&mut fluid);
+                                if !pending {
+                                    to_remove.push(pos);
+                                }
+                            } else {
+                                to_remove.push(pos);
+                            }
+                        }
+                        (local_block, local_fluid, to_remove)
+                    })
+                    .collect();
+                for (mut block, mut fluid, to_remove) in batches {
                     ticks.block_ticks.append(&mut block);
                     ticks.fluid_ticks.append(&mut fluid);
-
-                    // Remove from set if it no longer has ticks
-                    if !pending {
+                    for pos in to_remove {
                         self.chunks_with_scheduled_ticks.remove(&pos);
                     }
-                } else {
-                    self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+                }
+            } else {
+                for pos in scheduled_chunk_pos {
+                    if let Some(chunk) = self.loaded_chunks.get(&pos) {
+                        let chunk = chunk.value();
+                        let mut block = chunk.block_ticks.step_tick();
+                        let mut fluid = chunk.fluid_ticks.step_tick();
+                        let pending =
+                            chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
+                        if pending || !block.is_empty() || !fluid.is_empty() {
+                            // The remaining delays and the removal of dispatched ticks are save data.
+                            chunk.mark_dirty(true);
+                        }
+                        ticks.block_ticks.append(&mut block);
+                        ticks.fluid_ticks.append(&mut fluid);
+
+                        // Remove from set if it no longer has ticks
+                        if !pending {
+                            self.chunks_with_scheduled_ticks.remove(&pos);
+                        }
+                    } else {
+                        self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+                    }
                 }
             }
 

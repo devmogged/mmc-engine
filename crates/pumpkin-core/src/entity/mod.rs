@@ -2058,6 +2058,8 @@ pub struct Entity {
     /// Whether this sleeping entity also requires player proximity checks (XP orbs).
     /// Index in `World`'s current `entities` snapshot while sleeping, or `u32::MAX`.
     pub(crate) sleep_idx: std::sync::atomic::AtomicU32,
+    /// Generic 32-bit embedder metadata cache slot (`0` = uncached; reset on `custom_data` writes).
+    host_tag: std::sync::atomic::AtomicU32,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2292,7 +2294,21 @@ impl Entity {
         &self.cold_or_init().custom_data
     }
 
+    /// Returns the embedder's cached 32-bit metadata tag (`0` when unset or invalidated).
+    #[inline]
+    #[must_use]
+    pub fn host_tag(&self) -> u32 {
+        self.host_tag.load(Ordering::Acquire)
+    }
+
+    /// Stores an embedder metadata cache tag (`0` clears the cache).
+    #[inline]
+    pub fn set_host_tag(&self, tag: u32) {
+        self.host_tag.store(tag, Ordering::Release);
+    }
+
     fn replace_custom_data(&self, persisted: NbtCompound) {
+        self.host_tag.store(0, Ordering::Release);
         if !persisted.is_empty() {
             *self
                 .custom_data()
@@ -2494,6 +2510,7 @@ impl Entity {
             sleep_start_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_wake_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_idx: std::sync::atomic::AtomicU32::new(u32::MAX),
+            host_tag: std::sync::atomic::AtomicU32::new(0),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
             invisible: AtomicBool::new(false),
@@ -3556,6 +3573,91 @@ impl Entity {
     }
 
     #[expect(clippy::float_cmp)]
+    fn try_stationary_ground_collision(
+        &self,
+        world: &World,
+        bounding_box: &BoundingBox,
+        movement: Vector3<f64>,
+        caller: &dyn EntityBase,
+        entity_colliders: &[BoundingBox],
+    ) -> Option<Collision> {
+        if movement.x != 0.0
+            || movement.z != 0.0
+            || movement.y >= 0.0
+            || !entity_colliders.is_empty()
+            || self.pass_through_block.load().is_some()
+            || caller.ignored_block_collisions().is_some()
+        {
+            return None;
+        }
+        let floor_y = (bounding_box.min.y - 1.0e-7).floor() as i32;
+        if (f64::from(floor_y + 1) - bounding_box.min.y).abs() > 1.0e-7
+            || !world.is_in_build_limit(BlockPos::new(0, floor_y, 0))
+        {
+            return None;
+        }
+        let min_x = (bounding_box.min.x + 1.0e-7).floor() as i32;
+        let max_x = (bounding_box.max.x - 1.0e-7).floor() as i32;
+        let min_z = (bounding_box.min.z + 1.0e-7).floor() as i32;
+        let max_z = (bounding_box.max.z - 1.0e-7).floor() as i32;
+        if min_x > max_x || min_z > max_z || (max_x - min_x) > 2 || (max_z - min_z) > 2 {
+            return None;
+        }
+        let pos = self.pos.load();
+        let mut best: Option<(f64, BlockPos)> = None;
+        for bx in min_x..=max_x {
+            for bz in min_z..=max_z {
+                let bp = BlockPos::new(bx, floor_y, bz);
+                let state_id = world.get_block_state_id(&bp);
+                if state_id == Block::AIR.default_state.id {
+                    continue;
+                }
+                if !state_id.is_vanilla() {
+                    return None;
+                }
+                let state = BlockState::from_id(state_id);
+                if state.is_air() {
+                    continue;
+                }
+                if !state.is_full_cube()
+                    || state.is_liquid()
+                    || Block::from_state_id(state_id) == &Block::POWDER_SNOW
+                {
+                    return None;
+                }
+                let mut shapes = state.get_block_collision_shapes();
+                let is_unit_cube = shapes.next().is_some_and(|s| {
+                    s.min.x == 0.0
+                        && s.min.y == 0.0
+                        && s.min.z == 0.0
+                        && s.max.x == 1.0
+                        && s.max.y == 1.0
+                        && s.max.z == 1.0
+                }) && shapes.next().is_none();
+                if !is_unit_cube {
+                    return None;
+                }
+                let distance = bp.to_centered_f64().squared_distance_to_vec(&pos);
+                let better = best.is_none_or(|(best_distance, best_pos)| {
+                    distance < best_distance
+                        || (distance == best_distance
+                            && (best_pos.0.y, best_pos.0.z, best_pos.0.x)
+                                < (bp.0.y, bp.0.z, bp.0.x))
+                });
+                if better {
+                    best = Some((distance, bp));
+                }
+            }
+        }
+        best.map(|(_, bp)| Collision {
+            movement: Vector3::new(0.0, 0.0, 0.0),
+            supporting: Some(bp),
+            horizontal: false,
+            vertical: true,
+        })
+    }
+
+    #[expect(clippy::float_cmp)]
     pub(crate) fn collide_with_entities(
         &self,
         movement: Vector3<f64>,
@@ -3563,11 +3665,20 @@ impl Entity {
         entity_colliders: &[BoundingBox],
     ) -> Collision {
         let bounding_box = self.bounding_box.load();
+        let world = self.world.load();
 
-        let (mut collisions, block_positions) = self
-            .world
-            .load()
-            .get_block_collisions(bounding_box.stretch(movement), caller);
+        if let Some(collision) = self.try_stationary_ground_collision(
+            &world,
+            &bounding_box,
+            movement,
+            caller,
+            entity_colliders,
+        ) {
+            return collision;
+        }
+
+        let (mut collisions, block_positions) =
+            world.get_block_collisions(bounding_box.stretch(movement), caller);
 
         collisions.extend(entity_colliders.iter().copied());
 
@@ -3886,12 +3997,9 @@ impl Entity {
 
         let mut suffocating = false;
         let world = self.world.load();
-
-        for pos in BlockPos::iterate(min, max) {
-            let (block, state) = world.get_block_and_state(&pos);
-            if state.is_air() {
-                continue;
-            }
+        let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
+            let block = Block::from_state_id(state_id);
+            let state = BlockState::from_id(state_id);
 
             let check_suffocation = !suffocating
                 && state.is_suffocating()
@@ -3931,6 +4039,25 @@ impl Entity {
                         &server_arc,
                     );
                 }
+            }
+        };
+
+        if let Some(Some((blocks, count))) =
+            world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
+                state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
+            })
+        {
+            for &(pos, state_id) in &blocks[..count] {
+                handle_block(pos, state_id);
+            }
+        } else {
+            for pos in BlockPos::iterate(min, max) {
+                let state_id = world.get_block_state_id(&pos);
+                if state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
+                {
+                    continue;
+                }
+                handle_block(pos, state_id);
             }
         }
 
@@ -4101,7 +4228,7 @@ impl Entity {
         reason = "mirrors vanilla updateFluidInteraction in one body"
     )]
     fn update_fluid_interaction(&self, caller: &dyn EntityBase) -> TouchedFluids {
-        let is_pushed = caller.is_pushed_by_fluids();
+        let mut is_pushed: Option<bool> = None;
         let mut touched = TouchedFluids::default();
 
         let mut fluid_push = [Vector3::default(), Vector3::default()];
@@ -4150,7 +4277,8 @@ impl Entity {
                     in_fluid[i] = true;
                 }
 
-                if !is_pushed || !can_push {
+                let pushed = *is_pushed.get_or_insert_with(|| caller.is_pushed_by_fluids());
+                if !pushed || !can_push {
                     touched.insert(fluid.to_flowing());
                     return;
                 }
@@ -6577,6 +6705,7 @@ impl Entity {
             if !commit(&mut data, holder) {
                 return false;
             }
+            self.host_tag.store(0, Ordering::Release);
             current.take()
         };
         self.publish_leash_removal(old_holder)
@@ -8504,6 +8633,7 @@ impl Entity {
         custom_data
             .child_tags
             .insert(namespace.into(), NbtTag::Compound(namespace_data));
+        self.host_tag.store(0, Ordering::Release);
     }
 
     pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<NbtTag> {
@@ -8536,6 +8666,7 @@ impl Entity {
                 .child_tags
                 .insert(namespace.into(), NbtTag::Compound(namespace_data));
         }
+        self.host_tag.store(0, Ordering::Release);
     }
 
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> bool {
