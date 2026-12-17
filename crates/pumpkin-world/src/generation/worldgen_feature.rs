@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use pumpkin_data::{
@@ -43,7 +42,7 @@ use super::{
         random_block_state_match::RandomBlockStateMatchRuleTest, tag_match::TagMatchRuleTest,
     },
     worldgen_feature_loader::FeatureLoader,
-    worldgen_overrides::{read_json, resource_id},
+    worldgen_overrides::{WorldgenSource, read_json, resource_id},
     worldgen_placement::{BlockTags, block_tag, field, predicate, read, state},
 };
 
@@ -96,9 +95,9 @@ pub fn configured_feature_by_name(name: &str) -> Option<&'static ConfiguredFeatu
 }
 
 pub(super) struct FeatureFiles<'a> {
-    pub configured: &'a BTreeMap<String, PathBuf>,
-    pub placed: &'a BTreeMap<String, PathBuf>,
-    pub providers: &'a BTreeMap<String, PathBuf>,
+    pub configured: &'a BTreeMap<String, WorldgenSource>,
+    pub placed: &'a BTreeMap<String, WorldgenSource>,
+    pub providers: &'a BTreeMap<String, WorldgenSource>,
     pub block_tags: &'a BlockTags,
 }
 

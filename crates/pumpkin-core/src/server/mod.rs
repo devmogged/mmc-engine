@@ -371,8 +371,19 @@ impl Server {
                 .iter()
                 .position(|id| id == &pack.id || id == &pack.name)
         });
-        let mut worldgen =
-            WorldgenOverrides::from_packs(packs.iter().map(|pack| pack.root_path.as_path()));
+        let mut worldgen = WorldgenOverrides::default();
+        for pack in &packs {
+            if let Some(archive) = &pack.archive {
+                let files = archive
+                    .paths()
+                    .into_iter()
+                    .filter(|path| WorldgenOverrides::is_worldgen_path(path))
+                    .filter_map(|path| archive.read(&path).map(|bytes| (path, bytes)));
+                worldgen.add_virtual_files(files);
+            } else {
+                worldgen.add_pack_dir(&pack.root_path);
+            }
+        }
         let biomes = datapack_manager.get_dynamic_registry_entries("minecraft:worldgen/biome");
         worldgen.set_biome_tags(datapack_manager.worldgen_biome_tags(&biomes));
         let has_biome_overrides = worldgen.has_biome_generation_overrides();
