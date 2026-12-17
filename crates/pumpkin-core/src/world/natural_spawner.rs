@@ -619,7 +619,7 @@ impl LocalMobCapCalculator {
             ));
         }
         Self {
-            player_mob_counts: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
+            player_mob_counts: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 2),
             players: Some(active.into_boxed_slice()),
         }
     }
@@ -643,6 +643,9 @@ impl LocalMobCapCalculator {
                 if dist_sq < min_dst_sq {
                     min_dst_sq = dist_sq;
                     found = true;
+                    if min_dst_sq <= 576.0 {
+                        return Some(min_dst_sq);
+                    }
                 }
             }
         } else {
@@ -1544,7 +1547,7 @@ fn spawn_category_for_position_fast(
         let mut max = (rand_gen.random::<f32>() * 4.0).ceil() as i32;
         let mut group_size = 0;
         let mut group_data = None;
-        let group = NEXT_SPAWN_GROUP.fetch_add(1, Relaxed);
+        let mut group: Option<u64> = None;
         let mut group_claimed = false;
         let mut ll = 0;
 
@@ -1555,9 +1558,32 @@ fn spawn_category_for_position_fast(
             let xx = f64::from(x) + 0.5;
             let zz = f64::from(z) + 0.5;
 
-            let nearest_player_distance_sq = spawn_state
-                .local_mob_cap_calculator
-                .nearest_player_distance_sq(world, xx, f64::from(y_start), zz);
+            let origin_ok = spawn_origin.is_none_or(|(sx, sy, sz)| {
+                let dx = f64::from(sx - check_pos.0.x);
+                let dy = (f64::from(sy) + 0.5) - f64::from(check_pos.0.y);
+                let dz = f64::from(sz - check_pos.0.z);
+                dx * dx + dy * dy + dz * dz >= 576.0
+            });
+            let target_chunk = Vector2::new(get_section_cord(x), get_section_cord(z));
+            let chunk_ok = target_chunk == chunk_pos
+                || (border.contains_block(x, z)
+                    && active_chunks.map_or_else(
+                        || {
+                            world
+                                .active_chunks
+                                .read()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .contains(&target_chunk)
+                        },
+                        |active| active.contains(&target_chunk),
+                    ));
+            let nearest_player_distance_sq = if origin_ok && chunk_ok {
+                spawn_state
+                    .local_mob_cap_calculator
+                    .nearest_player_distance_sq(world, xx, f64::from(y_start), zz)
+            } else {
+                None
+            };
 
             if let Some(player_distance_sq) = nearest_player_distance_sq
                 && is_right_distance_fast(
@@ -1627,11 +1653,13 @@ fn spawn_category_for_position_fast(
                             .get_mob()
                             .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
                         world.spawn_entity_non_save(entity.clone());
+                        let group_id =
+                            *group.get_or_insert_with(|| NEXT_SPAWN_GROUP.fetch_add(1, Relaxed));
                         entry.spawned(
                             world,
                             entity.as_ref(),
                             EntitySpawnReason::Natural,
-                            group,
+                            group_id,
                             &mut group_claimed,
                         );
                         if cluster_size >= entity_type.limit_per_chunk {
