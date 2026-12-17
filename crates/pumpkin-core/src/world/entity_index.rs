@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::{
     Arc, Mutex, PoisonError, RwLock, Weak,
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -24,6 +25,10 @@ const CELL_SIZE: f64 = 16.0;
 // This limits index allocation, not entity size or query coverage.
 const MAX_ENTITY_CELLS: u64 = 64;
 const STORE_COMPACT_MIN_SLOTS: usize = 256;
+
+thread_local! {
+    static ENTITY_QUERY_SLOTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 #[derive(Default)]
 struct EntityStoreInner {
@@ -543,8 +548,17 @@ impl Index {
     fn insert(&mut self, slot: usize, range: Option<CellRange>) {
         if let Some(range) = range {
             for cell in range.cells() {
-                self.cells.entry(cell).or_default().push(slot);
+                let members = self.cells.entry(cell).or_default();
+                if members.last().is_some_and(|&last| last > slot) {
+                    let pos = members.partition_point(|&member| member < slot);
+                    members.insert(pos, slot);
+                } else {
+                    members.push(slot);
+                }
             }
+        } else if self.oversized.last().is_some_and(|&last| last > slot) {
+            let pos = self.oversized.partition_point(|&member| member < slot);
+            self.oversized.insert(pos, slot);
         } else {
             self.oversized.push(slot);
         }
@@ -741,54 +755,98 @@ impl Index {
         slots
     }
 
-    /// Slots in registry order whose type passes `matches` and whose bounds intersect `area`.
-    fn candidates(
+    /// Collects live entities whose type passes `matches` and whose bounds intersect `area`.
+    fn collect_matching(
         &self,
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
-    ) -> Vec<usize> {
-        let matches = |slot: &usize| matches(self.types[*slot]) && self.intersects(*slot, area);
+    ) -> Vec<Arc<dyn EntityBase>> {
         let Some(range) = CellRange::of(area) else {
-            return (0..self.entries.len())
-                .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
-                .collect();
+            let mut out = Vec::new();
+            for slot in 0..self.entries.len() {
+                if self.entries[slot].is_some()
+                    && matches(self.types[slot])
+                    && self.intersects(slot, area)
+                    && let Some(entity) = self.get(slot)
+                {
+                    out.push(entity);
+                }
+            }
+            return out;
         };
-        let mut slots = Vec::new();
-        if !self.oversized.is_empty() {
-            for &slot in &self.oversized {
-                if matches(&slot) {
-                    slots.push(slot);
-                }
-            }
-        }
+
         let cell_count = range.count();
-        if cell_count <= self.cells.len() as u64 {
-            for cell in range.cells() {
-                if let Some(members) = self.cells.get(&cell) {
-                    for &slot in members {
-                        if matches(&slot) {
-                            slots.push(slot);
+        if cell_count == 1 && self.oversized.is_empty() {
+            let mut out = Vec::new();
+            if let Some(cell) = range.cells().next()
+                && let Some(members) = self.cells.get(&cell)
+            {
+                for &slot in members {
+                    if matches(self.types[slot])
+                        && self.intersects(slot, area)
+                        && let Some(entity) = self.get(slot)
+                    {
+                        out.push(entity);
+                    }
+                }
+            }
+            return out;
+        }
+
+        let fill_and_collect = |slots: &mut Vec<usize>| -> Vec<Arc<dyn EntityBase>> {
+            slots.clear();
+            if !self.oversized.is_empty() {
+                for &slot in &self.oversized {
+                    if matches(self.types[slot]) && self.intersects(slot, area) {
+                        slots.push(slot);
+                    }
+                }
+            }
+            if cell_count <= self.cells.len() as u64 {
+                for cell in range.cells() {
+                    if let Some(members) = self.cells.get(&cell) {
+                        for &slot in members {
+                            if matches(self.types[slot]) && self.intersects(slot, area) {
+                                slots.push(slot);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (&cell, members) in &self.cells {
+                    if range.contains(cell) {
+                        for &slot in members {
+                            if matches(self.types[slot]) && self.intersects(slot, area) {
+                                slots.push(slot);
+                            }
                         }
                     }
                 }
             }
-        } else {
-            for (&cell, members) in &self.cells {
-                if range.contains(cell) {
-                    for &slot in members {
-                        if matches(&slot) {
-                            slots.push(slot);
-                        }
-                    }
+            if slots.len() > 1 {
+                // Keep the registry order, including entities spanning several cells.
+                slots.sort_unstable();
+                slots.dedup();
+            }
+            let mut out = Vec::with_capacity(slots.len());
+            for &slot in slots.iter() {
+                if let Some(entity) = self.get(slot) {
+                    out.push(entity);
                 }
             }
-        }
-        if slots.len() > 1 {
-            // Keep the registry order, including entities spanning several cells.
-            slots.sort_unstable();
-            slots.dedup();
-        }
-        slots
+            slots.clear();
+            out
+        };
+
+        ENTITY_QUERY_SLOTS.with(|scratch| {
+            scratch.try_borrow_mut().map_or_else(
+                |_| {
+                    let mut slots = Vec::new();
+                    fill_and_collect(&mut slots)
+                },
+                |mut slots| fill_and_collect(&mut slots),
+            )
+        })
     }
 }
 
@@ -1121,19 +1179,7 @@ impl EntityIndex {
         if store.is_empty() {
             return Vec::new();
         }
-        self.with_index(store, |index| {
-            let slots = index.candidates(&area, matches);
-            if slots.is_empty() {
-                return Vec::new();
-            }
-            let mut out = Vec::with_capacity(slots.len());
-            for slot in slots {
-                if let Some(entity) = index.get(slot) {
-                    out.push(entity);
-                }
-            }
-            out
-        })
+        self.with_index(store, |index| index.collect_matching(&area, matches))
     }
 
     pub fn query_types<F: Fn(&'static EntityType) -> bool>(

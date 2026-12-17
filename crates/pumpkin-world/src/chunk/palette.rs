@@ -1416,6 +1416,88 @@ impl BlockPalette {
         }
     }
 
+    /// Directly unpacks an indirect block palette (`2..=256` entries) and its 4,096 indices
+    /// without intermediate `Vec<i64>` bit-packing.
+    pub fn unpack_network_blocks(
+        &self,
+        palette_out: &mut Vec<u16>,
+        indices_out: &mut [u8; Self::VOLUME],
+    ) -> NetworkBlockUnpack {
+        match self {
+            Self::Homogeneous(registry_id) => {
+                NetworkBlockUnpack::Single(registry_id.vanilla_view().as_u16())
+            }
+            Self::Heterogeneous(data) => {
+                let len = data.entries.len();
+                let raw_bits_per_entry = encompassing_bits(len);
+                if len <= 1 || len > 256 || raw_bits_per_entry > BLOCK_NETWORK_MAX_MAP_BITS {
+                    return NetworkBlockUnpack::Fallback;
+                }
+                palette_out.clear();
+                palette_out.extend(data.entries.iter().map(|&(v, _)| v.vanilla_view().as_u16()));
+                match &data.storage {
+                    PaletteStorage::Indexed(indices) => {
+                        indices_out.copy_from_slice(indices.as_flattened().as_flattened());
+                    }
+                    PaletteStorage::Packed1(bits) => {
+                        for (dst, &byte) in indices_out
+                            .as_chunks_mut::<8>()
+                            .0
+                            .iter_mut()
+                            .zip(bits.iter())
+                        {
+                            dst[0] = byte & 1;
+                            dst[1] = (byte >> 1) & 1;
+                            dst[2] = (byte >> 2) & 1;
+                            dst[3] = (byte >> 3) & 1;
+                            dst[4] = (byte >> 4) & 1;
+                            dst[5] = (byte >> 5) & 1;
+                            dst[6] = (byte >> 6) & 1;
+                            dst[7] = (byte >> 7) & 1;
+                        }
+                    }
+                    PaletteStorage::Packed2(crumbs) => {
+                        for (dst, &byte) in indices_out
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(crumbs.iter())
+                        {
+                            dst[0] = byte & 0x03;
+                            dst[1] = (byte >> 2) & 0x03;
+                            dst[2] = (byte >> 4) & 0x03;
+                            dst[3] = (byte >> 6) & 0x03;
+                        }
+                    }
+                    PaletteStorage::Packed4(nibbles) => {
+                        for (dst, &byte) in indices_out
+                            .as_chunks_mut::<2>()
+                            .0
+                            .iter_mut()
+                            .zip(nibbles.iter())
+                        {
+                            dst[0] = byte & 0x0F;
+                            dst[1] = byte >> 4;
+                        }
+                    }
+                    PaletteStorage::Dense(cube) => {
+                        for (dst, &key) in indices_out
+                            .iter_mut()
+                            .zip(cube.as_flattened().as_flattened().iter())
+                        {
+                            *dst = data
+                                .entries
+                                .iter()
+                                .position(|&(x, _)| x == key)
+                                .unwrap_or(0) as u8;
+                        }
+                    }
+                }
+                NetworkBlockUnpack::Indirect
+            }
+        }
+    }
+
     #[must_use]
     pub fn convert_network(&self) -> NetworkSerialization<u16> {
         match self {
@@ -2082,6 +2164,13 @@ impl BiomePalette {
 /// Minecraft uses a "Palette" system to compress chunk data. Instead of sending a full
 /// 15-bit `BlockState` ID for every block, it sends a smaller index (e.g., 4 bits) that
 /// points to a value in these palettes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkBlockUnpack {
+    Single(u16),
+    Indirect,
+    Fallback,
+}
+
 pub enum NetworkPalette<V> {
     /// **Single Value Palette (Bits per entry: 0)**
     ///
