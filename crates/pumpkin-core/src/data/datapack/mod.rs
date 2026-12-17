@@ -286,7 +286,8 @@ impl DatapackManager {
         let mut all_context_int_providers: ContextProviderRegistry = HashMap::new();
         let mut all_context_float_providers: ContextProviderRegistry = HashMap::new();
         let mut all_damage_type_defs: HashMap<String, DamageTypeDefinition> = HashMap::new();
-        let mut all_loot_tables: HashMap<String, Arc<DynamicLootTable>> = HashMap::new();
+        let mut all_loot_tables: HashMap<String, loot_modifier_loader::LootTableEntry> =
+            HashMap::new();
 
         // Embedded test instances are compile-time constants and always load,
         // so on-disk packs can override them by id.
@@ -382,13 +383,13 @@ impl DatapackManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_function_tags;
         #[cfg(feature = "gametest")]
-        {
-            let mut instances = self
+        let _ = std::mem::replace(
+            &mut *self
                 .test_instances
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *instances = all_test_instances;
-        }
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            all_test_instances,
+        );
         *self
             .context_int_providers
             .write()
@@ -443,7 +444,7 @@ impl DatapackManager {
             tracing::info!("Added {registered} datapack advancements to the advancement tree");
         }
         for def in all_advancements.values_mut() {
-            def.json = String::new();
+            def.tree_json = None;
             def.criteria.shrink_to_fit();
         }
         all_advancements.shrink_to_fit();
@@ -938,7 +939,7 @@ impl DatapackManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tables
-            .insert(key, table);
+            .insert(key, loot_modifier_loader::LootTableEntry::parsed(table));
     }
 
     pub fn remove_loot_table(&self, key: &str) {
@@ -2114,7 +2115,7 @@ struct PackContentAccumulators<'a> {
     damage_types: &'a mut HashMap<String, DamageTypeDefinition>,
     context_int_providers: &'a mut ContextProviderRegistry,
     context_float_providers: &'a mut ContextProviderRegistry,
-    loot_tables: &'a mut HashMap<String, Arc<DynamicLootTable>>,
+    loot_tables: &'a mut HashMap<String, loot_modifier_loader::LootTableEntry>,
     dynamic_registries: &'a mut HashMap<String, HashMap<String, RegistryEntryData>>,
     dimension_definitions: Option<&'a mut HashMap<String, serde_json::Value>>,
     trade_registry: &'a mut TradeRegistry,
@@ -2224,7 +2225,7 @@ struct OwnedPackLoad {
     damage_types: HashMap<String, DamageTypeDefinition>,
     context_int_providers: ContextProviderRegistry,
     context_float_providers: ContextProviderRegistry,
-    loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+    loot_tables: HashMap<String, loot_modifier_loader::LootTableEntry>,
     dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
     dimension_definitions: Option<HashMap<String, serde_json::Value>>,
     trade_registry: TradeRegistry,
@@ -2614,7 +2615,7 @@ fn load_pack_contents_inner(
                     continue;
                 }
                 "loot_table" | "loot_tables" => {
-                    loot_table_entries.push((ns, stem, content));
+                    loot_table_entries.push((ns, stem, rel));
                     continue;
                 }
                 "advancement" | "advancements" => {
@@ -2641,38 +2642,27 @@ fn load_pack_contents_inner(
     }
 
     if !loot_table_entries.is_empty() {
-        let parsed: Vec<(String, Arc<DynamicLootTable>)> = loot_table_entries
-            .par_iter()
-            .filter_map(|&(ns, stem, content)| {
-                let table = pumpkin_util::loot_table::parser::parse_loot_table_with_predicates(
-                    content,
-                    &|name| {
-                        let id = pumpkin_util::identifier::Identifier::parse(name).ok()?;
-                        let (p_ns, p_path) = (id.namespace(), id.path());
-                        if !Path::new(p_ns)
-                            .components()
-                            .chain(Path::new(p_path).components())
-                            .all(|part| matches!(part, std::path::Component::Normal(_)))
-                        {
-                            return None;
-                        }
-                        predicate_map
-                            .get(&(p_ns, p_path))
-                            .and_then(|json| serde_json::from_str(json).ok())
-                            .or_else(|| {
-                                pumpkin_data::loot_table::get_loot_predicate(&format!(
-                                    "{p_ns}:{p_path}"
-                                ))
-                                .cloned()
-                            })
-                    },
-                )?;
-                Some((format!("{ns}:{stem}"), Arc::new(table)))
-            })
-            .collect();
+        let shared_predicates: Option<loot_modifier_loader::SharedPredicates> =
+            (!predicate_map.is_empty()).then(|| {
+                Arc::new(
+                    predicate_map
+                        .iter()
+                        .map(|(&(p_ns, p_path), &json)| {
+                            ((p_ns.to_owned(), p_path.to_owned()), json.to_owned())
+                        })
+                        .collect(),
+                )
+            });
         let before = acc.loot_tables.len();
-        for (id, table) in parsed {
-            acc.loot_tables.insert(id, table);
+        acc.loot_tables.reserve(loot_table_entries.len());
+        for (ns, stem, rel) in loot_table_entries {
+            acc.loot_tables.insert(
+                format!("{ns}:{stem}"),
+                loot_modifier_loader::LootTableEntry::lazy(
+                    data_dir.join(rel),
+                    shared_predicates.clone(),
+                ),
+            );
         }
         counts.loot_tables += acc.loot_tables.len() - before;
     }
@@ -2683,10 +2673,8 @@ fn load_pack_contents_inner(
                 .par_iter()
                 .filter_map(|&(ns, stem, content)| {
                     let adv_id = format!("{ns}:{stem}");
-                    let def = advancement_loader::parse_advancement_definition(
-                        adv_id.clone(),
-                        content.to_owned(),
-                    );
+                    let def =
+                        advancement_loader::parse_advancement_definition(adv_id.clone(), content);
                     if def.is_none() {
                         warn!("Failed to parse advancement JSON at {ns}/advancement/{stem}.json");
                     }
@@ -3005,8 +2993,16 @@ fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
     Ok(json)
 }
 
-const JSON_BUNDLE_MAGIC: &[u8; 8] = b"MMDPBN01";
-const JSON_BUNDLE_FILE: &str = ".datapack-json-bundle-v1";
+const JSON_BUNDLE_MAGIC: &[u8; 8] = b"MMDPBN02";
+const JSON_BUNDLE_FILE: &str = ".datapack-json-bundle-v2";
+
+fn is_loot_table_rel(rel: &str) -> bool {
+    let mut parts = rel.splitn(3, '/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(_), Some("loot_table" | "loot_tables"), Some(_))
+    )
+}
 
 struct BundleEntry {
     rel_start: usize,
@@ -3162,8 +3158,14 @@ fn load_pack_json_bundle(pack_path: &Path, data_dir: &Path) -> PackJsonBundle {
                 .ok()?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let mut json = fs::read_to_string(&path).ok()?;
-            strip_json_bom(&mut json);
+            let json = if is_loot_table_rel(&rel) {
+                // Loot tables are parsed lazily on first lookup directly from disk.
+                String::new()
+            } else {
+                let mut json = fs::read_to_string(&path).ok()?;
+                strip_json_bom(&mut json);
+                json
+            };
             Some((rel, json))
         })
         .collect();

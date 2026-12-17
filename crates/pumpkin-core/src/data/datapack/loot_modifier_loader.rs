@@ -1,5 +1,10 @@
 //! Ordered additive loot tables from NeoForge-compatible datapacks.
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 
 use pumpkin_util::{identifier::Identifier, loot_table::DynamicLootTable};
 use serde::Deserialize;
@@ -124,9 +129,74 @@ fn normalized(value: &str) -> Option<String> {
     Some(format!("{namespace}:{path}"))
 }
 
+pub(super) type SharedPredicates = Arc<HashMap<(String, String), String>>;
+
+pub(super) enum LootTableEntry {
+    Parsed(Arc<DynamicLootTable>),
+    Lazy {
+        path: PathBuf,
+        predicates: Option<SharedPredicates>,
+        parsed: OnceLock<Option<Arc<DynamicLootTable>>>,
+    },
+}
+
+impl LootTableEntry {
+    pub(super) const fn parsed(table: Arc<DynamicLootTable>) -> Self {
+        Self::Parsed(table)
+    }
+
+    pub(super) const fn lazy(path: PathBuf, predicates: Option<SharedPredicates>) -> Self {
+        Self::Lazy {
+            path,
+            predicates,
+            parsed: OnceLock::new(),
+        }
+    }
+
+    fn resolve(&self) -> Option<Arc<DynamicLootTable>> {
+        match self {
+            Self::Parsed(table) => Some(Arc::clone(table)),
+            Self::Lazy {
+                path,
+                predicates,
+                parsed,
+            } => parsed
+                .get_or_init(|| {
+                    let content = super::read_json_file(path).ok()?;
+                    let table = pumpkin_util::loot_table::parser::parse_loot_table_with_predicates(
+                        &content,
+                        &|name| {
+                            let id = Identifier::parse(name).ok()?;
+                            let (p_ns, p_path) = (id.namespace(), id.path());
+                            if !Path::new(p_ns)
+                                .components()
+                                .chain(Path::new(p_path).components())
+                                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                            {
+                                return None;
+                            }
+                            predicates
+                                .as_ref()
+                                .and_then(|map| map.get(&(p_ns.to_owned(), p_path.to_owned())))
+                                .and_then(|json| serde_json::from_str(json).ok())
+                                .or_else(|| {
+                                    pumpkin_data::loot_table::get_loot_predicate(&format!(
+                                        "{p_ns}:{p_path}"
+                                    ))
+                                    .cloned()
+                                })
+                        },
+                    )?;
+                    Some(Arc::new(table))
+                })
+                .clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LootRegistry {
-    pub tables: HashMap<String, Arc<DynamicLootTable>>,
+    pub tables: HashMap<String, LootTableEntry>,
     pub additions: HashMap<String, Vec<String>>,
 }
 
@@ -134,7 +204,7 @@ impl LootRegistry {
     fn raw(&self, key: &str) -> Option<LootTableHandle> {
         self.tables
             .get(key)
-            .cloned()
+            .and_then(LootTableEntry::resolve)
             .map(LootTableHandle::Dynamic)
             .or_else(|| pumpkin_data::loot_table::get_loot_table(key).map(LootTableHandle::Dynamic))
     }

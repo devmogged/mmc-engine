@@ -2190,9 +2190,14 @@ impl CriterionConditions {
     }
 
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn parse(trigger: &str, json_str: &str) -> Self {
         let val: Value = serde_json::from_str(json_str).unwrap_or(Value::Null);
+        Self::parse_value(trigger, val)
+    }
+
+    #[must_use]
+    #[expect(clippy::too_many_lines)]
+    pub fn parse_value(trigger: &str, val: Value) -> Self {
         match trigger {
             "minecraft:inventory_changed" => {
                 Self::InventoryChanged(InventoryChangedPredicate::from_value(&val))
