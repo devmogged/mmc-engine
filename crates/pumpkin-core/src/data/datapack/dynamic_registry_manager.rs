@@ -328,6 +328,14 @@ impl DynamicRegistryManager {
 
     #[must_use]
     pub fn get_synced_registries(&self) -> Vec<Registry> {
+        self.get_synced_registries_for_known_packs(false)
+    }
+
+    #[must_use]
+    pub fn get_synced_registries_for_known_packs(
+        &self,
+        client_knows_vanilla_core: bool,
+    ) -> Vec<Registry> {
         let order_guard = self
             .synced_order
             .read()
@@ -358,7 +366,105 @@ impl DynamicRegistryManager {
                 });
             }
         }
+        if client_knows_vanilla_core {
+            for registry in &mut result {
+                let Some(base_reg) = self.base_registries.get(&registry.registry_id) else {
+                    continue;
+                };
+                for entry in &mut registry.registry_entries {
+                    if entry.data.is_some()
+                        && base_reg.get_entry_data(&entry.entry_id) == entry.data.as_deref()
+                    {
+                        entry.data = None;
+                    }
+                }
+            }
+        }
+        for registry in &mut result {
+            strip_network_server_fields(&registry.registry_id, &mut registry.registry_entries);
+        }
         result
+    }
+}
+
+/// Returns `true` for vanilla `EnvironmentAttributes` not marked `.syncable()` in
+/// `net.minecraft.world.attribute.EnvironmentAttributes` (excluded by
+/// `EnvironmentAttributeMap.NETWORK_CODEC`).
+fn is_server_only_environment_attribute(key: &str) -> bool {
+    let bare = key.strip_prefix("minecraft:").unwrap_or(key);
+    matches!(
+        bare,
+        "gameplay/can_start_raid"
+            | "gameplay/bed_rule"
+            | "gameplay/straw_bed_rule"
+            | "gameplay/respawn_anchor_works"
+            | "gameplay/nether_portal_spawns_piglin"
+            | "gameplay/increased_fire_burnout"
+            | "gameplay/eyeblossom_open"
+            | "gameplay/turtle_egg_hatch_chance"
+            | "gameplay/snow_golem_melts"
+            | "gameplay/surface_slime_spawn_chance"
+            | "gameplay/cat_waking_up_gift_chance"
+            | "gameplay/bees_stay_in_hive"
+            | "gameplay/monsters_burn"
+            | "gameplay/can_pillager_patrol_spawn"
+            | "gameplay/natural_mob_spawns"
+            | "gameplay/creature_world_gen_spawn_probability"
+            | "gameplay/villager_activity"
+            | "gameplay/baby_villager_activity"
+    )
+}
+
+/// Strips server-only fields and non-syncable `EnvironmentAttributes` from network-synced
+/// `worldgen/biome`, `dimension_type`, and `timeline` entries, matching vanilla's
+/// `NETWORK_CODEC` while leaving server-side registry entries untouched.
+fn strip_network_server_fields(registry_id: &str, entries: &mut [RegistryEntryData]) {
+    const BIOME_SERVER_ONLY_FIELDS: [&str; 4] = ["carvers", "features", "spawners", "spawn_costs"];
+    const TIMELINE_REGISTRY: &str = "minecraft:timeline";
+
+    let (strip_biome_top, attr_compound_key) = match registry_id {
+        BIOME_REGISTRY => (true, "attributes"),
+        DIMENSION_TYPE_REGISTRY => (false, "attributes"),
+        TIMELINE_REGISTRY => (false, "tracks"),
+        _ => return,
+    };
+
+    for entry in entries {
+        let Some(data) = &entry.data else {
+            continue;
+        };
+        let Ok(mut nbt) = Nbt::read_unnamed(&mut NbtReadHelperJava::new(NbtStreamReader(
+            &mut std::io::Cursor::new(data.as_ref()),
+        ))) else {
+            continue;
+        };
+        let mut changed = false;
+        if strip_biome_top {
+            for field in BIOME_SERVER_ONLY_FIELDS {
+                if nbt.root_tag.child_tags.remove(field).is_some() {
+                    changed = true;
+                }
+            }
+        }
+        let mut remove_empty_attrs = false;
+        if let Some(NbtTag::Compound(attrs)) = nbt.root_tag.child_tags.get_mut(attr_compound_key) {
+            let before = attrs.child_tags.len();
+            attrs
+                .child_tags
+                .retain(|k, _| !is_server_only_environment_attribute(k));
+            if attrs.child_tags.len() != before {
+                changed = true;
+                if attrs.child_tags.is_empty() {
+                    remove_empty_attrs = true;
+                }
+            }
+        }
+        if remove_empty_attrs {
+            nbt.root_tag.child_tags.remove(attr_compound_key);
+        }
+        if changed {
+            entry.data = Some(nbt.write_unnamed().to_vec().into_boxed_slice());
+        }
     }
 }
 

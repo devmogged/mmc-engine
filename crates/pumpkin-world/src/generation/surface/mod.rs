@@ -1,4 +1,5 @@
 use pumpkin_data::{
+    Block, BlockStateId,
     chunk::Biome,
     material_rule::{
         AboveYMaterialCondition, MaterialCondition, NoiseThresholdMaterialCondition,
@@ -56,6 +57,9 @@ pub struct MaterialRuleContext<'a> {
     pub secondary_noise: &'a DoublePerlinNoiseSampler,
     pub stone_depth_below: i32,
     pub stone_depth_above: i32,
+    ceiling_min: i32,
+    pub(crate) default_block_id: BlockStateId,
+    pub(crate) default_is_solid: bool,
     pub terrain_builder: &'a SurfaceTerrainBuilder,
     pub sea_level: i32,
     pub(super) steep_material_condition: Option<bool>,
@@ -187,6 +191,9 @@ impl<'a> MaterialRuleContext<'a> {
             secondary_noise,
             stone_depth_below: 0,
             stone_depth_above: 0,
+            ceiling_min: i32::MAX,
+            default_block_id: BlockStateId::AIR,
+            default_is_solid: false,
             sea_level,
             steep_material_condition: None,
             computed_steep_condition: None,
@@ -260,6 +267,7 @@ impl<'a> MaterialRuleContext<'a> {
         self.block_pos_x = x;
         self.block_pos_z = z;
         self.computed_steep_condition = None;
+        self.ceiling_min = i32::MAX;
         self.run_depth = self.sample_run_depth();
     }
 
@@ -275,6 +283,64 @@ impl<'a> MaterialRuleContext<'a> {
         self.stone_depth_below = stone_depth_below;
         self.stone_depth_above = stone_depth_above;
         self.biome = None;
+    }
+
+    #[inline]
+    pub(crate) const fn init_vertical_lazy_ceiling(
+        &mut self,
+        stone_depth_above: i32,
+        y: i32,
+        fluid_height: i32,
+    ) {
+        self.block_pos_y = y;
+        self.fluid_height = fluid_height;
+        self.stone_depth_below = i32::MIN;
+        self.stone_depth_above = stone_depth_above;
+        self.biome = None;
+    }
+
+    #[inline]
+    pub(crate) fn stone_depth_below(&mut self, chunk: &ProtoChunk) -> i32 {
+        if self.stone_depth_below != i32::MIN {
+            return self.stone_depth_below;
+        }
+        self.compute_stone_depth_below(chunk)
+    }
+
+    #[cold]
+    fn compute_stone_depth_below(&mut self, chunk: &ProtoChunk) -> i32 {
+        let y = self.block_pos_y;
+        let min_y_i32 = i32::from(self.min_y);
+        if self.ceiling_min >= y {
+            let local_x = self.block_pos_x & 15;
+            let local_z = self.block_pos_z & 15;
+            let default_block_id = self.default_block_id;
+            let default_is_solid = self.default_is_solid;
+            let mut min = min_y_i32;
+            for search_y in (min_y_i32..y).rev() {
+                let search_state_id =
+                    chunk.get_block_state_raw(local_x, search_y - min_y_i32, local_z);
+                if default_is_solid && search_state_id == default_block_id {
+                    continue;
+                }
+                if search_state_id == BlockStateId::AIR {
+                    min = search_y + 1;
+                    break;
+                }
+                let block_id = search_state_id.to_block_id();
+                if block_id == Block::AIR.id
+                    || block_id == Block::WATER.id
+                    || block_id == Block::LAVA.id
+                {
+                    min = search_y + 1;
+                    break;
+                }
+            }
+            self.ceiling_min = min;
+        }
+        let depth = y - self.ceiling_min + 1;
+        self.stone_depth_below = depth;
+        depth
     }
 
     #[expect(

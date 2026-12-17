@@ -4,9 +4,11 @@ use super::*;
 impl PendingConnection {
     /// Registries and tags are sent in the 26.3 format; for older clients the multiversion
     /// plugin rewrites them in `JavaConnectionPacketSentEvent`.
-    pub async fn handle_known_packs(&mut self, server: &Server) {
+    pub async fn handle_known_packs(&mut self, server: &Server, client_knows_vanilla_core: bool) {
         let version = CURRENT_MC_VERSION;
-        let synced = server.datapack_manager.get_all_synced_registries();
+        let synced = server
+            .datapack_manager
+            .get_all_synced_registries_for_known_packs(client_knows_vanilla_core);
         for reg in &synced {
             self.send_packet_now(&CRegistryData::new(&reg.registry_id, &reg.registry_entries))
                 .await;

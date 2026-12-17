@@ -270,43 +270,14 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
     }
 }
 
-/// A new Java observer needs current syncable attributes even when none are dirty.
+/// A new Java observer only needs syncable attributes that differ from the entity type's
+/// vanilla defaults or carry modifiers (matching vanilla `AttributeMap.getSyncableAttributes`).
+/// Keeping untouched `LazyAttributes` uninitialized avoids both per-mob map allocation and
+/// default-only `CUpdateAttributes` packets on pairing.
 pub(crate) fn java_attribute_snapshot(
     living: &LivingEntity,
 ) -> Vec<pumpkin_protocol::java::client::play::Property> {
-    let attributes = living
-        .attributes
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    java_attribute_properties(&attributes)
-}
-
-fn java_attribute_properties(
-    attributes: &FxHashMap<u8, AttributeInstance>,
-) -> Vec<pumpkin_protocol::java::client::play::Property> {
-    use pumpkin_protocol::java::client::play::{AttributeModifier, Property};
-    Attributes::ALL
-        .iter()
-        .filter(|attribute| attribute.client_syncable)
-        .filter_map(|attribute| {
-            let instance = attributes.get(&attribute.id)?;
-            Some(Property::new(
-                i32::from(attribute.id).into(),
-                instance.base_value,
-                instance
-                    .modifiers
-                    .iter()
-                    .map(|modifier| {
-                        AttributeModifier::new(
-                            modifier.id.clone(),
-                            modifier.amount,
-                            modifier.operation as i8,
-                        )
-                    })
-                    .collect(),
-            ))
-        })
-        .collect()
+    living.attributes.java_non_default_syncable_properties()
 }
 
 /// Send updates for multiple attributes in a single packet for the given living entity.
@@ -528,6 +499,52 @@ impl LazyAttributes {
             dirty: AtomicBool::new(false),
             inner: RwLock::new(FxHashMap::default()),
         }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.initialized.load(Ordering::Acquire)
+    }
+
+    /// Returns Java wire properties for client-syncable attributes that differ from this entity
+    /// type's default base value or have active modifiers, without materializing untouched maps.
+    #[must_use]
+    pub(crate) fn java_non_default_syncable_properties(
+        &self,
+    ) -> Vec<pumpkin_protocol::java::client::play::Property> {
+        use pumpkin_protocol::java::client::play::{AttributeModifier, Property};
+        if !self.is_initialized() {
+            return Vec::new();
+        }
+        let attributes = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        Attributes::ALL
+            .iter()
+            .filter(|attribute| attribute.client_syncable)
+            .filter_map(|attribute| {
+                let instance = attributes.get(&attribute.id)?;
+                if instance.modifiers.is_empty()
+                    && instance.base_value.to_bits() == self.default_base(attribute).to_bits()
+                {
+                    return None;
+                }
+                Some(Property::new(
+                    i32::from(attribute.id).into(),
+                    instance.base_value,
+                    instance
+                        .modifiers
+                        .iter()
+                        .map(|modifier| {
+                            AttributeModifier::new(
+                                modifier.id.clone(),
+                                modifier.amount,
+                                modifier.operation as i8,
+                            )
+                        })
+                        .collect(),
+                ))
+            })
+            .collect()
     }
 
     #[inline]

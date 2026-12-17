@@ -3,7 +3,6 @@ pub mod cave;
 pub mod mask;
 
 use crate::ProtoChunk;
-use crate::biome::BiomeSupplier;
 use crate::generation::GlobalRandomConfig;
 use crate::generation::generator::VanillaGenerator;
 use crate::generation::noise::aquifer_sampler::CarverAquiferSampler;
@@ -15,7 +14,6 @@ use crate::generation::noise::router::surface_height_sampler::{
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::generation::surface::terrain::SurfaceTerrainBuilder;
 use crate::generation::surface::{MaterialRuleContext, steep_material_condition};
-use crate::generation::{biome_coords, section_coords};
 use pumpkin_data::block_state::BlockState;
 use pumpkin_data::carver::{CarverAdditionalConfig, CarverConfig};
 #[cfg(test)]
@@ -363,11 +361,7 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
     let chunk_z = chunk.z;
     let chunk_pos = Vector2::new(chunk_x, chunk_z);
 
-    let supplier: &dyn BiomeSupplier = &generator.biome_supplier;
-    let mut multi_noise_sampler = generator
-        .uniform_carvers
-        .is_none()
-        .then(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
+    let mut multi_noise_sampler: Option<MultiNoiseSampler<'_>> = None;
 
     let generation_shape = &generator.settings.shape;
     let min_gen_y = generation_shape.min_y;
@@ -400,16 +394,9 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
             let carver_chunk_pos = Vector2::new(carver_x, carver_z);
 
             let carvers = generator.uniform_carvers.unwrap_or_else(|| {
-                multi_noise_sampler.as_mut().map_or(&[][..], |sampler| {
-                    supplier
-                        .biome(
-                            biome_coords::from_block(section_coords::section_to_block(carver_x)),
-                            0,
-                            biome_coords::from_block(section_coords::section_to_block(carver_z)),
-                            sampler,
-                        )
-                        .carvers
-                })
+                generator
+                    .carver_biome_at(carver_x, carver_z, &mut multi_noise_sampler)
+                    .carvers
             });
 
             for (index, &config) in carvers.iter().enumerate() {

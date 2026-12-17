@@ -201,6 +201,7 @@ pub struct VanillaGenerator {
     pub structure_allowed_biomes: FxHashMap<usize, Vec<u16>>,
     pub enabled_structure_sets: FxHashSet<usize>,
     pub uniform_carvers: Option<&'static [&'static pumpkin_data::carver::CarverConfig]>,
+    carver_biome_cache: Option<Box<[std::sync::atomic::AtomicU64]>>,
     pub possible_biomes: FxHashSet<u16>,
     pub(crate) feature_order: Option<super::feature_order::FeatureOrder>,
     pub(crate) native_surface_rules: Option<super::native_biomes::SurfaceRules>,
@@ -415,6 +416,12 @@ impl VanillaGenerator {
             structure_calculator: StructurePlacementCalculator::new(seed.0 as i64),
             structure_allowed_biomes,
             enabled_structure_sets,
+            carver_biome_cache: uniform_carvers.is_none().then(|| {
+                (0..CARVER_BIOME_CACHE_LEN)
+                    .map(|_| std::sync::atomic::AtomicU64::new(0))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
+            }),
             uniform_carvers,
             feature_order: super::feature_order::FeatureOrder::for_source(
                 &biome_supplier,
@@ -423,6 +430,56 @@ impl VanillaGenerator {
             ),
             possible_biomes,
         }
+    }
+
+    pub(crate) fn carver_biome_at<'a>(
+        &'a self,
+        carver_x: i32,
+        carver_z: i32,
+        sampler: &mut Option<
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler<'a>,
+        >,
+    ) -> &'static pumpkin_data::chunk::Biome {
+        use crate::biome::BiomeSupplier;
+        use crate::generation::{biome_coords, section_coords};
+        use std::sync::atomic::Ordering;
+
+        let in_range = carver_x.unsigned_abs() < CARVER_COORD_LIMIT
+            && carver_z.unsigned_abs() < CARVER_COORD_LIMIT;
+        let tag = if in_range {
+            let ux = (i64::from(carver_x) & CARVER_COORD_MASK) as u64;
+            let uz = (i64::from(carver_z) & CARVER_COORD_MASK) as u64;
+            (ux << 36) | (uz << 9) | (1u64 << 8)
+        } else {
+            0
+        };
+        let slot = (((carver_x as usize) & CARVER_TILE_MASK) << CARVER_TILE_BITS)
+            | ((carver_z as usize) & CARVER_TILE_MASK);
+
+        if in_range && let Some(cache) = &self.carver_biome_cache {
+            let entry = cache[slot].load(Ordering::Relaxed);
+            if (entry & !0xFF) == tag
+                && let Some(biome) = pumpkin_data::chunk::Biome::from_id(entry as u8)
+            {
+                return biome;
+            }
+        }
+
+        let sampler = sampler.get_or_insert_with(|| {
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+                &self.base_router.multi_noise,
+            )
+        });
+        let biome = self.biome_supplier.biome(
+            biome_coords::from_block(section_coords::section_to_block(carver_x)),
+            0,
+            biome_coords::from_block(section_coords::section_to_block(carver_z)),
+            sampler,
+        );
+        if in_range && let Some(cache) = &self.carver_biome_cache {
+            cache[slot].store(tag | u64::from(biome.id), Ordering::Relaxed);
+        }
+        biome
     }
 
     fn uniform_carvers_for(
@@ -450,3 +507,9 @@ impl GeneratorInit for VanillaGenerator {
         Self::new_with_settings(seed, dimension, None)
     }
 }
+
+const CARVER_TILE_BITS: usize = 7;
+const CARVER_TILE_MASK: usize = (1 << CARVER_TILE_BITS) - 1;
+const CARVER_BIOME_CACHE_LEN: usize = 1 << (CARVER_TILE_BITS * 2);
+const CARVER_COORD_LIMIT: u32 = 1 << 26;
+const CARVER_COORD_MASK: i64 = (1i64 << 27) - 1;
