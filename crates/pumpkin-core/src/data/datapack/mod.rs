@@ -13,6 +13,7 @@ pub mod recipe_loader;
 pub mod slot_source_loader;
 pub mod structure_loader;
 pub mod tag_loader;
+#[cfg(feature = "gametest")]
 pub mod test_loader;
 pub mod trade_loader;
 pub mod virtual_pack;
@@ -48,6 +49,7 @@ use crate::world::loot::LootTableHandle;
 
 use self::context_provider_loader::ContextProviderRegistry;
 use self::damage_type_loader::{DamageTypeDefinition, DamageTypeEntry, DamageTypeRegistry};
+#[cfg(feature = "gametest")]
 use self::test_loader::{
     TestInstance, TestInstanceRegistry, load_test_instances_from_dir, to_registry_entry,
 };
@@ -165,6 +167,7 @@ pub struct DatapackManager {
     generation: AtomicU64,
     functions: RwLock<HashMap<String, Arc<[String]>>>,
     function_tags: RwLock<HashMap<String, Vec<String>>>,
+    #[cfg(feature = "gametest")]
     test_instances: RwLock<TestInstanceRegistry>,
     context_int_providers: RwLock<ContextProviderRegistry>,
     context_float_providers: RwLock<ContextProviderRegistry>,
@@ -301,6 +304,7 @@ impl DatapackManager {
             generation: AtomicU64::new(0),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
+            #[cfg(feature = "gametest")]
             test_instances: RwLock::new(HashMap::new()),
             context_int_providers: RwLock::new(HashMap::new()),
             context_float_providers: RwLock::new(HashMap::new()),
@@ -348,17 +352,22 @@ impl DatapackManager {
             info!("Loaded {function_count} function(s)");
         }
         let mut all_function_tags: HashMap<String, Vec<String>> = HashMap::new();
+        #[cfg(feature = "gametest")]
         let mut all_test_instances: TestInstanceRegistry = HashMap::new();
         let mut all_context_int_providers: ContextProviderRegistry = HashMap::new();
         let mut all_context_float_providers: ContextProviderRegistry = HashMap::new();
         let mut all_damage_type_defs: HashMap<String, DamageTypeDefinition> = HashMap::new();
-        let mut all_loot_tables: HashMap<String, Arc<DynamicLootTable>> = HashMap::new();
+        let mut all_loot_tables: HashMap<String, loot_modifier_loader::LootTableEntry> =
+            HashMap::new();
 
         // Embedded test instances are compile-time constants and always load,
         // so on-disk packs can override them by id.
-        let embedded_count = test_loader::load_embedded_test_instances(&mut all_test_instances);
-        if embedded_count > 0 {
-            info!("Loaded {embedded_count} embedded test instance(s)");
+        #[cfg(feature = "gametest")]
+        {
+            let embedded_count = test_loader::load_embedded_test_instances(&mut all_test_instances);
+            if embedded_count > 0 {
+                info!("Loaded {embedded_count} embedded test instance(s)");
+            }
         }
         let (embedded_ints, embedded_floats) =
             context_provider_loader::load_embedded_context_providers(
@@ -372,13 +381,16 @@ impl DatapackManager {
         }
         let mut all_dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>> =
             HashMap::new();
-        let environment_count = test_loader::load_test_environments(
-            all_dynamic_registries
-                .entry("minecraft:test_environment".to_string())
-                .or_default(),
-        );
-        if environment_count > 0 {
-            info!("Loaded {environment_count} environment(s)");
+        #[cfg(feature = "gametest")]
+        {
+            let environment_count = test_loader::load_test_environments(
+                all_dynamic_registries
+                    .entry("minecraft:test_environment".to_string())
+                    .or_default(),
+            );
+            if environment_count > 0 {
+                info!("Loaded {environment_count} environment(s)");
+            }
         }
         let mut all_trade_registry = TradeRegistry::new();
         let mut all_advancements: HashMap<
@@ -399,6 +411,7 @@ impl DatapackManager {
             recipes: &mut all_recipes,
             functions: &mut all_functions,
             function_tags: &mut all_function_tags,
+            #[cfg(feature = "gametest")]
             test_instances: &mut all_test_instances,
             damage_types: &mut all_damage_type_defs,
             context_int_providers: &mut all_context_int_providers,
@@ -440,10 +453,14 @@ impl DatapackManager {
             .function_tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_function_tags;
-        *self
-            .test_instances
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_test_instances;
+        #[cfg(feature = "gametest")]
+        let _ = std::mem::replace(
+            &mut *self
+                .test_instances
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            all_test_instances,
+        );
         *self
             .context_int_providers
             .write()
@@ -498,7 +515,7 @@ impl DatapackManager {
             tracing::info!("Added {registered} datapack advancements to the advancement tree");
         }
         for def in all_advancements.values_mut() {
-            def.json = String::new();
+            def.tree_json = None;
             def.criteria.shrink_to_fit();
         }
         all_advancements.shrink_to_fit();
@@ -895,6 +912,7 @@ impl DatapackManager {
             .collect()
     }
 
+    #[cfg(feature = "gametest")]
     pub fn get_test_instance(&self, name: &str) -> Option<TestInstance> {
         self.test_instances
             .read()
@@ -903,6 +921,7 @@ impl DatapackManager {
             .cloned()
     }
 
+    #[cfg(feature = "gametest")]
     pub fn get_test_instance_names(&self) -> Vec<String> {
         let test_instances = self
             .test_instances
@@ -991,7 +1010,7 @@ impl DatapackManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tables
-            .insert(key, table);
+            .insert(key, loot_modifier_loader::LootTableEntry::parsed(table));
     }
 
     pub fn remove_loot_table(&self, key: &str) {
@@ -1184,7 +1203,9 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_all_synced_registries(&self) -> Vec<pumpkin_data::registry::Registry> {
+        #[cfg_attr(not(feature = "gametest"), allow(unused_mut))]
         let mut registries = self.dynamic_registry_manager.get_synced_registries();
+        #[cfg(feature = "gametest")]
         if let Some(test_instances) = registries
             .iter_mut()
             .find(|registry| registry.registry_id == "minecraft:test_instance")
@@ -1275,6 +1296,7 @@ impl DatapackManager {
     /// Returns datapack test instances in the protocol's synced-registry entry format.
     /// The vanilla Test Instance Block renderer resolves required/padding/base rotation
     /// through this registry using the controller's `data.test` resource key.
+    #[cfg(feature = "gametest")]
     pub fn get_test_instance_registry_entries(&self) -> Vec<RegistryEntryData> {
         let test_instances = self
             .test_instances
@@ -2168,11 +2190,12 @@ struct PackContentAccumulators<'a> {
     recipes: &'a mut Vec<DynamicRecipe>,
     functions: &'a mut HashMap<String, Vec<String>>,
     function_tags: &'a mut HashMap<String, Vec<String>>,
+    #[cfg(feature = "gametest")]
     test_instances: &'a mut TestInstanceRegistry,
     damage_types: &'a mut HashMap<String, DamageTypeDefinition>,
     context_int_providers: &'a mut ContextProviderRegistry,
     context_float_providers: &'a mut ContextProviderRegistry,
-    loot_tables: &'a mut HashMap<String, Arc<DynamicLootTable>>,
+    loot_tables: &'a mut HashMap<String, loot_modifier_loader::LootTableEntry>,
     dynamic_registries: &'a mut HashMap<String, HashMap<String, RegistryEntryData>>,
     dimension_definitions: Option<&'a mut HashMap<String, serde_json::Value>>,
     trade_registry: &'a mut TradeRegistry,
@@ -2293,11 +2316,12 @@ struct OwnedPackLoad {
     recipes: Vec<DynamicRecipe>,
     functions: HashMap<String, Vec<String>>,
     function_tags: HashMap<String, Vec<String>>,
+    #[cfg(feature = "gametest")]
     test_instances: TestInstanceRegistry,
     damage_types: HashMap<String, DamageTypeDefinition>,
     context_int_providers: ContextProviderRegistry,
     context_float_providers: ContextProviderRegistry,
-    loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+    loot_tables: HashMap<String, loot_modifier_loader::LootTableEntry>,
     dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
     dimension_definitions: Option<HashMap<String, serde_json::Value>>,
     trade_registry: TradeRegistry,
@@ -2408,6 +2432,7 @@ fn load_builtin_datapacks(
             let mut recipes = Vec::new();
             let mut functions = HashMap::new();
             let mut function_tags = HashMap::new();
+            #[cfg(feature = "gametest")]
             let mut test_instances = TestInstanceRegistry::new();
             let mut damage_types = HashMap::new();
             let mut context_int_providers = ContextProviderRegistry::new();
@@ -2430,6 +2455,7 @@ fn load_builtin_datapacks(
                 recipes: &mut recipes,
                 functions: &mut functions,
                 function_tags: &mut function_tags,
+                #[cfg(feature = "gametest")]
                 test_instances: &mut test_instances,
                 damage_types: &mut damage_types,
                 context_int_providers: &mut context_int_providers,
@@ -2504,6 +2530,7 @@ fn load_builtin_datapacks(
                 recipes,
                 functions,
                 function_tags,
+                #[cfg(feature = "gametest")]
                 test_instances,
                 damage_types,
                 context_int_providers,
@@ -2539,6 +2566,7 @@ fn load_builtin_datapacks(
         for (tag_id, entries) in pack.function_tags {
             acc.function_tags.entry(tag_id).or_default().extend(entries);
         }
+        #[cfg(feature = "gametest")]
         acc.test_instances.extend(pack.test_instances);
         acc.damage_types.extend(pack.damage_types);
         acc.context_int_providers.extend(pack.context_int_providers);
@@ -2763,7 +2791,7 @@ fn load_pack_contents_inner(
                     continue;
                 }
                 "loot_table" | "loot_tables" => {
-                    loot_table_entries.push((ns, stem, content));
+                    loot_table_entries.push((ns, stem, rel));
                     continue;
                 }
                 "advancement" | "advancements" => {
@@ -2790,38 +2818,27 @@ fn load_pack_contents_inner(
     }
 
     if !loot_table_entries.is_empty() {
-        let parsed: Vec<(String, Arc<DynamicLootTable>)> = loot_table_entries
-            .par_iter()
-            .filter_map(|&(ns, stem, content)| {
-                let table = pumpkin_util::loot_table::parser::parse_loot_table_with_predicates(
-                    content,
-                    &|name| {
-                        let id = pumpkin_util::identifier::Identifier::parse(name).ok()?;
-                        let (p_ns, p_path) = (id.namespace(), id.path());
-                        if !Path::new(p_ns)
-                            .components()
-                            .chain(Path::new(p_path).components())
-                            .all(|part| matches!(part, std::path::Component::Normal(_)))
-                        {
-                            return None;
-                        }
-                        predicate_map
-                            .get(&(p_ns, p_path))
-                            .and_then(|json| serde_json::from_str(json).ok())
-                            .or_else(|| {
-                                pumpkin_data::loot_table::get_loot_predicate(&format!(
-                                    "{p_ns}:{p_path}"
-                                ))
-                                .cloned()
-                            })
-                    },
-                )?;
-                Some((format!("{ns}:{stem}"), Arc::new(table)))
-            })
-            .collect();
+        let shared_predicates: Option<loot_modifier_loader::SharedPredicates> =
+            (!predicate_map.is_empty()).then(|| {
+                Arc::new(
+                    predicate_map
+                        .iter()
+                        .map(|(&(p_ns, p_path), &json)| {
+                            ((p_ns.to_owned(), p_path.to_owned()), json.to_owned())
+                        })
+                        .collect(),
+                )
+            });
         let before = acc.loot_tables.len();
-        for (id, table) in parsed {
-            acc.loot_tables.insert(id, table);
+        acc.loot_tables.reserve(loot_table_entries.len());
+        for (ns, stem, rel) in loot_table_entries {
+            acc.loot_tables.insert(
+                format!("{ns}:{stem}"),
+                loot_modifier_loader::LootTableEntry::lazy(
+                    data_dir.join(rel),
+                    shared_predicates.clone(),
+                ),
+            );
         }
         counts.loot_tables += acc.loot_tables.len() - before;
     }
@@ -2832,10 +2849,8 @@ fn load_pack_contents_inner(
                 .par_iter()
                 .filter_map(|&(ns, stem, content)| {
                     let adv_id = format!("{ns}:{stem}");
-                    let def = advancement_loader::parse_advancement_definition(
-                        adv_id.clone(),
-                        content.to_owned(),
-                    );
+                    let def =
+                        advancement_loader::parse_advancement_definition(adv_id.clone(), content);
                     if def.is_none() {
                         warn!("Failed to parse advancement JSON at {ns}/advancement/{stem}.json");
                     }
@@ -2882,13 +2897,16 @@ fn load_pack_contents_inner(
                 counts.tags += tag_loader::load_tags_from_dir(&namespace, &tags_dir, acc.tags);
             }
             // Load game test instances
-            let test_instance_dir = ns_path.join("test_instance");
-            if subdirs.contains("test_instance") {
-                counts.test_instances += load_test_instances_from_dir(
-                    &namespace,
-                    &test_instance_dir,
-                    acc.test_instances,
-                );
+            #[cfg(feature = "gametest")]
+            {
+                let test_instance_dir = ns_path.join("test_instance");
+                if subdirs.contains("test_instance") {
+                    counts.test_instances += load_test_instances_from_dir(
+                        &namespace,
+                        &test_instance_dir,
+                        acc.test_instances,
+                    );
+                }
             }
 
             // Load damage types
@@ -3151,8 +3169,16 @@ fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
     Ok(json)
 }
 
-const JSON_BUNDLE_MAGIC: &[u8; 8] = b"MMDPBN01";
-const JSON_BUNDLE_FILE: &str = ".datapack-json-bundle-v1";
+const JSON_BUNDLE_MAGIC: &[u8; 8] = b"MMDPBN02";
+const JSON_BUNDLE_FILE: &str = ".datapack-json-bundle-v2";
+
+fn is_loot_table_rel(rel: &str) -> bool {
+    let mut parts = rel.splitn(3, '/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(_), Some("loot_table" | "loot_tables"), Some(_))
+    )
+}
 
 struct BundleEntry {
     rel_start: usize,
@@ -3308,8 +3334,14 @@ fn load_pack_json_bundle(pack_path: &Path, data_dir: &Path) -> PackJsonBundle {
                 .ok()?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let mut json = fs::read_to_string(&path).ok()?;
-            strip_json_bom(&mut json);
+            let json = if is_loot_table_rel(&rel) {
+                // Loot tables are parsed lazily on first lookup directly from disk.
+                String::new()
+            } else {
+                let mut json = fs::read_to_string(&path).ok()?;
+                strip_json_bom(&mut json);
+                json
+            };
             Some((rel, json))
         })
         .collect();

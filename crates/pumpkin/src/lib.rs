@@ -39,6 +39,7 @@ use std::sync::Arc;
 use tracing::warn;
 
 mod dedicated_server;
+#[cfg(feature = "gametest")]
 mod game_test_server;
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
@@ -165,6 +166,7 @@ async fn run_server(launch: Launch) {
 
     match command {
         StartupCommand::DedicatedServer(options) => dedicated_server::run(options, launch).await,
+        #[cfg(feature = "gametest")]
         StartupCommand::GameTestServer(options) => {
             if let Err(error) = game_test_server::run(options).await {
                 tracing::error!("{error}");
@@ -401,6 +403,7 @@ fn setup_sighandler() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gametest")]
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -409,9 +412,11 @@ use clap::Parser;
 #[derive(Debug, Eq, PartialEq)]
 pub enum StartupCommand {
     DedicatedServer(DedicatedServerOptions),
+    #[cfg(feature = "gametest")]
     GameTestServer(GameTestOptions),
 }
 
+#[cfg(feature = "gametest")]
 /// Holds the options for a `GameTest` server run.
 #[derive(Debug, Eq, PartialEq)]
 pub struct GameTestOptions {
@@ -423,6 +428,7 @@ pub struct GameTestOptions {
     pub packs: Option<PathBuf>,
 }
 
+#[cfg(feature = "gametest")]
 #[derive(Parser)]
 #[command(name = "pumpkin")]
 struct GameTestArgs {
@@ -491,19 +497,20 @@ pub fn parse_startup_command(
     warn_unknown: impl FnMut(&str),
 ) -> Result<StartupCommand, clap::Error> {
     let args: Vec<String> = args.into_iter().collect();
-    if !args.iter().any(|arg| {
+    #[cfg(feature = "gametest")]
+    if args.iter().any(|arg| {
         arg == "--tests" || arg.starts_with("--tests=") || matches!(arg.as_str(), "-h" | "--help")
     }) {
-        return parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer);
+        let options =
+            GameTestArgs::try_parse_from(std::iter::once("pumpkin".to_string()).chain(args))?;
+        return Ok(StartupCommand::GameTestServer(GameTestOptions {
+            universe: options.universe,
+            report: options.report,
+            tests: options.tests,
+            verify: options.verify,
+            repeat_count: options.repeat_count,
+            packs: options.packs,
+        }));
     }
-
-    let options = GameTestArgs::try_parse_from(std::iter::once("pumpkin".to_string()).chain(args))?;
-    Ok(StartupCommand::GameTestServer(GameTestOptions {
-        universe: options.universe,
-        report: options.report,
-        tests: options.tests,
-        verify: options.verify,
-        repeat_count: options.repeat_count,
-        packs: options.packs,
-    }))
+    parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer)
 }

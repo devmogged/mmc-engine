@@ -19,36 +19,43 @@ use tracing::warn;
 #[derive(Clone, Debug)]
 pub struct DynamicAdvancementDefinition {
     pub id: String,
-    pub json: String,
     pub criteria: HashMap<String, (String, Arc<CriterionConditions>)>,
+    /// Remaining advancement metadata (with `criteria` removed) retained only
+    /// until [`register_datapack_advancements`] builds the advancement tree.
+    pub(crate) tree_json: Option<Box<Value>>,
 }
 
 /// Parses a single advancement JSON payload into a [`DynamicAdvancementDefinition`].
 #[must_use]
 pub(crate) fn parse_advancement_definition(
     adv_id: String,
-    content: String,
+    content: &str,
 ) -> Option<DynamicAdvancementDefinition> {
-    let val = serde_json::from_str::<Value>(&content).ok()?;
+    let mut val = serde_json::from_str::<Value>(content).ok()?;
     let mut criteria = HashMap::new();
-    if let Some(crit_obj) = val.get("criteria").and_then(Value::as_object) {
-        for (name, c_val) in crit_obj {
+    if let Some(Value::Object(crit_obj)) =
+        val.as_object_mut().and_then(|obj| obj.remove("criteria"))
+    {
+        criteria.reserve(crit_obj.len());
+        for (name, mut c_val) in crit_obj {
             let trigger = c_val
                 .get("trigger")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let cond_str = c_val
-                .get("conditions")
-                .map_or_else(|| "{}".to_string(), ToString::to_string);
-            let parsed = Arc::new(CriterionConditions::parse(&trigger, &cond_str));
-            criteria.insert(name.clone(), (trigger, parsed));
+            let cond_val = c_val
+                .as_object_mut()
+                .and_then(|obj| obj.remove("conditions"))
+                .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+            let parsed = Arc::new(CriterionConditions::parse_value(&trigger, cond_val));
+            criteria.insert(name, (trigger, parsed));
         }
     }
+    let tree_json = (!adv_id.starts_with("minecraft:")).then(|| Box::new(val));
     Some(DynamicAdvancementDefinition {
         id: adv_id,
-        json: content,
         criteria,
+        tree_json,
     })
 }
 
@@ -92,7 +99,7 @@ fn load_advancements_recursive<S: std::hash::BuildHasher>(
             let adv_id = format!("{namespace}:{stem_path}");
 
             if let Ok(content) = super::read_json_file(&path) {
-                if let Some(def) = parse_advancement_definition(adv_id.clone(), content) {
+                if let Some(def) = parse_advancement_definition(adv_id.clone(), &content) {
                     registry.insert(adv_id, def);
                 } else {
                     warn!("Failed to parse advancement JSON at {}", path.display());
@@ -161,7 +168,7 @@ fn place<'a>(
 }
 
 /// Tab positions for the advancements with a display: depth across, one row per leaf.
-fn layout(entries: &[(Identifier, Value)]) -> HashMap<Identifier, (f32, f32)> {
+fn layout(entries: &[(Identifier, &Value)]) -> HashMap<Identifier, (f32, f32)> {
     let shown: HashMap<&Identifier, Option<Identifier>> = entries
         .iter()
         .filter(|(_, json)| json.get("display").is_some())
@@ -321,17 +328,13 @@ fn build(
 pub fn register_datapack_advancements<S: std::hash::BuildHasher>(
     definitions: &HashMap<String, DynamicAdvancementDefinition, S>,
 ) -> usize {
-    use rayon::prelude::*;
-    let candidates: Vec<&DynamicAdvancementDefinition> = definitions
+    let mut entries: Vec<(Identifier, &Value)> = definitions
         .values()
         .filter(|definition| !definition.id.starts_with("minecraft:"))
-        .collect();
-    let mut entries: Vec<(Identifier, Value)> = candidates
-        .par_iter()
         .filter_map(|definition| {
             Some((
                 Identifier::parse(&definition.id).ok()?,
-                serde_json::from_str(&definition.json).ok()?,
+                definition.tree_json.as_deref()?,
             ))
         })
         .collect();

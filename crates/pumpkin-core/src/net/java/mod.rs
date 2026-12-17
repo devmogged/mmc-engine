@@ -1230,10 +1230,13 @@ impl JavaClient {
                 self.handle_client_tick_end(player);
             }
             id if id == STestInstanceBlockAction::to_id(version) => {
+                #[cfg(feature = "gametest")]
                 self.handle_test_instance_block_action(
                     player,
                     &STestInstanceBlockAction::read(&mut payload, &version)?,
                 );
+                #[cfg(not(feature = "gametest"))]
+                let _ = STestInstanceBlockAction::read(&mut payload, &version)?;
             }
             id if id == SSetTestBlock::to_id(version) => {
                 self.handle_set_test_block(player, &SSetTestBlock::read(&mut payload, &version)?);

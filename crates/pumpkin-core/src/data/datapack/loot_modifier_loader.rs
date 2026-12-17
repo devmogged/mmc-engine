@@ -1,5 +1,10 @@
 //! Ordered additive loot tables from NeoForge-compatible datapacks.
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 
 use pumpkin_util::{identifier::Identifier, loot_table::DynamicLootTable};
 use serde::Deserialize;
@@ -34,12 +39,14 @@ struct Condition {
 pub(super) fn load(packs: &[LoadedDatapack]) -> HashMap<String, Vec<String>> {
     let mut entries = Vec::new();
     for pack in packs {
-        let rel = "data/neoforge/loot_modifiers/global_loot_modifiers.json";
-        let Some(json) = pack.read_to_string(rel) else {
+        let path = pack
+            .root_path
+            .join("data/neoforge/loot_modifiers/global_loot_modifiers.json");
+        let Ok(json) = fs::read_to_string(&path) else {
             continue;
         };
         let Ok(list) = serde_json::from_str::<ModifierList>(&json) else {
-            tracing::warn!("Invalid loot modifier list {} ({rel})", pack.id);
+            tracing::warn!("Invalid loot modifier list {}", path.display());
             continue;
         };
         if list.replace {
@@ -62,11 +69,17 @@ pub(super) fn load(packs: &[LoadedDatapack]) -> HashMap<String, Vec<String>> {
             continue;
         };
         // Later enabled packs override the modifier definition itself.
-        let rel = format!("data/{namespace}/loot_modifiers/{path}.json");
-        let modifier = packs
-            .iter()
-            .rev()
-            .find_map(|pack| pack.read_to_string(&rel))
+        let file = packs.iter().rev().find_map(|pack| {
+            let file = pack
+                .root_path
+                .join("data")
+                .join(namespace)
+                .join("loot_modifiers")
+                .join(format!("{path}.json"));
+            file.is_file().then_some(file)
+        });
+        let modifier = file
+            .and_then(|file| fs::read_to_string(file).ok())
             .and_then(|json| serde_json::from_str::<Modifier>(&json).ok());
         let Some(modifier) = modifier else {
             tracing::warn!("Missing or unsupported loot modifier {entry}");
@@ -116,9 +129,74 @@ fn normalized(value: &str) -> Option<String> {
     Some(format!("{namespace}:{path}"))
 }
 
+pub(super) type SharedPredicates = Arc<HashMap<(String, String), String>>;
+
+pub(super) enum LootTableEntry {
+    Parsed(Arc<DynamicLootTable>),
+    Lazy {
+        path: PathBuf,
+        predicates: Option<SharedPredicates>,
+        parsed: OnceLock<Option<Arc<DynamicLootTable>>>,
+    },
+}
+
+impl LootTableEntry {
+    pub(super) const fn parsed(table: Arc<DynamicLootTable>) -> Self {
+        Self::Parsed(table)
+    }
+
+    pub(super) const fn lazy(path: PathBuf, predicates: Option<SharedPredicates>) -> Self {
+        Self::Lazy {
+            path,
+            predicates,
+            parsed: OnceLock::new(),
+        }
+    }
+
+    fn resolve(&self) -> Option<Arc<DynamicLootTable>> {
+        match self {
+            Self::Parsed(table) => Some(Arc::clone(table)),
+            Self::Lazy {
+                path,
+                predicates,
+                parsed,
+            } => parsed
+                .get_or_init(|| {
+                    let content = super::read_json_file(path).ok()?;
+                    let table = pumpkin_util::loot_table::parser::parse_loot_table_with_predicates(
+                        &content,
+                        &|name| {
+                            let id = Identifier::parse(name).ok()?;
+                            let (p_ns, p_path) = (id.namespace(), id.path());
+                            if !Path::new(p_ns)
+                                .components()
+                                .chain(Path::new(p_path).components())
+                                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                            {
+                                return None;
+                            }
+                            predicates
+                                .as_ref()
+                                .and_then(|map| map.get(&(p_ns.to_owned(), p_path.to_owned())))
+                                .and_then(|json| serde_json::from_str(json).ok())
+                                .or_else(|| {
+                                    pumpkin_data::loot_table::get_loot_predicate(&format!(
+                                        "{p_ns}:{p_path}"
+                                    ))
+                                    .cloned()
+                                })
+                        },
+                    )?;
+                    Some(Arc::new(table))
+                })
+                .clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LootRegistry {
-    pub tables: HashMap<String, Arc<DynamicLootTable>>,
+    pub tables: HashMap<String, LootTableEntry>,
     pub additions: HashMap<String, Vec<String>>,
 }
 
@@ -126,7 +204,7 @@ impl LootRegistry {
     fn raw(&self, key: &str) -> Option<LootTableHandle> {
         self.tables
             .get(key)
-            .cloned()
+            .and_then(LootTableEntry::resolve)
             .map(LootTableHandle::Dynamic)
             .or_else(|| pumpkin_data::loot_table::get_loot_table(key).map(LootTableHandle::Dynamic))
     }

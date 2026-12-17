@@ -11,10 +11,13 @@ use rayon::prelude::*;
 use serde_json::Value;
 use tracing::warn;
 
+#[cfg(feature = "gametest")]
+use super::test_loader;
 use super::{
     PackContentAccumulators, PackContentCounts, advancement_loader, context_provider_loader,
-    damage_type_loader, dynamic_registry_loader, function_loader, parse_resource_filters,
-    recipe_loader, strip_json_ext, structure_loader, tag_loader, test_loader, trade_loader,
+    damage_type_loader, dynamic_registry_loader, function_loader, loot_modifier_loader,
+    parse_resource_filters, recipe_loader, strip_json_ext, structure_loader, tag_loader,
+    trade_loader,
 };
 
 /// An immutable pack-relative resource view (`pack.mcmeta`, `data/<ns>/...`) that avoids
@@ -209,7 +212,8 @@ fn load_parallel_batches(
             .collect();
         let before = acc.loot_tables.len();
         for (id, table) in parsed {
-            acc.loot_tables.insert(id, table);
+            acc.loot_tables
+                .insert(id, loot_modifier_loader::LootTableEntry::parsed(table));
         }
         counts.loot_tables += acc.loot_tables.len() - before;
     }
@@ -220,10 +224,8 @@ fn load_parallel_batches(
                 .par_iter()
                 .filter_map(|&(ns, stem, content)| {
                     let adv_id = format!("{ns}:{stem}");
-                    let def = advancement_loader::parse_advancement_definition(
-                        adv_id.clone(),
-                        content.to_owned(),
-                    );
+                    let def =
+                        advancement_loader::parse_advancement_definition(adv_id.clone(), content);
                     if def.is_none() {
                         warn!("Failed to parse advancement JSON at {ns}/advancement/{stem}.json");
                     }
@@ -356,6 +358,7 @@ fn route_category_json(
     counts: &mut PackContentCounts,
 ) {
     match cat {
+        #[cfg(feature = "gametest")]
         "test_instance" => match serde_json::from_str::<test_loader::TestInstance>(content) {
             Ok(instance) if instance.is_valid() => {
                 let before = acc.test_instances.len();
@@ -623,6 +626,7 @@ mod tests {
         let mut recipes = Vec::new();
         let mut functions = HashMap::new();
         let mut function_tags = HashMap::new();
+        #[cfg(feature = "gametest")]
         let mut test_instances = test_loader::TestInstanceRegistry::new();
         let mut damage_types = HashMap::new();
         let mut context_int_providers = context_provider_loader::ContextProviderRegistry::new();
@@ -641,6 +645,7 @@ mod tests {
             recipes: &mut recipes,
             functions: &mut functions,
             function_tags: &mut function_tags,
+            #[cfg(feature = "gametest")]
             test_instances: &mut test_instances,
             damage_types: &mut damage_types,
             context_int_providers: &mut context_int_providers,

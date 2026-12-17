@@ -27,6 +27,7 @@ pub mod level;
 pub mod lighting;
 pub mod lod;
 pub mod poi;
+#[cfg(feature = "gametest")]
 pub mod test_instance;
 pub mod tick;
 pub mod world;

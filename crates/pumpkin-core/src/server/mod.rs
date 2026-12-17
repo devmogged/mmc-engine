@@ -59,6 +59,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+#[cfg(feature = "gametest")]
 pub mod builtin_test_functions;
 mod connection_cache;
 pub(crate) mod debug_profiler;
@@ -68,14 +69,19 @@ pub mod perf_profiler;
 pub mod recipe;
 pub mod scheduler;
 pub mod seasonal_events;
+#[cfg(feature = "gametest")]
 pub mod server_test_manager;
+#[cfg(feature = "gametest")]
 pub mod structure_editor;
+#[cfg(feature = "gametest")]
 mod test_environment;
 pub mod tick_rate_manager;
 pub mod ticker;
 
+#[cfg(feature = "gametest")]
 pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
 pub use recipe::RecipeManager;
+#[cfg(feature = "gametest")]
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
@@ -161,7 +167,9 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    #[cfg(feature = "gametest")]
     game_test_state: server_test_manager::GameTestServerState,
+    #[cfg(feature = "gametest")]
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
     /// Assigns unique IDs to maps.
@@ -459,7 +467,9 @@ impl Server {
             container_id: 0.into(),
             recipe_manager,
             datapack_manager,
+            #[cfg(feature = "gametest")]
             game_test_state: server_test_manager::GameTestServerState::default(),
+            #[cfg(feature = "gametest")]
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             map_id: level_info.load().map_id.into(),
@@ -1552,7 +1562,9 @@ impl Server {
     pub async fn shutdown(&self) {
         self.management_hub.broadcast_server_stopping();
 
+        #[cfg(feature = "gametest")]
         server_test_manager::stop_game_tests(self);
+        #[cfg(feature = "gametest")]
         self.game_test_driver.shutdown().await;
 
         self.tasks.close();

@@ -63,8 +63,7 @@ use pumpkin_protocol::java::server::play::{
     SPlayerPosition, SPlayerPositionRotation, SPlayerRotation, SPlayerSession,
     SRecipeBookChangeSettings, SRecipeBookSeenRecipe, SSeenAdvancement, SSelectTrade,
     SSetCommandBlock, SSetCreativeSlot, SSetHeldItem, SSetJigsawBlock, SSetPlayerGround,
-    SSetTestBlock, SSwingArm, STeleportToEntity, STestInstanceBlockAction, SUpdateSign, SUseItem,
-    SUseItemOn, Status,
+    SSetTestBlock, SSwingArm, STeleportToEntity, SUpdateSign, SUseItem, SUseItemOn, Status,
 };
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{polynomial_rolling_hash, position::BlockPos};
@@ -263,6 +262,9 @@ pub mod spectate_entity;
 pub mod swing_arm;
 pub mod tag_query;
 pub mod teleport_to_entity;
+#[cfg(feature = "gametest")]
+use pumpkin_protocol::java::server::play::STestInstanceBlockAction;
+#[cfg(feature = "gametest")]
 pub mod test_instance_block_action;
 pub mod update_sign;
 pub mod use_item;

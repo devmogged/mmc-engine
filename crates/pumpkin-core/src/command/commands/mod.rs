@@ -85,6 +85,7 @@ mod team;
 mod teammsg;
 mod teleport;
 mod tellraw;
+#[cfg(feature = "gametest")]
 mod test;
 mod tick;
 mod time;
@@ -144,6 +145,7 @@ pub fn default_dispatcher(
     stopwatch::register(&mut dispatcher, registry);
     trigger::register(&mut dispatcher, registry);
     scoreboard::register(&mut dispatcher, registry);
+    #[cfg(feature = "gametest")]
     test::register(&mut dispatcher, registry);
     team::register(&mut dispatcher, registry);
     teammsg::register(&mut dispatcher, registry);
