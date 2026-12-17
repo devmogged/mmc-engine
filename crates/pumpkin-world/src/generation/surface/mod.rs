@@ -85,6 +85,17 @@ pub struct VeinContext<'a> {
     pub vein_ridged: Option<DensityBuffer>,
     pub router: ChunkVeinRouter<'a>,
     pub ore_random_deriver: &'a XoroshiroSplitter,
+    /// Per-column bitmask over `y - volume.min_block_y` where `vein_toggle` passes
+    /// the copper (`0..50`) or iron (`-60..-8`) density threshold.
+    pub col_vein_mask: [u128; 256],
+}
+
+impl VeinContext<'_> {
+    #[inline]
+    #[must_use]
+    pub const fn col_mask(&self, local_x: i32, local_z: i32) -> u128 {
+        self.col_vein_mask[(local_x as usize) + (local_z as usize) * 16]
+    }
 }
 
 impl VeinContext<'_> {

@@ -26,6 +26,9 @@ type AbstractCube<T, const DIM: usize> = [[[T; DIM]; DIM]; DIM];
 #[inline]
 #[must_use]
 pub fn has_random_ticking_fluid(id: BlockStateId) -> bool {
+    if id == BlockStateId::AIR {
+        return false;
+    }
     if id.is_vanilla() {
         if !is_liquid(id) {
             return false;
@@ -326,6 +329,170 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         match self {
             Self::Homogeneous(v) => f(*v),
             Self::Heterogeneous(data) => data.entries.iter().any(|&(v, _)| f(v)),
+        }
+    }
+
+    /// Visits every `(x, y, z, value)` matching `pred`, evaluating `pred` once per distinct
+    /// palette entry for paletted storage modes.
+    #[expect(clippy::too_many_lines)]
+    pub fn for_each_matching(
+        &self,
+        mut pred: impl FnMut(V) -> bool,
+        mut on_match: impl FnMut(usize, usize, usize, V),
+    ) {
+        match self {
+            Self::Homogeneous(v) => {
+                let v = *v;
+                if !pred(v) {
+                    return;
+                }
+                for y in 0..DIM {
+                    for z in 0..DIM {
+                        for x in 0..DIM {
+                            on_match(x, y, z, v);
+                        }
+                    }
+                }
+            }
+            Self::Heterogeneous(data) => {
+                let entries = &data.entries;
+                let dim_sq = DIM * DIM;
+                match &data.storage {
+                    PaletteStorage::Dense(cube) => {
+                        for (y, layer) in cube.iter().enumerate() {
+                            for (z, row) in layer.iter().enumerate() {
+                                for (x, &v) in row.iter().enumerate() {
+                                    if pred(v) {
+                                        on_match(x, y, z, v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PaletteStorage::Indexed(indices) => {
+                        let mut matched = [false; 256];
+                        let mut any = false;
+                        for (idx, &(v, _)) in entries.iter().enumerate().take(256) {
+                            if pred(v) {
+                                matched[idx] = true;
+                                any = true;
+                            }
+                        }
+                        if !any {
+                            return;
+                        }
+                        for (y, layer) in indices.iter().enumerate() {
+                            for (z, row) in layer.iter().enumerate() {
+                                for (x, &pidx) in row.iter().enumerate() {
+                                    let pidx = pidx as usize;
+                                    if matched[pidx] {
+                                        on_match(x, y, z, entries[pidx].0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PaletteStorage::Packed1(bits) => {
+                        let m0 = entries.first().is_some_and(|&(v, _)| pred(v));
+                        let m1 = entries.get(1).is_some_and(|&(v, _)| pred(v));
+                        if !m0 && !m1 {
+                            return;
+                        }
+                        let v0 = entries.first().map(|&(v, _)| v).unwrap_or_default();
+                        let v1 = entries.get(1).map(|&(v, _)| v).unwrap_or_default();
+                        for (byte_idx, &byte) in bits.iter().enumerate() {
+                            let active = match (m0, m1) {
+                                (true, true) => 0xFFu8,
+                                (false, true) => byte,
+                                (true, false) => !byte,
+                                (false, false) => unreachable!(),
+                            };
+                            if active == 0 {
+                                continue;
+                            }
+                            let base = byte_idx << 3;
+                            let mut rem = active;
+                            while rem != 0 {
+                                let bit = rem.trailing_zeros() as usize;
+                                rem &= rem - 1;
+                                let flat = base + bit;
+                                if flat >= Self::VOLUME {
+                                    break;
+                                }
+                                let y = flat / dim_sq;
+                                let yz = flat - y * dim_sq;
+                                on_match(
+                                    yz % DIM,
+                                    y,
+                                    yz / DIM,
+                                    if (byte >> bit) & 1 == 0 { v0 } else { v1 },
+                                );
+                            }
+                        }
+                    }
+                    PaletteStorage::Packed2(crumbs) => {
+                        let mut mask = 0u8;
+                        for (idx, &(v, _)) in entries.iter().enumerate().take(4) {
+                            if pred(v) {
+                                mask |= 1u8 << idx;
+                            }
+                        }
+                        if mask == 0 {
+                            return;
+                        }
+                        let skip_zero = (mask & 1) == 0;
+                        for (byte_idx, &byte) in crumbs.iter().enumerate() {
+                            if skip_zero && byte == 0 {
+                                continue;
+                            }
+                            let base = byte_idx << 2;
+                            for lane in 0..4usize {
+                                let flat = base + lane;
+                                if flat >= Self::VOLUME {
+                                    break;
+                                }
+                                let pidx = ((byte >> (lane * 2)) & 0x03) as usize;
+                                if ((mask >> pidx) & 1) != 0 {
+                                    let y = flat / dim_sq;
+                                    let yz = flat - y * dim_sq;
+                                    on_match(yz % DIM, y, yz / DIM, entries[pidx].0);
+                                }
+                            }
+                        }
+                    }
+                    PaletteStorage::Packed4(nibbles) => {
+                        let mut mask = 0u16;
+                        for (idx, &(v, _)) in entries.iter().enumerate().take(16) {
+                            if pred(v) {
+                                mask |= 1u16 << idx;
+                            }
+                        }
+                        if mask == 0 {
+                            return;
+                        }
+                        let skip_zero = (mask & 1) == 0;
+                        for (byte_idx, &byte) in nibbles.iter().enumerate() {
+                            if skip_zero && byte == 0 {
+                                continue;
+                            }
+                            let base = byte_idx << 1;
+                            let lo = (byte & 0x0F) as usize;
+                            if ((mask >> lo) & 1) != 0 && base < Self::VOLUME {
+                                let y = base / dim_sq;
+                                let yz = base - y * dim_sq;
+                                on_match(yz % DIM, y, yz / DIM, entries[lo].0);
+                            }
+                            let hi = (byte >> 4) as usize;
+                            let flat_hi = base + 1;
+                            if ((mask >> hi) & 1) != 0 && flat_hi < Self::VOLUME {
+                                let y = flat_hi / dim_sq;
+                                let yz = flat_hi - y * dim_sq;
+                                on_match(yz % DIM, y, yz / DIM, entries[hi].0);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

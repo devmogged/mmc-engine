@@ -1400,6 +1400,12 @@ pub fn block(name: &str) -> Option<&'static Block> {
     CONTENT.get()?.block(name)
 }
 
+/// Number of contiguous custom block state slots starting at `BlockStateId::COUNT`.
+#[must_use]
+pub fn custom_state_slot_count() -> usize {
+    CONTENT.get().map_or(0, |r| r.state_slots.len())
+}
+
 #[must_use]
 pub fn state(id: u32) -> Option<&'static StateEntry> {
     CONTENT.get()?.state(id)

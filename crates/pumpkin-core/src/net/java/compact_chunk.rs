@@ -65,6 +65,27 @@ const fn ctx_arity(ctx: usize) -> usize {
     }
 }
 
+/// Bit-exact reciprocal table for `range / tot` over `tot <= 16_016` (`2^46` shift).
+const RECIP_46_LEN: usize = 16_017;
+static RECIP_46: [u64; RECIP_46_LEN] = {
+    let mut table = [0u64; RECIP_46_LEN];
+    let mut d = 1usize;
+    while d < RECIP_46_LEN {
+        table[d] = (1u64 << 46).div_ceil(d as u64);
+        d += 1;
+    }
+    table
+};
+
+#[inline]
+fn div_range_by_total(range: u32, tot: usize) -> u32 {
+    if tot < RECIP_46_LEN {
+        ((u128::from(range) * u128::from(RECIP_46[tot])) >> 46) as u32
+    } else {
+        range / (tot as u32)
+    }
+}
+
 struct RangeModel {
     freqs: [[u16; MAX_ARITY]; NUM_CTX],
     totals: [u16; NUM_CTX],
@@ -152,14 +173,23 @@ impl RangeEncoder {
 
     #[inline]
     fn encode(&mut self, ctx: usize, sym: usize) {
-        let tot = u32::from(self.model.totals[ctx]);
-        let step = self.range / tot;
-        let mut cum = 0u32;
-        for &freq in self.model.freqs[ctx].iter().take(sym) {
-            cum += u32::from(freq);
-        }
+        let tot = usize::from(self.model.totals[ctx]);
+        let step = div_range_by_total(self.range, tot);
+        let row = &self.model.freqs[ctx];
+        let cum = match sym {
+            0 => 0u32,
+            1 => u32::from(row[0]),
+            2 => u32::from(row[0]) + u32::from(row[1]),
+            _ => {
+                let mut acc = 0u32;
+                for &freq in row.iter().take(sym) {
+                    acc += u32::from(freq);
+                }
+                acc
+            }
+        };
         self.low += u64::from(cum) * u64::from(step);
-        self.range = u32::from(self.model.freqs[ctx][sym]) * step;
+        self.range = u32::from(row[sym]) * step;
         while self.range < 0x0100_0000 {
             self.range <<= 8;
             self.shift_low();
@@ -326,9 +356,12 @@ fn encode_block_section(
         rc.encode(ctx, sym);
         if is_lit[i] != 0 {
             let target = vals[i];
+            let excluded = usize::from(l >= 0)
+                + usize::from(b >= 0 && b != l)
+                + usize::from(d >= 0 && d != l && d != b);
+            let avail = mtf.len().saturating_sub(excluded);
             let mut rank = 0usize;
             let mut adj_rank = 0usize;
-            let mut avail = 0usize;
             for (pos, &item) in mtf.iter().enumerate() {
                 let it = i32::from(item);
                 if it == l || it == b || it == d {
@@ -336,9 +369,9 @@ fn encode_block_section(
                 }
                 if item == target {
                     rank = pos;
-                    adj_rank = avail;
+                    break;
                 }
-                avail += 1;
+                adj_rank += 1;
             }
             if rank > 0 {
                 mtf.copy_within(0..rank, 1);
@@ -967,4 +1000,39 @@ pub fn serialize_compact_chunk_packet(
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
     serialize_compact_chunk_batch_packet(&[chunk], version, shapes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RECIP_46_LEN, div_range_by_total};
+
+    #[test]
+    fn div_range_by_total_is_bit_exact_for_all_table_totals() {
+        let probes = [
+            0u32,
+            1,
+            0x00FF_FFFF,
+            0x0100_0000,
+            0x7FFF_FFFF,
+            0xFFFF_FFFE,
+            u32::MAX,
+        ];
+        for tot in 1..RECIP_46_LEN {
+            for &r in &probes {
+                assert_eq!(
+                    div_range_by_total(r, tot),
+                    r / (tot as u32),
+                    "mismatch for range={r} tot={tot}"
+                );
+            }
+            let near = u32::MAX - (u32::MAX % (tot as u32));
+            for r in [near.saturating_sub(1), near] {
+                assert_eq!(
+                    div_range_by_total(r, tot),
+                    r / (tot as u32),
+                    "boundary mismatch for range={r} tot={tot}"
+                );
+            }
+        }
+    }
 }
