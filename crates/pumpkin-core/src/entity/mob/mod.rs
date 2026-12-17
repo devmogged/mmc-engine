@@ -406,12 +406,15 @@ static TARGET_VETO_IS_GLOBAL: AtomicBool = AtomicBool::new(false);
 /// Install a synchronous pre-commit attack target filter. False retains the previous target.
 /// Marks the filter as potentially global for entity-island planning.
 pub fn install_target_veto_hook(hook: TargetVetoHook) -> bool {
-    if TARGET_VETO_HOOK.set(hook).is_ok() {
+    let installed = TARGET_VETO_HOOK.set(hook).is_ok();
+    if installed
+        || TARGET_VETO_HOOK
+            .get()
+            .is_some_and(|existing| std::ptr::fn_addr_eq(*existing, hook))
+    {
         TARGET_VETO_IS_GLOBAL.store(true, Ordering::Release);
-        true
-    } else {
-        false
     }
+    installed
 }
 
 /// Install a synchronous pre-commit attack target filter for entity-local checks.

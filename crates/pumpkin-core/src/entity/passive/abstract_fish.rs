@@ -4,7 +4,7 @@ use crate::entity::{
     EntityBase,
     ai::{
         control::fish_move_control::FishMoveControl,
-        goal::{Controls, Goal, random_swimming::RandomSwimmingGoal},
+        goal::{Controls, Goal, GoalReach, random_swimming::RandomSwimmingGoal},
         pathfinder::{Navigator, node::PathType},
     },
     mob::{Mob, MobEntity},
@@ -95,6 +95,10 @@ impl Goal for FishSwimGoal {
 
     fn controls(&self) -> Controls {
         self.inner.controls()
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        self.inner.tick_reach(mob, running)
     }
 }
 
@@ -360,6 +364,24 @@ macro_rules! schooling_fish_mob_hooks {
             $crate::entity::passive::abstract_schooling_fish::AbstractSchoolingFish::schooling_tick(
                 self,
             );
+        }
+
+        fn has_audited_tick(&self) -> bool {
+            true
+        }
+
+        fn audited_brain_reach(&self) -> Option<$crate::entity::ai::goal::GoalReach> {
+            use $crate::entity::passive::abstract_schooling_fish::{
+                AbstractSchoolingFish, SCHOOL_SEARCH_RANGE,
+            };
+            let mut reach = $crate::entity::ai::goal::GoalReach::default();
+            if AbstractSchoolingFish::has_followers(self) {
+                reach.entities = SCHOOL_SEARCH_RANGE;
+            }
+            if let Some(leader) = AbstractSchoolingFish::leader(self) {
+                reach.links.push(leader.get_entity().entity_id);
+            }
+            Some(reach)
         }
     };
 }

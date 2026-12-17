@@ -1,7 +1,7 @@
 use std::sync::{Arc, Weak};
 
 use crate::entity::EntityBase;
-use crate::entity::ai::goal::{Controls, Goal};
+use crate::entity::ai::goal::{Controls, Goal, GoalReach};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::{Mob, RangedAttackMob};
@@ -108,6 +108,11 @@ impl Goal for RangedAttackGoal {
 
     fn controls(&self) -> Controls {
         Controls::MOVE | Controls::LOOK
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        (!running && mob.get_mob_entity().get_target().is_none() && !self.target_alive())
+            .then(GoalReach::default)
     }
 
     fn tick(&mut self, mob: &dyn Mob) {

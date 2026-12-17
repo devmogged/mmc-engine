@@ -67,4 +67,8 @@ impl Mob for StraySkeletonEntity {
     fn get_mob_entity(&self) -> &MobEntity {
         &self.entity.mob_entity
     }
+
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
 }

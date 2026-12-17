@@ -17,13 +17,24 @@ use crossbeam::atomic::AtomicCell;
 type Registry = Vec<Arc<dyn EntityBase>>;
 type PlayerRegistry = Vec<Arc<Player>>;
 type Cell = [i32; 3];
+type ChunkCol = [i32; 2];
 
 type RemovedBatch = (u64, u64, Vec<(i32, Uuid)>);
 
-const CELL_SIZE: f64 = 16.0;
+const CELL_SIZE: f64 = 4.0;
+const CHUNK_COL_SIZE: f64 = 16.0;
 // This limits index allocation, not entity size or query coverage.
 const MAX_ENTITY_CELLS: u64 = 64;
+const MAX_ENTITY_CHUNK_COLS: u64 = 16;
+const FINE_CELL_QUERY_LIMIT: u64 = 32;
 const STORE_COMPACT_MIN_SLOTS: usize = 256;
+
+#[inline]
+fn swap_remove_slot(members: &mut Vec<usize>, slot: usize) {
+    if let Some(pos) = members.iter().position(|member| *member == slot) {
+        members.swap_remove(pos);
+    }
+}
 
 #[derive(Default)]
 struct EntityStoreInner {
@@ -413,6 +424,54 @@ impl CellRange {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChunkColRange {
+    min: ChunkCol,
+    max: ChunkCol,
+}
+
+impl ChunkColRange {
+    fn of(area: &BoundingBox) -> Option<Self> {
+        if !area.min.x.is_finite()
+            || !area.max.x.is_finite()
+            || !area.min.z.is_finite()
+            || !area.max.z.is_finite()
+            || area.min.x > area.max.x
+            || area.min.z > area.max.z
+        {
+            return None;
+        }
+        Some(Self {
+            min: [
+                (area.min.x / CHUNK_COL_SIZE).floor() as i32,
+                (area.min.z / CHUNK_COL_SIZE).floor() as i32,
+            ],
+            max: [
+                (area.max.x / CHUNK_COL_SIZE).floor() as i32,
+                (area.max.z / CHUNK_COL_SIZE).floor() as i32,
+            ],
+        })
+    }
+
+    fn count(self) -> u64 {
+        let dx = (i64::from(self.max[0]) - i64::from(self.min[0]) + 1) as u64;
+        let dz = (i64::from(self.max[1]) - i64::from(self.min[1]) + 1) as u64;
+        dx.saturating_mul(dz)
+    }
+
+    fn cols(self) -> impl Iterator<Item = ChunkCol> {
+        (self.min[0]..=self.max[0])
+            .flat_map(move |x| (self.min[1]..=self.max[1]).map(move |z| [x, z]))
+    }
+
+    const fn contains(self, col: ChunkCol) -> bool {
+        self.min[0] <= col[0]
+            && col[0] <= self.max[0]
+            && self.min[1] <= col[1]
+            && col[1] <= self.max[1]
+    }
+}
+
 #[derive(Default)]
 struct Index {
     generation: u64,
@@ -421,6 +480,7 @@ struct Index {
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
+    chunk_ranges: Vec<Option<ChunkColRange>>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
     bounds: Vec<AtomicCell<BoundingBox>>,
     types: Vec<&'static EntityType>,
@@ -430,6 +490,8 @@ struct Index {
     collidables: Vec<usize>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
+    chunk_cols: FxHashMap<ChunkCol, Vec<usize>>,
+    chunk_oversized: Vec<usize>,
 }
 
 impl Index {
@@ -449,8 +511,11 @@ impl Index {
         self.slots.clear();
         self.uuids.clear();
         self.ranges.clear();
+        self.chunk_ranges.clear();
         self.cells.clear();
         self.oversized.clear();
+        self.chunk_cols.clear();
+        self.chunk_oversized.clear();
         self.types.clear();
         self.bounds.clear();
         self.listeners.clear();
@@ -477,9 +542,12 @@ impl Index {
         self.bounds.push(AtomicCell::new(bounds));
         let range = Self::entity_range(&bounds);
         self.ranges.push(range);
+        let chunk_range = Self::entity_chunk_range(&bounds);
+        self.chunk_ranges.push(chunk_range);
         self.entries.push(Some(Arc::downgrade(registered)));
         self.live_count += 1;
         self.insert(slot, range);
+        self.insert_chunk(slot, chunk_range);
     }
 
     fn remove_entity(&mut self, entity_id: i32, entity_uuid: Uuid) {
@@ -494,14 +562,28 @@ impl Index {
                 if let std::collections::hash_map::Entry::Occupied(mut entry) =
                     self.cells.entry(cell)
                 {
-                    entry.get_mut().retain(|member| *member != slot);
+                    swap_remove_slot(entry.get_mut(), slot);
                     if entry.get().is_empty() {
                         entry.remove();
                     }
                 }
             }
         } else {
-            self.oversized.retain(|member| *member != slot);
+            swap_remove_slot(&mut self.oversized, slot);
+        }
+        if let Some(chunk_range) = self.chunk_ranges[slot].take() {
+            for col in chunk_range.cols() {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    self.chunk_cols.entry(col)
+                {
+                    swap_remove_slot(entry.get_mut(), slot);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
+        } else {
+            swap_remove_slot(&mut self.chunk_oversized, slot);
         }
         if let Ok(pos) = self.listeners.binary_search(&slot) {
             self.listeners.remove(pos);
@@ -523,8 +605,11 @@ impl Index {
         self.slots.clear();
         self.uuids.clear();
         self.ranges.clear();
+        self.chunk_ranges.clear();
         self.cells.clear();
         self.oversized.clear();
+        self.chunk_cols.clear();
+        self.chunk_oversized.clear();
         self.types.clear();
         self.bounds.clear();
         self.listeners.clear();
@@ -540,6 +625,10 @@ impl Index {
         CellRange::of(area).filter(|range| range.count() <= MAX_ENTITY_CELLS)
     }
 
+    fn entity_chunk_range(area: &BoundingBox) -> Option<ChunkColRange> {
+        ChunkColRange::of(area).filter(|range| range.count() <= MAX_ENTITY_CHUNK_COLS)
+    }
+
     fn insert(&mut self, slot: usize, range: Option<CellRange>) {
         if let Some(range) = range {
             for cell in range.cells() {
@@ -550,6 +639,16 @@ impl Index {
         }
     }
 
+    fn insert_chunk(&mut self, slot: usize, range: Option<ChunkColRange>) {
+        if let Some(range) = range {
+            for col in range.cols() {
+                self.chunk_cols.entry(col).or_default().push(slot);
+            }
+        } else {
+            self.chunk_oversized.push(slot);
+        }
+    }
+
     fn update(&mut self, entity_id: i32, area: &BoundingBox) {
         let Some(&slot) = self.slots.get(&entity_id) else {
             return;
@@ -557,53 +656,93 @@ impl Index {
         self.bounds[slot].store(*area);
         let next = Self::entity_range(area);
         let previous = self.ranges[slot];
-        if previous == next {
-            return;
-        }
-        if let Some(previous) = previous {
-            for cell in previous.cells() {
-                if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                    self.cells.entry(cell)
-                {
-                    entry.get_mut().retain(|member| *member != slot);
-                    if entry.get().is_empty() {
-                        entry.remove();
+        if previous != next {
+            if let Some(previous) = previous {
+                for cell in previous.cells() {
+                    if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                        self.cells.entry(cell)
+                    {
+                        swap_remove_slot(entry.get_mut(), slot);
+                        if entry.get().is_empty() {
+                            entry.remove();
+                        }
                     }
                 }
+            } else {
+                swap_remove_slot(&mut self.oversized, slot);
             }
-        } else {
-            self.oversized.retain(|member| *member != slot);
+            self.ranges[slot] = next;
+            self.insert(slot, next);
         }
-        self.ranges[slot] = next;
-        self.insert(slot, next);
+        let next_chunk = Self::entity_chunk_range(area);
+        let prev_chunk = self.chunk_ranges[slot];
+        if prev_chunk != next_chunk {
+            if let Some(prev_chunk) = prev_chunk {
+                for col in prev_chunk.cols() {
+                    if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                        self.chunk_cols.entry(col)
+                    {
+                        swap_remove_slot(entry.get_mut(), slot);
+                        if entry.get().is_empty() {
+                            entry.remove();
+                        }
+                    }
+                }
+            } else {
+                swap_remove_slot(&mut self.chunk_oversized, slot);
+            }
+            self.chunk_ranges[slot] = next_chunk;
+            self.insert_chunk(slot, next_chunk);
+        }
     }
 
     fn intersects(&self, slot: usize, area: &BoundingBox) -> bool {
         area.intersects(&self.bounds[slot].load())
     }
 
-    fn has_other_in_box(&self, area: &BoundingBox, exclude_entity_id: i32) -> bool {
-        let exclude_slot = self.slots.get(&exclude_entity_id).copied();
-        let matches = |slot: usize| {
-            Some(slot) != exclude_slot && self.is_live(slot) && self.intersects(slot, area)
-        };
+    fn any_slot_in_box(&self, area: &BoundingBox, matches: impl Fn(usize) -> bool) -> bool {
         let Some(range) = CellRange::of(area) else {
             return (0..self.entries.len()).any(matches);
         };
-        if self.oversized.iter().any(|&slot| matches(slot)) {
+        let cell_count = range.count();
+        if cell_count <= FINE_CELL_QUERY_LIMIT {
+            if self.oversized.iter().any(|&slot| matches(slot)) {
+                return true;
+            }
+            if cell_count <= self.cells.len() as u64 {
+                for cell in range.cells() {
+                    if let Some(members) = self.cells.get(&cell)
+                        && members.iter().any(|&slot| matches(slot))
+                    {
+                        return true;
+                    }
+                }
+            } else {
+                for (&cell, members) in &self.cells {
+                    if range.contains(cell) && members.iter().any(|&slot| matches(slot)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        let Some(col_range) = ChunkColRange::of(area) else {
+            return (0..self.entries.len()).any(matches);
+        };
+        if self.chunk_oversized.iter().any(|&slot| matches(slot)) {
             return true;
         }
-        if range.count() <= self.cells.len() as u64 {
-            for cell in range.cells() {
-                if let Some(members) = self.cells.get(&cell)
+        if col_range.count() <= self.chunk_cols.len() as u64 {
+            for col in col_range.cols() {
+                if let Some(members) = self.chunk_cols.get(&col)
                     && members.iter().any(|&slot| matches(slot))
                 {
                     return true;
                 }
             }
         } else {
-            for (&cell, members) in &self.cells {
-                if range.contains(cell) && members.iter().any(|&slot| matches(slot)) {
+            for (&col, members) in &self.chunk_cols {
+                if col_range.contains(col) && members.iter().any(|&slot| matches(slot)) {
                     return true;
                 }
             }
@@ -611,40 +750,17 @@ impl Index {
         false
     }
 
+    fn has_other_in_box(&self, area: &BoundingBox, exclude_entity_id: i32) -> bool {
+        let exclude_slot = self.slots.get(&exclude_entity_id).copied();
+        self.any_slot_in_box(area, |slot| {
+            Some(slot) != exclude_slot && self.is_live(slot) && self.intersects(slot, area)
+        })
+    }
+
     fn has_any(&self, area: &BoundingBox) -> bool {
-        let Some(range) = CellRange::of(area) else {
-            return (0..self.entries.len())
-                .any(|slot| self.is_live(slot) && self.intersects(slot, area));
-        };
-        if self
-            .oversized
-            .iter()
-            .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
-        {
-            return true;
-        }
-        if range.count() <= self.cells.len() as u64 {
-            for cell in range.cells() {
-                if let Some(members) = self.cells.get(&cell)
-                    && members
-                        .iter()
-                        .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
-                {
-                    return true;
-                }
-            }
-        } else {
-            for (&cell, members) in &self.cells {
-                if range.contains(cell)
-                    && members
-                        .iter()
-                        .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
-                {
-                    return true;
-                }
-            }
-        }
-        false
+        self.any_slot_in_box(area, |slot| {
+            self.is_live(slot) && self.intersects(slot, area)
+        })
     }
 
     fn has_collidable_in_box(&self, area: &BoundingBox) -> bool {
@@ -754,34 +870,69 @@ impl Index {
                 .collect();
         };
         let mut slots = Vec::new();
-        if !self.oversized.is_empty() {
-            for &slot in &self.oversized {
-                if matches(&slot) {
-                    slots.push(slot);
+        let cell_count = range.count();
+        if cell_count <= FINE_CELL_QUERY_LIMIT {
+            if !self.oversized.is_empty() {
+                for &slot in &self.oversized {
+                    if matches(&slot) {
+                        slots.push(slot);
+                    }
                 }
             }
-        }
-        let cell_count = range.count();
-        if cell_count <= self.cells.len() as u64 {
-            for cell in range.cells() {
-                if let Some(members) = self.cells.get(&cell) {
-                    for &slot in members {
-                        if matches(&slot) {
-                            slots.push(slot);
+            if cell_count <= self.cells.len() as u64 {
+                for cell in range.cells() {
+                    if let Some(members) = self.cells.get(&cell) {
+                        for &slot in members {
+                            if matches(&slot) {
+                                slots.push(slot);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (&cell, members) in &self.cells {
+                    if range.contains(cell) {
+                        for &slot in members {
+                            if matches(&slot) {
+                                slots.push(slot);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(col_range) = ChunkColRange::of(area) {
+            if !self.chunk_oversized.is_empty() {
+                for &slot in &self.chunk_oversized {
+                    if matches(&slot) {
+                        slots.push(slot);
+                    }
+                }
+            }
+            if col_range.count() <= self.chunk_cols.len() as u64 {
+                for col in col_range.cols() {
+                    if let Some(members) = self.chunk_cols.get(&col) {
+                        for &slot in members {
+                            if matches(&slot) {
+                                slots.push(slot);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (&col, members) in &self.chunk_cols {
+                    if col_range.contains(col) {
+                        for &slot in members {
+                            if matches(&slot) {
+                                slots.push(slot);
+                            }
                         }
                     }
                 }
             }
         } else {
-            for (&cell, members) in &self.cells {
-                if range.contains(cell) {
-                    for &slot in members {
-                        if matches(&slot) {
-                            slots.push(slot);
-                        }
-                    }
-                }
-            }
+            return (0..self.entries.len())
+                .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
+                .collect();
         }
         if slots.len() > 1 {
             // Keep the registry order, including entities spanning several cells.

@@ -65,6 +65,10 @@ impl Mob for CaveSpiderEntity {
         &self.mob_entity
     }
 
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
     fn on_climbable(&self) -> bool {
         self.is_climbing.load(Ordering::Relaxed)
     }

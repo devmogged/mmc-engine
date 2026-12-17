@@ -1,7 +1,7 @@
 use rand::RngExt;
 
-use super::{Goal, to_goal_ticks};
-use crate::entity::mob::Mob;
+use super::{Goal, GoalReach, to_goal_ticks};
+use crate::entity::{mob::Mob, passive::abstract_schooling_fish::SCHOOL_SEARCH_RANGE};
 
 const INTERVAL_TICKS: i32 = 200;
 const START_TICK_VARIATION: i32 = 20;
@@ -107,5 +107,22 @@ impl Goal for FollowFlockLeaderGoal {
                 fish.path_to_leader();
             }
         }
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        let mut reach = GoalReach {
+            speed: 1.0,
+            ..Default::default()
+        };
+        if let Some(fish) = mob.as_schooling_fish() {
+            if let Some(leader) = fish.leader() {
+                reach.links.push(leader.get_entity().entity_id);
+            }
+            if !running && !fish.has_followers() && !fish.is_follower() && self.next_start_tick <= 0
+            {
+                reach.entities = SCHOOL_SEARCH_RANGE;
+            }
+        }
+        Some(reach)
     }
 }
