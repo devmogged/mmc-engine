@@ -3334,6 +3334,12 @@ impl World {
                 .sleeping_scheduler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if allow_sleeping
+                && scheduler.has_sleeping()
+                && self.collidable_entity_count.load(Relaxed) != 0
+            {
+                self.wake_sleeping_near_collidables();
+            }
             let (awake_indices, idle_slice) = scheduler.prepare_tick(
                 self,
                 &entities_to_tick,
@@ -4047,8 +4053,44 @@ impl World {
     }
 
     #[inline]
-    fn entity_may_be_collidable(entity: &dyn EntityBase) -> bool {
+    pub(crate) fn entity_may_be_collidable(entity: &dyn EntityBase) -> bool {
         entity.is_collidable(None) || entity.get_entity().entity_type == &EntityType::HAPPY_GHAST
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn has_collidable_entity_near(&self, area: &BoundingBox) -> bool {
+        self.collidable_entity_count.load(Relaxed) != 0
+            && self
+                .entity_index
+                .has_collidable_in_box(&self.entities, area)
+    }
+
+    pub(crate) fn visit_collidables_at_box(
+        &self,
+        area: &BoundingBox,
+        mut visit: impl FnMut(&Arc<dyn EntityBase>),
+    ) {
+        if self.collidable_entity_count.load(Relaxed) == 0 {
+            return;
+        }
+        for entity in self.entity_index.collidables_in_box(&self.entities, *area) {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+            visit(&entity);
+        }
+    }
+
+    fn wake_sleeping_near_collidables(&self) {
+        let boxes = self.entity_index.collidable_boxes(&self.entities);
+        for bb in boxes {
+            let wake_area = bb.expand(2.0, 2.0, 2.0);
+            for entity in self.entity_index.query(&self.entities, wake_area) {
+                let base = entity.get_entity();
+                if base.is_sleeping() {
+                    base.wake_from_sleep();
+                }
+            }
+        }
     }
 
     #[inline]
@@ -6299,7 +6341,10 @@ impl World {
             return true;
         }
         let subject_id = subject.get_entity().entity_id;
-        for other in self.entity_index.query(&self.entities, support_box) {
+        for other in self
+            .entity_index
+            .collidables_in_box(&self.entities, support_box)
+        {
             if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
                 let other_bb = other.get_entity().bounding_box.load();
                 if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
@@ -8435,25 +8480,69 @@ impl World {
         self.entity_index.has_any(&self.entities, aabb)
     }
 
+    /// Fast zero-allocation check whether any entity or player other than `exclude_entity_id`
+    /// intersects `aabb`.
+    #[must_use]
+    pub(crate) fn has_other_entity_or_player_in_box(
+        &self,
+        aabb: &BoundingBox,
+        exclude_entity_id: i32,
+    ) -> bool {
+        if self
+            .entity_index
+            .has_other_in_box(&self.entities, aabb, exclude_entity_id)
+        {
+            return true;
+        }
+        let players = self.players.load();
+        if players.len() <= 64 {
+            return players.iter().any(|player| {
+                let base = player.get_entity();
+                base.entity_id != exclude_entity_id && base.bounding_box.load().intersects(aabb)
+            });
+        }
+        self.entity_index
+            .query_players(self.players.load_full(), *aabb)
+            .any(|player| player.entity_id() != exclude_entity_id)
+    }
+
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query(&self.entities, *aabb)
-            .chain(
-                self.entity_index
-                    .query_players(self.players.load_full(), *aabb)
-                    .map(|p| p as Arc<dyn EntityBase>),
-            )
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
+        let mut out = self
+            .entity_index
+            .query_types_vec(&self.entities, *aabb, |_| true);
+        for entity in &out {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+        }
+        let players = self.players.load();
+        if players.len() <= 64 {
+            for player in players.iter() {
+                if player.get_entity().bounding_box.load().intersects(aabb) {
+                    entity_islands::check_reached(player.entity_id());
+                    out.push(Arc::clone(player) as Arc<dyn EntityBase>);
+                }
+            }
+        } else {
+            for player in self
+                .entity_index
+                .query_players(self.players.load_full(), *aabb)
+            {
+                entity_islands::check_reached(player.entity_id());
+                out.push(player as Arc<dyn EntityBase>);
+            }
+        }
+        out
     }
 
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query(&self.entities, *aabb)
-            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
+        let out = self
+            .entity_index
+            .query_types_vec(&self.entities, *aabb, |_| true);
+        for entity in &out {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+        }
+        out
     }
 
     /// Visits non-player entities intersecting `aabb` in list order without collecting into a `Vec`.
@@ -8548,6 +8637,17 @@ impl World {
 
     // Gets all Player entities at a Box
     pub fn get_players_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<Player>> {
+        let players = self.players.load();
+        if players.len() <= 64 {
+            let mut out = Vec::new();
+            for player in players.iter() {
+                if player.get_entity().bounding_box.load().intersects(aabb) {
+                    entity_islands::check_reached(player.entity_id());
+                    out.push(Arc::clone(player));
+                }
+            }
+            return out;
+        }
         self.entity_index
             .query_players(self.players.load_full(), *aabb)
             .inspect(|player| entity_islands::check_reached(player.entity_id()))
@@ -8933,6 +9033,22 @@ impl World {
         radius: f64,
     ) -> HashMap<uuid::Uuid, Arc<dyn EntityBase>> {
         let radius_squared = radius.powi(2);
+        if radius.is_finite() && radius >= 0.0 {
+            let expand = radius + 1.0e-6;
+            let area = BoundingBox::new(pos, pos).expand(expand, expand, expand);
+            let mut out = HashMap::new();
+            for entity in self
+                .entity_index
+                .query_types_vec(&self.entities, area, |_| true)
+            {
+                let base = entity.get_entity();
+                if base.pos.load().squared_distance_to_vec(&pos) <= radius_squared {
+                    entity_islands::check_reached(base.entity_id);
+                    out.insert(base.entity_uuid, entity);
+                }
+            }
+            return out;
+        }
 
         self.entities
             .load()
@@ -8955,16 +9071,21 @@ impl World {
         radius: f64,
         predicate: impl Fn(&Arc<Player>) -> bool,
     ) -> Option<Arc<Player>> {
-        self.get_nearby_players(pos, radius)
-            .into_iter()
-            .filter(|player| predicate(player))
-            .min_by(|a, b| {
-                a.get_entity()
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(&pos)
-                    .total_cmp(&b.get_entity().pos.load().squared_distance_to_vec(&pos))
-            })
+        let radius_squared = radius.powi(2);
+        let players = self.players.load();
+        let mut best: Option<(f64, &Arc<Player>)> = None;
+        for player in players.iter() {
+            let dist_sq = player.get_entity().pos.load().squared_distance_to_vec(&pos);
+            if dist_sq <= radius_squared {
+                entity_islands::check_reached(player.entity_id());
+                if predicate(player)
+                    && best.is_none_or(|(best_dist, _)| dist_sq.total_cmp(&best_dist).is_lt())
+                {
+                    best = Some((dist_sq, player));
+                }
+            }
+        }
+        best.map(|(_, player)| Arc::clone(player))
     }
 
     /// Closest entity that satisfies `predicate`. See [`Self::get_nearest_player`] for why this is
@@ -8976,6 +9097,33 @@ impl World {
         entity_types: Option<&[&'static EntityType]>,
         predicate: impl Fn(&Arc<dyn EntityBase>) -> bool,
     ) -> Option<Arc<dyn EntityBase>> {
+        let radius_squared = radius.powi(2);
+        if radius.is_finite() && radius >= 0.0 {
+            let expand = radius + 1.0e-6;
+            let area = BoundingBox::new(pos, pos).expand(expand, expand, expand);
+            let candidates = self
+                .entity_index
+                .query_types_vec(&self.entities, area, |ty| {
+                    entity_types.is_none_or(|types| types.contains(&ty))
+                });
+            let mut best: Option<(f64, Arc<dyn EntityBase>)> = None;
+            for entity in candidates {
+                let base = entity.get_entity();
+                let dist_sq = base.pos.load().squared_distance_to_vec(&pos);
+                if dist_sq <= radius_squared {
+                    entity_islands::check_reached(base.entity_id);
+                    if predicate(&entity)
+                        && best
+                            .as_ref()
+                            .is_none_or(|(best_dist, _)| dist_sq.total_cmp(best_dist).is_lt())
+                    {
+                        best = Some((dist_sq, entity));
+                    }
+                }
+            }
+            return best.map(|(_, entity)| entity);
+        }
+
         self.get_nearby_entities(pos, radius)
             .into_values()
             .filter(|entity| {

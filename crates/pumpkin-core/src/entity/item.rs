@@ -798,7 +798,6 @@ impl ItemEntity {
             || entity.removed.load(Relaxed)
             || entity.no_physics.load(Relaxed)
             || entity.first_tick.load(Relaxed)
-            || world.collidable_entity_count.load(Relaxed) != 0
             || entity.yaw.load().to_bits() != entity.last_yaw.load().to_bits()
             || entity.touching_water.load(Relaxed)
             || entity.touching_lava.load(Relaxed)
@@ -820,6 +819,11 @@ impl ItemEntity {
             return None;
         }
         if entity.velocity.load() != Vector3::default() || entity.has_movement_multiplier() {
+            return None;
+        }
+        if world.collidable_entity_count.load(Relaxed) != 0
+            && world.has_collidable_entity_near(&entity.bounding_box.load().expand(1.5, 1.5, 1.5))
+        {
             return None;
         }
         let pos = entity.pos.load();
@@ -1144,7 +1148,14 @@ impl EntityBase for ItemEntity {
             || velocity.horizontal_length_squared() > 1.0e-5
             || moved_block
             || next_tick % 40 == 0;
-        let entities = if will_merge || world.collidable_entity_count.load(Relaxed) > 0 {
+        let moved_box = entity
+            .bounding_box
+            .load()
+            .expand(horizontal, vertical, horizontal);
+        let entities = if will_merge
+            || (world.collidable_entity_count.load(Relaxed) > 0
+                && world.has_collidable_entity_near(&moved_box.expand(1.0, 1.0, 1.0)))
+        {
             MERGE_DISTANCE
         } else {
             -1.0

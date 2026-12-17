@@ -20,7 +20,7 @@ type Cell = [i32; 3];
 
 type RemovedBatch = (u64, u64, Vec<(i32, Uuid)>);
 
-const CELL_SIZE: f64 = 4.0;
+const CELL_SIZE: f64 = 16.0;
 // This limits index allocation, not entity size or query coverage.
 const MAX_ENTITY_CELLS: u64 = 64;
 const STORE_COMPACT_MIN_SLOTS: usize = 256;
@@ -426,6 +426,8 @@ struct Index {
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in slot order.
     listeners: Vec<usize>,
+    /// Entities that may return `is_collidable(..) == true`, in slot order.
+    collidables: Vec<usize>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
 }
@@ -452,6 +454,7 @@ impl Index {
         self.types.clear();
         self.bounds.clear();
         self.listeners.clear();
+        self.collidables.clear();
         self.generation = store.for_each_live_with_generation(|registered| {
             self.push_entity(registered);
         });
@@ -466,6 +469,9 @@ impl Index {
         self.types.push(entity.entity_type);
         if registered.get_mob().is_some_and(has_game_event_listener) {
             self.listeners.push(slot);
+        }
+        if super::World::entity_may_be_collidable(registered.as_ref()) {
+            self.collidables.push(slot);
         }
         let bounds = entity.bounding_box.load();
         self.bounds.push(AtomicCell::new(bounds));
@@ -500,6 +506,9 @@ impl Index {
         if let Ok(pos) = self.listeners.binary_search(&slot) {
             self.listeners.remove(pos);
         }
+        if let Ok(pos) = self.collidables.binary_search(&slot) {
+            self.collidables.remove(pos);
+        }
         if self.entries[slot].take().is_some() {
             self.live_count = self.live_count.saturating_sub(1);
         }
@@ -519,6 +528,7 @@ impl Index {
         self.types.clear();
         self.bounds.clear();
         self.listeners.clear();
+        self.collidables.clear();
         for weak in old_entries.into_iter().flatten() {
             if let Some(entity) = weak.upgrade() {
                 self.push_entity(&entity);
@@ -572,6 +582,35 @@ impl Index {
         area.intersects(&self.bounds[slot].load())
     }
 
+    fn has_other_in_box(&self, area: &BoundingBox, exclude_entity_id: i32) -> bool {
+        let exclude_slot = self.slots.get(&exclude_entity_id).copied();
+        let matches = |slot: usize| {
+            Some(slot) != exclude_slot && self.is_live(slot) && self.intersects(slot, area)
+        };
+        let Some(range) = CellRange::of(area) else {
+            return (0..self.entries.len()).any(matches);
+        };
+        if self.oversized.iter().any(|&slot| matches(slot)) {
+            return true;
+        }
+        if range.count() <= self.cells.len() as u64 {
+            for cell in range.cells() {
+                if let Some(members) = self.cells.get(&cell)
+                    && members.iter().any(|&slot| matches(slot))
+                {
+                    return true;
+                }
+            }
+        } else {
+            for (&cell, members) in &self.cells {
+                if range.contains(cell) && members.iter().any(|&slot| matches(slot)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn has_any(&self, area: &BoundingBox) -> bool {
         let Some(range) = CellRange::of(area) else {
             return (0..self.entries.len())
@@ -608,13 +647,107 @@ impl Index {
         false
     }
 
-    /// Slots in registry order whose type passes `matches` and whose cells touch `area`.
+    fn has_collidable_in_box(&self, area: &BoundingBox) -> bool {
+        if self.collidables.is_empty() {
+            return false;
+        }
+        if self.collidables.len() <= 64 {
+            return self
+                .collidables
+                .iter()
+                .any(|&slot| self.is_live(slot) && self.intersects(slot, area));
+        }
+        let Some(range) = CellRange::of(area) else {
+            return self
+                .collidables
+                .iter()
+                .any(|&slot| self.is_live(slot) && self.intersects(slot, area));
+        };
+        if range.count() > self.collidables.len() as u64 {
+            return self
+                .collidables
+                .iter()
+                .any(|&slot| self.is_live(slot) && self.intersects(slot, area));
+        }
+        if self.oversized.iter().any(|&slot| {
+            self.collidables.binary_search(&slot).is_ok()
+                && self.is_live(slot)
+                && self.intersects(slot, area)
+        }) {
+            return true;
+        }
+        for cell in range.cells() {
+            if let Some(members) = self.cells.get(&cell)
+                && members.iter().any(|&slot| {
+                    self.collidables.binary_search(&slot).is_ok()
+                        && self.is_live(slot)
+                        && self.intersects(slot, area)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn collidable_slots(&self, area: &BoundingBox) -> Vec<usize> {
+        if self.collidables.is_empty() {
+            return Vec::new();
+        }
+        let mut slots = Vec::new();
+        if self.collidables.len() <= 64 {
+            for &slot in &self.collidables {
+                if self.intersects(slot, area) {
+                    slots.push(slot);
+                }
+            }
+            return slots;
+        }
+        let Some(range) = CellRange::of(area) else {
+            for &slot in &self.collidables {
+                if self.intersects(slot, area) {
+                    slots.push(slot);
+                }
+            }
+            return slots;
+        };
+        if range.count() > self.collidables.len() as u64 {
+            for &slot in &self.collidables {
+                if self.intersects(slot, area) {
+                    slots.push(slot);
+                }
+            }
+            return slots;
+        }
+        for &slot in &self.oversized {
+            if self.collidables.binary_search(&slot).is_ok() && self.intersects(slot, area) {
+                slots.push(slot);
+            }
+        }
+        for cell in range.cells() {
+            if let Some(members) = self.cells.get(&cell) {
+                for &slot in members {
+                    if self.collidables.binary_search(&slot).is_ok() && self.intersects(slot, area)
+                    {
+                        slots.push(slot);
+                    }
+                }
+            }
+        }
+        if slots.len() > 1 {
+            slots.sort_unstable();
+            slots.dedup();
+        }
+        slots
+    }
+
+    /// Slots in registry order whose type passes `matches` and whose bounds intersect `area`.
     fn candidates(
         &self,
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<usize> {
-        let matches = |slot: &usize| matches(self.types[*slot]);
+        let matches = |slot: &usize| matches(self.types[*slot]) && self.intersects(*slot, area);
         let Some(range) = CellRange::of(area) else {
             return (0..self.entries.len())
                 .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
@@ -622,23 +755,35 @@ impl Index {
         };
         let mut slots = Vec::new();
         if !self.oversized.is_empty() {
-            slots.extend(self.oversized.iter().copied().filter(matches));
+            for &slot in &self.oversized {
+                if matches(&slot) {
+                    slots.push(slot);
+                }
+            }
         }
         let cell_count = range.count();
         if cell_count <= self.cells.len() as u64 {
             for cell in range.cells() {
                 if let Some(members) = self.cells.get(&cell) {
-                    slots.extend(members.iter().copied().filter(matches));
+                    for &slot in members {
+                        if matches(&slot) {
+                            slots.push(slot);
+                        }
+                    }
                 }
             }
         } else {
             for (&cell, members) in &self.cells {
                 if range.contains(cell) {
-                    slots.extend(members.iter().copied().filter(matches));
+                    for &slot in members {
+                        if matches(&slot) {
+                            slots.push(slot);
+                        }
+                    }
                 }
             }
         }
-        if slots.len() > 1 && (cell_count > 1 || !self.oversized.is_empty()) {
+        if slots.len() > 1 {
             // Keep the registry order, including entities spanning several cells.
             slots.sort_unstable();
             slots.dedup();
@@ -896,6 +1041,68 @@ impl EntityIndex {
         self.with_index(store, |index| index.has_any(area))
     }
 
+    pub fn has_other_in_box(
+        &self,
+        store: &EntityStore,
+        area: &BoundingBox,
+        exclude_entity_id: i32,
+    ) -> bool {
+        if store.is_empty() {
+            return false;
+        }
+        self.with_index(store, |index| {
+            index.has_other_in_box(area, exclude_entity_id)
+        })
+    }
+
+    pub fn has_collidable_in_box(&self, store: &EntityStore, area: &BoundingBox) -> bool {
+        if store.is_empty() {
+            return false;
+        }
+        self.with_index(store, |index| index.has_collidable_in_box(area))
+    }
+
+    pub fn collidables_in_box(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        if store.is_empty() {
+            return Vec::new();
+        }
+        self.with_index(store, |index| {
+            let slots = index.collidable_slots(&area);
+            if slots.is_empty() {
+                return Vec::new();
+            }
+            let mut out = Vec::with_capacity(slots.len());
+            for slot in slots {
+                if let Some(entity) = index.get(slot) {
+                    out.push(entity);
+                }
+            }
+            out
+        })
+    }
+
+    pub fn collidable_boxes(&self, store: &EntityStore) -> Vec<BoundingBox> {
+        if store.is_empty() {
+            return Vec::new();
+        }
+        self.with_index(store, |index| {
+            if index.collidables.is_empty() {
+                return Vec::new();
+            }
+            let mut out = Vec::with_capacity(index.collidables.len());
+            for &slot in &index.collidables {
+                if index.is_live(slot) {
+                    out.push(index.bounds[slot].load());
+                }
+            }
+            out
+        })
+    }
+
     pub fn query(
         &self,
         store: &EntityStore,
@@ -911,13 +1118,17 @@ impl EntityIndex {
         area: BoundingBox,
         matches: F,
     ) -> Vec<Arc<dyn EntityBase>> {
+        if store.is_empty() {
+            return Vec::new();
+        }
         self.with_index(store, |index| {
             let slots = index.candidates(&area, matches);
-            let mut out = Vec::with_capacity(slots.len().min(16));
+            if slots.is_empty() {
+                return Vec::new();
+            }
+            let mut out = Vec::with_capacity(slots.len());
             for slot in slots {
-                if index.intersects(slot, &area)
-                    && let Some(entity) = index.get(slot)
-                {
+                if let Some(entity) = index.get(slot) {
                     out.push(entity);
                 }
             }
@@ -934,17 +1145,34 @@ impl EntityIndex {
         self.query_types_vec(store, area, matches).into_iter()
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public signature takes Arc<PlayerRegistry> for caller compatibility"
+    )]
     pub fn query_players(
         &self,
         registry: Arc<PlayerRegistry>,
         area: BoundingBox,
     ) -> impl Iterator<Item = Arc<Player>> + use<> {
-        let slots = self.with_players(&registry, |index| {
-            let mut slots = index.candidates(&area);
-            slots.retain(|&slot| index.intersects(slot, &area));
-            slots
-        });
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        let mut out = Vec::new();
+        if registry.len() <= 64 {
+            for player in registry.iter() {
+                if player.get_entity().bounding_box.load().intersects(&area) {
+                    out.push(Arc::clone(player));
+                }
+            }
+        } else {
+            let slots = self.with_players(&registry, |index| {
+                let mut slots = index.candidates(&area);
+                slots.retain(|&slot| index.intersects(slot, &area));
+                slots
+            });
+            out.reserve(slots.len());
+            for slot in slots {
+                out.push(registry[slot].clone());
+            }
+        }
+        out.into_iter()
     }
 
     /// Mobs with game event listeners whose body overlaps `area`, in list order.

@@ -89,11 +89,20 @@ impl TargetMatch {
         let player = self
             .matches(&EntityType::PLAYER)
             .then(|| {
-                if area.players_anywhere {
-                    let players = world.players.load();
+                let players = world.players.load();
+                if area.players_anywhere || players.len() <= 64 {
                     players
                         .iter()
                         .filter(|player| {
+                            if !area.players_anywhere
+                                && !player
+                                    .get_entity()
+                                    .bounding_box
+                                    .load()
+                                    .intersects(&area.area)
+                            {
+                                return false;
+                            }
                             let accepted = accept(player.as_ref());
                             if accepted {
                                 entity_islands::check_reached(player.entity_id());

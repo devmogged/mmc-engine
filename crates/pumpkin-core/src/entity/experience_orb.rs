@@ -375,7 +375,6 @@ impl ExperienceOrbEntity {
             || entity.removed.load(Ordering::Relaxed)
             || entity.no_physics.load(Ordering::Relaxed)
             || entity.first_tick.load(Ordering::Relaxed)
-            || world.collidable_entity_count.load(Ordering::Relaxed) != 0
             || entity.yaw.load().to_bits() != entity.last_yaw.load().to_bits()
             || entity.touching_water.load(Ordering::Relaxed)
             || entity.touching_lava.load(Ordering::Relaxed)
@@ -397,6 +396,11 @@ impl ExperienceOrbEntity {
             return None;
         }
         if entity.velocity.load() != Vector3::default() || entity.has_movement_multiplier() {
+            return None;
+        }
+        if world.collidable_entity_count.load(Ordering::Relaxed) != 0
+            && world.has_collidable_entity_near(&entity.bounding_box.load().expand(1.5, 1.5, 1.5))
+        {
             return None;
         }
         let pos = entity.pos.load();
@@ -573,17 +577,23 @@ impl EntityBase for ExperienceOrbEntity {
         }
         let fluid_push = super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
-        let entities = if world.collidable_entity_count.load(Ordering::Relaxed) > 0 {
+        let horizontal = velocity.x.hypot(velocity.z) + fluid_push;
+        let vertical =
+            velocity.y.abs() + self.get_gravity() + SURFACE_UPWARD_ACCELERATION + fluid_push;
+        let moved_box = entity
+            .bounding_box
+            .load()
+            .expand(horizontal, vertical, horizontal);
+        let entities = if world.collidable_entity_count.load(Ordering::Relaxed) > 0
+            && world.has_collidable_entity_near(&moved_box.expand(1.0, 1.0, 1.0))
+        {
             0.0
         } else {
             -1.0
         };
         let mut reach = AuditedReach {
             bounding_box: entity.bounding_box.load(),
-            motion: (
-                velocity.x.hypot(velocity.z) + fluid_push,
-                velocity.y.abs() + self.get_gravity() + SURFACE_UPWARD_ACCELERATION + fluid_push,
-            ),
+            motion: (horizontal, vertical),
             entities,
             players: 0.0,
             block_reads: 2.0,

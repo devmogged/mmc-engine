@@ -2653,6 +2653,9 @@ impl LivingEntity {
 
         let world = self.entity.world.load();
         let entity_bb = self.entity.bounding_box.load();
+        if !world.has_other_entity_or_player_in_box(&entity_bb, self.entity.entity_id) {
+            return;
+        }
         let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
 
         let pushable: Vec<Arc<dyn EntityBase>> = world
