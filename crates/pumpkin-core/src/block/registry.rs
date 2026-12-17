@@ -2647,13 +2647,19 @@ impl BlockRegistry {
         &self,
     ) -> Arc<crate::entity::ai::pathfinder::pathfinding_context::PathTypeLut> {
         let epoch = pumpkin_data::tag_overlay::epoch();
+        let custom_slots = pumpkin_data::content::custom_state_slot_count();
         if let Some(lut) = self.path_type_lut.load_full()
             && lut.epoch == epoch
+            && lut.custom_slots == custom_slots
         {
             return lut;
         }
         let lut = Arc::new(
-            crate::entity::ai::pathfinder::pathfinding_context::PathTypeLut::build(self, epoch),
+            crate::entity::ai::pathfinder::pathfinding_context::PathTypeLut::build(
+                self,
+                epoch,
+                custom_slots,
+            ),
         );
         self.path_type_lut.store(Some(Arc::clone(&lut)));
         lut

@@ -40,27 +40,33 @@ pub struct RuntimeNoiseSettings {
     pub(crate) surface_rule: Option<&'static MaterialRule>,
 }
 
+/// A worldgen JSON source: either an on-disk file or in-memory bytes from a virtual datapack.
+pub(super) enum WorldgenSource {
+    Path(PathBuf),
+    Bytes(String, Vec<u8>),
+}
+
 /// Merged worldgen resources from enabled datapacks in priority order.
 #[derive(Default)]
 pub struct WorldgenOverrides {
-    dimensions: BTreeMap<String, PathBuf>,
-    dimension_types: BTreeMap<String, PathBuf>,
+    dimensions: BTreeMap<String, WorldgenSource>,
+    dimension_types: BTreeMap<String, WorldgenSource>,
     dimension_type_ids: BTreeMap<String, i32>,
-    biomes: BTreeMap<String, PathBuf>,
-    biome_modifiers: BTreeMap<String, PathBuf>,
-    carvers: BTreeMap<String, PathBuf>,
-    configured_features: BTreeMap<String, PathBuf>,
-    placed_features: BTreeMap<String, PathBuf>,
-    state_providers: BTreeMap<String, PathBuf>,
-    structures: BTreeMap<String, PathBuf>,
-    structure_sets: BTreeMap<String, PathBuf>,
+    biomes: BTreeMap<String, WorldgenSource>,
+    biome_modifiers: BTreeMap<String, WorldgenSource>,
+    carvers: BTreeMap<String, WorldgenSource>,
+    configured_features: BTreeMap<String, WorldgenSource>,
+    placed_features: BTreeMap<String, WorldgenSource>,
+    state_providers: BTreeMap<String, WorldgenSource>,
+    structures: BTreeMap<String, WorldgenSource>,
+    structure_sets: BTreeMap<String, WorldgenSource>,
     biome_tags: BTreeMap<String, Vec<u16>>,
     block_tags: BlockTags,
-    settings: BTreeMap<String, PathBuf>,
-    densities: BTreeMap<String, PathBuf>,
-    noises: BTreeMap<String, PathBuf>,
-    material_rules: BTreeMap<String, PathBuf>,
-    material_conditions: BTreeMap<String, PathBuf>,
+    settings: BTreeMap<String, WorldgenSource>,
+    densities: BTreeMap<String, WorldgenSource>,
+    noises: BTreeMap<String, WorldgenSource>,
+    material_rules: BTreeMap<String, WorldgenSource>,
+    material_conditions: BTreeMap<String, WorldgenSource>,
 }
 
 impl WorldgenOverrides {
@@ -69,48 +75,87 @@ impl WorldgenOverrides {
     pub fn from_packs<'a>(packs: impl IntoIterator<Item = &'a Path>) -> Self {
         let mut overrides = Self::default();
         for pack in packs {
-            let Ok(namespaces) = std::fs::read_dir(pack.join("data")) else {
-                continue;
-            };
-            for namespace in namespaces.flatten() {
-                let name = namespace.file_name();
-                let Some(name) = name.to_str() else { continue };
-                let worldgen = namespace.path().join("worldgen");
-                let prefix = format!("{name}:");
-                index_json(
-                    &namespace.path().join("dimension"),
-                    &prefix,
-                    &mut overrides.dimensions,
-                );
-                index_json(
-                    &namespace.path().join("dimension_type"),
-                    &prefix,
-                    &mut overrides.dimension_types,
-                );
-                index_json(
-                    &namespace.path().join("neoforge/biome_modifier"),
-                    &prefix,
-                    &mut overrides.biome_modifiers,
-                );
-                for (kind, registry) in [
-                    ("biome", &mut overrides.biomes),
-                    ("carver", &mut overrides.carvers),
-                    ("feature", &mut overrides.configured_features),
-                    ("placed_feature", &mut overrides.placed_features),
-                    ("block_state_provider", &mut overrides.state_providers),
-                    ("structure", &mut overrides.structures),
-                    ("structure_set", &mut overrides.structure_sets),
-                    ("noise_settings", &mut overrides.settings),
-                    ("density_function", &mut overrides.densities),
-                    ("noise", &mut overrides.noises),
-                    ("material_rule", &mut overrides.material_rules),
-                    ("material_condition", &mut overrides.material_conditions),
-                ] {
-                    index_json(&worldgen.join(kind), &prefix, registry);
-                }
-            }
+            overrides.add_pack_dir(pack);
         }
         overrides
+    }
+
+    /// Indexes one on-disk datapack directory in priority order.
+    pub fn add_pack_dir(&mut self, pack: &Path) {
+        let Ok(namespaces) = std::fs::read_dir(pack.join("data")) else {
+            return;
+        };
+        for namespace in namespaces.flatten() {
+            let name = namespace.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let worldgen = namespace.path().join("worldgen");
+            let prefix = format!("{name}:");
+            index_json(
+                &namespace.path().join("dimension"),
+                &prefix,
+                &mut self.dimensions,
+            );
+            index_json(
+                &namespace.path().join("dimension_type"),
+                &prefix,
+                &mut self.dimension_types,
+            );
+            index_json(
+                &namespace.path().join("neoforge/biome_modifier"),
+                &prefix,
+                &mut self.biome_modifiers,
+            );
+            for (kind, registry) in [
+                ("biome", &mut self.biomes),
+                ("carver", &mut self.carvers),
+                ("feature", &mut self.configured_features),
+                ("placed_feature", &mut self.placed_features),
+                ("block_state_provider", &mut self.state_providers),
+                ("structure", &mut self.structures),
+                ("structure_set", &mut self.structure_sets),
+                ("noise_settings", &mut self.settings),
+                ("density_function", &mut self.densities),
+                ("noise", &mut self.noises),
+                ("material_rule", &mut self.material_rules),
+                ("material_condition", &mut self.material_conditions),
+            ] {
+                index_json(&worldgen.join(kind), &prefix, registry);
+            }
+        }
+    }
+
+    /// Returns whether a pack-relative path (using `/` separators) is consumed by worldgen overrides.
+    #[must_use]
+    pub fn is_worldgen_path(rel_path: &str) -> bool {
+        parse_worldgen_rel_path(rel_path).is_some()
+    }
+
+    /// Indexes virtual/archive-backed worldgen JSON files in priority order.
+    pub fn add_virtual_files(&mut self, files: impl IntoIterator<Item = (String, Vec<u8>)>) {
+        for (rel_path, bytes) in files {
+            let Some((kind, id)) = parse_worldgen_rel_path(&rel_path) else {
+                continue;
+            };
+            let source = WorldgenSource::Bytes(rel_path, bytes);
+            let target = match kind {
+                WorldgenKind::Dimension => &mut self.dimensions,
+                WorldgenKind::DimensionType => &mut self.dimension_types,
+                WorldgenKind::BiomeModifier => &mut self.biome_modifiers,
+                WorldgenKind::Biome => &mut self.biomes,
+                WorldgenKind::Carver => &mut self.carvers,
+                WorldgenKind::Feature => &mut self.configured_features,
+                WorldgenKind::PlacedFeature => &mut self.placed_features,
+                WorldgenKind::StateProvider => &mut self.state_providers,
+                WorldgenKind::Structure => &mut self.structures,
+                WorldgenKind::StructureSet => &mut self.structure_sets,
+                WorldgenKind::NoiseSettings => &mut self.settings,
+                WorldgenKind::DensityFunction => &mut self.densities,
+                WorldgenKind::Noise => &mut self.noises,
+                WorldgenKind::MaterialRule => &mut self.material_rules,
+                WorldgenKind::MaterialCondition => &mut self.material_conditions,
+            };
+            target.insert(id, source);
+        }
     }
 
     #[must_use]
@@ -592,7 +637,59 @@ pub(super) fn default_settings_id(dimension: &Dimension) -> &'static str {
     }
 }
 
-fn index_json(dir: &Path, prefix: &str, outputs: &mut BTreeMap<String, PathBuf>) {
+#[derive(Clone, Copy)]
+enum WorldgenKind {
+    Dimension,
+    DimensionType,
+    BiomeModifier,
+    Biome,
+    Carver,
+    Feature,
+    PlacedFeature,
+    StateProvider,
+    Structure,
+    StructureSet,
+    NoiseSettings,
+    DensityFunction,
+    Noise,
+    MaterialRule,
+    MaterialCondition,
+}
+
+fn parse_worldgen_rel_path(rel_path: &str) -> Option<(WorldgenKind, String)> {
+    let after_data = rel_path.strip_prefix("data/")?;
+    let (namespace, rest) = after_data.split_once('/')?;
+    let stem = rest.strip_suffix(".json")?;
+    let (kind, sub) = if let Some(sub) = stem.strip_prefix("dimension/") {
+        (WorldgenKind::Dimension, sub)
+    } else if let Some(sub) = stem.strip_prefix("dimension_type/") {
+        (WorldgenKind::DimensionType, sub)
+    } else if let Some(sub) = stem.strip_prefix("neoforge/biome_modifier/") {
+        (WorldgenKind::BiomeModifier, sub)
+    } else {
+        let wg = stem.strip_prefix("worldgen/")?;
+        let (cat, sub) = wg.split_once('/')?;
+        let kind = match cat {
+            "biome" => WorldgenKind::Biome,
+            "carver" => WorldgenKind::Carver,
+            "feature" => WorldgenKind::Feature,
+            "placed_feature" => WorldgenKind::PlacedFeature,
+            "block_state_provider" => WorldgenKind::StateProvider,
+            "structure" => WorldgenKind::Structure,
+            "structure_set" => WorldgenKind::StructureSet,
+            "noise_settings" => WorldgenKind::NoiseSettings,
+            "density_function" => WorldgenKind::DensityFunction,
+            "noise" => WorldgenKind::Noise,
+            "material_rule" => WorldgenKind::MaterialRule,
+            "material_condition" => WorldgenKind::MaterialCondition,
+            _ => return None,
+        };
+        (kind, sub)
+    };
+    Some((kind, format!("{namespace}:{sub}")))
+}
+
+fn index_json(dir: &Path, prefix: &str, outputs: &mut BTreeMap<String, WorldgenSource>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -608,27 +705,39 @@ fn index_json(dir: &Path, prefix: &str, outputs: &mut BTreeMap<String, PathBuf>)
         } else if kind.is_file()
             && let Some(name) = name.strip_suffix(".json")
         {
-            outputs.insert(format!("{prefix}{name}"), path);
+            outputs.insert(format!("{prefix}{name}"), WorldgenSource::Path(path));
         }
     }
 }
 
-pub(super) fn read_json(path: &Path) -> Result<Value, String> {
+pub(super) fn read_json(source: &WorldgenSource) -> Result<Value, String> {
     const MAX_WORLDGEN_JSON_SIZE: u64 = 8 * 1024 * 1024;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| {
-            file.take(MAX_WORLDGEN_JSON_SIZE + 1)
-                .read_to_string(&mut text)
-        })
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    if text.len() as u64 > MAX_WORLDGEN_JSON_SIZE {
-        return Err(format!(
-            "{}: worldgen JSON exceeds the size limit",
-            path.display()
-        ));
+    match source {
+        WorldgenSource::Path(path) => {
+            let mut text = String::new();
+            std::fs::File::open(path)
+                .and_then(|file| {
+                    file.take(MAX_WORLDGEN_JSON_SIZE + 1)
+                        .read_to_string(&mut text)
+                })
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            if text.len() as u64 > MAX_WORLDGEN_JSON_SIZE {
+                return Err(format!(
+                    "{}: worldgen JSON exceeds the size limit",
+                    path.display()
+                ));
+            }
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+        }
+        WorldgenSource::Bytes(label, bytes) => {
+            if bytes.len() as u64 > MAX_WORLDGEN_JSON_SIZE {
+                return Err(format!("{label}: worldgen JSON exceeds the size limit"));
+            }
+            let text = std::str::from_utf8(bytes).map_err(|error| format!("{label}: {error}"))?;
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+            serde_json::from_str(text).map_err(|error| format!("{label}: {error}"))
+        }
     }
-    serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub(super) fn resource_id(id: &str) -> std::borrow::Cow<'_, str> {

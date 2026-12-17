@@ -22,23 +22,33 @@ use std::sync::Arc;
 
 const MAX_RETAINED_COLLISION_CAP: usize = 512;
 
-/// Epoch-validated lookup table from vanilla `BlockStateId` to static `PathType`.
+/// Epoch-validated lookup table from `BlockStateId` (vanilla + contiguous custom states) to static `PathType`.
 pub struct PathTypeLut {
     pub(crate) epoch: u64,
+    pub(crate) custom_slots: usize,
     pub(crate) table: Box<[PathType]>,
 }
 
 impl PathTypeLut {
     #[must_use]
-    pub(crate) fn build(registry: &BlockRegistry, epoch: u64) -> Self {
-        let count = usize::from(BlockStateId::COUNT);
-        let mut table = Vec::with_capacity(count);
+    pub(crate) fn build(registry: &BlockRegistry, epoch: u64, custom_slots: usize) -> Self {
+        let vanilla_count = usize::from(BlockStateId::COUNT);
+        let mut table = Vec::with_capacity(vanilla_count + custom_slots);
         for raw in 0..BlockStateId::COUNT {
             let state_id = BlockStateId::new(raw).unwrap_or(BlockStateId::AIR);
             table.push(compute_path_type_for_state_id(registry, state_id));
         }
+        let base = u32::from(BlockStateId::COUNT);
+        for offset in 0..custom_slots {
+            let raw = base + offset as u32;
+            let pt = pumpkin_data::content::state(raw).map_or(PathType::Open, |entry| {
+                compute_path_type_for_state_id(registry, entry.state.id)
+            });
+            table.push(pt);
+        }
         Self {
             epoch,
+            custom_slots,
             table: table.into_boxed_slice(),
         }
     }
@@ -237,8 +247,8 @@ impl PathfindingContext {
 
     #[inline]
     fn path_type_for_state_id(&self, state_id: BlockStateId) -> PathType {
-        if state_id.is_vanilla() {
-            self.path_type_lut.table[state_id.as_u32() as usize]
+        if let Some(&pt) = self.path_type_lut.table.get(state_id.as_u32() as usize) {
+            pt
         } else {
             compute_path_type_for_state_id(&self.world.block_registry, state_id)
         }
@@ -311,8 +321,8 @@ impl PathfindingContext {
                     chunk
                         .section
                         .find_in_3x3x3_neighbors(rx, pos.y, rz, |state_id| {
-                            let pt = if state_id.is_vanilla() {
-                                lut[state_id.as_u32() as usize]
+                            let pt = if let Some(&pt) = lut.get(state_id.as_u32() as usize) {
+                                pt
                             } else {
                                 compute_path_type_for_state_id(registry, state_id)
                             };

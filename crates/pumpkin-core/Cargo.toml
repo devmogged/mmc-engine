@@ -12,8 +12,8 @@ doctest = false
 
 [features]
 default = ["bedrock", "gametest"]
-bedrock = ["dep:webrtc", "pumpkin-data/bedrock", "pumpkin-protocol/bedrock"]
-gametest = ["dep:pumpkin-gametest", "pumpkin-world/gametest", "pumpkin-data/test_instance", "pumpkin-data/test_environment", "pumpkin-data/test_function"]
+bedrock = ["dep:webrtc", "dep:async-trait", "pumpkin-data/bedrock", "pumpkin-protocol/bedrock"]
+gametest = ["dep:pumpkin-gametest", "dep:async-trait", "pumpkin-world/gametest", "pumpkin-data/test_instance", "pumpkin-data/test_environment", "pumpkin-data/test_function"]
 
 [dependencies]
 # pumpkin
@@ -105,7 +105,7 @@ flate2.workspace = true
 axum = { workspace = true, features = ["ws"] }
 subtle.workspace = true
 webrtc = { workspace = true, optional = true }
-async-trait.workspace = true
+async-trait = { workspace = true, optional = true }
 
 
 bitflags = { workspace = true }

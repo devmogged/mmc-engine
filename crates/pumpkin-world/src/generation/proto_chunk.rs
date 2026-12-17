@@ -2275,18 +2275,53 @@ impl ProtoChunk {
             let mut router = ChunkVeinRouter::generate(&generator.base_router.vein);
             let mut vein_toggle = DensityBuffer::acquire(&volume);
             router.vein_toggle_volume(&mut vein_toggle, &volume);
-            // Iron needs toggle <= -0.4 and copper needs toggle >= 0.4; if no cell in the
-            // chunk crosses |0.4|, ore veins cannot trigger anywhere in this chunk.
-            vein_toggle
-                .iter()
-                .any(|&v| v.abs() >= 0.4)
-                .then(|| VeinContext {
-                    volume,
-                    vein_toggle,
-                    vein_ridged: None,
-                    router,
-                    ore_random_deriver: &random_config.ore_random_deriver,
-                })
+            // Precompute exact per-column bitmasks of `y` offsets where `vein_toggle` passes
+            // the copper (`0..50`) or iron (`-60..-8`) threshold in `VeinContext::get_density`.
+            let mut col_vein_mask = [0u128; 256];
+            let mut any_vein = false;
+            if vein_height > 0 && vein_height <= 128 {
+                let mut iron_min_toggle = [f32::INFINITY; 128];
+                let mut copper_min_toggle = [f32::INFINITY; 128];
+                for y_off in 0..vein_height {
+                    let y = vein_min_y + y_off as i32;
+                    if (-60..-8).contains(&y) {
+                        let closest = (-8 - y).min(y - -60) as f32;
+                        let edge = (closest.clamp(0.0, 20.0) * 0.01) - 0.2;
+                        iron_min_toggle[y_off] = 0.4 - edge;
+                    } else if (0..50).contains(&y) {
+                        let closest = (50 - y).min(y) as f32;
+                        let edge = (closest.clamp(0.0, 20.0) * 0.01) - 0.2;
+                        copper_min_toggle[y_off] = 0.4 - edge;
+                    }
+                }
+                for lz in 0..16usize {
+                    for lx in 0..16usize {
+                        let col = lx + lz * 16;
+                        let base = col * vein_height;
+                        let slice = &vein_toggle[base..base + vein_height];
+                        let mut mask = 0u128;
+                        for (y_off, &toggle) in slice.iter().enumerate() {
+                            if toggle >= copper_min_toggle[y_off]
+                                || -toggle >= iron_min_toggle[y_off]
+                            {
+                                mask |= 1u128 << y_off;
+                            }
+                        }
+                        if mask != 0 {
+                            col_vein_mask[col] = mask;
+                            any_vein = true;
+                        }
+                    }
+                }
+            }
+            any_vein.then(|| VeinContext {
+                volume,
+                vein_toggle,
+                vein_ridged: None,
+                router,
+                ore_random_deriver: &random_config.ore_random_deriver,
+                col_vein_mask,
+            })
         } else {
             None
         };
@@ -2302,6 +2337,8 @@ impl ProtoChunk {
             .as_ref()
             .filter(|rules| rules.may_apply_in_neighborhood(surface_biomes.present_biomes()));
         let uses_ceiling = compiled_rule.uses_ceiling() || native_surface_rules.is_some();
+        let ceiling_only_depth_one =
+            native_surface_rules.is_none() && compiled_rule.ceiling_only_depth_one();
         let default_block_id = generator.default_block.id;
         let default_is_solid =
             !generator.default_block.is_air() && !generator.default_block.is_liquid();
@@ -2347,11 +2384,15 @@ impl ProtoChunk {
                 context.init_horizontal(x, z);
 
                 let uses_prelim = compiled_rule.uses_preliminary_surface();
+                // Once `y < prelim_y`, the strictly-decreasing loop never returns above
+                // `prelim_y`, so `uses_ceiling` above `prelim_y` does not block the fast path
+                // when `below_prelim_root` uses no column state (Floor or Ceiling).
                 let fast_below_prelim = uses_prelim
                     && native_surface_rules.is_none()
-                    && !uses_ceiling
                     && !compiled_rule.below_prelim_uses_column_state();
                 let (below_min_y, below_max_y) = compiled_rule.below_prelim_bounds();
+                let (below_no_vein_min_y, below_no_vein_max_y) =
+                    compiled_rule.below_prelim_no_vein_bounds();
                 let mut prelim_y: Option<i32> = None;
                 let mut below_prelim_start: Option<i32> = None;
                 let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
@@ -2390,29 +2431,6 @@ impl ProtoChunk {
                             continue;
                         }
                     }
-                    if uses_ceiling && min >= y {
-                        min = min_y_i32;
-                        for search_y in (min_y_i32..y).rev() {
-                            let search_state_id =
-                                self.get_block_state_raw(local_x, search_y - min_y_i32, local_z);
-                            if default_is_solid && search_state_id == default_block_id {
-                                continue;
-                            }
-                            if search_state_id == BlockStateId::AIR {
-                                min = search_y + 1;
-                                break;
-                            }
-                            let block_id = search_state_id.to_block_id();
-                            if block_id == AIR_BLOCK
-                                || block_id == WATER_BLOCK
-                                || block_id == LAVA_BLOCK
-                            {
-                                min = search_y + 1;
-                                break;
-                            }
-                        }
-                    }
-
                     if fast_below_prelim {
                         let py = *prelim_y.get_or_insert_with(|| {
                             estimate_surface_height(&mut context, surface_height_estimate_sampler)
@@ -2422,8 +2440,60 @@ impl ProtoChunk {
                             break;
                         }
                     }
+
+                    let stone_depth_below = if !uses_ceiling {
+                        1
+                    } else if ceiling_only_depth_one {
+                        if y <= min_y_i32 {
+                            1
+                        } else {
+                            let below_state_id =
+                                self.get_block_state_raw(local_x, y - 1 - min_y_i32, local_z);
+                            if default_is_solid && below_state_id == default_block_id {
+                                2
+                            } else if below_state_id == BlockStateId::AIR {
+                                1
+                            } else {
+                                let block_id = below_state_id.to_block_id();
+                                if block_id == AIR_BLOCK
+                                    || block_id == WATER_BLOCK
+                                    || block_id == LAVA_BLOCK
+                                {
+                                    1
+                                } else {
+                                    2
+                                }
+                            }
+                        }
+                    } else {
+                        if min >= y {
+                            min = min_y_i32;
+                            for search_y in (min_y_i32..y).rev() {
+                                let search_state_id = self.get_block_state_raw(
+                                    local_x,
+                                    search_y - min_y_i32,
+                                    local_z,
+                                );
+                                if default_is_solid && search_state_id == default_block_id {
+                                    continue;
+                                }
+                                if search_state_id == BlockStateId::AIR {
+                                    min = search_y + 1;
+                                    break;
+                                }
+                                let block_id = search_state_id.to_block_id();
+                                if block_id == AIR_BLOCK
+                                    || block_id == WATER_BLOCK
+                                    || block_id == LAVA_BLOCK
+                                {
+                                    min = search_y + 1;
+                                    break;
+                                }
+                            }
+                        }
+                        y - min + 1
+                    };
                     stone_depth_above += 1;
-                    let stone_depth_below = if uses_ceiling { y - min + 1 } else { 1 };
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
                     let pos = Vector3::new(x, y, z);
@@ -2505,10 +2575,32 @@ impl ProtoChunk {
                     }
                 }
                 if let Some(start_y) = below_prelim_start {
-                    let hi = start_y.min(below_max_y);
-                    let lo = min_y_i32.max(below_min_y);
+                    let (col_vein_mask, vein_min_y, vein_max_y) =
+                        context.vein_context.as_deref().map_or((0u128, 0, 0), |vc| {
+                            (
+                                vc.col_mask(local_x, local_z),
+                                vc.volume.min_block_y,
+                                vc.volume.min_block_y + vc.volume.size_y as i32,
+                            )
+                        });
+                    let (hi, lo) = if col_vein_mask == 0 {
+                        (
+                            start_y.min(below_no_vein_max_y),
+                            min_y_i32.max(below_no_vein_min_y),
+                        )
+                    } else {
+                        (start_y.min(below_max_y), min_y_i32.max(below_min_y))
+                    };
                     for by in (lo..=hi).rev() {
-                        let action = compiled_rule.below_prelim_action(by);
+                        let vein_active = col_vein_mask != 0
+                            && by >= vein_min_y
+                            && by < vein_max_y
+                            && ((col_vein_mask >> (by - vein_min_y) as u32) & 1) != 0;
+                        let action = if vein_active {
+                            compiled_rule.below_prelim_action(by)
+                        } else {
+                            compiled_rule.below_prelim_no_vein_action(by)
+                        };
                         if matches!(action, BelowPrelimYAction::None) {
                             continue;
                         }
@@ -2527,11 +2619,19 @@ impl ProtoChunk {
                             BelowPrelimYAction::Const(state) => Some(state),
                             BelowPrelimYAction::Dynamic => {
                                 context.init_vertical(1, 1, by, i32::MIN);
-                                compiled_rule.eval_below_prelim(
-                                    self,
-                                    &mut context,
-                                    surface_height_estimate_sampler,
-                                )
+                                if vein_active {
+                                    compiled_rule.eval_below_prelim(
+                                        self,
+                                        &mut context,
+                                        surface_height_estimate_sampler,
+                                    )
+                                } else {
+                                    compiled_rule.eval_below_prelim_no_vein(
+                                        self,
+                                        &mut context,
+                                        surface_height_estimate_sampler,
+                                    )
+                                }
                             }
                         };
                         if let Some(state) = new_state {

@@ -328,7 +328,7 @@ fn load_registry_dir<S: std::hash::BuildHasher>(
     registry.len() - before
 }
 
-const EXCLUDED_REGISTRY_DIRS: &[&str] = &[
+pub(super) const EXCLUDED_REGISTRY_DIRS: &[&str] = &[
     "recipe",
     "recipes",
     "function",

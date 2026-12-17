@@ -207,6 +207,37 @@ fn visit_processor_list_dir(dir: &Path, namespace: &str, prefix: &str, count: &m
     }
 }
 
+pub(super) fn register_structure_bytes(resource_id: &str, bytes: Vec<u8>) {
+    pumpkin_world::generation::structure::template::global_cache()
+        .register_template(resource_id, Arc::from(bytes.into_boxed_slice()));
+}
+
+pub(super) fn register_template_pool_json(resource_id: &str, json_content: &str) -> bool {
+    match pumpkin_world::generation::structure::structures::jigsaw::register_dynamic_template_pool_json(
+        resource_id,
+        json_content,
+    ) {
+        Ok(_) => true,
+        Err(e) => {
+            error!("Failed to parse template pool '{resource_id}': {e}");
+            false
+        }
+    }
+}
+
+pub(super) fn register_processor_list_json(resource_id: &str, json_content: &str) -> bool {
+    match pumpkin_world::generation::structure::template::processor::register_dynamic_processor_list(
+        resource_id,
+        json_content,
+    ) {
+        Ok(_) => true,
+        Err(e) => {
+            error!("Failed to parse processor list '{resource_id}': {e}");
+            false
+        }
+    }
+}
+
 /// Clears all dynamically registered worldgen structures, template pools, and processor lists.
 pub fn clear_dynamic_worldgen_data() {
     pumpkin_world::generation::structure::template::global_cache().clear_dynamic();
