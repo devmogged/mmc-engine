@@ -43,6 +43,12 @@ const HUNGER_TICKS_PER_DIFFICULTY: i32 = 140;
 impl Mob for HuskEntity {
     crate::zombie_mob_hooks!(entity);
 
+    fn has_audited_tick(&self) -> bool {
+        !self.entity.can_break_doors()
+            && !self.entity.is_converting()
+            && !self.get_entity().is_submerged_in_water()
+    }
+
     fn finalize_spawn(
         &self,
         world: &Arc<World>,

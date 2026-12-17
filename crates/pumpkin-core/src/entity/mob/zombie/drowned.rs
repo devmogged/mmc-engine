@@ -238,6 +238,10 @@ impl RangedAttackMob for DrownedEntity {
 impl Mob for DrownedEntity {
     crate::zombie_mob_hooks!(entity);
 
+    fn has_audited_tick(&self) -> bool {
+        !self.entity.can_break_doors() && !self.entity.is_converting()
+    }
+
     fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
         !stack.item.has_tag(&tag::Item::MINECRAFT_SPEARS) && super::wants_to_pick_up(self, stack)
     }
@@ -742,8 +746,11 @@ impl Goal for DrownedGoToBeachGoal {
         self.move_to_target_pos_goal.controls()
     }
 
-    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
-        self.move_to_target_pos_goal.tick_reach(mob, running)
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            speed: self.move_to_target_pos_goal.speed,
+            ..Default::default()
+        })
     }
 }
 

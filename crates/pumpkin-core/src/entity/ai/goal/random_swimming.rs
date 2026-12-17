@@ -1,7 +1,7 @@
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
-use super::{Controls, Goal, to_goal_ticks};
+use super::{Controls, Goal, GoalReach, to_goal_ticks};
 use crate::entity::{
     ai::{brain::behavior::utils::get_random_swimmable_pos, pathfinder::NavigatorGoal},
     mob::Mob,
@@ -71,5 +71,12 @@ impl Goal for RandomSwimmingGoal {
 
     fn controls(&self) -> Controls {
         Controls::MOVE
+    }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            speed: self.speed,
+            ..Default::default()
+        })
     }
 }

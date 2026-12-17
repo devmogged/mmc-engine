@@ -3256,14 +3256,18 @@ impl World {
 
         let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
-        if players.len() <= 16 {
+        if players.len() < 4 {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
             for player in players.iter() {
                 player.tick(server);
             }
         } else {
-            players.par_iter().for_each(|player| {
-                player.tick(server);
-            });
+            players.par_iter().for_each_init(
+                || self.enter_chunk_lookup_cache(),
+                |_cache, player| {
+                    player.tick(server);
+                },
+            );
         }
         if self.encoded_chunk_cache_dirty.load(Ordering::Acquire)
             && self.encoded_chunk_cache_dirty.swap(false, Ordering::AcqRel)
@@ -3674,6 +3678,12 @@ impl World {
         } else {
             EntityTickPlan::Serial
         };
+        let plan_kind_opt = (!tickable.is_empty()).then_some(match &tick_plan {
+            EntityTickPlan::AllIsolated => 0usize,
+            EntityTickPlan::Split { .. } => 1,
+            EntityTickPlan::Full(_) => 2,
+            EntityTickPlan::Serial => 3,
+        });
         if !tickable.is_empty() {
             let first_order = self.level.reserve_entity_tick_orders(tickable.len());
             let set_turn_order = |index: usize| {
@@ -4010,6 +4020,24 @@ impl World {
         }
 
         let total_elapsed = start.elapsed();
+        if world_profile_enabled() {
+            record_world_tick_profile(WorldTickSample {
+                dimension: self.dimension.minecraft_name,
+                total: total_elapsed,
+                packets: packet_elapsed,
+                active: active_elapsed,
+                chunks: chunk_elapsed,
+                events: events_elapsed,
+                players: player_elapsed,
+                entities: entity_elapsed,
+                block_entities: block_entity_elapsed,
+                light: light_elapsed,
+                player_count,
+                entity_count,
+                block_entity_count,
+                plan_kind: plan_kind_opt,
+            });
+        }
         if total_elapsed.as_millis() > 50 {
             debug!(
                 "Slow Tick [{}ms]: Events: {:?} | Packets: {:?} | Active: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?} | Light: {:?}",
@@ -4872,9 +4900,11 @@ impl World {
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
         let is_thundering = self.is_raining() && self.is_thundering();
         if random_tick_speed > 0 || is_thundering {
-            for &(chunk_pos, _) in active_loaded.iter() {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
+            for (chunk_pos, chunk) in active_loaded.iter() {
                 self.tick_chunk_weather_loaded(
-                    chunk_pos,
+                    *chunk_pos,
+                    chunk,
                     random_tick_speed,
                     is_thundering,
                     &mut tick_rng,
@@ -5839,6 +5869,7 @@ impl World {
     fn tick_chunk_weather_loaded(
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
+        chunk: &ChunkData,
         random_tick_speed: i64,
         is_thundering: bool,
         rand_gen: &mut impl rand::Rng,
@@ -5852,9 +5883,15 @@ impl World {
         for _ in 0..samples {
             if rand_gen.random_range(0..48) == 0 {
                 let rand_val = rand_gen.random::<i32>() >> 2;
-                let random_pos =
-                    BlockPos::new(min_x + (rand_val & 15), 0, min_z + ((rand_val >> 8) & 15));
-                self.tick_precipitation(random_pos);
+                let x = min_x + (rand_val & 15);
+                let z = min_z + ((rand_val >> 8) & 15);
+                let top_y = chunk
+                    .heightmap
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(MotionBlocking, x, z, chunk.section.min_y)
+                    + 1;
+                self.tick_precipitation_at(BlockPos::new(x, top_y, z));
             }
         }
     }
@@ -5865,6 +5902,10 @@ impl World {
             self.get_heightmap_height(MotionBlocking, pos.0.x, pos.0.z) + 1,
             pos.0.z,
         );
+        self.tick_precipitation_at(top_pos);
+    }
+
+    fn tick_precipitation_at(self: &Arc<Self>, top_pos: BlockPos) {
         let below_pos = top_pos.down();
         let biome = self.get_biome(&top_pos);
 
@@ -14987,4 +15028,91 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
     let mut nbt = NbtCompound::new();
     block_entity.write_internal(&mut nbt);
     nbt
+}
+
+#[derive(Clone, Copy)]
+struct WorldTickSample {
+    dimension: &'static str,
+    total: std::time::Duration,
+    packets: std::time::Duration,
+    active: std::time::Duration,
+    chunks: std::time::Duration,
+    events: std::time::Duration,
+    players: std::time::Duration,
+    entities: std::time::Duration,
+    block_entities: std::time::Duration,
+    light: std::time::Duration,
+    player_count: usize,
+    entity_count: usize,
+    block_entity_count: usize,
+    plan_kind: Option<usize>,
+}
+
+#[derive(Default)]
+struct WorldTickProfileAccum {
+    ticks: u64,
+    total_ns: u128,
+    packets_ns: u128,
+    active_ns: u128,
+    chunks_ns: u128,
+    events_ns: u128,
+    players_ns: u128,
+    entities_ns: u128,
+    block_entities_ns: u128,
+    light_ns: u128,
+    plans: [u64; 4],
+}
+
+#[inline]
+fn world_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("PUMPKIN_WORLD_PROFILE").is_some())
+}
+
+fn record_world_tick_profile(sample: WorldTickSample) {
+    static ACCUM: std::sync::OnceLock<
+        std::sync::Mutex<FxHashMap<&'static str, WorldTickProfileAccum>>,
+    > = std::sync::OnceLock::new();
+    let map = ACCUM.get_or_init(|| std::sync::Mutex::new(FxHashMap::default()));
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let acc = guard.entry(sample.dimension).or_default();
+    acc.ticks += 1;
+    acc.total_ns += sample.total.as_nanos();
+    acc.packets_ns += sample.packets.as_nanos();
+    acc.active_ns += sample.active.as_nanos();
+    acc.chunks_ns += sample.chunks.as_nanos();
+    acc.events_ns += sample.events.as_nanos();
+    acc.players_ns += sample.players.as_nanos();
+    acc.entities_ns += sample.entities.as_nanos();
+    acc.block_entities_ns += sample.block_entities.as_nanos();
+    acc.light_ns += sample.light.as_nanos();
+    if let Some(kind) = sample.plan_kind
+        && kind < acc.plans.len()
+    {
+        acc.plans[kind] += 1;
+    }
+    if acc.ticks >= 100 {
+        let div = u128::from(acc.ticks) * 1_000;
+        tracing::info!(
+            "world-profile dim={} ticks={} total_us={} packets_us={} active_us={} chunks_us={} events_us={} players({})_us={} entities({})_us={} be({})_us={} light_us={} plans={:?}",
+            sample.dimension,
+            acc.ticks,
+            acc.total_ns / div,
+            acc.packets_ns / div,
+            acc.active_ns / div,
+            acc.chunks_ns / div,
+            acc.events_ns / div,
+            sample.player_count,
+            acc.players_ns / div,
+            sample.entity_count,
+            acc.entities_ns / div,
+            sample.block_entity_count,
+            acc.block_entities_ns / div,
+            acc.light_ns / div,
+            acc.plans,
+        );
+        *acc = WorldTickProfileAccum::default();
+    }
 }

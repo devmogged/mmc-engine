@@ -207,6 +207,24 @@ impl BatEntity {
 }
 
 impl Mob for BatEntity {
+    fn has_audited_tick(&self) -> bool {
+        if !self.has_hanging_position.load(Acquire) {
+            return true;
+        }
+        let val = self.hanging_position.load(Relaxed);
+        let pos = self.get_entity().pos.load();
+        let hx = f64::from((val >> 38) as i32) + 0.5;
+        let hz = f64::from((val << 26 >> 38) as i32) + 0.5;
+        (hx - pos.x).abs() <= 14.0 && (hz - pos.z).abs() <= 14.0
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        Some(crate::entity::ai::goal::GoalReach {
+            players: CLOSE_PLAYER_DISTANCE,
+            ..Default::default()
+        })
+    }
+
     fn get_ambient_sound(&self) -> Option<Sound> {
         (!self.is_roosting() || rand::random_range(0..4) == 0).then_some(Sound::EntityBatAmbient)
     }

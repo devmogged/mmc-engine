@@ -16,7 +16,10 @@ use super::ageable_water_creature::AgeableWaterCreature;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
-    ai::{goal::Goal, pathfinder::node::PathType},
+    ai::{
+        goal::{Goal, GoalReach},
+        pathfinder::node::PathType,
+    },
     mob::{Mob, MobEntity},
 };
 
@@ -256,6 +259,10 @@ impl Goal for SquidRandomMovementGoal {
             ));
         }
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach::default())
+    }
 }
 
 struct SquidFleeGoal {
@@ -304,12 +311,21 @@ impl Goal for SquidFleeGoal {
                 .store(flee_to / FLEE_VECTOR_DIVISOR);
         }
     }
+
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        let mut reach = GoalReach::default();
+        if let Some(attacker) = last_hurt_by_mob(mob) {
+            reach.links.push(attacker.get_entity().entity_id);
+        }
+        Some(reach)
+    }
 }
 
 #[macro_export]
 macro_rules! squid_mob_hooks {
     () => {
         fn get_mob_entity(&self) -> &$crate::entity::mob::MobEntity { &self.mob_entity }
+        fn has_audited_tick(&self) -> bool { true }
         fn as_ageable(&self) -> Option<&dyn $crate::entity::ageable::AgeableMob> { Some(self) }
         fn as_custom_sound(&self) -> Option<&dyn $crate::entity::custom_sound::CustomSound> { Some(self) }
         fn get_ambient_sound(&self) -> Option<pumpkin_data::sound::Sound> { Some($crate::entity::passive::squid::Squid::ambient_sound(self)) }

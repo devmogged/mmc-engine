@@ -8,15 +8,9 @@ use std::sync::atomic::{
 };
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BorrowKind {
-    Callback,
-    Reach,
-}
-
 struct GoalSlot {
     value: Option<PrioritizedGoal>,
-    borrowed: Option<BorrowKind>,
+    borrowed: bool,
     waiters: u32,
 }
 
@@ -48,7 +42,7 @@ impl Drop for BorrowedGoal<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.value = self.value.take();
-        slot.borrowed = None;
+        slot.borrowed = false;
         let has_waiters = slot.waiters > 0;
         drop(slot);
         if has_waiters && let Some(available) = self.entry.available.get() {
@@ -62,22 +56,12 @@ impl RegisteredGoal {
         self.registered.load(Relaxed) && self.running.load(Relaxed)
     }
 
-    fn borrow(&self, kind: BorrowKind) -> Option<BorrowedGoal<'_>> {
-        let mut slot = if kind == BorrowKind::Reach {
-            match self.goal.try_lock() {
-                Ok(slot) => slot,
-                Err(TryLockError::Poisoned(error)) => error.into_inner(),
-                Err(TryLockError::WouldBlock) => return None,
-            }
-        } else {
-            self.goal
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
-        while slot.borrowed.is_some() {
-            if kind == BorrowKind::Reach {
-                return None;
-            }
+    fn borrow(&self) -> Option<BorrowedGoal<'_>> {
+        let mut slot = self
+            .goal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while slot.borrowed {
             slot.waiters += 1;
             slot = self
                 .available
@@ -90,7 +74,7 @@ impl RegisteredGoal {
             return None;
         }
         let value = slot.value.take()?;
-        slot.borrowed = Some(kind);
+        slot.borrowed = true;
         Some(BorrowedGoal {
             entry: self,
             value: Some(value),
@@ -102,22 +86,9 @@ impl RegisteredGoal {
             .goal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loop {
-            match slot.borrowed {
-                // The gameplay callback completes its own stop after returning.
-                Some(BorrowKind::Callback) => return,
-                // Reporting must not invoke gameplay callbacks, including stop.
-                Some(BorrowKind::Reach) => {
-                    slot.waiters += 1;
-                    slot = self
-                        .available
-                        .get_or_init(|| Box::new(Condvar::new()))
-                        .wait(slot)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    slot.waiters -= 1;
-                }
-                None => break,
-            }
+        // The gameplay callback completes its own stop after returning.
+        if slot.borrowed {
+            return;
         }
         let retired = slot.value.take();
         drop(slot);
@@ -142,15 +113,20 @@ struct GoalSelectorInner {
     registry: Mutex<GoalRegistry>,
     execution: Mutex<()>,
     generation: AtomicU64,
+    active_controls: AtomicCell<Controls>,
 }
 
 impl GoalRegistry {
-    fn release_controls(&mut self, keep: impl Fn(&RegisteredGoal) -> bool) {
-        for owner in &mut self.goals_by_control {
+    fn release_controls(&mut self, keep: impl Fn(&RegisteredGoal) -> bool) -> Controls {
+        let mut active = Controls::empty();
+        for (idx, owner) in self.goals_by_control.iter_mut().enumerate() {
             if owner.as_ref().is_some_and(|entry| !keep(entry)) {
                 *owner = None;
+            } else if owner.is_some() {
+                active.insert(Controls::ITER[idx]);
             }
         }
+        active
     }
 }
 
@@ -200,7 +176,7 @@ impl GoalSelector {
             controls: AtomicCell::new(goal.controls()),
             goal: Mutex::new(GoalSlot {
                 value: Some(goal),
-                borrowed: None,
+                borrowed: false,
                 waiters: 0,
             }),
             available: OnceLock::new(),
@@ -309,7 +285,8 @@ impl GoalSelector {
             retired.push(entry.clone());
             false
         });
-        registry.release_controls(|entry| entry.registered.load(Relaxed));
+        let active = registry.release_controls(|entry| entry.registered.load(Relaxed));
+        inner.active_controls.store(active);
         self.has_goals.store(!registry.goals.is_empty(), Release);
         if !retired.is_empty() {
             inner.generation.fetch_add(1, Release);
@@ -363,10 +340,17 @@ impl GoalSelector {
             if !entry.registered.load(Relaxed) {
                 continue;
             }
-            let borrowed = entry.borrow(BorrowKind::Reach)?;
-            let goal = borrowed.value.as_ref()?;
+            let slot = match entry.goal.try_lock() {
+                Ok(slot) => slot,
+                Err(TryLockError::Poisoned(error)) => error.into_inner(),
+                Err(TryLockError::WouldBlock) => return None,
+            };
+            if slot.borrowed || !entry.registered.load(Relaxed) {
+                return None;
+            }
+            let goal = slot.value.as_ref()?;
             let report = goal.tick_reach(mob, goal.running);
-            drop(borrowed);
+            drop(slot);
             if !entry.registered.load(Relaxed) {
                 return None;
             }
@@ -390,7 +374,7 @@ impl GoalSelector {
         running: Option<bool>,
         callback: impl FnOnce(&mut PrioritizedGoal) -> R,
     ) -> Option<R> {
-        let Some(mut borrowed) = entry.borrow(BorrowKind::Callback) else {
+        let Some(mut borrowed) = entry.borrow() else {
             if !entry.registered.load(Relaxed) {
                 entry.finish_retirement(mob);
             }
@@ -447,6 +431,11 @@ impl GoalSelector {
         let controls = entry.controls.load();
         if controls.is_empty() {
             return entry.registered.load(Relaxed) && !entry.running.load(Relaxed);
+        }
+        if let Some(inner) = selector.inner.get()
+            && !controls.intersects(inner.active_controls.load())
+        {
+            return Self::candidate(entry, selector.disabled_controls.load());
         }
         let owners = {
             let state = Self::lock(selector);
@@ -525,10 +514,17 @@ impl GoalSelector {
             let mut state = Self::lock(selector);
             if Self::candidate(entry, selector.disabled_controls.load()) {
                 let live_controls = entry.controls.load();
+                let mut active = Controls::empty();
                 for control in Controls::ITER {
                     if live_controls.get(control) {
                         state.goals_by_control[control.idx()] = Some(entry.clone());
                     }
+                    if state.goals_by_control[control.idx()].is_some() {
+                        active.insert(control);
+                    }
+                }
+                if let Some(inner) = selector.inner.get() {
+                    inner.active_controls.store(active);
                 }
                 true
             } else {
@@ -585,7 +581,8 @@ impl GoalSelector {
             }
             // Goals displaced by `start_candidate` keep their other controls until this release,
             // which vanilla's `GoalSelector.tick` runs every pass.
-            state.release_controls(RegisteredGoal::is_running);
+            let active = state.release_controls(RegisteredGoal::is_running);
+            inner.active_controls.store(active);
             (state.goals.clone(), inner.generation.load(Acquire))
         };
         let mut any_stopped = false;
@@ -603,7 +600,8 @@ impl GoalSelector {
         if any_stopped || current_gen != snapshot_gen {
             let mut state = Self::lock_inner(inner);
             if any_stopped {
-                state.release_controls(RegisteredGoal::is_running);
+                let active = state.release_controls(RegisteredGoal::is_running);
+                inner.active_controls.store(active);
             }
             if current_gen != snapshot_gen {
                 entries = state.goals.clone();
