@@ -3531,7 +3531,7 @@ impl Entity {
             return Vec::new();
         }
         let mut collisions = Vec::new();
-        for entity in world.get_all_at_box(test_area) {
+        world.visit_collidables_at_box(test_area, |entity| {
             let other = entity.get_entity();
             if other.entity_id != self.entity_id
                 && !entity.is_spectator()
@@ -3540,7 +3540,7 @@ impl Entity {
             {
                 collisions.push(other.bounding_box.load());
             }
-        }
+        });
         collisions
     }
 

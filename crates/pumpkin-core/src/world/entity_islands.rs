@@ -125,17 +125,27 @@ pub(super) struct Schedule {
 
 impl Schedule {
     pub(super) const fn should_plan(&mut self, entity_count: usize) -> bool {
-        if self.entity_count != entity_count {
+        if entity_count < MIN_PARALLEL_ENTITIES {
             self.entity_count = entity_count;
             self.ticks_until_probe = 0;
-        }
-        if entity_count < MIN_PARALLEL_ENTITIES {
             return false;
+        }
+        // Only reset the serial cooldown on a material population change so ±1 spawn/despawn
+        // churn in exploring worlds does not re-plan and discard every tick.
+        let threshold = if self.entity_count / 8 > 16 {
+            self.entity_count / 8
+        } else {
+            16
+        };
+        if self.entity_count == 0 || entity_count.abs_diff(self.entity_count) >= threshold {
+            self.entity_count = entity_count;
+            self.ticks_until_probe = 0;
         }
         if self.ticks_until_probe > 0 {
             self.ticks_until_probe -= 1;
             return false;
         }
+        self.entity_count = entity_count;
         true
     }
 
@@ -487,7 +497,7 @@ impl EntityReach {
         }
         // Blast power and chained block effects can exceed the configured margins.
         reach.global = entity.get_mob().is_some_and(|mob| {
-            crate::entity::mob::has_target_veto_hook() || mob.has_global_tick_reach()
+            crate::entity::mob::has_global_target_veto_hook() || mob.has_global_tick_reach()
         }) || entity
             .cast_any()
             .downcast_ref::<TNTEntity>()
@@ -3068,5 +3078,26 @@ impl DisjointSets {
             // Keep the lower index as root so it does not depend on union order.
             self.parent[a.max(b)] = a.min(b);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_ignores_small_entity_count_churn_during_serial_cooldown() {
+        let mut schedule = Schedule::default();
+        assert!(schedule.should_plan(200));
+        // Dominant island triggers serial cooldown.
+        assert!(!schedule.record_plan(190));
+
+        // ±1..±10 entity churn must not reset the serial cooldown every tick.
+        assert!(!schedule.should_plan(201));
+        assert!(!schedule.should_plan(199));
+        assert!(!schedule.should_plan(205));
+
+        // A large population change (>= 200 / 8 = 25) resets immediately.
+        assert!(schedule.should_plan(230));
     }
 }

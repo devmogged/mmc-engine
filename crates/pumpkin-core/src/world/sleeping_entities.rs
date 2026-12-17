@@ -73,6 +73,12 @@ impl SleepingEntityScheduler {
         }
     }
 
+    #[inline]
+    #[must_use]
+    pub const fn has_sleeping(&self) -> bool {
+        self.sleeping_count > 0
+    }
+
     fn clear_sleep_structures(&mut self) {
         self.is_sleeping.clear();
         self.sleeping_count = 0;

@@ -401,14 +401,33 @@ pub fn install_target_change_hook(hook: TargetChangeHook) -> bool {
 
 type TargetVetoHook = fn(&dyn Mob, &dyn EntityBase, TargetReason) -> bool;
 static TARGET_VETO_HOOK: std::sync::OnceLock<TargetVetoHook> = std::sync::OnceLock::new();
+static TARGET_VETO_IS_GLOBAL: AtomicBool = AtomicBool::new(false);
 
 /// Install a synchronous pre-commit attack target filter. False retains the previous target.
+/// Marks the filter as potentially global for entity-island planning.
 pub fn install_target_veto_hook(hook: TargetVetoHook) -> bool {
+    if TARGET_VETO_HOOK.set(hook).is_ok() {
+        TARGET_VETO_IS_GLOBAL.store(true, Ordering::Release);
+        true
+    } else {
+        false
+    }
+}
+
+/// Install a synchronous pre-commit attack target filter for entity-local checks.
+///
+/// Callbacks must only inspect the targeting mob and candidate entity without mutating
+/// external world or entity state, keeping entity-island parallelism sound.
+pub fn install_local_target_veto_hook(hook: TargetVetoHook) -> bool {
     TARGET_VETO_HOOK.set(hook).is_ok()
 }
 
 pub(crate) fn has_target_veto_hook() -> bool {
     TARGET_VETO_HOOK.get().is_some()
+}
+
+pub(crate) fn has_global_target_veto_hook() -> bool {
+    TARGET_VETO_HOOK.get().is_some() && TARGET_VETO_IS_GLOBAL.load(Ordering::Acquire)
 }
 
 pub(crate) fn target_veto_allows<M: Mob + ?Sized>(
@@ -2155,7 +2174,7 @@ impl MobEntity {
         let living = &self.living_entity;
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
-        if has_target_veto_hook()
+        if has_global_target_veto_hook()
             || living.health.load() <= 0.0
             || self.carrier_behavior_disabled(
                 carrier_behavior::TICK
