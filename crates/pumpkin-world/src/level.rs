@@ -928,6 +928,9 @@ impl Level {
                 lcg,
                 samples_per_section,
                 |x_off, y_in, z_off, block_state_id| {
+                    if block_state_id == BlockStateId::AIR {
+                        return;
+                    }
                     let tick_block = has_random_ticks(block_state_id);
                     let tick_fluid = has_random_ticking_fluid(block_state_id);
                     if !(tick_block || tick_fluid) {

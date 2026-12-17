@@ -181,8 +181,13 @@ pub struct CompiledSurfaceRule {
     below_prelim_max_y: i32,
     below_prelim_uses_column_state: bool,
     below_prelim_y_table: Vec<BelowPrelimYAction>,
+    below_prelim_no_vein_root: Option<u32>,
+    below_prelim_no_vein_min_y: i32,
+    below_prelim_no_vein_max_y: i32,
+    below_prelim_no_vein_y_table: Vec<BelowPrelimYAction>,
     uses_preliminary_surface: bool,
     uses_ceiling: bool,
+    ceiling_max_depth_gt_one: bool,
 }
 
 fn cond_uses_preliminary_surface(cond: &MaterialCondition) -> bool {
@@ -221,10 +226,17 @@ impl CompiledSurfaceRule {
             below_prelim_max_y: i32::MAX,
             below_prelim_uses_column_state: false,
             below_prelim_y_table: Vec::new(),
+            below_prelim_no_vein_root: None,
+            below_prelim_no_vein_min_y: i32::MAX,
+            below_prelim_no_vein_max_y: i32::MIN,
+            below_prelim_no_vein_y_table: Vec::new(),
             uses_preliminary_surface,
             uses_ceiling: false,
+            ceiling_max_depth_gt_one: false,
         };
         if uses_preliminary_surface {
+            let cmin = i32::from(context.min_y);
+            let cmax = cmin + i32::from(context.height) - 1;
             compiled.root =
                 compiled.compile_rule(rule, surface_biomes, has_ore_vein, context, Some(true));
             compiled.below_prelim_root =
@@ -232,37 +244,37 @@ impl CompiledSurfaceRule {
             if let Some(below_root) = compiled.below_prelim_root {
                 compiled.below_prelim_uses_column_state =
                     compiled.rule_uses_column_state(below_root);
-                let (rmin, rmax) = compiled.rule_y_bounds(below_root);
-                let cmin = i32::from(context.min_y);
-                let cmax = cmin + i32::from(context.height) - 1;
-                let (lo, hi) = (rmin.max(cmin), rmax.min(cmax));
-                if lo <= hi {
-                    let table: Vec<_> = (lo..=hi)
-                        .map(|y| compiled.eval_rule_const_y(below_root, y))
-                        .collect();
-                    let first = table
-                        .iter()
-                        .position(|a| !matches!(a, BelowPrelimYAction::None));
-                    let last = table
-                        .iter()
-                        .rposition(|a| !matches!(a, BelowPrelimYAction::None));
-                    if let (Some(f), Some(l)) = (first, last) {
-                        compiled.below_prelim_min_y = lo + f as i32;
-                        compiled.below_prelim_max_y = lo + l as i32;
-                        compiled.below_prelim_y_table = table[f..=l].to_vec();
-                    } else {
-                        compiled.below_prelim_root = None;
-                        compiled.below_prelim_min_y = i32::MAX;
-                        compiled.below_prelim_max_y = i32::MIN;
-                    }
-                } else {
+                let (min_y, max_y, table) = compiled.build_y_table(below_root, cmin, cmax);
+                if table.is_empty() {
                     compiled.below_prelim_root = None;
-                    compiled.below_prelim_min_y = i32::MAX;
-                    compiled.below_prelim_max_y = i32::MIN;
+                } else {
+                    compiled.below_prelim_min_y = min_y;
+                    compiled.below_prelim_max_y = max_y;
+                    compiled.below_prelim_y_table = table;
                 }
-            } else {
+            }
+            if compiled.below_prelim_root.is_none() {
                 compiled.below_prelim_min_y = i32::MAX;
                 compiled.below_prelim_max_y = i32::MIN;
+            }
+            if has_ore_vein {
+                compiled.below_prelim_no_vein_root =
+                    compiled.compile_rule(rule, surface_biomes, false, context, Some(false));
+                if let Some(no_vein_root) = compiled.below_prelim_no_vein_root {
+                    let (min_y, max_y, table) = compiled.build_y_table(no_vein_root, cmin, cmax);
+                    if table.is_empty() {
+                        compiled.below_prelim_no_vein_root = None;
+                    } else {
+                        compiled.below_prelim_no_vein_min_y = min_y;
+                        compiled.below_prelim_no_vein_max_y = max_y;
+                        compiled.below_prelim_no_vein_y_table = table;
+                    }
+                }
+            } else {
+                compiled.below_prelim_no_vein_root = compiled.below_prelim_root;
+                compiled.below_prelim_no_vein_min_y = compiled.below_prelim_min_y;
+                compiled.below_prelim_no_vein_max_y = compiled.below_prelim_max_y;
+                compiled.below_prelim_no_vein_y_table = compiled.below_prelim_y_table.clone();
             }
         } else {
             compiled.root =
@@ -308,9 +320,73 @@ impl CompiledSurfaceRule {
         )
     }
 
+    fn build_y_table(
+        &self,
+        root: u32,
+        cmin: i32,
+        cmax: i32,
+    ) -> (i32, i32, Vec<BelowPrelimYAction>) {
+        let (rmin, rmax) = self.rule_y_bounds(root);
+        let (lo, hi) = (rmin.max(cmin), rmax.min(cmax));
+        if lo > hi {
+            return (i32::MAX, i32::MIN, Vec::new());
+        }
+        let table: Vec<_> = (lo..=hi).map(|y| self.eval_rule_const_y(root, y)).collect();
+        let first = table
+            .iter()
+            .position(|a| !matches!(a, BelowPrelimYAction::None));
+        let last = table
+            .iter()
+            .rposition(|a| !matches!(a, BelowPrelimYAction::None));
+        if let (Some(f), Some(l)) = (first, last) {
+            (lo + f as i32, lo + l as i32, table[f..=l].to_vec())
+        } else {
+            (i32::MAX, i32::MIN, Vec::new())
+        }
+    }
+
+    #[inline]
+    pub const fn below_prelim_no_vein_bounds(&self) -> (i32, i32) {
+        (
+            self.below_prelim_no_vein_min_y,
+            self.below_prelim_no_vein_max_y,
+        )
+    }
+
+    #[inline]
+    pub fn below_prelim_no_vein_action(&self, y: i32) -> BelowPrelimYAction {
+        if y < self.below_prelim_no_vein_min_y || y > self.below_prelim_no_vein_max_y {
+            return BelowPrelimYAction::None;
+        }
+        self.below_prelim_no_vein_y_table
+            .get((y - self.below_prelim_no_vein_min_y) as usize)
+            .copied()
+            .unwrap_or(BelowPrelimYAction::Dynamic)
+    }
+
+    #[inline]
+    pub fn eval_below_prelim_no_vein(
+        &self,
+        chunk: &mut ProtoChunk,
+        context: &mut MaterialRuleContext,
+        surface_height_estimate_sampler: &mut SurfaceHeightEstimateSampler,
+    ) -> Option<&'static BlockState> {
+        self.eval_rule(
+            self.below_prelim_no_vein_root?,
+            chunk,
+            context,
+            surface_height_estimate_sampler,
+        )
+    }
+
     #[inline]
     pub const fn uses_ceiling(&self) -> bool {
         self.uses_ceiling
+    }
+
+    #[inline]
+    pub const fn ceiling_only_depth_one(&self) -> bool {
+        self.uses_ceiling && !self.ceiling_max_depth_gt_one
     }
 
     #[inline]
@@ -560,6 +636,9 @@ impl CompiledSurfaceRule {
                 let is_ceiling = matches!(sd.surface_type, VerticalSurfaceType::Ceiling);
                 if is_ceiling {
                     self.uses_ceiling = true;
+                    if sd.offset != 0 || sd.add_surface_depth || sd.secondary_depth_range != 0 {
+                        self.ceiling_max_depth_gt_one = true;
+                    }
                 }
                 CompiledCondition::StoneDepth {
                     offset: sd.offset,

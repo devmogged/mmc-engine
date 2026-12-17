@@ -283,6 +283,26 @@ impl RangeModel {
     }
 }
 
+const RECIP_45_LEN: usize = 4128;
+static RECIP_45: [u64; RECIP_45_LEN] = {
+    let mut table = [0u64; RECIP_45_LEN];
+    let mut d = 1usize;
+    while d < RECIP_45_LEN {
+        table[d] = (1u64 << 45).div_ceil(d as u64);
+        d += 1;
+    }
+    table
+};
+
+#[inline]
+fn div_range_by_total(range: u32, tot: u32) -> u32 {
+    if (tot as usize) < RECIP_45_LEN {
+        ((u128::from(range) * u128::from(RECIP_45[tot as usize])) >> 45) as u32
+    } else {
+        range / tot
+    }
+}
+
 struct RangeEncoder {
     low: u64,
     range: u32,
@@ -301,7 +321,7 @@ impl RangeEncoder {
             cache: 0,
             cache_size: 1,
             first: true,
-            out: Vec::new(),
+            out: Vec::with_capacity(4096),
             model: RangeModel::new(v2),
         }
     }
@@ -331,13 +351,24 @@ impl RangeEncoder {
     #[inline]
     fn encode(&mut self, ctx: usize, sym: usize) {
         let tot = u32::from(self.model.totals[ctx]);
-        let step = self.range / tot;
-        let mut cum = 0u32;
-        for &freq in self.model.freqs[ctx].iter().take(sym) {
-            cum += u32::from(freq);
+        let step = div_range_by_total(self.range, tot);
+        let freqs = &self.model.freqs[ctx];
+        let cum = match sym {
+            0 => 0,
+            1 => u32::from(freqs[0]),
+            2 => u32::from(freqs[0]) + u32::from(freqs[1]),
+            _ => {
+                let mut c = 0u32;
+                for &freq in &freqs[..sym] {
+                    c += u32::from(freq);
+                }
+                c
+            }
+        };
+        if cum != 0 {
+            self.low += u64::from(cum) * u64::from(step);
         }
-        self.low += u64::from(cum) * u64::from(step);
-        self.range = u32::from(self.model.freqs[ctx][sym]) * step;
+        self.range = u32::from(freqs[sym]) * step;
         while self.range < 0x0100_0000 {
             self.range <<= 8;
             self.shift_low();
@@ -1064,7 +1095,20 @@ impl ColumnEncoder {
 
     #[expect(clippy::too_many_lines)]
     fn encode_block_indices_v2(&mut self, vals: &[u16], palette_len: usize) {
-        let mut mtf: Vec<u16> = (0..palette_len as u16).collect();
+        let Ok(vals): Result<&[u16; 4096], _> = vals.get(..4096).unwrap_or(&[]).try_into() else {
+            return;
+        };
+        let mut mtf_stack = [0u16; 256];
+        let mut mtf_heap: Vec<u16>;
+        let mtf: &mut [u16] = if palette_len <= 256 {
+            for (idx, slot) in mtf_stack[..palette_len].iter_mut().enumerate() {
+                *slot = idx as u16;
+            }
+            &mut mtf_stack[..palette_len]
+        } else {
+            mtf_heap = (0..palette_len as u16).collect();
+            &mut mtf_heap
+        };
         let mut is_lit = [0u8; 4096];
         let mut last_after_d = [u16::MAX; 256];
         let mut last_after_l = [u16::MAX; 256];
@@ -1220,9 +1264,12 @@ impl ColumnEncoder {
                     }
                 }
                 if hit_idx.is_none() {
+                    let excluded_lbd = usize::from(l >= 0)
+                        + usize::from(b >= 0 && b != l)
+                        + usize::from(d >= 0 && d != l && d != b);
+                    let avail = palette_len.saturating_sub(excluded_lbd + nc);
                     let mut rank = 0usize;
                     let mut adj_rank = 0usize;
-                    let mut avail = 0usize;
                     for (pos, &item) in mtf.iter().enumerate() {
                         let it = i32::from(item);
                         if it == l || it == b || it == d || cands[..nc].contains(&item) {
@@ -1230,9 +1277,9 @@ impl ColumnEncoder {
                         }
                         if item == target {
                             rank = pos;
-                            adj_rank = avail;
+                            break;
                         }
-                        avail += 1;
+                        adj_rank += 1;
                     }
                     if rank > 0 {
                         mtf.copy_within(0..rank, 1);
@@ -3711,6 +3758,32 @@ fn decode_chunk_bundle(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn div_range_by_total_is_bit_exact_for_all_table_totals() {
+        let samples = [
+            0u32,
+            1,
+            2,
+            0x0100_0000 - 1,
+            0x0100_0000,
+            0x0100_0001,
+            0x7FFF_FFFF,
+            0x8000_0000,
+            u32::MAX - 4128,
+            u32::MAX - 1,
+            u32::MAX,
+        ];
+        for d in 1..RECIP_45_LEN as u32 {
+            for &a in &samples {
+                assert_eq!(div_range_by_total(a, d), a / d);
+            }
+            for delta in 0..=2u32 {
+                let a = d.saturating_sub(1).saturating_add(delta);
+                assert_eq!(div_range_by_total(a, d), a / d);
+            }
+        }
+    }
+
     use super::*;
 
     #[expect(clippy::too_many_lines)]

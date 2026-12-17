@@ -1,3 +1,8 @@
+use pumpkin_data::{
+    BlockState, BlockStateId,
+    fluid::Fluid,
+    tag::{self, Taggable},
+};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use rustc_hash::FxHashMap;
 
@@ -53,12 +58,18 @@ impl SwimNodeEvaluator {
         }
     }
 
-    fn accepts_extra(&self, context: &PathfindingContext, pos: &BlockPos) -> bool {
+    #[inline]
+    fn accepts_extra_state(&self, state_id: BlockStateId) -> bool {
+        if state_id == BlockStateId::AIR {
+            return false;
+        }
         match self.additional {
             AdditionalFluid::None => false,
-            AdditionalFluid::Lava => context.is_lava(pos),
+            AdditionalFluid::Lava => {
+                Fluid::of_block_state(state_id).has_tag(&tag::Fluid::MINECRAFT_LAVA)
+            }
             AdditionalFluid::Registered => {
-                let state = context.get_block_state(pos);
+                let state = state_id.to_state();
                 state.collision_shapes.is_empty()
                     && pumpkin_data::content::fluid_at_state(state.id)
                         .and_then(|(fluid, _)| pumpkin_data::content::fluid_family(fluid.id))
@@ -67,8 +78,17 @@ impl SwimNodeEvaluator {
         }
     }
 
+    #[inline]
+    fn is_swimmable_state(&self, state_id: BlockStateId) -> bool {
+        if state_id == BlockStateId::AIR {
+            return false;
+        }
+        Fluid::of_block_state(state_id).has_tag(&tag::Fluid::MINECRAFT_WATER)
+            || self.accepts_extra_state(state_id)
+    }
+
     fn is_swimmable(&self, context: &PathfindingContext, pos: &BlockPos) -> bool {
-        context.is_water(pos) || self.accepts_extra(context, pos)
+        self.is_swimmable_state(context.world().get_block_state_id(pos))
     }
 
     pub fn get_cached_block_type(&mut self, pos: Vector3<i32>) -> PathType {
@@ -96,7 +116,12 @@ impl SwimNodeEvaluator {
                 let mut best = self.base.get_node(BlockPos::new(x, y, z));
                 best.path_type = path_type;
                 best.cost_malus = best.cost_malus.max(path_cost);
-                if let Some(ref ctx) = self.base.context
+                let origin_already_swimmable = path_type == PathType::Water
+                    && self.base.entity_width > 0
+                    && self.base.entity_height > 0
+                    && self.base.entity_depth > 0;
+                if !origin_already_swimmable
+                    && let Some(ref ctx) = self.base.context
                     && !self.is_swimmable(ctx, &BlockPos::new(x, y, z))
                 {
                     best.cost_malus += 8.0;
@@ -228,29 +253,43 @@ impl NodeEvaluator for SwimNodeEvaluator {
         pos: Vector3<i32>,
         _mob_data: &MobData,
     ) -> PathType {
+        let world = context.world();
+        let mut origin_state_id = None;
         for xx in pos.x..(pos.x + self.base.entity_width) {
             for yy in pos.y..(pos.y + self.base.entity_height) {
                 for zz in pos.z..(pos.z + self.base.entity_depth) {
                     let check_pos = BlockPos::new(xx, yy, zz);
-                    let is_water = self.is_swimmable(context, &check_pos);
-                    let below_pos = check_pos.down();
-                    let below_pathfindable = context
-                        .is_pathfindable(&below_pos, PathComputationType::Water)
-                        || self.accepts_extra(context, &below_pos);
-                    let is_air = context.is_air(&check_pos);
-                    if !is_water && below_pathfindable && is_air {
-                        return PathType::Breach;
+                    let state_id = world.get_block_state_id(&check_pos);
+                    if xx == pos.x && yy == pos.y && zz == pos.z {
+                        origin_state_id = Some(state_id);
                     }
-                    if !is_water {
-                        return PathType::Blocked;
+                    if self.is_swimmable_state(state_id) {
+                        continue;
                     }
+                    if state_id == BlockStateId::AIR || state_id.to_state().is_air() {
+                        let below_id = world.get_block_state_id(&check_pos.down());
+                        let (below_block, below_state) = BlockState::from_id_with_block(below_id);
+                        let below_pathfindable = world.block_registry.is_pathfindable(
+                            below_block,
+                            below_state,
+                            PathComputationType::Water,
+                        ) || self.accepts_extra_state(below_id);
+                        if below_pathfindable {
+                            return PathType::Breach;
+                        }
+                    }
+                    return PathType::Blocked;
                 }
             }
         }
 
-        let p = pos.to_block_pos();
-        if context.is_pathfindable(&p, PathComputationType::Water)
-            || self.accepts_extra(context, &p)
+        let origin_id =
+            origin_state_id.unwrap_or_else(|| world.get_block_state_id(&pos.to_block_pos()));
+        let (block, state) = BlockState::from_id_with_block(origin_id);
+        if world
+            .block_registry
+            .is_pathfindable(block, state, PathComputationType::Water)
+            || self.accepts_extra_state(origin_id)
         {
             PathType::Water
         } else {
