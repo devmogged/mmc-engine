@@ -6,7 +6,7 @@ use pumpkin_util::{
     random::{RandomGenerator, RandomImpl},
 };
 
-use crate::generation::proto_chunk::GenerationCache;
+use crate::generation::proto_chunk::{GenerationCache, ProtoChunk};
 use crate::{generation::rule::RuleTest, world::WorldPortalExt};
 
 struct OreScratch {
@@ -151,6 +151,7 @@ impl OreFeature {
                             continue;
                         }
                         ds[k][3] = -1.0;
+                        break;
                     }
                 }
             }
@@ -161,19 +162,26 @@ impl OreFeature {
                 .all(|t| t.target.is_deterministic_state_only());
             let mut cached_state: Option<BlockStateId> = None;
             let mut cached_target_idx: Option<usize> = None;
+            let min_y = i32::from(chunk.bottom_y());
+            let max_y = i32::from(chunk.top_y()) - 1;
 
             for &[e_val, g_val, h_val, d_val] in ds.iter() {
                 if d_val < 0.0 {
                     continue;
                 }
                 let inv_d = 1.0 / d_val;
-
                 let n_bound = ((e_val - d_val).floor() as i32).max(x_bound);
                 let o_bound = ((g_val - d_val).floor() as i32).max(y_bound);
                 let p_bound = ((h_val - d_val).floor() as i32).max(z_bound);
                 let q_bound = ((e_val + d_val).floor() as i32).max(n_bound);
                 let r_bound = ((g_val + d_val).floor() as i32).max(o_bound);
                 let s_bound = ((h_val + d_val).floor() as i32).max(p_bound);
+
+                let y_lo = o_bound.max(min_y);
+                let y_hi = r_bound.min(max_y);
+                if y_lo > y_hi {
+                    continue;
+                }
 
                 for t_val in n_bound..=q_bound {
                     let u_val = (t_val as f64 + 0.5 - e_val) * inv_d;
@@ -182,10 +190,11 @@ impl OreFeature {
                         continue;
                     }
                     let x_off = t_val - x_bound;
-                    for v_val in o_bound..=r_bound {
+                    let chunk_x = t_val >> 4;
+                    for v_val in y_lo..=y_hi {
                         let w_val = (v_val as f64 + 0.5 - g_val) * inv_d;
                         let u2_w2 = u2 + w_val * w_val;
-                        if u2_w2 >= 1.0 || chunk.out_of_height(v_val as i16) {
+                        if u2_w2 >= 1.0 {
                             continue;
                         }
                         let base_idx = x_off + (v_val - y_bound) * horizontal_size;
@@ -193,78 +202,72 @@ impl OreFeature {
                         let aa_lo = ((h_val - 0.5 - half_z).floor() as i32).max(p_bound);
                         let aa_hi = ((h_val - 0.5 + half_z).ceil() as i32).min(s_bound);
 
-                        for aa_val in aa_lo..=aa_hi {
-                            let ab_val = (aa_val as f64 + 0.5 - h_val) * inv_d;
-                            if u2_w2 + ab_val * ab_val >= 1.0 {
-                                continue;
-                            }
-
-                            let ac = (base_idx + (aa_val - z_bound) * z_stride) as usize;
-                            let word = &mut bit_set[ac >> 6];
-                            let bit = 1u64 << (ac & 63);
-                            if (*word & bit) != 0 {
-                                continue;
-                            }
-                            *word |= bit;
-
-                            mutable_pos.0.x = t_val;
-                            mutable_pos.0.y = v_val;
-                            mutable_pos.0.z = aa_val;
-
-                            let pos_vec = Vector3::new(t_val, v_val, aa_val);
-                            let block_state = GenerationCache::get_block_state(chunk, &pos_vec);
-
+                        let mut seg_lo = aa_lo;
+                        while seg_lo <= aa_hi {
+                            let chunk_z = seg_lo >> 4;
+                            let seg_hi = aa_hi.min((chunk_z << 4) + 15);
                             if cache_targets {
-                                if cached_state != Some(block_state) {
-                                    cached_state = Some(block_state);
-                                    cached_target_idx = self
-                                        .targets
-                                        .iter()
-                                        .position(|t| t.target.test(block_state, v_val, random));
-                                }
-                                if let Some(idx) = cached_target_idx {
-                                    let target = &self.targets[idx];
-                                    if Self::should_not_discard(
+                                let border = chunk.get_chunk_mut(chunk_x, chunk_z).map(|proto| {
+                                    self.place_proto_z_segment(
+                                        proto,
+                                        t_val,
+                                        v_val,
+                                        seg_lo,
+                                        seg_hi,
+                                        h_val,
+                                        inv_d,
+                                        u2_w2,
+                                        base_idx,
+                                        z_bound,
+                                        z_stride,
+                                        bit_set,
                                         random,
-                                        self.discard_chance_on_air_exposure,
-                                    ) || !Self::is_exposed_to_air(chunk, &mutable_pos)
-                                    {
-                                        chunk.set_block_state(&pos_vec, target.state);
-                                        placed_blocks_count += 1;
+                                        &mut cached_state,
+                                        &mut cached_target_idx,
+                                        &mut placed_blocks_count,
+                                    )
+                                });
+                                if let Some(hit) = border {
+                                    if let Some((aa_val, block_state, idx)) = hit {
+                                        mutable_pos.0.x = t_val;
+                                        mutable_pos.0.y = v_val;
+                                        mutable_pos.0.z = aa_val;
+                                        self.place_after_discard_roll(
+                                            chunk,
+                                            &mutable_pos,
+                                            block_state,
+                                            idx,
+                                            random,
+                                            &mut placed_blocks_count,
+                                        );
+                                        seg_lo = aa_val + 1;
                                     } else {
-                                        // Vanilla keeps trying the later targets after an air-exposure discard.
-                                        for target in &self.targets[idx + 1..] {
-                                            if Self::should_place(
-                                                self.discard_chance_on_air_exposure,
-                                                chunk,
-                                                block_state,
-                                                random,
-                                                target,
-                                                &mutable_pos,
-                                            ) {
-                                                chunk.set_block_state(&pos_vec, target.state);
-                                                placed_blocks_count += 1;
-                                                break;
-                                            }
-                                        }
+                                        seg_lo = seg_hi + 1;
                                     }
-                                }
-                            } else {
-                                for target in &self.targets {
-                                    if Self::should_place(
-                                        self.discard_chance_on_air_exposure,
-                                        chunk,
-                                        block_state,
-                                        random,
-                                        target,
-                                        &mutable_pos,
-                                    ) {
-                                        chunk.set_block_state(&pos_vec, target.state);
-                                        placed_blocks_count += 1;
-                                        break;
-                                    }
+                                    continue;
                                 }
                             }
+                            self.place_cache_z_segment(
+                                chunk,
+                                t_val,
+                                v_val,
+                                seg_lo,
+                                seg_hi,
+                                h_val,
+                                inv_d,
+                                u2_w2,
+                                base_idx,
+                                z_bound,
+                                z_stride,
+                                bit_set,
+                                random,
+                                cache_targets,
+                                &mut cached_state,
+                                &mut cached_target_idx,
+                                &mut mutable_pos,
+                                &mut placed_blocks_count,
+                            );
+                            seg_lo = seg_hi + 1;
                         }
                     }
                 }
@@ -310,5 +313,245 @@ impl OreFeature {
             }
         }
         false
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn place_proto_z_segment(
+        &self,
+        proto: &mut ProtoChunk,
+        t_val: i32,
+        v_val: i32,
+        seg_lo: i32,
+        seg_hi: i32,
+        h_val: f64,
+        inv_d: f64,
+        u2_w2: f64,
+        base_idx: i32,
+        z_bound: i32,
+        z_stride: i32,
+        bit_set: &mut [u64],
+        random: &mut RandomGenerator,
+        cached_state: &mut Option<BlockStateId>,
+        cached_target_idx: &mut Option<usize>,
+        placed_blocks_count: &mut i32,
+    ) -> Option<(i32, BlockStateId, usize)> {
+        let local_x = (t_val & 15) as usize;
+        let local_y = (v_val - i32::from(proto.bottom_y())) as usize;
+        let section_idx = local_y >> 4;
+        let sec_local_y = local_y & 15;
+        let chunk_height = usize::from(proto.height());
+        if let Some(palette) = proto.section_palette(section_idx)
+            && !palette.iter().any(|&state| {
+                self.targets
+                    .iter()
+                    .any(|t| t.target.test(state, v_val, random))
+            })
+        {
+            return None;
+        }
+        let interior_xy = (1..15).contains(&local_x) && (1..chunk_height - 1).contains(&local_y);
+        for aa_val in seg_lo..=seg_hi {
+            let ab_val = (aa_val as f64 + 0.5 - h_val) * inv_d;
+            if u2_w2 + ab_val * ab_val >= 1.0 {
+                continue;
+            }
+            let ac = (base_idx + (aa_val - z_bound) * z_stride) as usize;
+            let word = &mut bit_set[ac >> 6];
+            let bit = 1u64 << (ac & 63);
+            if (*word & bit) != 0 {
+                continue;
+            }
+            *word |= bit;
+
+            let local_z = (aa_val & 15) as usize;
+            let block_state =
+                proto.get_block_state_in_section(section_idx, local_x, sec_local_y, local_z);
+            if *cached_state != Some(block_state) {
+                *cached_state = Some(block_state);
+                *cached_target_idx = self
+                    .targets
+                    .iter()
+                    .position(|t| t.target.test(block_state, v_val, random));
+            }
+            let Some(idx) = *cached_target_idx else {
+                continue;
+            };
+            let pos_vec = Vector3::new(t_val, v_val, aa_val);
+            let target = &self.targets[idx];
+            if Self::should_not_discard(random, self.discard_chance_on_air_exposure) {
+                proto.set_generation_block_state(&pos_vec, target.state);
+                *placed_blocks_count += 1;
+            } else if interior_xy && (1..15).contains(&local_z) {
+                if Self::is_exposed_to_air_in_proto(
+                    proto,
+                    local_x as i32,
+                    local_y as i32,
+                    local_z as i32,
+                ) {
+                    for later in &self.targets[idx + 1..] {
+                        if later.target.test(block_state, v_val, random)
+                            && Self::should_not_discard(random, self.discard_chance_on_air_exposure)
+                        {
+                            proto.set_generation_block_state(&pos_vec, later.state);
+                            *placed_blocks_count += 1;
+                            break;
+                        }
+                    }
+                } else {
+                    proto.set_generation_block_state(&pos_vec, target.state);
+                    *placed_blocks_count += 1;
+                }
+            } else {
+                return Some((aa_val, block_state, idx));
+            }
+        }
+        None
+    }
+
+    fn place_after_discard_roll<T: GenerationCache>(
+        &self,
+        chunk: &mut T,
+        mutable_pos: &BlockPos,
+        block_state: BlockStateId,
+        idx: usize,
+        random: &mut RandomGenerator,
+        placed_blocks_count: &mut i32,
+    ) {
+        let target = &self.targets[idx];
+        if Self::is_exposed_to_air(chunk, mutable_pos) {
+            for later in &self.targets[idx + 1..] {
+                if Self::should_place(
+                    self.discard_chance_on_air_exposure,
+                    chunk,
+                    block_state,
+                    random,
+                    later,
+                    mutable_pos,
+                ) {
+                    chunk.set_block_state(&mutable_pos.0, later.state);
+                    *placed_blocks_count += 1;
+                    break;
+                }
+            }
+        } else {
+            chunk.set_block_state(&mutable_pos.0, target.state);
+            *placed_blocks_count += 1;
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn place_cache_z_segment<T: GenerationCache>(
+        &self,
+        chunk: &mut T,
+        t_val: i32,
+        v_val: i32,
+        seg_lo: i32,
+        seg_hi: i32,
+        h_val: f64,
+        inv_d: f64,
+        u2_w2: f64,
+        base_idx: i32,
+        z_bound: i32,
+        z_stride: i32,
+        bit_set: &mut [u64],
+        random: &mut RandomGenerator,
+        cache_targets: bool,
+        cached_state: &mut Option<BlockStateId>,
+        cached_target_idx: &mut Option<usize>,
+        mutable_pos: &mut BlockPos,
+        placed_blocks_count: &mut i32,
+    ) {
+        for aa_val in seg_lo..=seg_hi {
+            let ab_val = (aa_val as f64 + 0.5 - h_val) * inv_d;
+            if u2_w2 + ab_val * ab_val >= 1.0 {
+                continue;
+            }
+            let ac = (base_idx + (aa_val - z_bound) * z_stride) as usize;
+            let word = &mut bit_set[ac >> 6];
+            let bit = 1u64 << (ac & 63);
+            if (*word & bit) != 0 {
+                continue;
+            }
+            *word |= bit;
+
+            mutable_pos.0.x = t_val;
+            mutable_pos.0.y = v_val;
+            mutable_pos.0.z = aa_val;
+            let pos_vec = Vector3::new(t_val, v_val, aa_val);
+            let block_state = GenerationCache::get_block_state(chunk, &pos_vec);
+
+            if cache_targets {
+                if *cached_state != Some(block_state) {
+                    *cached_state = Some(block_state);
+                    *cached_target_idx = self
+                        .targets
+                        .iter()
+                        .position(|t| t.target.test(block_state, v_val, random));
+                }
+                if let Some(idx) = *cached_target_idx {
+                    if Self::should_not_discard(random, self.discard_chance_on_air_exposure) {
+                        chunk.set_block_state(&pos_vec, self.targets[idx].state);
+                        *placed_blocks_count += 1;
+                    } else {
+                        self.place_after_discard_roll(
+                            chunk,
+                            mutable_pos,
+                            block_state,
+                            idx,
+                            random,
+                            placed_blocks_count,
+                        );
+                    }
+                }
+            } else {
+                for target in &self.targets {
+                    if Self::should_place(
+                        self.discard_chance_on_air_exposure,
+                        chunk,
+                        block_state,
+                        random,
+                        target,
+                        mutable_pos,
+                    ) {
+                        chunk.set_block_state(&pos_vec, target.state);
+                        *placed_blocks_count += 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn is_exposed_to_air_in_proto(
+        proto: &ProtoChunk,
+        local_x: i32,
+        local_y: i32,
+        local_z: i32,
+    ) -> bool {
+        proto
+            .get_block_state_raw(local_x, local_y - 1, local_z)
+            .to_state()
+            .is_air()
+            || proto
+                .get_block_state_raw(local_x, local_y + 1, local_z)
+                .to_state()
+                .is_air()
+            || proto
+                .get_block_state_raw(local_x, local_y, local_z - 1)
+                .to_state()
+                .is_air()
+            || proto
+                .get_block_state_raw(local_x, local_y, local_z + 1)
+                .to_state()
+                .is_air()
+            || proto
+                .get_block_state_raw(local_x - 1, local_y, local_z)
+                .to_state()
+                .is_air()
+            || proto
+                .get_block_state_raw(local_x + 1, local_y, local_z)
+                .to_state()
+                .is_air()
     }
 }
