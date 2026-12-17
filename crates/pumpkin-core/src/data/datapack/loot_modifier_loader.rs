@@ -1,5 +1,5 @@
 //! Ordered additive loot tables from NeoForge-compatible datapacks.
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use pumpkin_util::{identifier::Identifier, loot_table::DynamicLootTable};
 use serde::Deserialize;
@@ -34,14 +34,12 @@ struct Condition {
 pub(super) fn load(packs: &[LoadedDatapack]) -> HashMap<String, Vec<String>> {
     let mut entries = Vec::new();
     for pack in packs {
-        let path = pack
-            .root_path
-            .join("data/neoforge/loot_modifiers/global_loot_modifiers.json");
-        let Ok(json) = fs::read_to_string(&path) else {
+        let rel = "data/neoforge/loot_modifiers/global_loot_modifiers.json";
+        let Some(json) = pack.read_to_string(rel) else {
             continue;
         };
         let Ok(list) = serde_json::from_str::<ModifierList>(&json) else {
-            tracing::warn!("Invalid loot modifier list {}", path.display());
+            tracing::warn!("Invalid loot modifier list {} ({rel})", pack.id);
             continue;
         };
         if list.replace {
@@ -64,17 +62,11 @@ pub(super) fn load(packs: &[LoadedDatapack]) -> HashMap<String, Vec<String>> {
             continue;
         };
         // Later enabled packs override the modifier definition itself.
-        let file = packs.iter().rev().find_map(|pack| {
-            let file = pack
-                .root_path
-                .join("data")
-                .join(namespace)
-                .join("loot_modifiers")
-                .join(format!("{path}.json"));
-            file.is_file().then_some(file)
-        });
-        let modifier = file
-            .and_then(|file| fs::read_to_string(file).ok())
+        let rel = format!("data/{namespace}/loot_modifiers/{path}.json");
+        let modifier = packs
+            .iter()
+            .rev()
+            .find_map(|pack| pack.read_to_string(&rel))
             .and_then(|json| serde_json::from_str::<Modifier>(&json).ok());
         let Some(modifier) = modifier else {
             tracing::warn!("Missing or unsupported loot modifier {entry}");
