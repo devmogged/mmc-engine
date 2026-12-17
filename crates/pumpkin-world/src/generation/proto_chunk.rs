@@ -48,7 +48,7 @@ use crate::generation::noise::router::{
     density_volume::{DensityBuffer, DensityVolume},
     surface_height_sampler::SurfaceHeightSamplerBuilderOptions,
 };
-use crate::generation::noise::{CHUNK_DIM, ChunkNoiseGenerator, LAVA_BLOCK, WATER_BLOCK};
+use crate::generation::noise::{CHUNK_DIM, ChunkNoiseGenerator};
 use crate::generation::section_coords::section_to_block;
 use crate::generation::structure::lazily_generate_structure;
 use crate::generation::structure::placement::should_generate_structure;
@@ -2336,12 +2336,11 @@ impl ProtoChunk {
             .native_surface_rules
             .as_ref()
             .filter(|rules| rules.may_apply_in_neighborhood(surface_biomes.present_biomes()));
-        let uses_ceiling = compiled_rule.uses_ceiling() || native_surface_rules.is_some();
-        let ceiling_only_depth_one =
-            native_surface_rules.is_none() && compiled_rule.ceiling_only_depth_one();
         let default_block_id = generator.default_block.id;
         let default_is_solid =
             !generator.default_block.is_air() && !generator.default_block.is_liquid();
+        context.default_block_id = default_block_id;
+        context.default_is_solid = default_is_solid;
         let min_y_i32 = i32::from(min_y);
         let max_y_inclusive = min_y_i32 + i32::from(self.height()) - 1;
         let has_eroded_badlands = surface_biomes.contains_biome(Biome::ERODED_BADLANDS.id);
@@ -2400,7 +2399,6 @@ impl ProtoChunk {
                     hm.ocean_floor[hm_index].min(hm.motion_blocking_no_leaves[hm_index])
                 });
                 let mut stone_depth_above = 0;
-                let mut min = i32::MAX;
                 let mut fluid_height = i32::MIN;
                 let y_start = top_block.min(max_y_inclusive);
                 for y in (min_y_i32..=y_start).rev() {
@@ -2441,60 +2439,8 @@ impl ProtoChunk {
                         }
                     }
 
-                    let stone_depth_below = if !uses_ceiling {
-                        1
-                    } else if ceiling_only_depth_one {
-                        if y <= min_y_i32 {
-                            1
-                        } else {
-                            let below_state_id =
-                                self.get_block_state_raw(local_x, y - 1 - min_y_i32, local_z);
-                            if default_is_solid && below_state_id == default_block_id {
-                                2
-                            } else if below_state_id == BlockStateId::AIR {
-                                1
-                            } else {
-                                let block_id = below_state_id.to_block_id();
-                                if block_id == AIR_BLOCK
-                                    || block_id == WATER_BLOCK
-                                    || block_id == LAVA_BLOCK
-                                {
-                                    1
-                                } else {
-                                    2
-                                }
-                            }
-                        }
-                    } else {
-                        if min >= y {
-                            min = min_y_i32;
-                            for search_y in (min_y_i32..y).rev() {
-                                let search_state_id = self.get_block_state_raw(
-                                    local_x,
-                                    search_y - min_y_i32,
-                                    local_z,
-                                );
-                                if default_is_solid && search_state_id == default_block_id {
-                                    continue;
-                                }
-                                if search_state_id == BlockStateId::AIR {
-                                    min = search_y + 1;
-                                    break;
-                                }
-                                let block_id = search_state_id.to_block_id();
-                                if block_id == AIR_BLOCK
-                                    || block_id == WATER_BLOCK
-                                    || block_id == LAVA_BLOCK
-                                {
-                                    min = search_y + 1;
-                                    break;
-                                }
-                            }
-                        }
-                        y - min + 1
-                    };
                     stone_depth_above += 1;
-                    context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
+                    context.init_vertical_lazy_ceiling(stone_depth_above, y, fluid_height);
 
                     let pos = Vector3::new(x, y, z);
                     let new_state = if uses_prelim {
@@ -2517,6 +2463,7 @@ impl ProtoChunk {
                     {
                         let biome = context.get_biome(self);
                         if rules.replaces_biome(biome) {
+                            let stone_depth_below = context.stone_depth_below(self);
                             let preliminary_surface = *prelim_y.get_or_insert_with(|| {
                                 estimate_surface_height(
                                     &mut context,

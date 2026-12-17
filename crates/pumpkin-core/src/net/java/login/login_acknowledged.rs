@@ -150,7 +150,7 @@ impl PendingConnection {
         } else {
             let features = server.get_enabled_features();
             self.send_packet_now(&CFeatureFlags::new(&features)).await;
-            self.handle_known_packs(server).await;
+            self.handle_known_packs(server, false).await;
         }
     }
 

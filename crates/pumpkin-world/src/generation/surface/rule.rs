@@ -948,7 +948,7 @@ impl CompiledSurfaceRule {
                 is_ceiling,
             } => {
                 let stone_depth = if *is_ceiling {
-                    context.stone_depth_below
+                    context.stone_depth_below(chunk)
                 } else {
                     context.stone_depth_above
                 };

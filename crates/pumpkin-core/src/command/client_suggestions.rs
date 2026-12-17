@@ -61,66 +61,108 @@ pub fn send_c_commands_packet(
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
 ) {
-    let mut proto_nodes: Vec<ProtoNode> = Vec::with_capacity(dispatcher.tree.len());
     let source = &super::CommandSender::Player(player.clone()).into_source(server);
-    for node in &dispatcher.tree {
-        let children: Box<[VarInt]> = match node {
-            AttachedNode::Root(_) => {
-                // Drop disabled, unpermitted, and plugin-filtered commands from the
-                // root's child list so they disappear from the client's command graph
-                // (and tab-completion) entirely.
-                let usable: Vec<(NodeId, Option<&str>)> = node
-                    .children_ref()
-                    .values()
-                    .copied()
-                    .filter_map(|id| {
-                        let (lowercase, requirement, literal) = match &dispatcher.tree[id] {
-                            AttachedNode::Literal(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            AttachedNode::Command(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            _ => return Some((id, None)),
-                        };
-                        (requirement
-                            && is_enabled_unshadowed_root_literal(dispatcher, lowercase, literal))
-                        .then(|| (id, Some(wire_literal_name(literal))))
-                    })
-                    .collect();
 
-                let allowed = filter_sent_commands(
-                    player,
-                    server,
-                    usable.iter().filter_map(|(_, name)| *name),
-                );
+    // Filter root children first (disabled, unpermitted, and plugin-filtered commands),
+    // then walk only nodes reachable from root so unreachable op/mod command subtrees
+    // are omitted from the packet (matching vanilla `Commands.fillUsableCommands`).
+    let root_children: Vec<NodeId> = {
+        let usable: Vec<(NodeId, Option<&str>)> = dispatcher.tree[ROOT_NODE_ID]
+            .children_ref()
+            .values()
+            .copied()
+            .filter_map(|id| {
+                let (lowercase, requirement, literal) = match &dispatcher.tree[id] {
+                    AttachedNode::Literal(child) => (
+                        child.meta.literal_lowercase.as_str(),
+                        child.owned.requirements.evaluate(source),
+                        child.meta.literal.as_ref(),
+                    ),
+                    AttachedNode::Command(child) => (
+                        child.meta.literal_lowercase.as_str(),
+                        child.owned.requirements.evaluate(source),
+                        child.meta.literal.as_ref(),
+                    ),
+                    _ => return Some((id, None)),
+                };
+                (requirement && is_enabled_unshadowed_root_literal(dispatcher, lowercase, literal))
+                    .then(|| (id, Some(wire_literal_name(literal))))
+            })
+            .collect();
 
-                usable
-                    .into_iter()
-                    .filter(|(_, name)| match (&allowed, name) {
-                        (Some(allowed), Some(name)) => allowed.contains(*name),
-                        _ => true,
-                    })
-                    .map(|(id, _)| VarInt((id.0.get() - 1) as i32))
-                    .collect()
+        let allowed =
+            filter_sent_commands(player, server, usable.iter().filter_map(|(_, name)| *name));
+
+        usable
+            .into_iter()
+            .filter(|(_, name)| match (&allowed, name) {
+                (Some(allowed), Some(name)) => allowed.contains(*name),
+                _ => true,
+            })
+            .map(|(id, _)| id)
+            .collect()
+    };
+
+    let mut id_to_wire: Vec<Option<u32>> = vec![None; dispatcher.tree.len()];
+    let mut reachable: Vec<NodeId> = Vec::with_capacity(root_children.len() + 1);
+    let enqueue = |id: NodeId, id_to_wire: &mut [Option<u32>], reachable: &mut Vec<NodeId>| {
+        let slot = &mut id_to_wire[id.0.get() - 1];
+        if slot.is_none() {
+            *slot = Some(reachable.len() as u32);
+            reachable.push(id);
+        }
+    };
+
+    enqueue(ROOT_NODE_ID, &mut id_to_wire, &mut reachable);
+    let mut cursor = 0;
+    while cursor < reachable.len() {
+        let id = reachable[cursor];
+        cursor += 1;
+        if id == ROOT_NODE_ID {
+            for &child_id in &root_children {
+                enqueue(child_id, &mut id_to_wire, &mut reachable);
             }
-            _ => node
-                .children_ref()
+        } else {
+            let node = &dispatcher.tree[id];
+            for &child_id in node.children_ref().values() {
+                if dispatcher.tree[child_id].requirements().evaluate(source) {
+                    enqueue(child_id, &mut id_to_wire, &mut reachable);
+                }
+            }
+            if let Some(redirect_id) = node
+                .redirect()
+                .and_then(|redirection| dispatcher.tree.resolve(redirection))
+            {
+                enqueue(redirect_id, &mut id_to_wire, &mut reachable);
+            }
+        }
+    }
+
+    let mut proto_nodes: Vec<ProtoNode> = Vec::with_capacity(reachable.len());
+    for &id in &reachable {
+        let node = &dispatcher.tree[id];
+        let children: Box<[VarInt]> = if id == ROOT_NODE_ID {
+            root_children
+                .iter()
+                .filter_map(|child_id| {
+                    id_to_wire[child_id.0.get() - 1].map(|idx| VarInt(idx as i32))
+                })
+                .collect()
+        } else {
+            node.children_ref()
                 .values()
                 .copied()
-                .filter(|id| dispatcher.tree[*id].requirements().evaluate(source))
-                .map(|id| VarInt((id.0.get() - 1) as i32))
-                .collect(),
+                .filter(|child_id| dispatcher.tree[*child_id].requirements().evaluate(source))
+                .filter_map(|child_id| {
+                    id_to_wire[child_id.0.get() - 1].map(|idx| VarInt(idx as i32))
+                })
+                .collect()
         };
 
         let redirect_target = node
             .redirect()
             .and_then(|redirection| dispatcher.tree.resolve(redirection))
-            .map(|id| (id.0.get() - 1) as i32);
+            .and_then(|target_id| id_to_wire[target_id.0.get() - 1].map(|idx| idx as i32));
 
         let satisfies_requirements = node.requirements().evaluate(source);
 
@@ -184,8 +226,7 @@ pub fn send_c_commands_packet(
         }
     }
 
-    let root_node_index = ROOT_NODE_ID.0.get() - 1;
-    let packet = CCommands::new(proto_nodes.into(), VarInt(root_node_index as i32));
+    let packet = CCommands::new(proto_nodes.into(), VarInt(0));
     player.try_send_client_packet(&packet);
 }
 

@@ -1,5 +1,6 @@
 use pumpkin_data::noise_router::{
-    BinaryData, BinaryOperation, ClampData, LinearData, RoundingData, RoundingOperation, UnaryData,
+    BinaryData, BinaryOperation, ClampData, LinearData, LinearOperation, RoundingData,
+    RoundingOperation, UnaryData, UnaryOperation,
 };
 use pumpkin_util::math::vector3::Vector3;
 
@@ -85,8 +86,18 @@ impl StaticChunkNoiseFunctionComponentImpl for Linear {
             buffer,
             volume,
         );
-        for value in buffer.iter_mut() {
-            *value = self.data.apply_density(*value);
+        let arg = self.data.argument;
+        match self.data.operation {
+            LinearOperation::Add => {
+                for value in buffer.iter_mut() {
+                    *value += arg;
+                }
+            }
+            LinearOperation::Mul => {
+                for value in buffer.iter_mut() {
+                    *value *= arg;
+                }
+            }
         }
     }
 }
@@ -372,8 +383,75 @@ impl StaticChunkNoiseFunctionComponentImpl for Unary {
             buffer,
             volume,
         );
-        for value in buffer.iter_mut() {
-            *value = self.data.apply_density(*value);
+        match self.data.operation {
+            UnaryOperation::Abs => {
+                for value in buffer.iter_mut() {
+                    *value = value.abs();
+                }
+            }
+            UnaryOperation::Square => {
+                for value in buffer.iter_mut() {
+                    let d = *value;
+                    *value = d * d;
+                }
+            }
+            UnaryOperation::Cube => {
+                for value in buffer.iter_mut() {
+                    let d = *value;
+                    *value = d * d * d;
+                }
+            }
+            UnaryOperation::HalfNegative => {
+                for value in buffer.iter_mut() {
+                    let d = *value;
+                    *value = if d > 0.0 { d } else { d * 0.5 };
+                }
+            }
+            UnaryOperation::QuarterNegative => {
+                for value in buffer.iter_mut() {
+                    let d = *value;
+                    *value = if d > 0.0 { d } else { d * 0.25 };
+                }
+            }
+            UnaryOperation::Squeeze => {
+                for value in buffer.iter_mut() {
+                    let clamped = value.clamp(-1.0, 1.0);
+                    *value = clamped / 2.0 - clamped * clamped * clamped / 24.0;
+                }
+            }
+            UnaryOperation::Invert => {
+                for value in buffer.iter_mut() {
+                    let d = *value;
+                    *value = if d == 0.0 { f32::INFINITY } else { 1.0 / d };
+                }
+            }
+            UnaryOperation::Negate => {
+                for value in buffer.iter_mut() {
+                    *value = -*value;
+                }
+            }
+            UnaryOperation::Sqrt => {
+                for value in buffer.iter_mut() {
+                    *value = value.sqrt();
+                }
+            }
+            UnaryOperation::Log => {
+                for value in buffer.iter_mut() {
+                    *value = value.ln();
+                }
+            }
+            UnaryOperation::Sign => {
+                for value in buffer.iter_mut() {
+                    let d = *value;
+                    *value = if d > 0.0 {
+                        1.0
+                    } else if d < 0.0 {
+                        -1.0
+                    } else {
+                        0.0
+                    };
+                }
+            }
         }
     }
 }
@@ -441,8 +519,10 @@ impl StaticChunkNoiseFunctionComponentImpl for Clamp {
             buffer,
             volume,
         );
+        let min = self.data.min_value;
+        let max = self.data.max_value;
         for value in buffer.iter_mut() {
-            *value = self.data.apply_density(*value);
+            *value = value.clamp(min, max);
         }
     }
 }
