@@ -80,7 +80,9 @@ async fn lazy_content_block_entity_materializes_on_write_and_survives_roundtrip(
     let world = server.worlds.load()[0].clone();
 
     let chunk_pos = Vector2::new(0, 0);
-    world.level.mark_chunks_as_newly_watched(&[chunk_pos]);
+    // A viewer count is not a loading ticket. Keep the chunk resident after
+    // the one-shot fetch releases its own ticket, through the final snapshot.
+    let _chunk_ticket = world.chunk_load_ticket(chunk_pos, false);
     world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
 
     let lazy_untouched = BlockPos(Vector3::new(1, 64, 1));
@@ -88,10 +90,14 @@ async fn lazy_content_block_entity_materializes_on_write_and_survives_roundtrip(
     let lazy_cas = BlockPos(Vector3::new(3, 64, 3));
     let eager_pos = BlockPos(Vector3::new(4, 64, 4));
 
-    world.set_block_state(&lazy_untouched, lazy_state, BlockFlags::NOTIFY_ALL);
-    world.set_block_state(&lazy_custom_data, lazy_state, BlockFlags::NOTIFY_ALL);
-    world.set_block_state(&lazy_cas, lazy_state, BlockFlags::NOTIFY_ALL);
-    world.set_block_state(&eager_pos, eager_state, BlockFlags::NOTIFY_ALL);
+    let place = |pos: &BlockPos, state| {
+        world.set_block_state(pos, state, BlockFlags::NOTIFY_ALL);
+        assert_eq!(world.get_block_state_id_if_loaded(pos), Some(state));
+    };
+    place(&lazy_untouched, lazy_state);
+    place(&lazy_custom_data, lazy_state);
+    place(&lazy_cas, lazy_state);
+    place(&eager_pos, eager_state);
 
     // Lazy blocks must not eagerly allocate a live or pending block entity on placement.
     assert!(world.get_block_entity(&lazy_untouched).is_none());
@@ -102,7 +108,7 @@ async fn lazy_content_block_entity_materializes_on_write_and_survives_roundtrip(
 
     // `load_block_entity_nbt` (used by /data merge, /setblock, /clone) materializes a lazy block.
     let lazy_nbt = BlockPos(Vector3::new(5, 64, 5));
-    world.set_block_state(&lazy_nbt, lazy_state, BlockFlags::NOTIFY_ALL);
+    place(&lazy_nbt, lazy_state);
     assert!(world.get_block_entity(&lazy_nbt).is_none());
     let mut merged = NbtCompound::new();
     merged.put_int("heat", 500);
