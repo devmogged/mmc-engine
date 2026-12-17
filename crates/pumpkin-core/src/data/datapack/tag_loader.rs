@@ -426,6 +426,36 @@ fn resolve_tag_value<S: std::hash::BuildHasher>(
     }
 }
 
+pub(super) fn insert_tag_json<S: std::hash::BuildHasher>(
+    tag_id: String,
+    content: &str,
+    category_map: &mut HashMap<String, DynamicTagEntry, S>,
+) {
+    if let Ok(raw) = serde_json::from_str::<RawTagFile>(content) {
+        let entry = category_map
+            .entry(tag_id.clone())
+            .or_insert_with(|| DynamicTagEntry {
+                id: tag_id,
+                ..DynamicTagEntry::default()
+            });
+        if raw.replace {
+            entry.values.clear();
+            entry.removals.clear();
+            entry.replace = true;
+        }
+        for value in raw.values {
+            let (RawTagValue::String(value) | RawTagValue::Object { id: value }) = value;
+            if !entry.removals.is_empty() || !entry.values.contains(&value) {
+                entry.values.push(value);
+            }
+        }
+        for value in raw.remove {
+            let (RawTagValue::String(value) | RawTagValue::Object { id: value }) = value;
+            entry.removals.push((entry.values.len(), value));
+        }
+    }
+}
+
 fn load_tag_category_recursive<S: std::hash::BuildHasher>(
     namespace: &str,
     base_dir: &Path,
@@ -452,30 +482,8 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
             let stem_path = stem_path.replace('\\', "/");
             let tag_id = format!("{namespace}:{stem_path}");
 
-            if let Ok(content) = super::read_json_file(&path)
-                && let Ok(raw) = serde_json::from_str::<RawTagFile>(&content)
-            {
-                let entry = category_map
-                    .entry(tag_id.clone())
-                    .or_insert_with(|| DynamicTagEntry {
-                        id: tag_id,
-                        ..DynamicTagEntry::default()
-                    });
-                if raw.replace {
-                    entry.values.clear();
-                    entry.removals.clear();
-                    entry.replace = true;
-                }
-                for value in raw.values {
-                    let (RawTagValue::String(value) | RawTagValue::Object { id: value }) = value;
-                    if !entry.removals.is_empty() || !entry.values.contains(&value) {
-                        entry.values.push(value);
-                    }
-                }
-                for value in raw.remove {
-                    let (RawTagValue::String(value) | RawTagValue::Object { id: value }) = value;
-                    entry.removals.push((entry.values.len(), value));
-                }
+            if let Ok(content) = super::read_json_file(&path) {
+                insert_tag_json(tag_id, &content, category_map);
             }
         }
     }

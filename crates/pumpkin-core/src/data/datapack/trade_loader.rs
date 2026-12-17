@@ -463,6 +463,64 @@ impl TradeRegistry {
     }
 }
 
+pub(super) fn insert_trade_json<S: std::hash::BuildHasher>(
+    namespace: &str,
+    stem_path: String,
+    content: &str,
+    registry: &mut HashMap<String, VillagerTradeDefinition, S>,
+) {
+    let full_id = format!("{namespace}:{stem_path}");
+    match serde_json::from_str::<VillagerTradeDefinition>(content) {
+        Ok(def) => {
+            registry.insert(full_id, def.clone());
+            registry.insert(stem_path, def);
+        }
+        Err(err) => {
+            warn!("Failed to parse villager trade {full_id}: {err}");
+        }
+    }
+}
+
+pub(super) fn insert_trade_set_json<S: std::hash::BuildHasher>(
+    namespace: &str,
+    stem_path: String,
+    content: &str,
+    registry: &mut HashMap<String, TradeSetDefinition, S>,
+) {
+    let full_id = format!("{namespace}:{stem_path}");
+    match serde_json::from_str::<TradeSetDefinition>(content) {
+        Ok(def) => {
+            registry.insert(full_id, def.clone());
+            registry.insert(stem_path, def);
+        }
+        Err(err) => {
+            warn!("Failed to parse trade set {full_id}: {err}");
+        }
+    }
+}
+
+pub(super) fn insert_trade_tag_json<S: std::hash::BuildHasher>(
+    namespace: &str,
+    stem_path: String,
+    content: &str,
+    registry: &mut HashMap<String, Vec<String>, S>,
+) {
+    let full_id = format!("{namespace}:{stem_path}");
+    if let Ok(tag_file) = serde_json::from_str::<TradeTagDefinition>(content) {
+        let values = tag_file
+            .values
+            .into_iter()
+            .filter_map(|v| match v {
+                Value::String(s) => Some(s),
+                Value::Object(obj) => obj.get("id").and_then(Value::as_str).map(String::from),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        registry.insert(full_id, values.clone());
+        registry.insert(stem_path, values);
+    }
+}
+
 pub fn load_trades_from_dir<S: std::hash::BuildHasher>(
     namespace: &str,
     dir: &Path,

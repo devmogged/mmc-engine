@@ -15,6 +15,9 @@ pub mod structure_loader;
 pub mod tag_loader;
 pub mod test_loader;
 pub mod trade_loader;
+pub mod virtual_pack;
+
+pub use virtual_pack::DatapackArchive;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -57,16 +60,84 @@ pub struct KnownPackData {
     pub version: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LoadedDatapack {
     pub id: String,
     pub name: String,
     pub description: String,
     pub pack_format: u32,
     pub root_path: PathBuf,
+    pub archive: Option<Arc<dyn DatapackArchive>>,
     pub recipe_count: usize,
     pub function_count: usize,
     pub known_packs: Vec<KnownPackData>,
+}
+
+impl fmt::Debug for LoadedDatapack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadedDatapack")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("description", &self.description)
+            .field("pack_format", &self.pack_format)
+            .field("root_path", &self.root_path)
+            .field("has_archive", &self.archive.is_some())
+            .field("recipe_count", &self.recipe_count)
+            .field("function_count", &self.function_count)
+            .field("known_packs", &self.known_packs)
+            .finish()
+    }
+}
+
+impl LoadedDatapack {
+    /// Reads a pack-relative file (e.g. `data/mod/recipe/foo.json`) from either the virtual
+    /// archive or `root_path` on disk.
+    #[must_use]
+    pub fn read_file(&self, rel_path: &str) -> Option<Vec<u8>> {
+        if let Some(archive) = &self.archive {
+            return archive.read(rel_path);
+        }
+        fs::read(self.root_path.join(rel_path)).ok()
+    }
+
+    /// Reads a UTF-8 pack-relative file from either the virtual archive or `root_path`.
+    #[must_use]
+    pub fn read_to_string(&self, rel_path: &str) -> Option<String> {
+        self.read_file(rel_path)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    }
+
+    /// Lists all pack-relative paths starting with `prefix` (e.g. `data/mod/recipe/`).
+    #[must_use]
+    pub fn list_under(&self, prefix: &str) -> Vec<String> {
+        fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry_is_dir(&entry) {
+                    collect(root, &path, out);
+                } else if let Ok(rel) = path.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        if let Some(archive) = &self.archive {
+            return archive
+                .paths()
+                .into_iter()
+                .filter(|path| path.starts_with(prefix))
+                .collect();
+        }
+        let mut out = Vec::new();
+        let trimmed = prefix.trim_end_matches('/');
+        let start = self.root_path.join(trimmed);
+        if start.is_dir() {
+            collect(&self.root_path, &start, &mut out);
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1439,7 +1510,7 @@ impl DatapackManager {
     ) -> Result<NbtCompound, String> {
         let (namespace, path) = parse_structure_resource_location(resource_location)?;
         let generated_root = world_path.join("generated");
-        let pack_roots = {
+        let pack_sources = {
             let loaded_packs = self
                 .loaded_packs
                 .read()
@@ -1447,7 +1518,7 @@ impl DatapackManager {
             loaded_packs
                 .iter()
                 .rev()
-                .map(|pack| pack.root_path.clone())
+                .map(|pack| (pack.root_path.clone(), pack.archive.clone()))
                 .collect::<Vec<_>>()
         };
         let namespace = namespace.to_string();
@@ -1469,8 +1540,17 @@ impl DatapackManager {
                 });
             }
             // Runtime datapacks override embedded resources.
-            for root in pack_roots {
+            for (root, archive) in pack_sources {
                 for structure_dir in ["structure", "structures"] {
+                    if let Some(archive) = &archive {
+                        let rel = format!("data/{namespace}/{structure_dir}/{path}.nbt");
+                        if let Some(bytes) = archive.read(&rel) {
+                            return read_gzip_compound_tag(std::io::Cursor::new(bytes)).map_err(
+                                |error| format!("Failed to parse structure '{rel}': {error}"),
+                            );
+                        }
+                        continue;
+                    }
                     let candidate = root
                         .join("data")
                         .join(&namespace)
@@ -2152,7 +2232,13 @@ fn bundled_datapacks_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-static BUILTIN_DATAPACKS: RwLock<Vec<(String, PathBuf)>> = RwLock::new(Vec::new());
+#[derive(Clone)]
+enum BuiltinPackSource {
+    Dir(PathBuf),
+    Archive(Arc<dyn DatapackArchive>),
+}
+
+static BUILTIN_DATAPACKS: RwLock<Vec<(String, BuiltinPackSource)>> = RwLock::new(Vec::new());
 
 static BUILTIN_ITEM_TAGS: std::sync::OnceLock<HashMap<String, tag_loader::DynamicTagEntry>> =
     std::sync::OnceLock::new();
@@ -2183,12 +2269,22 @@ pub fn register_builtin_datapack(id: String, path: PathBuf) {
     BUILTIN_DATAPACKS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((id, path));
+        .push((id, BuiltinPackSource::Dir(path)));
+}
+
+/// Adds a virtual/archive-backed datapack that loads with every world without extracting loose
+/// files to disk. Call it before the server starts.
+pub fn register_builtin_datapack_archive(id: String, archive: Arc<dyn DatapackArchive>) {
+    BUILTIN_DATAPACKS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id, BuiltinPackSource::Archive(archive)));
 }
 
 struct OwnedPackLoad {
     id: String,
     pack_path: PathBuf,
+    archive: Option<Arc<dyn DatapackArchive>>,
     description: String,
     pack_format: u32,
     known_packs: Vec<KnownPackData>,
@@ -2213,6 +2309,7 @@ struct OwnedPackLoad {
     structure_dirs: Vec<(String, PathBuf)>,
     template_pool_dirs: Vec<(String, PathBuf)>,
     processor_list_dirs: Vec<(String, PathBuf)>,
+    virtual_structures: virtual_pack::DeferredVirtualStructures,
 }
 
 fn merge_tag_entry(
@@ -2243,9 +2340,44 @@ fn load_builtin_datapacks(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     if packs.len() <= 1 {
-        for (id, pack_path) in packs {
-            let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
-            let counts = load_pack_contents(&pack_path, acc);
+        for (id, source) in packs {
+            let (pack_path, archive, description, pack_format, known_packs, counts) = match source {
+                BuiltinPackSource::Dir(pack_path) => {
+                    let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
+                    let counts = load_pack_contents(&pack_path, acc);
+                    (
+                        pack_path,
+                        None,
+                        description,
+                        pack_format,
+                        known_packs,
+                        counts,
+                    )
+                }
+                BuiltinPackSource::Archive(archive) => {
+                    let files = archive.read_all();
+                    let (description, pack_format, known_packs) = files
+                        .iter()
+                        .find(|(path, _)| path == "pack.mcmeta")
+                        .and_then(|(_, raw)| std::str::from_utf8(raw).ok())
+                        .map_or_else(
+                            || (String::new(), 61, Vec::new()),
+                            |text| parse_pack_mcmeta(text.strip_prefix('\u{feff}').unwrap_or(text)),
+                        );
+                    let mut deferred = virtual_pack::DeferredVirtualStructures::default();
+                    let mut counts =
+                        virtual_pack::load_virtual_pack_contents(&id, &files, acc, &mut deferred);
+                    deferred.register_all(&mut counts);
+                    (
+                        PathBuf::new(),
+                        Some(archive),
+                        description,
+                        pack_format,
+                        known_packs,
+                        counts,
+                    )
+                }
+            };
             info!(
                 "Loaded built-in datapack '{id}': {} recipe(s), {} loot table(s), {} tag(s), {} advancement(s), {} function(s)",
                 counts.recipes,
@@ -2260,6 +2392,7 @@ fn load_builtin_datapacks(
                 description,
                 pack_format,
                 root_path: pack_path,
+                archive,
                 recipe_count: counts.recipes,
                 function_count: counts.functions,
                 known_packs,
@@ -2271,8 +2404,7 @@ fn load_builtin_datapacks(
     let collect_dimensions = acc.dimension_definitions.is_some();
     let loaded: Vec<OwnedPackLoad> = packs
         .into_par_iter()
-        .map(|(id, pack_path)| {
-            let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
+        .map(|(id, source)| {
             let mut recipes = Vec::new();
             let mut functions = HashMap::new();
             let mut function_tags = HashMap::new();
@@ -2292,6 +2424,7 @@ fn load_builtin_datapacks(
             let mut structure_dirs = Vec::new();
             let mut template_pool_dirs = Vec::new();
             let mut processor_list_dirs = Vec::new();
+            let mut virtual_structures = virtual_pack::DeferredVirtualStructures::default();
             let mut local_acc = PackContentAccumulators {
                 filters: Vec::new(),
                 recipes: &mut recipes,
@@ -2311,19 +2444,58 @@ fn load_builtin_datapacks(
                 slot_sources: &mut slot_sources,
                 tags: &mut tags,
             };
-            let counts = load_pack_contents_inner(
-                &pack_path,
-                &mut local_acc,
-                Some((
-                    &mut structure_dirs,
-                    &mut template_pool_dirs,
-                    &mut processor_list_dirs,
-                )),
-            );
+            let (pack_path, archive, description, pack_format, known_packs, counts) = match source {
+                BuiltinPackSource::Dir(pack_path) => {
+                    let (description, pack_format, known_packs) = read_pack_mcmeta(&pack_path);
+                    let counts = load_pack_contents_inner(
+                        &pack_path,
+                        &mut local_acc,
+                        Some((
+                            &mut structure_dirs,
+                            &mut template_pool_dirs,
+                            &mut processor_list_dirs,
+                        )),
+                    );
+                    (
+                        pack_path,
+                        None,
+                        description,
+                        pack_format,
+                        known_packs,
+                        counts,
+                    )
+                }
+                BuiltinPackSource::Archive(archive) => {
+                    let files = archive.read_all();
+                    let (description, pack_format, known_packs) = files
+                        .iter()
+                        .find(|(path, _)| path == "pack.mcmeta")
+                        .and_then(|(_, raw)| std::str::from_utf8(raw).ok())
+                        .map_or_else(
+                            || (String::new(), 61, Vec::new()),
+                            |text| parse_pack_mcmeta(text.strip_prefix('\u{feff}').unwrap_or(text)),
+                        );
+                    let counts = virtual_pack::load_virtual_pack_contents(
+                        &id,
+                        &files,
+                        &mut local_acc,
+                        &mut virtual_structures,
+                    );
+                    (
+                        PathBuf::new(),
+                        Some(archive),
+                        description,
+                        pack_format,
+                        known_packs,
+                        counts,
+                    )
+                }
+            };
             let filters = local_acc.filters;
             OwnedPackLoad {
                 id,
                 pack_path,
+                archive,
                 description,
                 pack_format,
                 known_packs,
@@ -2348,6 +2520,7 @@ fn load_builtin_datapacks(
                 structure_dirs,
                 template_pool_dirs,
                 processor_list_dirs,
+                virtual_structures,
             }
         })
         .collect();
@@ -2423,6 +2596,7 @@ fn load_builtin_datapacks(
             pack.counts.processor_lists +=
                 structure_loader::load_processor_lists_from_dir(&ns, &proc_dir);
         }
+        pack.virtual_structures.register_all(&mut pack.counts);
         info!(
             "Loaded built-in datapack '{}': {} recipe(s), {} loot table(s), {} tag(s), {} advancement(s), {} function(s)",
             pack.id,
@@ -2438,6 +2612,7 @@ fn load_builtin_datapacks(
             description: pack.description,
             pack_format: pack.pack_format,
             root_path: pack.pack_path,
+            archive: pack.archive,
             recipe_count: pack.counts.recipes,
             function_count: pack.counts.functions,
             known_packs: pack.known_packs,
@@ -2530,6 +2705,7 @@ fn load_enabled_packs(
             description,
             pack_format,
             root_path: pack_path,
+            archive: None,
             recipe_count: counts.recipes,
             function_count: counts.functions,
             known_packs,
@@ -3511,6 +3687,13 @@ impl ResourceFilter {
 }
 
 fn read_resource_filters(pack_path: &Path) -> Vec<ResourceFilter> {
+    let Ok(content) = read_json_file(pack_path.join("pack.mcmeta")) else {
+        return Vec::new();
+    };
+    parse_resource_filters(&content, &pack_path.display().to_string())
+}
+
+fn parse_resource_filters(content: &str, label: &str) -> Vec<ResourceFilter> {
     #[derive(serde::Deserialize)]
     struct Pattern {
         namespace: Option<String>,
@@ -3525,11 +3708,8 @@ fn read_resource_filters(pack_path: &Path) -> Vec<ResourceFilter> {
         filter: Option<Filter>,
     }
 
-    let Ok(content) = read_json_file(pack_path.join("pack.mcmeta")) else {
-        return Vec::new();
-    };
     let filters = (|| {
-        let metadata: Metadata = serde_json::from_str(&content).map_err(|err| err.to_string())?;
+        let metadata: Metadata = serde_json::from_str(content).map_err(|err| err.to_string())?;
         metadata
             .filter
             .into_iter()
@@ -3551,10 +3731,7 @@ fn read_resource_filters(pack_path: &Path) -> Vec<ResourceFilter> {
     match filters {
         Ok(filters) => filters,
         Err(error) => {
-            warn!(
-                "Invalid resource filter in '{}': {error}",
-                pack_path.display()
-            );
+            warn!("Invalid resource filter in '{label}': {error}");
             Vec::new()
         }
     }
@@ -3583,9 +3760,14 @@ fn blocked_generated_recipes(filters: &[ResourceFilter]) -> HashSet<&'static str
 
 fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
     let mcmeta_path = pack_path.join("pack.mcmeta");
-    if let Ok(content) = read_json_file(mcmeta_path)
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
-    {
+    let Ok(content) = read_json_file(mcmeta_path) else {
+        return (String::new(), 61, Vec::new());
+    };
+    parse_pack_mcmeta(&content)
+}
+
+fn parse_pack_mcmeta(content: &str) -> (String, u32, Vec<KnownPackData>) {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(content) {
         let pack = val.get("pack");
         let description = pack
             .and_then(|p| p.get("description"))
