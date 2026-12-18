@@ -1966,6 +1966,9 @@ fn read_slice<'a>(buf: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 
 /// Encode a set of chunks into a columnar bundle `(codec, body_bytes)`.
 fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
+    if let Some(body) = super::pump_v3_codec::try_encode_v3(chunks)? {
+        return Ok((super::pump_v3_codec::CODEC_ZSTD_V3, body));
+    }
     encode_chunk_bundle_version(chunks, true)
 }
 
@@ -3576,6 +3579,9 @@ fn decode_chunk_bundle(
     codec: u8,
     body: &[u8],
 ) -> Result<Vec<V2Chunk>, ChunkReadingError> {
+    if codec == super::pump_v3_codec::CODEC_ZSTD_V3 {
+        return super::pump_v3_codec::decode_v3(chunk_count, body);
+    }
     if body.len() < 8 || chunk_count > CHUNK_COUNT {
         return Err(ChunkReadingError::InvalidHeader);
     }
