@@ -5,7 +5,7 @@ use crate::entity::living::LivingEntity;
 use crate::world::World;
 
 use crate::entity::ai::pathfinder::amphibious_node_evaluator::AmphibiousNodeEvaluator;
-use crate::entity::ai::pathfinder::binary_heap::BinaryHeap;
+use crate::entity::ai::pathfinder::binary_heap::IndexedMinHeap;
 use crate::entity::ai::pathfinder::fly_node_evaluator::FlyNodeEvaluator;
 use crate::entity::ai::pathfinder::node::Node;
 use crate::entity::ai::pathfinder::node::PathType;
@@ -43,8 +43,10 @@ pub struct PathFinder {
 }
 
 struct PathSearchScratch {
-    open_set: BinaryHeap,
+    open_set: IndexedMinHeap,
     neighbors_buf: Vec<Node>,
+    target_entries: Vec<(crate::entity::ai::pathfinder::node::Target, BlockPos)>,
+    reached_targets: Vec<usize>,
 }
 
 thread_local! {
@@ -59,11 +61,15 @@ impl PathSearchScratchGuard {
         let mut scratch = PATH_SEARCH_SCRATCH
             .with(|cell| cell.borrow_mut().take())
             .unwrap_or_else(|| PathSearchScratch {
-                open_set: BinaryHeap::new(),
+                open_set: IndexedMinHeap::new(),
                 neighbors_buf: Vec::with_capacity(32),
+                target_entries: Vec::with_capacity(4),
+                reached_targets: Vec::with_capacity(4),
             });
         scratch.open_set.clear();
         scratch.neighbors_buf.clear();
+        scratch.target_entries.clear();
+        scratch.reached_targets.clear();
         Self(scratch)
     }
 
@@ -77,12 +83,16 @@ impl Drop for PathSearchScratchGuard {
         let mut scratch = std::mem::replace(
             &mut self.0,
             PathSearchScratch {
-                open_set: BinaryHeap::new(),
+                open_set: IndexedMinHeap::new(),
                 neighbors_buf: Vec::new(),
+                target_entries: Vec::new(),
+                reached_targets: Vec::new(),
             },
         );
         scratch.open_set.clear();
         scratch.neighbors_buf.clear();
+        scratch.target_entries.clear();
+        scratch.reached_targets.clear();
         let _ = PATH_SEARCH_SCRATCH.try_with(|cell| {
             if let Ok(mut slot) = cell.try_borrow_mut() {
                 *slot = Some(scratch);
@@ -158,27 +168,27 @@ impl PathFinder {
         let scratch = scratch_guard.get_mut();
         let open_set = &mut scratch.open_set;
         let neighbors_buf = &mut scratch.neighbors_buf;
+        let target_entries = &mut scratch.target_entries;
+        let reached_targets = &mut scratch.reached_targets;
 
         let mut from = evaluator.get_start()?;
 
-        let mut target_entries: Vec<(crate::entity::ai::pathfinder::node::Target, BlockPos)> =
-            targets
-                .iter()
-                .map(|&pos| (evaluator.get_target(pos), pos))
-                .collect();
+        target_entries.extend(targets.iter().map(|&pos| (evaluator.get_target(pos), pos)));
 
         from.g = 0.0;
-        from.h = Self::get_best_h(&from, &mut target_entries);
+        from.h = Self::get_best_h(&from, target_entries);
         from.f = from.h;
         from.walked_dist = 0.0;
         from.came_from = None;
         from.closed = false;
+        from.heap_idx = -1;
 
-        evaluator.base_mut().update_node(from);
-        open_set.insert(from);
+        let base = evaluator.base_mut();
+        let from_idx = base.get_node_index(from.pos);
+        base.nodes_arena[from_idx as usize] = from;
+        open_set.insert(from_idx, &mut base.nodes_arena);
 
         let mut count = 0usize;
-        let mut reached_targets: Vec<usize> = Vec::new();
         let max_visited_nodes_adjusted =
             (self.max_visited_nodes as f32 * max_visited_nodes_multiplier) as usize;
 
@@ -188,13 +198,15 @@ impl PathFinder {
                 break;
             }
 
-            let Some(mut current) = open_set.pop() else {
-                break;
+            let current = {
+                let nodes = &mut evaluator.base_mut().nodes_arena;
+                let Some(cur_idx) = open_set.pop(nodes) else {
+                    break;
+                };
+                let cur = &mut nodes[cur_idx as usize];
+                cur.closed = true;
+                *cur
             };
-
-            current = evaluator.base_mut().get_node(current.pos);
-            current.closed = true;
-            evaluator.base_mut().update_node(current);
 
             for (idx, (target, _)) in target_entries.iter_mut().enumerate() {
                 if current.distance_manhattan_node(&target.node) <= reach_range as f32 {
@@ -213,48 +225,51 @@ impl PathFinder {
                 neighbors_buf.clear();
                 evaluator.get_neighbors(&current, neighbors_buf);
 
+                let base = evaluator.base_mut();
                 for neighbor in neighbors_buf.drain(..) {
-                    let mut neighbor = evaluator.base_mut().get_node(neighbor.pos);
-                    if neighbor.closed {
+                    let n_idx = base.get_node_index(neighbor.pos);
+                    let n = &mut base.nodes_arena[n_idx as usize];
+                    if n.closed {
                         continue;
                     }
-                    let distance = current.distance_to_node(&neighbor);
-                    neighbor.walked_dist = current.walked_dist + distance;
-                    let tentative_g = current.g + distance + neighbor.cost_malus;
+                    let distance = current.distance_to_node(n);
+                    let walked_dist = current.walked_dist + distance;
+                    let tentative_g = current.g + distance + n.cost_malus;
 
-                    let in_open = open_set.contains(&neighbor);
-                    let is_better = !in_open || tentative_g < neighbor.g;
+                    let in_open = n.in_open_set();
+                    let is_better = !in_open || tentative_g < n.g;
 
-                    if neighbor.walked_dist < max_path_length && is_better {
-                        neighbor.came_from = Some(current.pos.0);
-                        neighbor.g = tentative_g;
-                        neighbor.h = Self::get_best_h(&neighbor, &mut target_entries)
-                            * TARGET_DISTANCE_MULTIPLIER;
-                        neighbor.f = neighbor.g + neighbor.h;
+                    if walked_dist < max_path_length && is_better {
+                        n.walked_dist = walked_dist;
+                        n.came_from = Some(current.pos.0);
+                        n.g = tentative_g;
+                        n.h = Self::get_best_h(n, target_entries) * TARGET_DISTANCE_MULTIPLIER;
+                        n.f = n.g + n.h;
 
                         if in_open {
-                            open_set.update_node(&neighbor, neighbor);
+                            open_set.update(n_idx, &mut base.nodes_arena);
                         } else {
-                            open_set.insert(neighbor);
+                            open_set.insert(n_idx, &mut base.nodes_arena);
                         }
                     }
-                    evaluator.base_mut().update_node(neighbor);
                 }
             }
         }
 
-        let all_nodes = &evaluator.base_mut().nodes;
+        let base = evaluator.base_mut();
+        let all_nodes = &base.nodes_arena;
+        let node_indices = &base.node_indices;
         if let Some(started) = started {
             let elapsed_micros = started.elapsed().as_micros() as u64;
             self.debug = Some(Box::new(PathSearchDebug {
                 open: all_nodes
-                    .values()
-                    .filter(|node| open_set.contains(*node))
+                    .iter()
+                    .filter(|node| node.in_open_set())
                     .take(512)
                     .map(|node| node.pos)
                     .collect(),
                 closed: all_nodes
-                    .values()
+                    .iter()
                     .filter(|node| node.closed)
                     .take(512)
                     .map(|node| node.pos)
@@ -267,12 +282,14 @@ impl PathFinder {
 
         if reached_targets.is_empty() {
             target_entries
-                .into_iter()
+                .drain(..)
                 .filter_map(|(target, target_pos)| {
                     target
                         .get_best_node()
-                        .and_then(|pos| all_nodes.get(&pos.0))
-                        .map(|best| Self::reconstruct_path(best, target_pos, false, all_nodes))
+                        .and_then(|pos| node_indices.get(&pos.0).map(|&i| &all_nodes[i as usize]))
+                        .map(|best| {
+                            Self::reconstruct_path(best, target_pos, false, all_nodes, node_indices)
+                        })
                 })
                 .min_by(|a, b| {
                     a.get_dist_to_target()
@@ -281,13 +298,15 @@ impl PathFinder {
                 })
         } else {
             reached_targets
-                .into_iter()
+                .drain(..)
                 .filter_map(|idx| {
                     let (target, target_pos) = &target_entries[idx];
                     target
                         .get_best_node()
-                        .and_then(|pos| all_nodes.get(&pos.0))
-                        .map(|best| Self::reconstruct_path(best, *target_pos, true, all_nodes))
+                        .and_then(|pos| node_indices.get(&pos.0).map(|&i| &all_nodes[i as usize]))
+                        .map(|best| {
+                            Self::reconstruct_path(best, *target_pos, true, all_nodes, node_indices)
+                        })
                 })
                 .min_by_key(Path::get_node_count)
         }
@@ -297,7 +316,8 @@ impl PathFinder {
         closest: &Node,
         target: BlockPos,
         reached: bool,
-        all_nodes: &FxHashMap<Vector3<i32>, Node>,
+        all_nodes: &[Node],
+        node_indices: &FxHashMap<Vector3<i32>, u32>,
     ) -> Path {
         let mut nodes = Vec::new();
         let mut current = *closest;
@@ -309,9 +329,10 @@ impl PathFinder {
             if prev_pos == current.pos.0 || !visited.insert(prev_pos) {
                 break;
             }
-            if let Some(prev_node) = all_nodes.get(&prev_pos) {
-                nodes.push(*prev_node);
-                current = *prev_node;
+            if let Some(&prev_idx) = node_indices.get(&prev_pos) {
+                let prev_node = all_nodes[prev_idx as usize];
+                nodes.push(prev_node);
+                current = prev_node;
             } else {
                 break;
             }

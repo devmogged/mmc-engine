@@ -185,3 +185,121 @@ impl Default for BinaryHeap {
         Self::new()
     }
 }
+
+/// Arena-indexed binary min-heap keyed by `nodes[idx].f`, tracking heap positions in
+/// `nodes[idx].heap_idx` directly with zero auxiliary hash map.
+#[derive(Debug, Default)]
+pub(crate) struct IndexedMinHeap {
+    heap: Vec<u32>,
+}
+
+impl IndexedMinHeap {
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { heap: Vec::new() }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.heap.is_empty()
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.heap.clear();
+    }
+
+    #[inline]
+    pub fn insert(&mut self, node_idx: u32, nodes: &mut [Node]) {
+        let pos = self.heap.len();
+        self.heap.push(node_idx);
+        self.bubble_up(pos, nodes);
+    }
+
+    #[inline]
+    pub fn pop(&mut self, nodes: &mut [Node]) -> Option<u32> {
+        if self.heap.is_empty() {
+            return None;
+        }
+        let min_idx = self.heap[0];
+        nodes[min_idx as usize].heap_idx = -1;
+
+        let last = self.heap.pop()?;
+        if !self.heap.is_empty() {
+            self.heap[0] = last;
+            self.bubble_down(0, nodes);
+        }
+        Some(min_idx)
+    }
+
+    #[inline]
+    pub fn update(&mut self, node_idx: u32, nodes: &mut [Node]) {
+        let heap_pos = nodes[node_idx as usize].heap_idx;
+        if heap_pos < 0 {
+            return;
+        }
+        let pos = heap_pos as usize;
+        if pos > 0 {
+            let parent = (pos - 1) >> 1;
+            if nodes[node_idx as usize].f < nodes[self.heap[parent] as usize].f {
+                self.bubble_up(pos, nodes);
+                return;
+            }
+        }
+        self.bubble_down(pos, nodes);
+    }
+
+    #[inline]
+    fn bubble_up(&mut self, mut index: usize, nodes: &mut [Node]) {
+        let moving = self.heap[index];
+        let moving_f = nodes[moving as usize].f;
+        while index > 0 {
+            let parent = (index - 1) >> 1;
+            let parent_idx = self.heap[parent];
+            if moving_f >= nodes[parent_idx as usize].f {
+                break;
+            }
+            self.heap[index] = parent_idx;
+            nodes[parent_idx as usize].heap_idx = index as i32;
+            index = parent;
+        }
+        self.heap[index] = moving;
+        nodes[moving as usize].heap_idx = index as i32;
+    }
+
+    #[inline]
+    fn bubble_down(&mut self, mut index: usize, nodes: &mut [Node]) {
+        let len = self.heap.len();
+        let moving = self.heap[index];
+        let moving_f = nodes[moving as usize].f;
+        loop {
+            let left = (index << 1) + 1;
+            if left >= len {
+                break;
+            }
+            let right = left + 1;
+            let mut smallest = left;
+            let mut smallest_idx = self.heap[left];
+            let mut smallest_f = nodes[smallest_idx as usize].f;
+            if right < len {
+                let right_idx = self.heap[right];
+                let right_f = nodes[right_idx as usize].f;
+                if right_f <= smallest_f {
+                    smallest = right;
+                    smallest_idx = right_idx;
+                    smallest_f = right_f;
+                }
+            }
+            if smallest_f >= moving_f {
+                break;
+            }
+            self.heap[index] = smallest_idx;
+            nodes[smallest_idx as usize].heap_idx = index as i32;
+            index = smallest;
+        }
+        self.heap[index] = moving;
+        nodes[moving as usize].heap_idx = index as i32;
+    }
+}
