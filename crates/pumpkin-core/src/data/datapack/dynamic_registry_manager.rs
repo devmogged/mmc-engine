@@ -372,7 +372,12 @@ impl DynamicRegistryManager {
                     continue;
                 };
                 for entry in &mut registry.registry_entries {
-                    if entry.data.is_some()
+                    // The generated base includes Pumpkin's synthetic raw chat type.
+                    // Unlike real vanilla entries, the client's core pack cannot resolve it.
+                    let synthetic_raw_chat = registry.registry_id == "minecraft:chat_type"
+                        && matches!(entry.entry_id.as_str(), "minecraft:raw" | "raw");
+                    if !synthetic_raw_chat
+                        && entry.data.is_some()
                         && base_reg.get_entry_data(&entry.entry_id) == entry.data.as_deref()
                     {
                         entry.data = None;
@@ -498,5 +503,64 @@ fn omit_native_enchantment_items(entry: &mut RegistryEntryData, is_native: impl 
     }
     if changed {
         entry.data = Some(definition.write_unnamed().to_vec().into_boxed_slice());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_core_omits_vanilla_but_not_synthetic_or_modified_chat() {
+        const ID: &str = "minecraft:chat_type";
+        fn entry(id: &str, bytes: &[u8]) -> RegistryEntryData {
+            RegistryEntryData {
+                entry_id: id.to_owned(),
+                data: Some(bytes.to_vec().into_boxed_slice()),
+            }
+        }
+
+        // This isolates the manager's payload selection; no client is simulated.
+        let unchanged = [10, 0];
+        let modified = [10, 1, 0, 1, b'x', 1, 0];
+        for raw_id in ["raw", "minecraft:raw"] {
+            let base_entries = vec![
+                entry("minecraft:chat", &unchanged),
+                entry(raw_id, &unchanged),
+                entry("minecraft:say_command", &unchanged),
+                entry("other:raw", &unchanged),
+            ];
+            let mut current_entries = base_entries.clone();
+            current_entries[2] = entry("minecraft:say_command", &modified);
+            let order = vec![ID.to_owned()];
+            let manager = DynamicRegistryManager {
+                registries: RwLock::new(HashMap::from([(
+                    ID.to_owned(),
+                    Arc::new(DynamicRegistry::new(ID.to_owned(), current_entries)),
+                )])),
+                synced_order: RwLock::new(order.clone()),
+                base_registries: HashMap::from([(
+                    ID.to_owned(),
+                    Arc::new(DynamicRegistry::new(ID.to_owned(), base_entries)),
+                )]),
+                base_synced_order: order,
+                freeze_worldgen_registries: AtomicBool::new(false),
+            };
+            for known_core in [true, false] {
+                let result = manager.get_synced_registries_for_known_packs(known_core);
+                let entries = &result[0].registry_entries;
+                assert_eq!(
+                    entries[0].data.as_deref(),
+                    (!known_core).then_some(&unchanged[..])
+                );
+                assert_eq!(entries[1].entry_id, raw_id);
+                assert_eq!(entries[1].data.as_deref(), Some(&unchanged[..]));
+                assert_eq!(entries[2].data.as_deref(), Some(&modified[..]));
+                assert_eq!(
+                    entries[3].data.as_deref(),
+                    (!known_core).then_some(&unchanged[..])
+                );
+            }
+        }
     }
 }
