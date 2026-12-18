@@ -372,7 +372,12 @@ impl DynamicRegistryManager {
                     continue;
                 };
                 for entry in &mut registry.registry_entries {
-                    if entry.data.is_some()
+                    // Pumpkin's raw chat entry is in our base registry, not the
+                    // client's minecraft:core resources. Preserve its wire payload.
+                    let server_raw_chat = registry.registry_id == "minecraft:chat_type"
+                        && matches!(entry.entry_id.as_str(), "raw" | "minecraft:raw");
+                    if !server_raw_chat
+                        && entry.data.is_some()
                         && base_reg.get_entry_data(&entry.entry_id) == entry.data.as_deref()
                     {
                         entry.data = None;
@@ -498,5 +503,71 @@ fn omit_native_enchantment_items(entry: &mut RegistryEntryData, is_native: impl 
     }
     if changed {
         entry.data = Some(definition.write_unnamed().to_vec().into_boxed_slice());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_core_keeps_raw_chat_definition_and_registry_order() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let find_chat = |registries: Vec<Registry>| {
+            registries
+                .into_iter()
+                .find(|registry| registry.registry_id == "minecraft:chat_type")
+                .expect("chat registry is synced")
+                .registry_entries
+        };
+        let full = find_chat(manager.get_synced_registries_for_known_packs(false));
+        let known = find_chat(manager.get_synced_registries_for_known_packs(true));
+        assert_eq!(full.len(), known.len());
+        let mut saw_raw = false;
+        let mut saw_core = false;
+        for (full, known) in full.iter().zip(&known) {
+            assert_eq!(full.entry_id, known.entry_id);
+            match full.entry_id.as_str() {
+                "raw" | "minecraft:raw" => {
+                    assert!(full.data.as_ref().is_some_and(|bytes| !bytes.is_empty()));
+                    assert_eq!(known.data, full.data);
+                    saw_raw = true;
+                }
+                "chat" | "minecraft:chat" => {
+                    assert!(full.data.is_some());
+                    assert!(known.data.is_none());
+                    saw_core = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_raw && saw_core);
+    }
+
+    #[test]
+    fn known_core_keeps_raw_chat_override_without_fabricating_missing_data() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let id = "minecraft:chat_type";
+        let base = &manager.base_registries[id];
+        let raw_id = base.get_raw_id("raw").expect("raw entry exists") as usize;
+        let override_bytes = base.get_entry_data("chat").expect("chat entry exists");
+        assert_ne!(base.get_entry_data("raw"), Some(override_bytes));
+        for data in [Some(override_bytes.to_vec().into_boxed_slice()), None] {
+            let mut entries = base.entries.clone();
+            entries[raw_id].data.clone_from(&data);
+            manager.registries.write().unwrap().insert(
+                id.to_owned(),
+                Arc::new(DynamicRegistry::new(id.to_owned(), entries)),
+            );
+            for knows_core in [false, true] {
+                let registries = manager.get_synced_registries_for_known_packs(knows_core);
+                let chat = registries.iter().find(|reg| reg.registry_id == id).unwrap();
+                assert_eq!(
+                    chat.registry_entries[raw_id].entry_id,
+                    base.entries[raw_id].entry_id
+                );
+                assert_eq!(chat.registry_entries[raw_id].data, data);
+            }
+        }
     }
 }
