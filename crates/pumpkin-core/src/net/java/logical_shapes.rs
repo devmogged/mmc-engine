@@ -116,10 +116,10 @@ fn needs_logical_identity(state: BlockStateId) -> bool {
     let Some(entry) = pumpkin_data::content::state(state.as_u32()) else {
         return true;
     };
-    entry_needs_logical_identity(entry)
+    entry_needs_logical_identity(&entry)
 }
 
-fn entry_needs_logical_identity(entry: &pumpkin_data::content::StateEntry) -> bool {
+fn entry_needs_logical_identity(entry: &pumpkin_data::content::StateEntry<'_>) -> bool {
     if entry.logical_model
         || matches!(
             entry.entity,
@@ -229,9 +229,10 @@ pub fn send_snapshot(client: &JavaClient, snapshot: &SectionSnapshot) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
-
-    use pumpkin_data::{Block, content::StateEntry};
+    use pumpkin_data::{
+        Block,
+        content::{StateEntry, StateProperties},
+    };
 
     use super::entry_needs_logical_identity;
 
@@ -251,10 +252,10 @@ mod tests {
             logical_model: false,
             scaffolding: None,
             pane: false,
-            properties: Arc::new(BTreeMap::new()),
+            properties: StateProperties::empty(),
             entity: None,
             lazy_entity: false,
-            shape: Arc::from([]),
+            shape: &[],
             outline_shape: None,
         };
         assert!(!entry_needs_logical_identity(&entry));

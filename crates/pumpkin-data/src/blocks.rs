@@ -307,11 +307,11 @@ impl Block {
                 self,
                 entry.properties.iter().map(|(key, old)| {
                     (
-                        key.as_str(),
+                        key,
                         if key == value.key_str() {
                             value.value_str()
                         } else {
-                            old.as_str()
+                            old
                         },
                     )
                 }),
@@ -338,12 +338,10 @@ impl Block {
             && let Some(default) = crate::content::state(self.default_state.id.as_u32())
             && let Some(exact) = crate::content::state_from_properties(
                 self,
-                default.properties.iter().map(|(key, value)| {
-                    (
-                        key.as_str(),
-                        source.properties.get(key).unwrap_or(value).as_str(),
-                    )
-                }),
+                default
+                    .properties
+                    .iter()
+                    .map(|(key, value)| (key, source.properties.get(key).unwrap_or(value))),
             )
         {
             return exact;
@@ -500,11 +498,11 @@ impl Block {
                         self,
                         entry.properties.iter().map(|(key, old)| {
                             (
-                                key.as_str(),
+                                key,
                                 transformed
                                     .iter()
                                     .find(|value| value.key_str() == key)
-                                    .map_or(old.as_str(), |value| value.value_str()),
+                                    .map_or(old, |value| value.value_str()),
                             )
                         }),
                     )

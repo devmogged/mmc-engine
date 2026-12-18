@@ -225,7 +225,234 @@ impl BlockPhysics {
     }
 }
 
-pub struct StateEntry {
+/// Iterator over `(key, value)` pairs in a [`StateProperties`] view.
+#[derive(Clone, Debug)]
+pub struct StatePropertiesIter<'a> {
+    pairs: std::slice::Iter<'a, (u32, u32)>,
+    strings: &'a str,
+    spans: &'a [(u32, u32)],
+}
+
+impl<'a> Iterator for StatePropertiesIter<'a> {
+    type Item = (&'a str, &'a str);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let &(k, v) = self.pairs.next()?;
+        let (ks, kl) = self.spans[k as usize];
+        let (vs, vl) = self.spans[v as usize];
+        Some((
+            &self.strings[ks as usize..(ks + kl) as usize],
+            &self.strings[vs as usize..(vs + vl) as usize],
+        ))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.pairs.size_hint()
+    }
+}
+
+impl ExactSizeIterator for StatePropertiesIter<'_> {}
+
+/// Borrowed view over a registered custom block state's interned property map.
+#[derive(Clone, Copy, Debug)]
+pub struct StateProperties<'a> {
+    pairs: &'a [(u32, u32)],
+    strings: &'a str,
+    spans: &'a [(u32, u32)],
+}
+
+impl<'a> StateProperties<'a> {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            pairs: &[],
+            strings: "",
+            spans: &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.pairs.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    #[inline]
+    fn str_at(self, idx: u32) -> &'a str {
+        let (start, len) = self.spans[idx as usize];
+        &self.strings[start as usize..(start + len) as usize]
+    }
+
+    #[must_use]
+    pub fn get(self, key: &str) -> Option<&'a str> {
+        let idx = self
+            .pairs
+            .binary_search_by(|&(k, _)| self.str_at(k).cmp(key))
+            .ok()?;
+        Some(self.str_at(self.pairs[idx].1))
+    }
+
+    #[must_use]
+    pub fn contains_key(self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    #[must_use]
+    pub fn iter(self) -> StatePropertiesIter<'a> {
+        StatePropertiesIter {
+            pairs: self.pairs.iter(),
+            strings: self.strings,
+            spans: self.spans,
+        }
+    }
+}
+
+impl PartialEq for StateProperties<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for StateProperties<'_> {}
+
+impl serde::Serialize for StateProperties<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.iter())
+    }
+}
+
+impl<'a> IntoIterator for StateProperties<'a> {
+    type Item = (&'a str, &'a str);
+    type IntoIter = StatePropertiesIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &StateProperties<'a> {
+    type Item = (&'a str, &'a str);
+    type IntoIter = StatePropertiesIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Flat interned storage for all custom block state property maps.
+#[derive(Default)]
+struct PropertyStore {
+    strings: String,
+    spans: Vec<(u32, u32)>,
+    pairs: Vec<(u32, u32)>,
+    /// Index `0` is implicit empty; stored index `i` represents `properties_idx == i + 1`.
+    sets: Vec<(u32, u32)>,
+}
+
+impl PropertyStore {
+    #[inline]
+    fn get(&self, idx: u32) -> StateProperties<'_> {
+        if idx == 0 {
+            return StateProperties::empty();
+        }
+        let (start, len) = self.sets[(idx - 1) as usize];
+        StateProperties {
+            pairs: &self.pairs[start as usize..(start + len) as usize],
+            strings: &self.strings,
+            spans: &self.spans,
+        }
+    }
+
+    fn intern_str(&mut self, table: &mut FxHashMap<(u64, u32), Vec<u32>>, s: &str) -> u32 {
+        let hash = fx_hash_bytes(s.as_bytes());
+        let len = s.len() as u32;
+        let bucket = table.entry((hash, len)).or_default();
+        for &id in bucket.iter() {
+            let (start, slen) = self.spans[id as usize];
+            if &self.strings[start as usize..(start + slen) as usize] == s {
+                return id;
+            }
+        }
+        let id = self.spans.len() as u32;
+        let start = self.strings.len() as u32;
+        self.strings.push_str(s);
+        self.spans.push((start, len));
+        bucket.push(id);
+        id
+    }
+
+    fn intern_map(
+        &mut self,
+        str_table: &mut FxHashMap<(u64, u32), Vec<u32>>,
+        map: &BTreeMap<String, String>,
+    ) -> u32 {
+        if map.is_empty() {
+            return 0;
+        }
+        let start = self.pairs.len() as u32;
+        self.pairs.reserve(map.len());
+        for (k, v) in map {
+            let ki = self.intern_str(str_table, k);
+            let vi = self.intern_str(str_table, v);
+            self.pairs.push((ki, vi));
+        }
+        let idx = self.sets.len() as u32 + 1;
+        self.sets.push((start, map.len() as u32));
+        idx
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.strings.shrink_to_fit();
+        self.spans.shrink_to_fit();
+        self.pairs.shrink_to_fit();
+        self.sets.shrink_to_fit();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BlockMeta {
+    block: &'static Block,
+    entity: Option<&'static str>,
+    sound_profile: Option<&'static crate::block_state::SoundType>,
+    lazy_entity: bool,
+    pane: bool,
+}
+
+const FLAG_FACE_SUPPORT_MASK: u32 = 0xFF;
+const FLAG_HAS_FACE_SUPPORT: u32 = 1 << 8;
+const FLAG_COMPARATOR_SHIFT: u32 = 9;
+const FLAG_COMPARATOR_MASK: u32 = 0xF << FLAG_COMPARATOR_SHIFT;
+const FLAG_HAS_COMPARATOR: u32 = 1 << 13;
+const FLAG_WATER_FILL_VALUE: u32 = 1 << 14;
+const FLAG_HAS_WATER_FILL: u32 = 1 << 15;
+const FLAG_LOGICAL_MODEL: u32 = 1 << 16;
+const FLAG_HAS_SCAFFOLDING: u32 = 1 << 17;
+const FLAG_HAS_CONNECTIONS: u32 = 1 << 18;
+const NONE_U16: u16 = u16::MAX;
+
+#[derive(Clone, Copy)]
+struct CompactStateEntry {
+    block_idx: u16,
+    state_offset: u16,
+    physical_state: u16,
+    carrier: u16,
+    block_display_carrier: u16,
+    shape_idx: u16,
+    outline_shape_idx: u16,
+    properties_idx: u32,
+    flags: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<CompactStateEntry>() == 24);
+
+#[derive(Clone, Copy)]
+pub struct StateEntry<'a> {
     pub state: &'static BlockState,
     /// Exact physical template, independent of the registered wire carrier.
     pub physical_state: BlockStateId,
@@ -242,12 +469,12 @@ pub struct StateEntry {
     pub logical_model: bool,
     pub scaffolding: Option<ScaffoldingLikeProperties>,
     pub pane: bool,
-    pub properties: Arc<BTreeMap<String, String>>,
+    pub properties: StateProperties<'a>,
     pub entity: Option<&'static str>,
     pub lazy_entity: bool,
-    pub shape: Arc<[BoundingBox]>,
+    pub shape: &'a [BoundingBox],
     /// When present, both native shapes are explicit, including empty collision.
-    pub outline_shape: Option<Arc<[BoundingBox]>>,
+    pub outline_shape: Option<&'a [BoundingBox]>,
 }
 
 pub struct ItemEntry {
@@ -264,13 +491,20 @@ pub struct ItemEntry {
 pub struct Registry {
     blocks: FxHashMap<u16, &'static Block>,
     names: FxHashMap<&'static str, &'static Block>,
+    block_metas: Vec<BlockMeta>,
+    block_meta_indices: FxHashMap<u16, u16>,
     /// Direct lookup for contiguous custom state IDs (`id - BlockStateId::COUNT -> index + 1`).
     state_slots: Vec<u32>,
     /// Sparse fallback for any custom state ID outside `state_slots`.
     state_indices: FxHashMap<u32, usize>,
-    states: Vec<StateEntry>,
-    empty_shape: Arc<[BoundingBox]>,
-    shape_pool: FxHashMap<u64, Vec<(Arc<[BoundingBox]>, bool)>>,
+    states: Vec<CompactStateEntry>,
+    /// Non-empty deduplicated collision/outline shapes (`shape_idx == 0` is `&[]`,
+    /// `shape_idx == i + 1` indexes `shapes[i]`).
+    shapes: Vec<Box<[BoundingBox]>>,
+    shape_pool: FxHashMap<u64, Vec<(u16, bool)>>,
+    property_store: PropertyStore,
+    scaffolding: FxHashMap<u32, ScaffoldingLikeProperties>,
+    connections: FxHashMap<u32, ConnectionOverrides>,
     collision_padding: [[f64; 3]; 2],
     items: FxHashMap<u16, ItemEntry>,
     item_names: FxHashMap<&'static str, &'static Item>,
@@ -906,29 +1140,30 @@ impl Registry {
         let mut registry = Self {
             blocks: FxHashMap::with_capacity_and_hasher(definitions.len(), Default::default()),
             names: FxHashMap::with_capacity_and_hasher(definitions.len(), Default::default()),
+            block_metas: Vec::with_capacity(definitions.len()),
+            block_meta_indices: FxHashMap::with_capacity_and_hasher(
+                definitions.len(),
+                Default::default(),
+            ),
             items: FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default()),
             item_names: FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default()),
             state_slots: Vec::with_capacity(state_count),
             states: Vec::with_capacity(state_count),
             ..Self::default()
         };
-        let mut property_sets = FxHashMap::<Arc<BTreeMap<String, String>>, Arc<str>>::default();
-        // States share property maps, so each distinct map is serialized and deduplicated once.
-        let mut known_properties = FxHashMap::<
-            *const BTreeMap<String, String>,
-            (Arc<str>, Arc<BTreeMap<String, String>>),
-        >::default();
+        let mut property_sets = FxHashMap::<&BTreeMap<String, String>, (Arc<str>, u32)>::default();
+        let mut known_properties =
+            FxHashMap::<*const BTreeMap<String, String>, (Arc<str>, u32)>::default();
+        let mut prop_str_table = FxHashMap::<(u64, u32), Vec<u32>>::default();
         let mut state_key = String::with_capacity(128);
         let mut state_numbers = FxHashSet::<u32>::default();
         let mut outputs = Vec::<Option<u8>>::new();
-        let mut state_props = Vec::<Arc<BTreeMap<String, String>>>::new();
+        let mut state_props = Vec::<u32>::new();
         let scaff_first = Block::SCAFFOLDING.states[0].id;
         let scaff_last = Block::SCAFFOLDING.states[Block::SCAFFOLDING.states.len() - 1].id;
         let mut block_ids = IdAllocator::new(&mut ids.blocks, BlockId::COUNT)?;
         let mut state_ids = IdAllocator::new(&mut ids.states, u32::from(BlockStateId::COUNT))?;
         let mut item_ids = IdAllocator::new(&mut ids.items, Item::VANILLA_COUNT)?;
-        // Reserve only live items, in the original allocation order, so aliases can
-        // refer to items registered later without reviving removed item identities.
         let mut live_items = FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default());
         for name in definitions
             .iter()
@@ -941,19 +1176,62 @@ impl Registry {
             }
         }
 
+        let mut text_arena =
+            String::with_capacity(definitions.len() * 72 + item_definitions.len() * 48);
+        let push_text = |arena: &mut String, s: &str| -> (usize, usize) {
+            let start = arena.len();
+            arena.push_str(s);
+            (start, arena.len())
+        };
+        let mut all_states = Vec::<BlockState>::with_capacity(state_count);
+
+        enum PendingEntity {
+            None,
+            Static(&'static str),
+            Arena(usize, usize),
+        }
+
+        struct PendingBlock<'a> {
+            def: &'a BlockDefinition,
+            block_id: u16,
+            item_id: u16,
+            name_span: (usize, usize),
+            loot_span: Option<(usize, usize)>,
+            state_range: (usize, usize),
+            override_physics: Option<BlockPhysics>,
+            entity: PendingEntity,
+            lazy_entity: bool,
+            pane: bool,
+            item_display_span: Option<(usize, usize)>,
+        }
+
+        struct PendingStandaloneItem<'a> {
+            def: &'a ItemDefinition,
+            item_id: u16,
+            name_span: (usize, usize),
+            display_span: (usize, usize),
+        }
+
+        let mut seen_blocks =
+            FxHashSet::<&str>::with_capacity_and_hasher(definitions.len(), Default::default());
+        let mut entity_spans = FxHashMap::<&str, (usize, usize)>::default();
+        let mut pending_blocks = Vec::<PendingBlock<'_>>::with_capacity(definitions.len());
+
         for def in definitions {
             let override_physics = physics(&def.name);
             if override_physics.is_some_and(|p| !p.valid()) {
                 return Err(invalid("invalid custom block physics"));
             }
             if !custom_name(&def.name)
-                || registry.names.contains_key(def.name.as_str())
+                || !seen_blocks.insert(def.name.as_str())
                 || def.states.is_empty()
                 || def.item_carrier.id >= Item::VANILLA_COUNT
                 || def.item_carrier == &Item::AIR
             {
                 return Err(invalid("invalid custom block definition"));
             }
+            let block_idx = u16::try_from(pending_blocks.len())
+                .map_err(|_| invalid("too many custom blocks"))?;
             let native = match def.entity.as_deref() {
                 Some("minecraft:sign") => Some(("minecraft:sign", &Block::SPRUCE_SIGN)),
                 Some("minecraft:hanging_sign") => {
@@ -967,23 +1245,19 @@ impl Registry {
                 _ => None,
             };
             let entity = if let Some((name, _)) = native {
-                Some(name)
+                PendingEntity::Static(name)
             } else if let Some(name) = &def.entity {
                 if !custom_name(name) {
                     return Err(invalid("invalid custom block entity name"));
                 }
-                Some(
-                    if let Some(&stored) = registry.entity_names.get(name.as_str()) {
-                        stored
-                    } else {
-                        let stored: &'static str = Box::leak(name.clone().into_boxed_str());
-                        registry.entity_names.insert(stored, stored);
-                        stored
-                    },
-                )
+                let span = *entity_spans
+                    .entry(name.as_str())
+                    .or_insert_with(|| push_text(&mut text_arena, name));
+                PendingEntity::Arena(span.0, span.1)
             } else {
-                None
+                PendingEntity::None
             };
+            let has_entity = !matches!(entity, PendingEntity::None);
             let block_id = block_ids.reserve(&def.name)?;
             let item_id = match def.item_alias.as_deref() {
                 None => live_items[def.name.as_str()],
@@ -998,7 +1272,7 @@ impl Registry {
                     })
                     .ok_or_else(|| invalid("unknown custom block item alias"))?,
             };
-            let mut states = Vec::with_capacity(def.states.len());
+            let state_start = all_states.len();
             let multi_state = def.states.len() > 1;
             if multi_state {
                 state_numbers.clear();
@@ -1020,25 +1294,29 @@ impl Registry {
                 if let Some(replacement) = state.carrier_replacement {
                     Self::reserve_carrier(&mut registry.replacements, state.carrier, replacement)?;
                 }
-                let (suffix, shared) = match known_properties.entry(Arc::as_ptr(&state.properties))
+                let (suffix, prop_idx) = match known_properties
+                    .entry(Arc::as_ptr(&state.properties))
                 {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        let (suffix, shared) = if let Some((shared, suffix)) =
-                            property_sets.get_key_value(&state.properties)
+                        let val = if let Some(&(ref suffix, prop_idx)) =
+                            property_sets.get(state.properties.as_ref())
                         {
-                            (Arc::clone(suffix), Arc::clone(shared))
+                            (Arc::clone(suffix), prop_idx)
                         } else {
                             let suffix: Arc<str> =
                                 Arc::from(format_properties_json(&state.properties)?);
-                            let shared = Arc::clone(&state.properties);
-                            property_sets.insert(Arc::clone(&shared), Arc::clone(&suffix));
-                            (suffix, shared)
+                            let prop_idx = registry
+                                .property_store
+                                .intern_map(&mut prop_str_table, &state.properties);
+                            property_sets
+                                .insert(state.properties.as_ref(), (Arc::clone(&suffix), prop_idx));
+                            (suffix, prop_idx)
                         };
-                        entry.insert((suffix, shared))
+                        entry.insert(val)
                     }
                 };
-                state_props.push(Arc::clone(shared));
+                state_props.push(*prop_idx);
                 state_key.truncate(name_len);
                 state_key.push_str(suffix);
                 let raw = state_ids.reserve(&state_key)?;
@@ -1080,92 +1358,29 @@ impl Registry {
                         return Err(invalid("native entity does not match the physical state"));
                     }
                     template.default_state.block_entity_type
-                } else if entity.is_some() {
+                } else if has_entity {
                     CUSTOM_ENTITY_TYPE
                 } else {
                     u16::MAX
                 };
-                states.push(physical);
+                all_states.push(physical);
             }
-
-            let name = Box::leak(def.name.clone().into_boxed_str());
-            let states = Box::leak(states.into_boxed_slice());
-            let Some(default_state) = states.first() else {
+            let state_end = all_states.len();
+            if state_start == state_end {
                 return Err(invalid("missing default block state"));
-            };
-            let block_template = def.material.as_ref().map_or_else(
-                || def.states[0].physical.id.to_block(),
-                |material| material.template,
-            );
-            let block = Box::leak(Box::new(Block {
-                id: BlockId::registered(block_id),
-                name,
-                item_id,
-                default_state,
-                states,
-                // Registered states have persistent IDs, not vanilla's mixed-radix layout.
-                property_slots: &[],
-                hardness: override_physics.map_or_else(
-                    || {
-                        def.material
-                            .as_ref()
-                            .map_or(block_template.hardness, |_| default_state.hardness)
-                    },
-                    |p| p.hardness,
-                ),
-                blast_resistance: override_physics
-                    .map_or(block_template.blast_resistance, |p| p.blast_resistance),
-                flammable: None,
-                experience: def.experience.clone(),
-                // Vanilla's default block loot table id, so a mod's `data/` can supply drops.
-                loot_table: def.name.split_once(':').map(|(namespace, path)| {
-                    &*Box::leak(format!("{namespace}:blocks/{path}").into_boxed_str())
-                }),
-                map_color: def
-                    .material
-                    .as_ref()
-                    .and_then(|material| material.map_color)
-                    .unwrap_or(block_template.map_color),
-                ..block_template.clone()
-            }));
-            registry.blocks.insert(block_id, block);
-            if let Some(material) = &def.material {
-                registry
-                    .mining_materials
-                    .insert(block_id, material.template.id.as_u16());
             }
-            if let Some(fire) = def.fire {
-                registry.fire.insert(block.id, fire);
-            }
-            registry.names.insert(name, block);
-            if def.item_alias.is_none() {
-                let defaults = leak_components(&def.item_components);
-                let (default_component_mask, components) =
-                    merge_components(def.item_carrier, defaults, &[]);
-                let item = Box::leak(Box::new(Item {
-                    id: item_id,
-                    default_component_mask,
-                    registry_key: name,
-                    crafting_remainder: None,
-                    components,
-                }));
-                registry.equippable_block_items |= item
-                    .components
-                    .iter()
-                    .any(|(kind, _)| *kind == DataComponent::Equippable);
-                registry.item_names.insert(name, item);
-                registry.items.insert(
-                    item_id,
-                    ItemEntry {
-                        item,
-                        carrier: def.item_carrier,
-                        wire_defaults: defaults,
-                        wire_removals: &[],
-                        block: Some(block),
-                        display_name: Box::leak(def.display_name.clone().into_boxed_str()),
-                    },
-                );
-            }
+            let name_span = push_text(&mut text_arena, &def.name);
+            let loot_span = def.name.split_once(':').map(|(namespace, path_part)| {
+                let start = text_arena.len();
+                text_arena.push_str(namespace);
+                text_arena.push_str(":blocks/");
+                text_arena.push_str(path_part);
+                (start, text_arena.len())
+            });
+            let item_display_span = def
+                .item_alias
+                .is_none()
+                .then(|| push_text(&mut text_arena, &def.display_name));
             let pane = def.states.len() == Block::GLASS_PANE.states.len()
                 && def.states.iter().all(|state| {
                     pane_state_template(
@@ -1174,12 +1389,20 @@ impl Registry {
                         state.shape.is_empty(),
                     )
                 });
-            for (((state, definition), &comparator_output), properties) in states
+            for (offset, (((state, definition), &comp_out), properties_idx)) in all_states
+                [state_start..state_end]
                 .iter()
                 .zip(&def.states)
                 .zip(&outputs)
                 .zip(state_props.drain(..))
+                .enumerate()
             {
+                let state_offset = u16::try_from(offset)
+                    .map_err(|_| invalid("too many states on custom block"))?;
+                let physical_state = u16::try_from(definition.physical.id.as_u32())
+                    .map_err(|_| invalid("custom block physical state must be vanilla"))?;
+                let carrier = u16::try_from(definition.carrier.as_u32())
+                    .map_err(|_| invalid("custom block carrier must be vanilla"))?;
                 let idx = registry.states.len();
                 let raw = state.id.as_u32();
                 let base = u32::from(BlockStateId::COUNT);
@@ -1192,43 +1415,72 @@ impl Registry {
                 } else {
                     registry.state_indices.insert(raw, idx);
                 }
-                let shape = registry.intern_shape_inner(&definition.shape, true);
-                let is_scaffolding =
-                    definition.physical.id >= scaff_first && definition.physical.id <= scaff_last;
-                registry.states.push(StateEntry {
-                    state,
-                    physical_state: definition.physical.id,
-                    face_support: definition.face_support,
-                    sound_profile: None,
-                    comparator_output,
-                    water_fill: definition.water_fill,
-                    connections: definition.connections,
-                    block,
-                    carrier: definition.carrier,
-                    block_display_carrier: None,
-                    logical_model: false,
-                    scaffolding: is_scaffolding
-                        .then(|| ScaffoldingLikeProperties::from_state_id(definition.physical.id)),
-                    pane,
-                    properties,
-                    entity,
-                    lazy_entity: def.lazy_entity && entity.is_some() && native.is_none(),
-                    shape,
-                    outline_shape: None,
+                let shape_idx = registry.intern_shape_inner(&definition.shape, true)?;
+                let mut flags = 0u32;
+                if let Some(mask) = definition.face_support {
+                    flags |= u32::from(mask) | FLAG_HAS_FACE_SUPPORT;
+                }
+                if let Some(strength) = comp_out {
+                    flags |= (u32::from(strength) << FLAG_COMPARATOR_SHIFT) | FLAG_HAS_COMPARATOR;
+                }
+                if let Some(fill) = definition.water_fill {
+                    flags |= FLAG_HAS_WATER_FILL | if fill { FLAG_WATER_FILL_VALUE } else { 0 };
+                }
+                if definition.physical.id >= scaff_first && definition.physical.id <= scaff_last {
+                    flags |= FLAG_HAS_SCAFFOLDING;
+                    registry.scaffolding.insert(
+                        idx as u32,
+                        ScaffoldingLikeProperties::from_state_id(definition.physical.id),
+                    );
+                }
+                if let Some(conn) = definition.connections {
+                    flags |= FLAG_HAS_CONNECTIONS;
+                    registry.connections.insert(idx as u32, conn);
+                }
+                registry.states.push(CompactStateEntry {
+                    block_idx,
+                    state_offset,
+                    physical_state,
+                    carrier,
+                    block_display_carrier: NONE_U16,
+                    shape_idx,
+                    outline_shape_idx: NONE_U16,
+                    properties_idx,
+                    flags,
                 });
             }
+            pending_blocks.push(PendingBlock {
+                def,
+                block_id,
+                item_id,
+                name_span,
+                loot_span,
+                state_range: (state_start, state_end),
+                override_physics,
+                entity,
+                lazy_entity: def.lazy_entity && has_entity && native.is_none(),
+                pane,
+                item_display_span,
+            });
         }
 
+        let mut seen_items =
+            FxHashSet::<&str>::with_capacity_and_hasher(live_item_cap, Default::default());
+        for pb in &pending_blocks {
+            if pb.def.item_alias.is_none() {
+                seen_items.insert(pb.def.name.as_str());
+            }
+        }
+        let mut pending_items =
+            Vec::<PendingStandaloneItem<'_>>::with_capacity(item_definitions.len());
         for def in item_definitions {
             if !custom_name(&def.name)
-                || registry.item_names.contains_key(def.name.as_str())
+                || !seen_items.insert(def.name.as_str())
                 || def.carrier.id >= Item::VANILLA_COUNT
                 || def.carrier == &Item::AIR
             {
                 return Err(invalid("invalid custom item definition"));
             }
-            let item_id = live_items[def.name.as_str()];
-            let defaults = leak_components(&def.components);
             if def.removed_components.iter().any(|kind| {
                 *kind == DataComponent::ItemModel
                     || def.components.iter().any(|(added, _)| added == kind)
@@ -1236,9 +1488,137 @@ impl Registry {
             }) {
                 return Err(invalid("invalid custom item component removal"));
             }
+            let item_id = live_items[def.name.as_str()];
+            let name_span = push_text(&mut text_arena, &def.name);
+            let display_span = push_text(&mut text_arena, &def.display_name);
+            pending_items.push(PendingStandaloneItem {
+                def,
+                item_id,
+                name_span,
+                display_span,
+            });
+        }
+
+        drop(property_sets);
+        drop(known_properties);
+        drop(prop_str_table);
+        drop(state_key);
+        drop(state_numbers);
+        drop(outputs);
+        drop(state_props);
+        drop(seen_blocks);
+        drop(seen_items);
+        drop(live_items);
+
+        let leaked_text: &'static str = Box::leak(text_arena.into_boxed_str());
+        let leaked_states: &'static [BlockState] = Box::leak(all_states.into_boxed_slice());
+        for &(s, e) in entity_spans.values() {
+            let stored = &leaked_text[s..e];
+            registry.entity_names.insert(stored, stored);
+        }
+        drop(entity_spans);
+
+        let mut all_blocks = Vec::<Block>::with_capacity(pending_blocks.len());
+        for pb in &pending_blocks {
+            let name = &leaked_text[pb.name_span.0..pb.name_span.1];
+            let states = &leaked_states[pb.state_range.0..pb.state_range.1];
+            let default_state = &states[0];
+            let block_template = pb.def.material.as_ref().map_or_else(
+                || pb.def.states[0].physical.id.to_block(),
+                |material| material.template,
+            );
+            all_blocks.push(Block {
+                id: BlockId::registered(pb.block_id),
+                name,
+                item_id: pb.item_id,
+                default_state,
+                states,
+                property_slots: &[],
+                hardness: pb.override_physics.map_or_else(
+                    || {
+                        pb.def
+                            .material
+                            .as_ref()
+                            .map_or(block_template.hardness, |_| default_state.hardness)
+                    },
+                    |p| p.hardness,
+                ),
+                blast_resistance: pb
+                    .override_physics
+                    .map_or(block_template.blast_resistance, |p| p.blast_resistance),
+                flammable: None,
+                experience: pb.def.experience.clone(),
+                loot_table: pb.loot_span.map(|(s, e)| &leaked_text[s..e]),
+                map_color: pb
+                    .def
+                    .material
+                    .as_ref()
+                    .and_then(|material| material.map_color)
+                    .unwrap_or(block_template.map_color),
+                ..block_template.clone()
+            });
+        }
+        let leaked_blocks: &'static [Block] = Box::leak(all_blocks.into_boxed_slice());
+
+        let block_item_count = pending_blocks
+            .iter()
+            .filter(|pb| pb.item_display_span.is_some())
+            .count();
+        let mut all_items = Vec::<Item>::with_capacity(block_item_count + pending_items.len());
+        let mut block_item_entries = Vec::with_capacity(block_item_count);
+        for (idx, (pb, block)) in pending_blocks.iter().zip(leaked_blocks).enumerate() {
+            let entity = match pb.entity {
+                PendingEntity::None => None,
+                PendingEntity::Static(s) => Some(s),
+                PendingEntity::Arena(s, e) => Some(&leaked_text[s..e]),
+            };
+            registry.block_metas.push(BlockMeta {
+                block,
+                entity,
+                sound_profile: None,
+                lazy_entity: pb.lazy_entity,
+                pane: pb.pane,
+            });
+            registry.block_meta_indices.insert(pb.block_id, idx as u16);
+            registry.blocks.insert(pb.block_id, block);
+            if let Some(material) = &pb.def.material {
+                registry
+                    .mining_materials
+                    .insert(pb.block_id, material.template.id.as_u16());
+            }
+            if let Some(fire) = pb.def.fire {
+                registry.fire.insert(block.id, fire);
+            }
+            registry.names.insert(block.name, block);
+            if let Some((ds, de)) = pb.item_display_span {
+                let defaults = leak_components(&pb.def.item_components);
+                let (default_component_mask, components) =
+                    merge_components(pb.def.item_carrier, defaults, &[]);
+                let item_idx = all_items.len();
+                all_items.push(Item {
+                    id: pb.item_id,
+                    default_component_mask,
+                    registry_key: block.name,
+                    crafting_remainder: None,
+                    components,
+                });
+                block_item_entries.push((
+                    item_idx,
+                    pb.item_id,
+                    pb.def.item_carrier,
+                    defaults,
+                    block,
+                    &leaked_text[ds..de],
+                ));
+            }
+        }
+
+        let mut standalone_item_entries = Vec::with_capacity(pending_items.len());
+        for pi in &pending_items {
+            let defaults = leak_components(&pi.def.components);
             let (default_component_mask, components) =
-                merge_components(def.carrier, defaults, &def.removed_components);
-            let wire_defaults = if def.client_components.is_empty() {
+                merge_components(pi.def.carrier, defaults, &pi.def.removed_components);
+            let wire_defaults = if pi.def.client_components.is_empty() {
                 defaults
             } else {
                 &*Box::leak(
@@ -1246,12 +1626,14 @@ impl Registry {
                         .iter()
                         .copied()
                         .filter(|(kind, _)| {
-                            !def.client_components
+                            !pi.def
+                                .client_components
                                 .iter()
                                 .any(|(client, _)| client == kind)
                         })
                         .chain(
-                            def.client_components
+                            pi.def
+                                .client_components
                                 .iter()
                                 .map(|(kind, value)| (*kind, &*Box::leak(value.clone_dyn()))),
                         )
@@ -1259,24 +1641,64 @@ impl Registry {
                         .into_boxed_slice(),
                 )
             };
-            let name: &'static str = Box::leak(def.name.clone().into_boxed_str());
-            let item = Box::leak(Box::new(Item {
-                id: item_id,
+            let name = &leaked_text[pi.name_span.0..pi.name_span.1];
+            let item_idx = all_items.len();
+            all_items.push(Item {
+                id: pi.item_id,
                 default_component_mask,
                 registry_key: name,
                 crafting_remainder: None,
                 components,
-            }));
-            registry.item_names.insert(name, item);
+            });
+            let wire_removals: &'static [DataComponent] = if pi.def.removed_components.is_empty() {
+                &[]
+            } else {
+                Box::leak(pi.def.removed_components.clone().into_boxed_slice())
+            };
+            standalone_item_entries.push((
+                item_idx,
+                pi.item_id,
+                pi.def.carrier,
+                wire_defaults,
+                wire_removals,
+                &leaked_text[pi.display_span.0..pi.display_span.1],
+            ));
+        }
+
+        let leaked_items: &'static [Item] = Box::leak(all_items.into_boxed_slice());
+        for (item_idx, item_id, carrier, wire_defaults, block, display_name) in block_item_entries {
+            let item = &leaked_items[item_idx];
+            registry.equippable_block_items |= item
+                .components
+                .iter()
+                .any(|(kind, _)| *kind == DataComponent::Equippable);
+            registry.item_names.insert(item.registry_key, item);
             registry.items.insert(
                 item_id,
                 ItemEntry {
                     item,
-                    carrier: def.carrier,
+                    carrier,
                     wire_defaults,
-                    wire_removals: Box::leak(def.removed_components.clone().into_boxed_slice()),
+                    wire_removals: &[],
+                    block: Some(block),
+                    display_name,
+                },
+            );
+        }
+        for (item_idx, item_id, carrier, wire_defaults, wire_removals, display_name) in
+            standalone_item_entries
+        {
+            let item = &leaked_items[item_idx];
+            registry.item_names.insert(item.registry_key, item);
+            registry.items.insert(
+                item_id,
+                ItemEntry {
+                    item,
+                    carrier,
+                    wire_defaults,
+                    wire_removals,
                     block: None,
-                    display_name: Box::leak(def.display_name.clone().into_boxed_str()),
+                    display_name,
                 },
             );
         }
@@ -1307,7 +1729,6 @@ impl Registry {
             registry.add_fluid(definition, &mut fluid_ids)?;
         }
 
-        // ID allocation only adds entries. Existing assignments stay reserved across restarts.
         if ids.len() != saved_ids {
             let parent = path
                 .parent()
@@ -1324,7 +1745,7 @@ impl Registry {
         Ok(registry)
     }
 
-    fn intern_shape(&mut self, boxes: &[BoundingBox]) -> Arc<[BoundingBox]> {
+    fn intern_shape(&mut self, boxes: &[BoundingBox]) -> io::Result<u16> {
         self.intern_shape_inner(boxes, false)
     }
 
@@ -1332,33 +1753,47 @@ impl Registry {
         &mut self,
         boxes: &[BoundingBox],
         include_collision: bool,
-    ) -> Arc<[BoundingBox]> {
+    ) -> io::Result<u16> {
         if boxes.is_empty() {
-            return Arc::clone(&self.empty_shape);
+            return Ok(0);
         }
         let hash = hash_boxes(boxes);
-        let bucket = self.shape_pool.entry(hash).or_default();
-        if let Some((existing, counted)) = bucket
-            .iter_mut()
-            .find(|(existing, _)| boxes_bits_eq(existing, boxes))
+        if let Some(bucket) = self.shape_pool.get_mut(&hash)
+            && let Some((existing_idx, counted)) = bucket
+                .iter_mut()
+                .find(|(idx, _)| boxes_bits_eq(&self.shapes[usize::from(*idx - 1)], boxes))
         {
-            let arc = Arc::clone(existing);
+            let idx = *existing_idx;
             if include_collision && !*counted {
                 *counted = true;
                 self.extend_collision_padding(shape_padding(boxes.iter()));
             }
-            return arc;
+            return Ok(idx);
         }
-        let arc: Arc<[BoundingBox]> = Arc::from(boxes);
-        bucket.push((Arc::clone(&arc), include_collision));
+        let idx = u16::try_from(self.shapes.len() + 1)
+            .ok()
+            .filter(|&i| i != NONE_U16)
+            .ok_or_else(|| invalid("too many unique custom block shapes"))?;
+        self.shapes.push(boxes.into());
+        self.shape_pool
+            .entry(hash)
+            .or_default()
+            .push((idx, include_collision));
         if include_collision {
             self.extend_collision_padding(shape_padding(boxes.iter()));
         }
-        arc
+        Ok(idx)
     }
 
-    /// Include the envelope of a contextual collision shape in the movement search.
-    /// Context-free queries still use the state's registered static geometry.
+    #[inline]
+    fn shape_slice(&self, idx: u16) -> &[BoundingBox] {
+        if idx == 0 {
+            &[]
+        } else {
+            &self.shapes[usize::from(idx - 1)]
+        }
+    }
+
     pub fn include_collision_envelope(&mut self, envelope: &BoundingBox) {
         self.extend_collision_padding(shape_padding(std::iter::once(envelope)));
     }
@@ -1376,12 +1811,18 @@ impl Registry {
 
     /// Publish the completed registry once, before opening the worlds.
     pub fn install(mut self) -> io::Result<()> {
-        // Release temporary shape deduplication index and excess table capacity once frozen.
         self.shape_pool.clear();
         self.shape_pool.shrink_to_fit();
+        self.block_metas.shrink_to_fit();
+        self.block_meta_indices.clear();
+        self.block_meta_indices.shrink_to_fit();
         self.state_slots.shrink_to_fit();
         self.state_indices.shrink_to_fit();
         self.states.shrink_to_fit();
+        self.shapes.shrink_to_fit();
+        self.property_store.shrink_to_fit();
+        self.scaffolding.shrink_to_fit();
+        self.connections.shrink_to_fit();
         self.blocks.shrink_to_fit();
         self.names.shrink_to_fit();
         self.items.shrink_to_fit();
@@ -1409,27 +1850,57 @@ impl Registry {
 
     fn state_index(&self, id: u32) -> Option<usize> {
         let base = u32::from(BlockStateId::COUNT);
-        if id >= base
-            && let Some(&slot) = self.state_slots.get((id - base) as usize)
-            && slot != 0
-        {
-            return Some((slot - 1) as usize);
+        if id >= base {
+            let off = (id - base) as usize;
+            if let Some(&slot) = self.state_slots.get(off) {
+                return slot.checked_sub(1).map(|v| v as usize);
+            }
         }
         self.state_indices.get(&id).copied()
     }
 
     #[must_use]
-    pub fn state(&self, id: u32) -> Option<&StateEntry> {
-        self.states.get(self.state_index(id)?)
+    pub fn state(&self, id: u32) -> Option<StateEntry<'_>> {
+        let idx = self.state_index(id)?;
+        let compact = *self.states.get(idx)?;
+        let meta = self.block_metas[usize::from(compact.block_idx)];
+        let flags = compact.flags;
+        Some(StateEntry {
+            state: &meta.block.states[usize::from(compact.state_offset)],
+            physical_state: BlockStateId::registered(u32::from(compact.physical_state)),
+            face_support: (flags & FLAG_HAS_FACE_SUPPORT != 0)
+                .then_some((flags & FLAG_FACE_SUPPORT_MASK) as u8),
+            sound_profile: meta.sound_profile,
+            comparator_output: (flags & FLAG_HAS_COMPARATOR != 0)
+                .then_some(((flags & FLAG_COMPARATOR_MASK) >> FLAG_COMPARATOR_SHIFT) as u8),
+            water_fill: (flags & FLAG_HAS_WATER_FILL != 0)
+                .then_some(flags & FLAG_WATER_FILL_VALUE != 0),
+            connections: (flags & FLAG_HAS_CONNECTIONS != 0)
+                .then(|| self.connections.get(&(idx as u32)).copied())
+                .flatten(),
+            block: meta.block,
+            carrier: BlockStateId::registered(u32::from(compact.carrier)),
+            block_display_carrier: (compact.block_display_carrier != NONE_U16)
+                .then(|| BlockStateId::registered(u32::from(compact.block_display_carrier))),
+            logical_model: flags & FLAG_LOGICAL_MODEL != 0,
+            scaffolding: (flags & FLAG_HAS_SCAFFOLDING != 0)
+                .then(|| self.scaffolding.get(&(idx as u32)).copied())
+                .flatten(),
+            pane: meta.pane,
+            properties: self.property_store.get(compact.properties_idx),
+            entity: meta.entity,
+            lazy_entity: meta.lazy_entity,
+            shape: self.shape_slice(compact.shape_idx),
+            outline_shape: (compact.outline_shape_idx != NONE_U16)
+                .then(|| self.shape_slice(compact.outline_shape_idx)),
+        })
     }
 
-    fn state_mut(&mut self, id: BlockStateId) -> Option<&mut StateEntry> {
+    fn state_mut(&mut self, id: BlockStateId) -> Option<&mut CompactStateEntry> {
         let idx = self.state_index(id.as_u32())?;
         self.states.get_mut(idx)
     }
 
-    /// Set one native sound profile for every state of a registered custom block.
-    /// The vanilla sound template remains the fallback for blocks without an override.
     pub fn set_sound_profile(
         &mut self,
         name: &str,
@@ -1445,18 +1916,14 @@ impl Registry {
         let block = self
             .block(name)
             .ok_or_else(|| invalid("unknown custom sound block"))?;
-        if block.states.iter().any(|state| {
-            self.state(state.id.as_u32())
-                .is_none_or(|entry| entry.sound_profile.is_some())
-        }) {
+        let Some(&meta_idx) = self.block_meta_indices.get(&block.id.as_u16()) else {
+            return Err(invalid("missing custom sound state"));
+        };
+        let meta = &mut self.block_metas[usize::from(meta_idx)];
+        if meta.sound_profile.is_some() {
             return Err(invalid("invalid or duplicate native block sound profile"));
         }
-        let profile = &*Box::leak(Box::new(profile));
-        for state in block.states {
-            self.state_mut(state.id)
-                .ok_or_else(|| invalid("missing custom sound state"))?
-                .sound_profile = Some(profile);
-        }
+        meta.sound_profile = Some(&*Box::leak(Box::new(profile)));
         Ok(())
     }
 
@@ -1465,22 +1932,20 @@ impl Registry {
         id: BlockStateId,
         outline: Vec<BoundingBox>,
     ) -> io::Result<()> {
-        let interned = self.intern_shape(&outline);
+        let interned = self.intern_shape(&outline)?;
         let entry = self
             .state_mut(id)
-            .filter(|entry| entry.outline_shape.is_none())
+            .filter(|entry| entry.outline_shape_idx == NONE_U16)
             .ok_or_else(|| invalid("invalid or duplicate native shape state"))?;
-        entry.outline_shape = Some(interned);
+        entry.outline_shape_idx = interned;
         Ok(())
     }
 
-    /// Marks a custom state so chunk and block updates transmit its logical ID for client
-    /// model lookup even when its geometry matches its wire carrier.
     pub fn set_logical_model(&mut self, id: BlockStateId) -> io::Result<()> {
         let entry = self
             .state_mut(id)
             .ok_or_else(|| invalid("missing logical model state"))?;
-        entry.logical_model = true;
+        entry.flags |= FLAG_LOGICAL_MODEL;
         Ok(())
     }
 
@@ -1586,11 +2051,12 @@ impl Registry {
             .filter(|&index| {
                 self.states
                     .get(index)
-                    .is_some_and(|entry| entry.block_display_carrier.is_none())
+                    .is_some_and(|entry| entry.block_display_carrier == NONE_U16)
             })
             .ok_or_else(|| invalid("invalid or duplicate block display state"))?;
         Self::reserve_carrier(&mut self.replacements, carrier, replacement)?;
-        self.states[idx].block_display_carrier = Some(carrier);
+        self.states[idx].block_display_carrier = u16::try_from(carrier.as_u32())
+            .map_err(|_| invalid("invalid custom block display carrier"))?;
         Ok(())
     }
 
@@ -1700,7 +2166,7 @@ pub fn custom_state_slot_count() -> usize {
 }
 
 #[must_use]
-pub fn state(id: u32) -> Option<&'static StateEntry> {
+pub fn state(id: u32) -> Option<StateEntry<'static>> {
     CONTENT.get()?.state(id)
 }
 
@@ -1837,7 +2303,6 @@ pub fn state_from_properties<'a>(
         entry
             .properties
             .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
             .eq(properties.iter().map(|(&k, &v)| (k, v)))
             .then_some(candidate.id)
     })
@@ -1992,16 +2457,43 @@ mod compact_registry_tests {
     #[test]
     fn intern_shape_deduplicates_empty_and_non_empty() {
         let mut reg = Registry::default();
-        let e1 = reg.intern_shape(&[]);
-        let e2 = reg.intern_shape(&[]);
-        assert!(Arc::ptr_eq(&e1, &e2));
+        let e1 = reg.intern_shape(&[]).unwrap();
+        let e2 = reg.intern_shape(&[]).unwrap();
+        assert_eq!(e1, 0);
+        assert_eq!(e1, e2);
         let b = [BoundingBox::new(
             Vector3::new(0.0, 0.0, 0.0),
             Vector3::new(1.0, 0.5, 1.0),
         )];
-        let s1 = reg.intern_shape(&b);
-        let s2 = reg.intern_shape(&b);
-        assert!(Arc::ptr_eq(&s1, &s2));
+        let s1 = reg.intern_shape(&b).unwrap();
+        let s2 = reg.intern_shape(&b).unwrap();
+        assert_eq!(s1, 1);
+        assert_eq!(s1, s2);
+        assert_eq!(reg.shape_slice(s1).len(), 1);
+    }
+
+    #[test]
+    fn property_store_round_trips_and_serializes_sorted() {
+        let mut store = PropertyStore::default();
+        let mut table = FxHashMap::default();
+        let empty = BTreeMap::new();
+        assert_eq!(store.intern_map(&mut table, &empty), 0);
+        assert!(store.get(0).is_empty());
+        assert_eq!(serde_json::to_string(&store.get(0)).unwrap(), "{}");
+
+        let mut map = BTreeMap::new();
+        map.insert("waterlogged".to_owned(), "false".to_owned());
+        map.insert("facing".to_owned(), "north".to_owned());
+        let idx = store.intern_map(&mut table, &map);
+        let view = store.get(idx);
+        assert_eq!(view.len(), 2);
+        assert_eq!(view.get("facing"), Some("north"));
+        assert_eq!(view.get("waterlogged"), Some("false"));
+        assert_eq!(view.get("missing"), None);
+        assert_eq!(
+            serde_json::to_string(&view).unwrap(),
+            r#"{"facing":"north","waterlogged":"false"}"#
+        );
     }
 }
 

@@ -5540,7 +5540,7 @@ impl World {
                             state
                                 .outline_shape
                                 .is_none()
-                                .then_some(state.scaffolding.as_ref())
+                                .then_some(state.scaffolding)
                                 .flatten()
                         })
                         .is_none_or(|props| {

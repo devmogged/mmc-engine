@@ -372,14 +372,10 @@ impl BlockState {
             .then(|| crate::content::state(self.id.as_u32()))
             .flatten()
             .and_then(|entry| {
-                if let Some(selection) = &entry.outline_shape {
-                    Some(if outline {
-                        selection.as_ref()
-                    } else {
-                        entry.shape.as_ref()
-                    })
+                if let Some(selection) = entry.outline_shape {
+                    Some(if outline { selection } else { entry.shape })
                 } else {
-                    (!entry.shape.is_empty()).then_some(entry.shape.as_ref())
+                    (!entry.shape.is_empty()).then_some(entry.shape)
                 }
             });
         #[cfg(not(feature = "item"))]
