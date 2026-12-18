@@ -209,27 +209,57 @@ impl V5BlockModels {
     }
 
     #[inline]
+    #[expect(clippy::too_many_arguments)]
     fn encode_lit(
         &mut self,
         enc: &mut BinRangeEncoder,
         escapes: &mut Vec<u8>,
         mtf: &mut [u16],
-        excluded: &[i16],
+        e0: u16,
+        e1: u16,
+        e2: u16,
+        e3: u16,
+        e4: u16,
+        n_excl: usize,
         target: u16,
         prev_lit: usize,
     ) {
-        let rem = mtf.len().saturating_sub(excluded.len());
+        let rem = mtf.len().saturating_sub(n_excl);
         let mut pos = 0usize;
         let mut adj_rank = 0usize;
-        for (idx, &item) in mtf.iter().enumerate() {
-            if excluded.contains(&(item as i16)) {
-                continue;
+        if n_excl == 1 {
+            for (idx, &item) in mtf.iter().enumerate() {
+                if item == e0 {
+                    continue;
+                }
+                if item == target {
+                    pos = idx;
+                    break;
+                }
+                adj_rank += 1;
             }
-            if item == target {
-                pos = idx;
-                break;
+        } else if n_excl == 2 {
+            for (idx, &item) in mtf.iter().enumerate() {
+                if item == e0 || item == e1 {
+                    continue;
+                }
+                if item == target {
+                    pos = idx;
+                    break;
+                }
+                adj_rank += 1;
             }
-            adj_rank += 1;
+        } else {
+            for (idx, &item) in mtf.iter().enumerate() {
+                if item == e0 || item == e1 || item == e2 || item == e3 || item == e4 {
+                    continue;
+                }
+                if item == target {
+                    pos = idx;
+                    break;
+                }
+                adj_rank += 1;
+            }
         }
         if pos > 0 {
             mtf.copy_within(0..pos, 1);
@@ -239,16 +269,27 @@ impl V5BlockModels {
             return;
         }
         let lctx = (prev_lit << 2) | (usize::from(rem > 4) << 1) | usize::from(rem > 16);
-        for (u, prob) in self.lu[lctx].iter_mut().enumerate().take(3) {
-            if rem == u + 1 {
-                return;
-            }
-            if adj_rank == u {
-                enc.encode_bit0(prob);
-                return;
-            }
-            enc.encode_bit1(prob);
+        if adj_rank == 0 {
+            enc.encode_bit0(&mut self.lu[lctx][0]);
+            return;
         }
+        enc.encode_bit1(&mut self.lu[lctx][0]);
+        if rem == 2 {
+            return;
+        }
+        if adj_rank == 1 {
+            enc.encode_bit0(&mut self.lu[lctx][1]);
+            return;
+        }
+        enc.encode_bit1(&mut self.lu[lctx][1]);
+        if rem == 3 {
+            return;
+        }
+        if adj_rank == 2 {
+            enc.encode_bit0(&mut self.lu[lctx][2]);
+            return;
+        }
+        enc.encode_bit1(&mut self.lu[lctx][2]);
         let tail_rem = rem - 3;
         let tail_val = adj_rank - 3;
         if tail_rem <= 1 {
@@ -439,16 +480,41 @@ impl V5LightModels {
 }
 
 #[inline]
+fn row_all_eq_u16(row: &[u16], v: u16) -> bool {
+    let mut diff = 0u16;
+    for &x in row.iter().take(16) {
+        diff |= x ^ v;
+    }
+    diff == 0
+}
+#[inline]
+const fn add_candidate(cands: &mut [i16; 5], wf: &mut [u16; 5], nc: &mut usize, v: i16, awf: u16) {
+    let n = *nc;
+    let mut k = 0usize;
+    while k < n {
+        if cands[k] == v {
+            wf[k] = ((wf[k] & !0x3Fu16) + (awf & !0x3Fu16)) | ((wf[k] | awf) & 0x3Fu16);
+            return;
+        }
+        k += 1;
+    }
+    if n < 5 {
+        cands[n] = v;
+        wf[n] = awf;
+        *nc = n + 1;
+    }
+}
+#[inline]
 #[expect(clippy::too_many_arguments)]
 fn encode_ae_miss(
-    i: usize,
+    row_slot: &mut u16,
+    x_bit: u16,
     l: i16,
     dr: i16,
     df: i16,
     ab_loc: i16,
     sub: usize,
     target_u16: u16,
-    is_lit: &mut [u8; 4352],
     prev_lit: &mut usize,
     models: &mut V5BlockModels,
     enc: &mut BinRangeEncoder,
@@ -456,40 +522,57 @@ fn encode_ae_miss(
     mtf: &mut [u16],
 ) {
     let target = target_u16 as i16;
+    let m0 = mtf[0] as i16;
     let mut extra = [-1i16; 4];
-    let mut ne = 0usize;
-    for cand in [ab_loc, dr, df, mtf[0] as i16] {
-        if cand >= 0 && cand != l && !extra[..ne].contains(&cand) {
-            extra[ne] = cand;
-            ne += 1;
-        }
+    let mut ne = if ab_loc >= 0 && ab_loc != l {
+        extra[0] = ab_loc;
+        1
+    } else {
+        0
+    };
+    if dr >= 0 && dr != l && dr != extra[0] {
+        extra[ne] = dr;
+        ne += 1;
     }
-    let mut matched = false;
+    if df >= 0 && df != l && df != extra[0] && df != extra[1] {
+        extra[ne] = df;
+        ne += 1;
+    }
+    if m0 != l && m0 != extra[0] && m0 != extra[1] && m0 != extra[2] {
+        extra[ne] = m0;
+        ne += 1;
+    }
+    let base_ctx = sub << 1;
     for (ci, &cand) in extra[..ne].iter().enumerate() {
-        let actx = (ci << 4) | (sub << 1) | usize::from(cand == ab_loc);
+        let actx = (ci << 4) | base_ctx | usize::from(cand == ab_loc);
         if target == cand {
             enc.encode_bit0(&mut models.aec[actx]);
-            matched = true;
-            break;
+            *prev_lit = 0;
+            return;
         }
         enc.encode_bit1(&mut models.aec[actx]);
     }
-    if matched {
-        *prev_lit = 0;
-    } else {
-        is_lit[i] = 1;
-        let mut excl = [0i16; 5];
-        excl[0] = l;
-        excl[1..=ne].copy_from_slice(&extra[..ne]);
-        models.encode_lit(enc, escapes, mtf, &excl[..=ne], target_u16, *prev_lit);
-        *prev_lit = 1;
-    }
+    *row_slot |= x_bit;
+    models.encode_lit(
+        enc,
+        escapes,
+        mtf,
+        l as u16,
+        if ne > 0 { extra[0] as u16 } else { u16::MAX },
+        if ne > 1 { extra[1] as u16 } else { u16::MAX },
+        if ne > 2 { extra[2] as u16 } else { u16::MAX },
+        if ne > 3 { extra[3] as u16 } else { u16::MAX },
+        ne + 1,
+        target_u16,
+        *prev_lit,
+    );
+    *prev_lit = 1;
 }
-
 #[inline]
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn encode_non_uniform_voxel(
-    i: usize,
+    row_slot: &mut u16,
+    x_bit: u16,
     l: i16,
     b: i16,
     d: i16,
@@ -501,7 +584,6 @@ fn encode_non_uniform_voxel(
     ab_loc: i16,
     sub: usize,
     target_u16: u16,
-    is_lit: &mut [u8; 4352],
     prev_lit: &mut usize,
     models: &mut V5BlockModels,
     enc: &mut BinRangeEncoder,
@@ -509,154 +591,176 @@ fn encode_non_uniform_voxel(
     mtf: &mut [u16],
 ) {
     let target = target_u16 as i16;
-    let g1 = if hl >= 0 && hl == l && b >= 0 && b != l {
-        b
-    } else if hl >= 0 && hl == b && l >= 0 && l != b {
-        l
-    } else {
-        -1
-    };
-    let g2 = if vw >= 0 && vw == l && d >= 0 && d != l {
-        d
-    } else if vw >= 0 && vw == d && l >= 0 && l != d {
-        l
-    } else {
-        -1
-    };
-    let g3 = if vf >= 0 && vf == b && d >= 0 && d != b {
-        d
-    } else if vf >= 0 && vf == d && b >= 0 && b != d {
-        b
-    } else {
-        -1
-    };
-
+    let g1_b = hl >= 0 && hl == l && b >= 0 && b != l;
+    let g1_l = !g1_b && hl >= 0 && hl == b && l >= 0 && l != b;
+    let g2_d = vw >= 0 && vw == l && d >= 0 && d != l;
+    let g2_l = !g2_d && vw >= 0 && vw == d && l >= 0 && l != d;
+    let g3_d = vf >= 0 && vf == b && d >= 0 && d != b;
+    let g3_b = !g3_d && vf >= 0 && vf == d && b >= 0 && b != d;
     let mut cands = [-1i16; 5];
-    let mut weights = [0i32; 5];
-    let mut nc = 0usize;
-    for (v, bw) in [(l, 6), (b, 6), (d, 5), (dr, 2), (df, 2), (ab_loc, 3)] {
-        if v < 0 {
-            continue;
-        }
-        let mut found = false;
-        for k in 0..nc {
-            if cands[k] == v {
-                weights[k] += bw;
-                found = true;
-                break;
-            }
-        }
-        if !found && nc < 5 {
-            cands[nc] = v;
-            weights[nc] = bw;
-            nc += 1;
-        }
+    let mut wf = [0u16; 5];
+    let mut nc = if l >= 0 {
+        let w = 6 + ((u16::from(g1_l) + u16::from(g2_l)) << 2);
+        let f = 0x20 | (u16::from(g1_l | g2_l) << 2);
+        cands[0] = l;
+        wf[0] = (w << 6) | f;
+        1
+    } else {
+        0
+    };
+    if b >= 0 {
+        let w = 6 + ((u16::from(g1_b) + u16::from(g3_b)) << 2);
+        let f = 0x10 | (u16::from(g1_b | g3_b) << 2);
+        add_candidate(&mut cands, &mut wf, &mut nc, b, (w << 6) | f);
     }
-    for k in 0..nc {
-        let c = cands[k];
-        if c == g1 {
-            weights[k] += 4;
+    if d >= 0 {
+        let w = 5 + ((u16::from(g2_d) + u16::from(g3_d)) << 2);
+        let f = 0x08 | (u16::from(g2_d | g3_d) << 2);
+        add_candidate(&mut cands, &mut wf, &mut nc, d, (w << 6) | f);
+    }
+    if dr >= 0 {
+        add_candidate(&mut cands, &mut wf, &mut nc, dr, (2 << 6) | 0x02);
+    }
+    if df >= 0 {
+        add_candidate(&mut cands, &mut wf, &mut nc, df, (2 << 6) | 0x02);
+    }
+    if ab_loc >= 0 {
+        add_candidate(&mut cands, &mut wf, &mut nc, ab_loc, (3 << 6) | 0x01);
+    }
+    let s6 = sub << 6;
+    if nc == 2 {
+        if (wf[0] >> 6) < (wf[1] >> 6) {
+            cands.swap(0, 1);
+            wf.swap(0, 1);
         }
-        if c == g2 {
-            weights[k] += 4;
+        if target == cands[0] {
+            enc.encode_bit0(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+            *prev_lit = 0;
+            return;
         }
-        if c == g3 {
-            weights[k] += 4;
+        enc.encode_bit1(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+        if target == cands[1] {
+            enc.encode_bit0(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
+            *prev_lit = 0;
+            return;
         }
+        enc.encode_bit1(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
+        *row_slot |= x_bit;
+        models.encode_lit(
+            enc,
+            escapes,
+            mtf,
+            cands[0] as u16,
+            cands[1] as u16,
+            u16::MAX,
+            u16::MAX,
+            u16::MAX,
+            2,
+            target_u16,
+            *prev_lit,
+        );
+        *prev_lit = 1;
+        return;
+    }
+    if nc == 1 {
+        if target == cands[0] {
+            enc.encode_bit0(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+        *row_slot |= x_bit;
+        models.encode_lit(
+            enc,
+            escapes,
+            mtf,
+            cands[0] as u16,
+            u16::MAX,
+            u16::MAX,
+            u16::MAX,
+            u16::MAX,
+            1,
+            target_u16,
+            *prev_lit,
+        );
+        *prev_lit = 1;
+        return;
     }
     for k in 1..nc {
         let cv = cands[k];
-        let wv = weights[k];
+        let wfv = wf[k];
+        let wv = wfv >> 6;
         let mut j = k;
-        while j > 0 && weights[j - 1] < wv {
+        while j > 0 && (wf[j - 1] >> 6) < wv {
             cands[j] = cands[j - 1];
-            weights[j] = weights[j - 1];
+            wf[j] = wf[j - 1];
             j -= 1;
         }
         cands[j] = cv;
-        weights[j] = wv;
+        wf[j] = wfv;
     }
-
-    let mut matched = false;
-    for (ci, &c) in cands[..nc].iter().enumerate() {
-        let in_l = usize::from(c == l);
-        let in_b = usize::from(c == b);
-        let in_d = usize::from(c == d);
-        let grad = usize::from(c == g1 || c == g2 || c == g3);
-        let ahead = usize::from(c == dr || c == df);
-        let ab = usize::from(c == ab_loc);
-        let prob = match ci {
-            0 => {
-                &mut models.c0[(sub << 6)
-                    | (in_l << 5)
-                    | (in_b << 4)
-                    | (in_d << 3)
-                    | (grad << 2)
-                    | (ahead << 1)
-                    | ab]
-            }
-            1 => {
-                &mut models.c1[(sub << 6)
-                    | (in_l << 5)
-                    | (in_b << 4)
-                    | (in_d << 3)
-                    | (grad << 2)
-                    | (ahead << 1)
-                    | ab]
-            }
-            2 => {
-                &mut models.c2[(sub << 5)
-                    | (in_l << 4)
-                    | (in_b << 3)
-                    | (in_d << 2)
-                    | ((grad | ahead) << 1)
-                    | ab]
-            }
-            3 => {
-                &mut models.c3[(sub << 5)
-                    | (in_l << 4)
-                    | (in_b << 3)
-                    | (in_d << 2)
-                    | ((grad | ahead) << 1)
-                    | ab]
-            }
-            _ => {
-                &mut models.c4
-                    [(sub << 4) | ((in_l | in_b | in_d) << 3) | (grad << 2) | (ahead << 1) | ab]
-            }
-        };
-        if target == c {
-            enc.encode_bit0(prob);
-            matched = true;
-            break;
+    if nc > 0 {
+        if target == cands[0] {
+            enc.encode_bit0(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+            *prev_lit = 0;
+            return;
         }
-        enc.encode_bit1(prob);
+        enc.encode_bit1(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
     }
-    if matched {
-        *prev_lit = 0;
-    } else {
-        is_lit[i] = 1;
-        models.encode_lit(enc, escapes, mtf, &cands[..nc], target_u16, *prev_lit);
-        *prev_lit = 1;
-    }
-}
-
-#[inline]
-const fn lookup_above(
-    d: i16,
-    sec_dict_ids: &[usize],
-    above_of: &[i16],
-    dict_to_local: &[i16],
-) -> i16 {
-    if d >= 0 {
-        let ab_d = above_of[sec_dict_ids[d as usize]];
-        if ab_d >= 0 && (ab_d as usize) < dict_to_local.len() {
-            return dict_to_local[ab_d as usize];
+    if nc > 1 {
+        if target == cands[1] {
+            enc.encode_bit0(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
+            *prev_lit = 0;
+            return;
         }
+        enc.encode_bit1(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
     }
-    -1
+    if nc > 2 {
+        let f = usize::from(wf[2] & 0x3F);
+        let idx = (sub << 5) | ((f & 0x38) >> 1) | (usize::from((f & 0x06) != 0) << 1) | (f & 1);
+        if target == cands[2] {
+            enc.encode_bit0(&mut models.c2[idx]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c2[idx]);
+    }
+    if nc > 3 {
+        let f = usize::from(wf[3] & 0x3F);
+        let idx = (sub << 5) | ((f & 0x38) >> 1) | (usize::from((f & 0x06) != 0) << 1) | (f & 1);
+        if target == cands[3] {
+            enc.encode_bit0(&mut models.c3[idx]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c3[idx]);
+    }
+    if nc > 4 {
+        let f = usize::from(wf[4] & 0x3F);
+        let idx = (sub << 4) | (usize::from((f & 0x38) != 0) << 3) | (f & 0x07);
+        if target == cands[4] {
+            enc.encode_bit0(&mut models.c4[idx]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c4[idx]);
+    }
+    *row_slot |= x_bit;
+    models.encode_lit(
+        enc,
+        escapes,
+        mtf,
+        if nc > 0 { cands[0] as u16 } else { u16::MAX },
+        if nc > 1 { cands[1] as u16 } else { u16::MAX },
+        if nc > 2 { cands[2] as u16 } else { u16::MAX },
+        if nc > 3 { cands[3] as u16 } else { u16::MAX },
+        if nc > 4 { cands[4] as u16 } else { u16::MAX },
+        nc,
+        target_u16,
+        *prev_lit,
+    );
+    *prev_lit = 1;
 }
-
 #[inline]
 #[expect(clippy::too_many_arguments)]
 fn encode_block_voxel_general(
@@ -664,11 +768,10 @@ fn encode_block_voxel_general(
     x: usize,
     z: usize,
     target_u16: u16,
-    sec_dict_ids: &[usize],
-    above_of: &mut [i16],
-    dict_to_local: &[i16],
-    grid: &mut [i16; 4352],
-    is_lit: &mut [u8; 4352],
+    grid: &[i16; 4352],
+    lit_rows: &mut [u16; 272],
+    local_above: &mut [i16; 256],
+    dirty: &mut [bool; 256],
     run: &mut u32,
     prev_lit: &mut usize,
     models: &mut V5BlockModels,
@@ -676,54 +779,83 @@ fn encode_block_voxel_general(
     escapes: &mut Vec<u8>,
     mtf: &mut [u16],
 ) {
+    let row = i >> 4;
     let l = if x > 0 { grid[i - 1] } else { -1 };
     let b = if z > 0 { grid[i - 16] } else { -1 };
     let d = grid[i - 256];
     let target = target_u16 as i16;
-
-    if l >= 0 && l == b && l == d && target == l {
-        let sub = usize::from(is_lit[i - 1] | (is_lit[i - 16] << 1) | (is_lit[i - 256] << 2));
-        let dr = if x < 15 { grid[i - 255] } else { -1 };
-        let df = if z < 15 { grid[i - 240] } else { -1 };
-        let ctx = sub | (run_bucket(*run) << 3) | (usize::from(dr == l && df == l) << 5);
-        enc.encode_bit0(&mut models.ae[ctx]);
-        *run += 1;
-        grid[i] = target;
-        *prev_lit = 0;
-        return;
-    }
-
-    let pl = if x > 0 { is_lit[i - 1] } else { 0 };
-    let pz = if z > 0 { is_lit[i - 16] } else { 0 };
-    let sub = usize::from(pl | (pz << 1) | (is_lit[i - 256] << 2));
+    let pl = if x > 0 {
+        usize::from((lit_rows[row] >> (x - 1)) & 1)
+    } else {
+        0
+    };
+    let pz = if z > 0 {
+        usize::from((lit_rows[row - 1] >> x) & 1)
+    } else {
+        0
+    };
+    let pd = usize::from((lit_rows[row - 16] >> x) & 1);
+    let sub = pl | (pz << 1) | (pd << 2);
     let dr = if x < 15 { grid[i - 255] } else { -1 };
     let df = if z < 15 { grid[i - 240] } else { -1 };
-    let ab_loc = lookup_above(d, sec_dict_ids, above_of, dict_to_local);
-
     if l >= 0 && l == b && l == d {
         let ctx = sub | (run_bucket(*run) << 3) | (usize::from(dr == l && df == l) << 5);
+        if target == l {
+            enc.encode_bit0(&mut models.ae[ctx]);
+            *run += 1;
+            *prev_lit = 0;
+            return;
+        }
         enc.encode_bit1(&mut models.ae[ctx]);
         *run = 0;
+        let ab_loc = local_above[d as usize];
         encode_ae_miss(
-            i, l, dr, df, ab_loc, sub, target_u16, is_lit, prev_lit, models, enc, escapes, mtf,
+            &mut lit_rows[row],
+            1u16 << x,
+            l,
+            dr,
+            df,
+            ab_loc,
+            sub,
+            target_u16,
+            prev_lit,
+            models,
+            enc,
+            escapes,
+            mtf,
         );
     } else {
         *run = 0;
+        let ab_loc = if d >= 0 { local_above[d as usize] } else { -1 };
         let hl = if x > 0 && z > 0 { grid[i - 17] } else { -1 };
         let vw = if x > 0 { grid[i - 257] } else { -1 };
         let vf = if z > 0 { grid[i - 272] } else { -1 };
         encode_non_uniform_voxel(
-            i, l, b, d, dr, df, hl, vw, vf, ab_loc, sub, target_u16, is_lit, prev_lit, models, enc,
-            escapes, mtf,
+            &mut lit_rows[row],
+            1u16 << x,
+            l,
+            b,
+            d,
+            dr,
+            df,
+            hl,
+            vw,
+            vf,
+            ab_loc,
+            sub,
+            target_u16,
+            prev_lit,
+            models,
+            enc,
+            escapes,
+            mtf,
         );
     }
-
-    grid[i] = target;
     if d >= 0 && target != d {
-        above_of[sec_dict_ids[d as usize]] = sec_dict_ids[target as usize] as i16;
+        local_above[d as usize] = target;
+        dirty[d as usize] = true;
     }
 }
-
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn encode_block_section_v5(
     vals: &[u16; 4096],
@@ -732,19 +864,26 @@ fn encode_block_section_v5(
     above_of: &mut [i16],
     dict_to_local: &mut [i16],
     grid: &mut [i16; 4352],
-    is_lit: &mut [u8; 4352],
+    lit_rows: &mut [u16; 272],
     models: &mut V5BlockModels,
     enc: &mut BinRangeEncoder,
     escapes: &mut Vec<u8>,
     mtf: &mut Vec<u16>,
 ) {
+    let pal_len = sec_dict_ids.len();
     mtf.clear();
-    mtf.extend(0..sec_dict_ids.len() as u16);
-
+    mtf.extend(0..pal_len as u16);
     for (loc, &d_idx) in sec_dict_ids.iter().enumerate() {
         dict_to_local[d_idx] = loc as i16;
     }
-
+    let mut local_above = [-1i16; 256];
+    let mut dirty = [false; 256];
+    for (loc, &d_idx) in sec_dict_ids.iter().enumerate() {
+        let ab = above_of[d_idx];
+        if ab >= 0 && (ab as usize) < dict_to_local.len() {
+            local_above[loc] = dict_to_local[ab as usize];
+        }
+    }
     for xz in 0..256 {
         let pt = prev_top[xz];
         grid[xz] = if pt >= 0 && (pt as usize) < dict_to_local.len() {
@@ -753,10 +892,12 @@ fn encode_block_section_v5(
             -1
         };
     }
-    is_lit.fill(0);
+    for (dst, &src) in grid[256..4352].iter_mut().zip(vals.iter()) {
+        *dst = src as i16;
+    }
+    lit_rows.fill(0);
     let mut run = 0u32;
     let mut prev_lit = 0usize;
-
     for z in 0..16usize {
         for x in 0..16usize {
             let idx = (z << 4) | x;
@@ -765,11 +906,10 @@ fn encode_block_section_v5(
                 x,
                 z,
                 vals[idx],
-                sec_dict_ids,
-                above_of,
-                dict_to_local,
                 grid,
-                is_lit,
+                lit_rows,
+                &mut local_above,
+                &mut dirty,
                 &mut run,
                 &mut prev_lit,
                 models,
@@ -779,7 +919,6 @@ fn encode_block_section_v5(
             );
         }
     }
-
     for y in 1..16usize {
         let y_off = y << 8;
         for x in 0..16usize {
@@ -789,11 +928,10 @@ fn encode_block_section_v5(
                 x,
                 0,
                 vals[idx],
-                sec_dict_ids,
-                above_of,
-                dict_to_local,
                 grid,
-                is_lit,
+                lit_rows,
+                &mut local_above,
+                &mut dirty,
                 &mut run,
                 &mut prev_lit,
                 models,
@@ -804,16 +942,16 @@ fn encode_block_section_v5(
         }
         for z in 1..15usize {
             let row_idx = y_off | (z << 4);
+            let row = (row_idx + 256) >> 4;
             encode_block_voxel_general(
                 row_idx + 256,
                 0,
                 z,
                 vals[row_idx],
-                sec_dict_ids,
-                above_of,
-                dict_to_local,
                 grid,
-                is_lit,
+                lit_rows,
+                &mut local_above,
+                &mut dirty,
                 &mut run,
                 &mut prev_lit,
                 models,
@@ -821,86 +959,106 @@ fn encode_block_section_v5(
                 escapes,
                 mtf,
             );
-            for x in 1..15usize {
-                let idx = row_idx | x;
-                let i = idx + 256;
-                let target_u16 = vals[idx];
-                let target = target_u16 as i16;
-                let l = grid[i - 1];
-                let b = grid[i - 16];
-                let d = grid[i - 256];
-                let sub =
-                    usize::from(is_lit[i - 1] | (is_lit[i - 16] << 1) | (is_lit[i - 256] << 2));
-                let dr = grid[i - 255];
-                let df = grid[i - 240];
-                if l == b && l == d {
-                    let ctx = sub | (run_bucket(run) << 3) | (usize::from(dr == l && df == l) << 5);
-                    if target == l {
-                        enc.encode_bit0(&mut models.ae[ctx]);
-                        run += 1;
-                        grid[i] = l;
-                        prev_lit = 0;
-                        continue;
-                    }
-                    enc.encode_bit1(&mut models.ae[ctx]);
-                    run = 0;
-                    let ab_loc = lookup_above(d, sec_dict_ids, above_of, dict_to_local);
-                    encode_ae_miss(
-                        i,
-                        l,
-                        dr,
-                        df,
-                        ab_loc,
-                        sub,
-                        target_u16,
-                        is_lit,
-                        &mut prev_lit,
-                        models,
-                        enc,
-                        escapes,
-                        mtf,
-                    );
-                    grid[i] = target;
-                    above_of[sec_dict_ids[d as usize]] = sec_dict_ids[target as usize] as i16;
-                } else {
-                    run = 0;
-                    let ab_loc = lookup_above(d, sec_dict_ids, above_of, dict_to_local);
-                    encode_non_uniform_voxel(
-                        i,
-                        l,
-                        b,
-                        d,
-                        dr,
-                        df,
-                        grid[i - 17],
-                        grid[i - 257],
-                        grid[i - 272],
-                        ab_loc,
-                        sub,
-                        target_u16,
-                        is_lit,
-                        &mut prev_lit,
-                        models,
-                        enc,
-                        escapes,
-                        mtf,
-                    );
-                    grid[i] = target;
-                    if target != d {
-                        above_of[sec_dict_ids[d as usize]] = sec_dict_ids[target as usize] as i16;
+            let v0 = vals[row_idx];
+            if (lit_rows[row] | lit_rows[row - 1] | lit_rows[row - 16]) == 0
+                && row_all_eq_u16(&vals[row_idx..row_idx + 16], v0)
+                && row_all_eq_u16(&vals[row_idx - 16..row_idx], v0)
+                && row_all_eq_u16(&vals[row_idx - 256..row_idx - 240], v0)
+                && row_all_eq_u16(&vals[row_idx - 240..row_idx - 224], v0)
+            {
+                let mut r = run;
+                for _ in 1..15usize {
+                    enc.encode_bit0(&mut models.ae[(run_bucket(r) << 3) | 32]);
+                    r += 1;
+                }
+                run = r;
+                prev_lit = 0;
+            } else {
+                let mut cur_r = lit_rows[row];
+                let back_r = lit_rows[row - 1];
+                let down_r = lit_rows[row - 16];
+                for x in 1..15usize {
+                    let idx = row_idx | x;
+                    let i = idx + 256;
+                    let target_u16 = vals[idx];
+                    let target = target_u16 as i16;
+                    let l = grid[i - 1];
+                    let b = grid[i - 16];
+                    let d = grid[i - 256];
+                    let sub = usize::from((cur_r >> (x - 1)) & 1)
+                        | (usize::from((back_r >> x) & 1) << 1)
+                        | (usize::from((down_r >> x) & 1) << 2);
+                    let dr = grid[i - 255];
+                    let df = grid[i - 240];
+                    if l == b && l == d {
+                        let ctx =
+                            sub | (run_bucket(run) << 3) | (usize::from(dr == l && df == l) << 5);
+                        if target == l {
+                            enc.encode_bit0(&mut models.ae[ctx]);
+                            run += 1;
+                            prev_lit = 0;
+                            continue;
+                        }
+                        enc.encode_bit1(&mut models.ae[ctx]);
+                        run = 0;
+                        let ab_loc = local_above[d as usize];
+                        encode_ae_miss(
+                            &mut cur_r,
+                            1u16 << x,
+                            l,
+                            dr,
+                            df,
+                            ab_loc,
+                            sub,
+                            target_u16,
+                            &mut prev_lit,
+                            models,
+                            enc,
+                            escapes,
+                            mtf,
+                        );
+                        local_above[d as usize] = target;
+                        dirty[d as usize] = true;
+                    } else {
+                        run = 0;
+                        let ab_loc = local_above[d as usize];
+                        encode_non_uniform_voxel(
+                            &mut cur_r,
+                            1u16 << x,
+                            l,
+                            b,
+                            d,
+                            dr,
+                            df,
+                            grid[i - 17],
+                            grid[i - 257],
+                            grid[i - 272],
+                            ab_loc,
+                            sub,
+                            target_u16,
+                            &mut prev_lit,
+                            models,
+                            enc,
+                            escapes,
+                            mtf,
+                        );
+                        if target != d {
+                            local_above[d as usize] = target;
+                            dirty[d as usize] = true;
+                        }
                     }
                 }
+                lit_rows[row] = cur_r;
             }
             encode_block_voxel_general(
                 (row_idx | 15) + 256,
                 15,
                 z,
                 vals[row_idx | 15],
-                sec_dict_ids,
-                above_of,
-                dict_to_local,
                 grid,
-                is_lit,
+                lit_rows,
+                &mut local_above,
+                &mut dirty,
                 &mut run,
                 &mut prev_lit,
                 models,
@@ -916,11 +1074,10 @@ fn encode_block_section_v5(
                 x,
                 15,
                 vals[idx],
-                sec_dict_ids,
-                above_of,
-                dict_to_local,
                 grid,
-                is_lit,
+                lit_rows,
+                &mut local_above,
+                &mut dirty,
                 &mut run,
                 &mut prev_lit,
                 models,
@@ -930,7 +1087,11 @@ fn encode_block_section_v5(
             );
         }
     }
-
+    for (loc, &is_dirty) in dirty.iter().enumerate().take(pal_len) {
+        if is_dirty {
+            above_of[sec_dict_ids[loc]] = sec_dict_ids[local_above[loc] as usize] as i16;
+        }
+    }
     for (xz, slot) in prev_top.iter_mut().enumerate() {
         *slot = sec_dict_ids[grid[256 + 3840 + xz] as usize] as i16;
     }
@@ -1324,7 +1485,7 @@ struct V5Scratch {
     cur_bucket: Vec<u32>,
     vals: Box<[u16; 4096]>,
     grid: Box<[i16; 4352]>,
-    is_lit: Box<[u8; 4352]>,
+    lit_rows: [u16; 272],
     nibs: Box<[u8; 4096]>,
     res: Box<[u8; 4096]>,
 }
@@ -1357,7 +1518,7 @@ impl V5Scratch {
             cur_bucket: Vec::new(),
             vals: Box::new([0u16; 4096]),
             grid: Box::new([-1i16; 4352]),
-            is_lit: Box::new([0u8; 4352]),
+            lit_rows: [0u16; 272],
             nibs: Box::new([0u8; 4096]),
             res: Box::new([0u8; 4096]),
         }
@@ -1516,7 +1677,7 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                                     &mut s.above_of,
                                     &mut s.dict_to_local,
                                     &mut s.grid,
-                                    &mut s.is_lit,
+                                    &mut s.lit_rows,
                                     &mut s.block_models,
                                     &mut s.enc,
                                     &mut s.literal_escapes,
