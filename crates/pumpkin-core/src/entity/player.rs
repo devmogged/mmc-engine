@@ -732,6 +732,7 @@ struct ReadyChunkBatch {
     retries: u8,
 }
 
+#[expect(clippy::too_many_arguments)]
 fn spawn_chunk_batch_encode(
     player: &Player,
     server: &Server,
@@ -739,6 +740,7 @@ fn spawn_chunk_batch_encode(
     batch: crate::net::chunk_sender::PreparedBatch,
     cancelled: Vec<Vector2<i32>>,
     compact: bool,
+    compact_v5: bool,
     retries: u8,
 ) {
     let ready_slot = Arc::clone(&player.ready_chunk_batch);
@@ -757,7 +759,9 @@ fn spawn_chunk_batch_encode(
             .map(|c| c.chunk.revision.load(Ordering::Acquire))
             .collect();
         let encoded = if compact {
-            ReadyEncodedBatch::Compact(crate::net::ChunkSender::encode_batch_compact(&batch))
+            ReadyEncodedBatch::Compact(crate::net::ChunkSender::encode_batch_compact(
+                &batch, compact_v5,
+            ))
         } else {
             let mut local_cache = rustc_hash::FxHashMap::default();
             ReadyEncodedBatch::Standard(crate::net::ChunkSender::encode_batch(
@@ -3992,6 +3996,13 @@ impl Player {
                 && current_epoch == ready.batch.epoch_snapshot
                 && !self.chunk_batch_encoding.swap(true, Ordering::AcqRel)
             {
+                let compact_v5 = matches!(
+                    self.client.as_ref(),
+                    ClientPlatform::Java(jc)
+                        if jc.extension_flags
+                            & crate::net::java::compact_chunk_v5::CAPABILITY_V5
+                            != 0
+                );
                 spawn_chunk_batch_encode(
                     self,
                     server,
@@ -3999,6 +4010,7 @@ impl Player {
                     ready.batch,
                     Vec::new(),
                     compact,
+                    compact_v5,
                     ready.retries + 1,
                 );
             } else {
@@ -4083,9 +4095,13 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let compact = java_client.extension_flags
-                        & crate::net::java::compact_chunk::CAPABILITY
+                    let compact_v5 = java_client.extension_flags
+                        & crate::net::java::compact_chunk_v5::CAPABILITY_V5
                         != 0;
+                    let compact = compact_v5
+                        || (java_client.extension_flags
+                            & crate::net::java::compact_chunk::CAPABILITY
+                            != 0);
                     if batch.chunks.is_empty() {
                         if !cancelled.is_empty()
                             && let Ok(mut sender) = self.chunk_sender.try_lock()
@@ -4094,7 +4110,9 @@ impl Player {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                         }
                     } else if !self.chunk_batch_encoding.swap(true, Ordering::AcqRel) {
-                        spawn_chunk_batch_encode(self, server, world, batch, cancelled, compact, 0);
+                        spawn_chunk_batch_encode(
+                            self, server, world, batch, cancelled, compact, compact_v5, 0,
+                        );
                     }
                 }
                 ClientPlatform::Bedrock(bedrock) => {

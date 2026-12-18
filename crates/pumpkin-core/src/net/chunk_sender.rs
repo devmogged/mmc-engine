@@ -615,18 +615,26 @@ impl ChunkSender {
     }
 
     #[must_use]
-    pub fn encode_batch_compact(batch: &PreparedBatch) -> Option<EncodedCompactBatch> {
+    pub fn encode_batch_compact(batch: &PreparedBatch, v5: bool) -> Option<EncodedCompactBatch> {
         if batch.chunks.is_empty() {
             return None;
         }
         let chunk_refs: Vec<&ChunkData> = batch.chunks.iter().map(|c| c.chunk.as_ref()).collect();
         let positions: Vec<Vector2<i32>> = batch.chunks.iter().map(|c| c.position).collect();
         let mut logical_shapes = Vec::new();
-        let payload = crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
-            &chunk_refs,
-            CURRENT_MC_VERSION,
-            Some(&mut logical_shapes),
-        )
+        let payload = if v5 {
+            crate::net::java::compact_chunk_v5::serialize_compact_chunk_batch_packet_v5(
+                &chunk_refs,
+                CURRENT_MC_VERSION,
+                Some(&mut logical_shapes),
+            )
+        } else {
+            crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
+                &chunk_refs,
+                CURRENT_MC_VERSION,
+                Some(&mut logical_shapes),
+            )
+        }
         .ok()?;
         Some(EncodedCompactBatch {
             positions,
@@ -673,12 +681,26 @@ impl ChunkSender {
             if kept.is_empty() {
                 return Vec::new();
             }
+            let v5 = matches!(
+                client,
+                ClientPlatform::Java(jc)
+                    if jc.extension_flags & crate::net::java::compact_chunk_v5::CAPABILITY_V5 != 0
+            );
             let mut shapes = Vec::new();
-            let Ok(payload) = crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
-                &kept,
-                CURRENT_MC_VERSION,
-                Some(&mut shapes),
-            ) else {
+            let res = if v5 {
+                crate::net::java::compact_chunk_v5::serialize_compact_chunk_batch_packet_v5(
+                    &kept,
+                    CURRENT_MC_VERSION,
+                    Some(&mut shapes),
+                )
+            } else {
+                crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
+                    &kept,
+                    CURRENT_MC_VERSION,
+                    Some(&mut shapes),
+                )
+            };
+            let Ok(payload) = res else {
                 return Vec::new();
             };
             reencoded = EncodedCompactBatch {
