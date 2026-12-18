@@ -1,9 +1,11 @@
 //! Compact negotiated chunk-and-light wire encoding (`moddedmc:compact_chunk`, v5).
 //!
-//! Keeps the exact v4 chunk/light framing (shared batch block-state dictionary,
+//! Keeps the v4 chunk/light framing (shared batch block-state dictionary,
 //! zero-byte heightmaps, vertical biome deduplication, and deterministic intra-chunk
 //! 6-neighbor BFS light prediction) and replaces the multi-symbol range coder with
 //! a compact L1-resident 12-bit adaptive binary range coder (`shift = 4`).
+
+use std::cell::RefCell;
 
 use pumpkin_data::BlockStateId;
 use pumpkin_nbt::compound::NbtCompound;
@@ -30,11 +32,22 @@ const VERSION: u8 = 5;
 const BIOME_REPEAT_TAG: u8 = 0xFF;
 
 #[inline]
-const fn update_prob(prob: &mut u16, bit: u32) {
-    if bit == 0 {
-        *prob += (4096 - *prob) >> 4;
-    } else {
-        *prob -= *prob >> 4;
+const fn run_bucket(run: u32) -> usize {
+    match run {
+        0 => 0,
+        1 => 1,
+        2..=7 => 2,
+        _ => 3,
+    }
+}
+
+#[inline]
+const fn zrun_bucket(zrun: u32) -> usize {
+    match zrun {
+        0 => 0,
+        1..=3 => 1,
+        4..=15 => 2,
+        _ => 3,
     }
 }
 
@@ -57,6 +70,26 @@ impl BinRangeEncoder {
         }
     }
 
+    fn reset(&mut self) {
+        self.low = 0;
+        self.range = u32::MAX;
+        self.cache = 0;
+        self.cache_size = 1;
+        self.out.clear();
+        if self.out.capacity() > 256 * 1024 {
+            self.out.shrink_to(64 * 1024);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn renorm(&mut self) {
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+    }
+
     fn shift_low(&mut self) {
         let carry = (self.low >> 32) as u8;
         if carry != 0 || (self.low as u32) < 0xFF00_0000 {
@@ -76,39 +109,60 @@ impl BinRangeEncoder {
     }
 
     #[inline]
-    fn encode_bit(&mut self, prob: &mut u16, bit: u32) {
-        let bound = (self.range >> 12) * u32::from(*prob);
-        if bit == 0 {
-            self.range = bound;
-        } else {
-            self.low += u64::from(bound);
-            self.range -= bound;
+    fn encode_bit0(&mut self, prob: &mut u16) {
+        let p = u32::from(*prob);
+        self.range = (self.range >> 12) * p;
+        *prob = (p + ((4096 - p) >> 4)) as u16;
+        if self.range < 0x0100_0000 {
+            self.renorm();
         }
-        update_prob(prob, bit);
-        while self.range < 0x0100_0000 {
-            self.range <<= 8;
-            self.shift_low();
+    }
+
+    #[inline]
+    fn encode_bit1(&mut self, prob: &mut u16) {
+        let p = u32::from(*prob);
+        let bound = (self.range >> 12) * p;
+        self.low += u64::from(bound);
+        self.range -= bound;
+        *prob = (p - (p >> 4)) as u16;
+        if self.range < 0x0100_0000 {
+            self.renorm();
+        }
+    }
+
+    #[inline]
+    fn encode_bit(&mut self, prob: &mut u16, bit: u32) {
+        if bit == 0 {
+            self.encode_bit0(prob);
+        } else {
+            self.encode_bit1(prob);
         }
     }
 
     #[inline]
     fn encode_tree4(&mut self, probs: &mut [u16; 16], val: u8) {
-        let mut node = 1usize;
-        for shift in (0..4).rev() {
-            let bit = u32::from((val >> shift) & 1);
-            self.encode_bit(&mut probs[node], bit);
-            node = (node << 1) | (bit as usize);
-        }
+        let b3 = u32::from((val >> 3) & 1);
+        self.encode_bit(&mut probs[1], b3);
+        let n1 = 2 | (b3 as usize);
+        let b2 = u32::from((val >> 2) & 1);
+        self.encode_bit(&mut probs[n1], b2);
+        let n2 = (n1 << 1) | (b2 as usize);
+        let b1 = u32::from((val >> 1) & 1);
+        self.encode_bit(&mut probs[n2], b1);
+        let n3 = (n2 << 1) | (b1 as usize);
+        let b0 = u32::from(val & 1);
+        self.encode_bit(&mut probs[n3], b0);
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish_slice(&mut self) -> &[u8] {
         for _ in 0..5 {
             self.shift_low();
         }
-        if !self.out.is_empty() {
-            self.out.remove(0);
+        if self.out.is_empty() {
+            &[]
+        } else {
+            &self.out[1..]
         }
-        self.out
     }
 }
 
@@ -139,6 +193,19 @@ impl V5BlockModels {
             lb: [[2048; 16]; 8],
             le: [2048; 8],
         }
+    }
+
+    fn reset(&mut self) {
+        self.ae.fill(3584);
+        self.c0.fill(2048);
+        self.c1.fill(2048);
+        self.c2.fill(2048);
+        self.c3.fill(2048);
+        self.c4.fill(2048);
+        self.aec.fill(2048);
+        self.lu = [[2048; 4]; 8];
+        self.lb = [[2048; 16]; 8];
+        self.le.fill(2048);
     }
 
     #[inline]
@@ -177,10 +244,10 @@ impl V5BlockModels {
                 return;
             }
             if adj_rank == u {
-                enc.encode_bit(prob, 0);
+                enc.encode_bit0(prob);
                 return;
             }
-            enc.encode_bit(prob, 1);
+            enc.encode_bit1(prob);
         }
         let tail_rem = rem - 3;
         let tail_val = adj_rank - 3;
@@ -190,13 +257,22 @@ impl V5BlockModels {
         if tail_rem <= 16 {
             enc.encode_tree4(&mut self.lb[lctx], tail_val as u8);
         } else if tail_val < 16 {
-            enc.encode_bit(&mut self.le[lctx], 0);
+            enc.encode_bit0(&mut self.le[lctx]);
             enc.encode_tree4(&mut self.lb[lctx], tail_val as u8);
         } else {
-            enc.encode_bit(&mut self.le[lctx], 1);
+            enc.encode_bit1(&mut self.le[lctx]);
             escapes.push(adj_rank as u8);
         }
     }
+}
+
+#[inline]
+fn row_is_zero(row: &[u8]) -> bool {
+    let arr: [u8; 16] = match row.try_into() {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    u128::from_ne_bytes(arr) == 0
 }
 
 struct V5LightModels {
@@ -218,57 +294,92 @@ impl V5LightModels {
         }
     }
 
+    fn reset(&mut self) {
+        self.res_zero.fill(3800);
+        self.res_match.fill(2048);
+        self.res_tree = [[2048; 16]; 4];
+        self.nib_zero.fill(3800);
+        self.nib_tree = [[2048; 16]; 4];
+    }
+
     fn encode_residual(&mut self, res: &[u8; 4096], sky: bool, enc: &mut BinRangeEncoder) {
         let sb = usize::from(sky);
+        let sb_shift = sb << 5;
         let mut zrun = 0u32;
-        for step in 0..4096 {
-            let y_scan = step >> 8;
+        for y_scan in 0..16usize {
             let y = if sky { 15 - y_scan } else { y_scan };
-            let z = (step >> 4) & 15;
-            let x = step & 15;
-            let i = (y << 8) | (z << 4) | x;
-            let l = if x > 0 { res[i - 1] } else { 0 };
-            let b = if z > 0 { res[i - 16] } else { 0 };
-            let d = if y_scan > 0 {
-                res[if sky { i + 256 } else { i - 256 }]
+            let y_base = y << 8;
+            let d_y_base = if sky {
+                (y + 1) << 8
             } else {
-                0
+                (y.wrapping_sub(1)) << 8
             };
-            let pnz = usize::from((l | b | d) != 0);
-            let cnt_nz = usize::from(l != 0) + usize::from(b != 0) + usize::from(d != 0);
-            let border = usize::from(x == 0 || x == 15 || z == 0 || z == 15);
-            let rb = match zrun {
-                0 => 0,
-                1..=3 => 1,
-                4..=15 => 2,
-                _ => 3,
-            };
-            let zctx = (sb << 5) | (cnt_nz.min(3) << 3) | (border << 2) | rb;
-            let v = res[i] & 0xF;
-            if v == 0 {
-                enc.encode_bit(&mut self.res_zero[zctx], 0);
-                zrun += 1;
-            } else {
-                enc.encode_bit(&mut self.res_zero[zctx], 1);
-                zrun = 0;
-                let nbr = if d != 0 && (d == l || d == b) {
-                    d
-                } else if l != 0 {
-                    l
-                } else if d != 0 {
-                    d
-                } else {
-                    b
-                };
-                if nbr != 0 {
-                    let mctx = (sb << 1) | usize::from(cnt_nz >= 2);
-                    if v == nbr {
-                        enc.encode_bit(&mut self.res_match[mctx], 0);
-                        continue;
+            for z in 0..16usize {
+                let row_off = y_base | (z << 4);
+                let border_z = usize::from(z == 0 || z == 15);
+                let cur_zero = row_is_zero(&res[row_off..row_off + 16]);
+                let b_zero = z == 0 || row_is_zero(&res[row_off - 16..row_off]);
+                let d_zero = y_scan == 0
+                    || row_is_zero(&res[(d_y_base | (z << 4))..(d_y_base | (z << 4)) + 16]);
+
+                if cur_zero && b_zero && d_zero {
+                    if zrun >= 16 {
+                        enc.encode_bit0(&mut self.res_zero[sb_shift | 4 | 3]);
+                        let mid_prob = &mut self.res_zero[sb_shift | (border_z << 2) | 3];
+                        for _ in 0..14 {
+                            enc.encode_bit0(mid_prob);
+                        }
+                        enc.encode_bit0(&mut self.res_zero[sb_shift | 4 | 3]);
+                        zrun += 16;
+                    } else {
+                        for x in 0..16usize {
+                            let border = border_z | usize::from(x == 0 || x == 15);
+                            let rb = zrun_bucket(zrun);
+                            enc.encode_bit0(&mut self.res_zero[sb_shift | (border << 2) | rb]);
+                            zrun += 1;
+                        }
                     }
-                    enc.encode_bit(&mut self.res_match[mctx], 1);
+                    continue;
                 }
-                enc.encode_tree4(&mut self.res_tree[(sb << 1) | pnz], v - 1);
+
+                let d_row_off = d_y_base | (z << 4);
+                for x in 0..16usize {
+                    let i = row_off | x;
+                    let l = if x > 0 { res[i - 1] } else { 0 };
+                    let b = if z > 0 { res[i - 16] } else { 0 };
+                    let d = if y_scan > 0 { res[d_row_off | x] } else { 0 };
+                    let cnt_nz = usize::from(l != 0) + usize::from(b != 0) + usize::from(d != 0);
+                    let border = border_z | usize::from(x == 0 || x == 15);
+                    let rb = zrun_bucket(zrun);
+                    let zctx = sb_shift | (cnt_nz << 3) | (border << 2) | rb;
+                    let v = res[i] & 0xF;
+                    if v == 0 {
+                        enc.encode_bit0(&mut self.res_zero[zctx]);
+                        zrun += 1;
+                    } else {
+                        enc.encode_bit1(&mut self.res_zero[zctx]);
+                        zrun = 0;
+                        let pnz = usize::from((l | b | d) != 0);
+                        let nbr = if d != 0 && (d == l || d == b) {
+                            d
+                        } else if l != 0 {
+                            l
+                        } else if d != 0 {
+                            d
+                        } else {
+                            b
+                        };
+                        if nbr != 0 {
+                            let mctx = (sb << 1) | usize::from(cnt_nz >= 2);
+                            if v == nbr {
+                                enc.encode_bit0(&mut self.res_match[mctx]);
+                                continue;
+                            }
+                            enc.encode_bit1(&mut self.res_match[mctx]);
+                        }
+                        enc.encode_tree4(&mut self.res_tree[(sb << 1) | pnz], v - 1);
+                    }
+                }
             }
         }
     }
@@ -312,19 +423,14 @@ impl V5LightModels {
                 l.max(b).max(d).saturating_sub(1)
             };
             let delta = nibs[i].wrapping_sub(pred) & 0xF;
-            let rb = match zrun {
-                0 => 0,
-                1..=3 => 1,
-                4..=15 => 2,
-                _ => 3,
-            };
+            let rb = zrun_bucket(zrun);
             let extreme = usize::from(pred == 0 || pred == 15);
             let zctx = (sb << 4) | (all_eq << 3) | (extreme << 2) | rb;
             if delta == 0 {
-                enc.encode_bit(&mut self.nib_zero[zctx], 0);
+                enc.encode_bit0(&mut self.nib_zero[zctx]);
                 zrun += 1;
             } else {
-                enc.encode_bit(&mut self.nib_zero[zctx], 1);
+                enc.encode_bit1(&mut self.nib_zero[zctx]);
                 enc.encode_tree4(&mut self.nib_tree[(sb << 1) | all_eq], delta - 1);
                 zrun = 0;
             }
@@ -332,239 +438,497 @@ impl V5LightModels {
     }
 }
 
+#[inline]
+#[expect(clippy::too_many_arguments)]
+fn encode_ae_miss(
+    i: usize,
+    l: i16,
+    dr: i16,
+    df: i16,
+    ab_loc: i16,
+    sub: usize,
+    target_u16: u16,
+    is_lit: &mut [u8; 4352],
+    prev_lit: &mut usize,
+    models: &mut V5BlockModels,
+    enc: &mut BinRangeEncoder,
+    escapes: &mut Vec<u8>,
+    mtf: &mut [u16],
+) {
+    let target = target_u16 as i16;
+    let mut extra = [-1i16; 4];
+    let mut ne = 0usize;
+    for cand in [ab_loc, dr, df, mtf[0] as i16] {
+        if cand >= 0 && cand != l && !extra[..ne].contains(&cand) {
+            extra[ne] = cand;
+            ne += 1;
+        }
+    }
+    let mut matched = false;
+    for (ci, &cand) in extra[..ne].iter().enumerate() {
+        let actx = (ci << 4) | (sub << 1) | usize::from(cand == ab_loc);
+        if target == cand {
+            enc.encode_bit0(&mut models.aec[actx]);
+            matched = true;
+            break;
+        }
+        enc.encode_bit1(&mut models.aec[actx]);
+    }
+    if matched {
+        *prev_lit = 0;
+    } else {
+        is_lit[i] = 1;
+        let mut excl = [0i16; 5];
+        excl[0] = l;
+        excl[1..=ne].copy_from_slice(&extra[..ne]);
+        models.encode_lit(enc, escapes, mtf, &excl[..=ne], target_u16, *prev_lit);
+        *prev_lit = 1;
+    }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
+fn encode_non_uniform_voxel(
+    i: usize,
+    l: i16,
+    b: i16,
+    d: i16,
+    dr: i16,
+    df: i16,
+    hl: i16,
+    vw: i16,
+    vf: i16,
+    ab_loc: i16,
+    sub: usize,
+    target_u16: u16,
+    is_lit: &mut [u8; 4352],
+    prev_lit: &mut usize,
+    models: &mut V5BlockModels,
+    enc: &mut BinRangeEncoder,
+    escapes: &mut Vec<u8>,
+    mtf: &mut [u16],
+) {
+    let target = target_u16 as i16;
+    let g1 = if hl >= 0 && hl == l && b >= 0 && b != l {
+        b
+    } else if hl >= 0 && hl == b && l >= 0 && l != b {
+        l
+    } else {
+        -1
+    };
+    let g2 = if vw >= 0 && vw == l && d >= 0 && d != l {
+        d
+    } else if vw >= 0 && vw == d && l >= 0 && l != d {
+        l
+    } else {
+        -1
+    };
+    let g3 = if vf >= 0 && vf == b && d >= 0 && d != b {
+        d
+    } else if vf >= 0 && vf == d && b >= 0 && b != d {
+        b
+    } else {
+        -1
+    };
+
+    let mut cands = [-1i16; 5];
+    let mut weights = [0i32; 5];
+    let mut nc = 0usize;
+    for (v, bw) in [(l, 6), (b, 6), (d, 5), (dr, 2), (df, 2), (ab_loc, 3)] {
+        if v < 0 {
+            continue;
+        }
+        let mut found = false;
+        for k in 0..nc {
+            if cands[k] == v {
+                weights[k] += bw;
+                found = true;
+                break;
+            }
+        }
+        if !found && nc < 5 {
+            cands[nc] = v;
+            weights[nc] = bw;
+            nc += 1;
+        }
+    }
+    for k in 0..nc {
+        let c = cands[k];
+        if c == g1 {
+            weights[k] += 4;
+        }
+        if c == g2 {
+            weights[k] += 4;
+        }
+        if c == g3 {
+            weights[k] += 4;
+        }
+    }
+    for k in 1..nc {
+        let cv = cands[k];
+        let wv = weights[k];
+        let mut j = k;
+        while j > 0 && weights[j - 1] < wv {
+            cands[j] = cands[j - 1];
+            weights[j] = weights[j - 1];
+            j -= 1;
+        }
+        cands[j] = cv;
+        weights[j] = wv;
+    }
+
+    let mut matched = false;
+    for (ci, &c) in cands[..nc].iter().enumerate() {
+        let in_l = usize::from(c == l);
+        let in_b = usize::from(c == b);
+        let in_d = usize::from(c == d);
+        let grad = usize::from(c == g1 || c == g2 || c == g3);
+        let ahead = usize::from(c == dr || c == df);
+        let ab = usize::from(c == ab_loc);
+        let prob = match ci {
+            0 => {
+                &mut models.c0[(sub << 6)
+                    | (in_l << 5)
+                    | (in_b << 4)
+                    | (in_d << 3)
+                    | (grad << 2)
+                    | (ahead << 1)
+                    | ab]
+            }
+            1 => {
+                &mut models.c1[(sub << 6)
+                    | (in_l << 5)
+                    | (in_b << 4)
+                    | (in_d << 3)
+                    | (grad << 2)
+                    | (ahead << 1)
+                    | ab]
+            }
+            2 => {
+                &mut models.c2[(sub << 5)
+                    | (in_l << 4)
+                    | (in_b << 3)
+                    | (in_d << 2)
+                    | ((grad | ahead) << 1)
+                    | ab]
+            }
+            3 => {
+                &mut models.c3[(sub << 5)
+                    | (in_l << 4)
+                    | (in_b << 3)
+                    | (in_d << 2)
+                    | ((grad | ahead) << 1)
+                    | ab]
+            }
+            _ => {
+                &mut models.c4
+                    [(sub << 4) | ((in_l | in_b | in_d) << 3) | (grad << 2) | (ahead << 1) | ab]
+            }
+        };
+        if target == c {
+            enc.encode_bit0(prob);
+            matched = true;
+            break;
+        }
+        enc.encode_bit1(prob);
+    }
+    if matched {
+        *prev_lit = 0;
+    } else {
+        is_lit[i] = 1;
+        models.encode_lit(enc, escapes, mtf, &cands[..nc], target_u16, *prev_lit);
+        *prev_lit = 1;
+    }
+}
+
+#[inline]
+const fn lookup_above(
+    d: i16,
+    sec_dict_ids: &[usize],
+    above_of: &[i16],
+    dict_to_local: &[i16],
+) -> i16 {
+    if d >= 0 {
+        let ab_d = above_of[sec_dict_ids[d as usize]];
+        if ab_d >= 0 && (ab_d as usize) < dict_to_local.len() {
+            return dict_to_local[ab_d as usize];
+        }
+    }
+    -1
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments)]
+fn encode_block_voxel_general(
+    i: usize,
+    x: usize,
+    z: usize,
+    target_u16: u16,
+    sec_dict_ids: &[usize],
+    above_of: &mut [i16],
+    dict_to_local: &[i16],
+    grid: &mut [i16; 4352],
+    is_lit: &mut [u8; 4352],
+    run: &mut u32,
+    prev_lit: &mut usize,
+    models: &mut V5BlockModels,
+    enc: &mut BinRangeEncoder,
+    escapes: &mut Vec<u8>,
+    mtf: &mut [u16],
+) {
+    let l = if x > 0 { grid[i - 1] } else { -1 };
+    let b = if z > 0 { grid[i - 16] } else { -1 };
+    let d = grid[i - 256];
+    let target = target_u16 as i16;
+
+    if l >= 0 && l == b && l == d && target == l {
+        let sub = usize::from(is_lit[i - 1] | (is_lit[i - 16] << 1) | (is_lit[i - 256] << 2));
+        let dr = if x < 15 { grid[i - 255] } else { -1 };
+        let df = if z < 15 { grid[i - 240] } else { -1 };
+        let ctx = sub | (run_bucket(*run) << 3) | (usize::from(dr == l && df == l) << 5);
+        enc.encode_bit0(&mut models.ae[ctx]);
+        *run += 1;
+        grid[i] = target;
+        *prev_lit = 0;
+        return;
+    }
+
+    let pl = if x > 0 { is_lit[i - 1] } else { 0 };
+    let pz = if z > 0 { is_lit[i - 16] } else { 0 };
+    let sub = usize::from(pl | (pz << 1) | (is_lit[i - 256] << 2));
+    let dr = if x < 15 { grid[i - 255] } else { -1 };
+    let df = if z < 15 { grid[i - 240] } else { -1 };
+    let ab_loc = lookup_above(d, sec_dict_ids, above_of, dict_to_local);
+
+    if l >= 0 && l == b && l == d {
+        let ctx = sub | (run_bucket(*run) << 3) | (usize::from(dr == l && df == l) << 5);
+        enc.encode_bit1(&mut models.ae[ctx]);
+        *run = 0;
+        encode_ae_miss(
+            i, l, dr, df, ab_loc, sub, target_u16, is_lit, prev_lit, models, enc, escapes, mtf,
+        );
+    } else {
+        *run = 0;
+        let hl = if x > 0 && z > 0 { grid[i - 17] } else { -1 };
+        let vw = if x > 0 { grid[i - 257] } else { -1 };
+        let vf = if z > 0 { grid[i - 272] } else { -1 };
+        encode_non_uniform_voxel(
+            i, l, b, d, dr, df, hl, vw, vf, ab_loc, sub, target_u16, is_lit, prev_lit, models, enc,
+            escapes, mtf,
+        );
+    }
+
+    grid[i] = target;
+    if d >= 0 && target != d {
+        above_of[sec_dict_ids[d as usize]] = sec_dict_ids[target as usize] as i16;
+    }
+}
+
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn encode_block_section_v5(
-    vals: &[u16],
+    vals: &[u16; 4096],
     sec_dict_ids: &[usize],
     prev_top: &mut [i16; 256],
     above_of: &mut [i16],
     dict_to_local: &mut [i16],
+    grid: &mut [i16; 4352],
+    is_lit: &mut [u8; 4352],
     models: &mut V5BlockModels,
     enc: &mut BinRangeEncoder,
     escapes: &mut Vec<u8>,
     mtf: &mut Vec<u16>,
 ) {
-    let pal_len = sec_dict_ids.len();
     mtf.clear();
-    mtf.extend(0..pal_len as u16);
+    mtf.extend(0..sec_dict_ids.len() as u16);
 
     for (loc, &d_idx) in sec_dict_ids.iter().enumerate() {
         dict_to_local[d_idx] = loc as i16;
     }
 
-    let mut grid = [-1i16; 4352];
     for xz in 0..256 {
         let pt = prev_top[xz];
-        if pt >= 0 && (pt as usize) < dict_to_local.len() {
-            grid[xz] = dict_to_local[pt as usize];
-        }
-    }
-    let mut is_lit = [0u8; 4352];
-    let mut run = 0u32;
-    let mut prev_lit = 0usize;
-
-    for (idx, &target_u16) in vals.iter().enumerate().take(4096) {
-        let i = idx + 256;
-        let x = i & 15;
-        let z = (i >> 4) & 15;
-        let l = if x > 0 { grid[i - 1] } else { -1 };
-        let b = if z > 0 { grid[i - 16] } else { -1 };
-        let d = grid[i - 256];
-        let pl = if x > 0 { is_lit[i - 1] } else { 0 };
-        let pz = if z > 0 { is_lit[i - 16] } else { 0 };
-        let py = is_lit[i - 256];
-        let sub = usize::from(pl | (pz << 1) | (py << 2));
-        let dr = if x < 15 { grid[i - 255] } else { -1 };
-        let df = if z < 15 { grid[i - 240] } else { -1 };
-        let ab_loc = if d >= 0 {
-            let ab_d = above_of[sec_dict_ids[d as usize]];
-            if ab_d >= 0 && (ab_d as usize) < dict_to_local.len() {
-                dict_to_local[ab_d as usize]
-            } else {
-                -1
-            }
+        grid[xz] = if pt >= 0 && (pt as usize) < dict_to_local.len() {
+            dict_to_local[pt as usize]
         } else {
             -1
         };
-        let target = target_u16 as i16;
+    }
+    is_lit.fill(0);
+    let mut run = 0u32;
+    let mut prev_lit = 0usize;
 
-        if l >= 0 && l == b && l == d {
-            let rb = match run {
-                0 => 0,
-                1 => 1,
-                2..=7 => 2,
-                _ => 3,
-            };
-            let eq_ahead = usize::from(dr == l && df == l);
-            let ctx = sub | (rb << 3) | (eq_ahead << 5);
-            if target == l {
-                enc.encode_bit(&mut models.ae[ctx], 0);
-                run += 1;
-            } else {
-                enc.encode_bit(&mut models.ae[ctx], 1);
-                run = 0;
-                let mut extra = [-1i16; 4];
-                let mut ne = 0usize;
-                for cand in [ab_loc, dr, df, mtf[0] as i16] {
-                    if cand >= 0 && cand != l && !extra[..ne].contains(&cand) {
-                        extra[ne] = cand;
-                        ne += 1;
-                    }
-                }
-                let mut matched = false;
-                for (ci, &cand) in extra[..ne].iter().enumerate() {
-                    let actx = (ci << 4) | (sub << 1) | usize::from(cand == ab_loc);
-                    if target == cand {
-                        enc.encode_bit(&mut models.aec[actx], 0);
-                        matched = true;
-                        break;
-                    }
-                    enc.encode_bit(&mut models.aec[actx], 1);
-                }
-                if !matched {
-                    is_lit[i] = 1;
-                    let mut excl = [0i16; 5];
-                    excl[0] = l;
-                    excl[1..=ne].copy_from_slice(&extra[..ne]);
-                    models.encode_lit(enc, escapes, mtf, &excl[..=ne], target_u16, prev_lit);
-                }
-            }
-        } else {
-            run = 0;
-            let hl = if x > 0 && z > 0 { grid[i - 17] } else { -1 };
-            let vw = if x > 0 { grid[i - 257] } else { -1 };
-            let vf = if z > 0 { grid[i - 272] } else { -1 };
-            let g1 = if hl >= 0 && hl == l && b >= 0 && b != l {
-                b
-            } else if hl >= 0 && hl == b && l >= 0 && l != b {
-                l
-            } else {
-                -1
-            };
-            let g2 = if vw >= 0 && vw == l && d >= 0 && d != l {
-                d
-            } else if vw >= 0 && vw == d && l >= 0 && l != d {
-                l
-            } else {
-                -1
-            };
-            let g3 = if vf >= 0 && vf == b && d >= 0 && d != b {
-                d
-            } else if vf >= 0 && vf == d && b >= 0 && b != d {
-                b
-            } else {
-                -1
-            };
-
-            let mut cands = [-1i16; 5];
-            let mut weights = [0i32; 5];
-            let mut nc = 0usize;
-            for (v, bw) in [(l, 6), (b, 6), (d, 5), (dr, 2), (df, 2), (ab_loc, 3)] {
-                if v < 0 {
-                    continue;
-                }
-                if let Some(pos) = cands[..nc].iter().position(|&c| c == v) {
-                    weights[pos] += bw;
-                } else if nc < 5 {
-                    cands[nc] = v;
-                    weights[nc] = bw;
-                    nc += 1;
-                }
-            }
-            for k in 0..nc {
-                let c = cands[k];
-                if c == g1 {
-                    weights[k] += 4;
-                }
-                if c == g2 {
-                    weights[k] += 4;
-                }
-                if c == g3 {
-                    weights[k] += 4;
-                }
-            }
-            for k in 1..nc {
-                let cv = cands[k];
-                let wv = weights[k];
-                let mut j = k;
-                while j > 0 && weights[j - 1] < wv {
-                    cands[j] = cands[j - 1];
-                    weights[j] = weights[j - 1];
-                    j -= 1;
-                }
-                cands[j] = cv;
-                weights[j] = wv;
-            }
-
-            let mut matched = false;
-            for (ci, &c) in cands[..nc].iter().enumerate() {
-                let in_l = usize::from(c == l);
-                let in_b = usize::from(c == b);
-                let in_d = usize::from(c == d);
-                let grad = usize::from(c == g1 || c == g2 || c == g3);
-                let ahead = usize::from(c == dr || c == df);
-                let ab = usize::from(c == ab_loc);
-                let prob = match ci {
-                    0 => {
-                        &mut models.c0[(sub << 6)
-                            | (in_l << 5)
-                            | (in_b << 4)
-                            | (in_d << 3)
-                            | (grad << 2)
-                            | (ahead << 1)
-                            | ab]
-                    }
-                    1 => {
-                        &mut models.c1[(sub << 6)
-                            | (in_l << 5)
-                            | (in_b << 4)
-                            | (in_d << 3)
-                            | (grad << 2)
-                            | (ahead << 1)
-                            | ab]
-                    }
-                    2 => {
-                        &mut models.c2[(sub << 5)
-                            | (in_l << 4)
-                            | (in_b << 3)
-                            | (in_d << 2)
-                            | ((grad | ahead) << 1)
-                            | ab]
-                    }
-                    3 => {
-                        &mut models.c3[(sub << 5)
-                            | (in_l << 4)
-                            | (in_b << 3)
-                            | (in_d << 2)
-                            | ((grad | ahead) << 1)
-                            | ab]
-                    }
-                    _ => {
-                        &mut models.c4[(sub << 4)
-                            | ((in_l | in_b | in_d) << 3)
-                            | (grad << 2)
-                            | (ahead << 1)
-                            | ab]
-                    }
-                };
-                if target == c {
-                    enc.encode_bit(prob, 0);
-                    matched = true;
-                    break;
-                }
-                enc.encode_bit(prob, 1);
-            }
-            if !matched {
-                is_lit[i] = 1;
-                models.encode_lit(enc, escapes, mtf, &cands[..nc], target_u16, prev_lit);
-            }
+    for z in 0..16usize {
+        for x in 0..16usize {
+            let idx = (z << 4) | x;
+            encode_block_voxel_general(
+                idx + 256,
+                x,
+                z,
+                vals[idx],
+                sec_dict_ids,
+                above_of,
+                dict_to_local,
+                grid,
+                is_lit,
+                &mut run,
+                &mut prev_lit,
+                models,
+                enc,
+                escapes,
+                mtf,
+            );
         }
+    }
 
-        grid[i] = target;
-        if d >= 0 && target != d {
-            above_of[sec_dict_ids[d as usize]] = sec_dict_ids[target as usize] as i16;
+    for y in 1..16usize {
+        let y_off = y << 8;
+        for x in 0..16usize {
+            let idx = y_off | x;
+            encode_block_voxel_general(
+                idx + 256,
+                x,
+                0,
+                vals[idx],
+                sec_dict_ids,
+                above_of,
+                dict_to_local,
+                grid,
+                is_lit,
+                &mut run,
+                &mut prev_lit,
+                models,
+                enc,
+                escapes,
+                mtf,
+            );
         }
-        prev_lit = usize::from(is_lit[i] != 0);
+        for z in 1..15usize {
+            let row_idx = y_off | (z << 4);
+            encode_block_voxel_general(
+                row_idx + 256,
+                0,
+                z,
+                vals[row_idx],
+                sec_dict_ids,
+                above_of,
+                dict_to_local,
+                grid,
+                is_lit,
+                &mut run,
+                &mut prev_lit,
+                models,
+                enc,
+                escapes,
+                mtf,
+            );
+            for x in 1..15usize {
+                let idx = row_idx | x;
+                let i = idx + 256;
+                let target_u16 = vals[idx];
+                let target = target_u16 as i16;
+                let l = grid[i - 1];
+                let b = grid[i - 16];
+                let d = grid[i - 256];
+                let sub =
+                    usize::from(is_lit[i - 1] | (is_lit[i - 16] << 1) | (is_lit[i - 256] << 2));
+                let dr = grid[i - 255];
+                let df = grid[i - 240];
+                if l == b && l == d {
+                    let ctx = sub | (run_bucket(run) << 3) | (usize::from(dr == l && df == l) << 5);
+                    if target == l {
+                        enc.encode_bit0(&mut models.ae[ctx]);
+                        run += 1;
+                        grid[i] = l;
+                        prev_lit = 0;
+                        continue;
+                    }
+                    enc.encode_bit1(&mut models.ae[ctx]);
+                    run = 0;
+                    let ab_loc = lookup_above(d, sec_dict_ids, above_of, dict_to_local);
+                    encode_ae_miss(
+                        i,
+                        l,
+                        dr,
+                        df,
+                        ab_loc,
+                        sub,
+                        target_u16,
+                        is_lit,
+                        &mut prev_lit,
+                        models,
+                        enc,
+                        escapes,
+                        mtf,
+                    );
+                    grid[i] = target;
+                    above_of[sec_dict_ids[d as usize]] = sec_dict_ids[target as usize] as i16;
+                } else {
+                    run = 0;
+                    let ab_loc = lookup_above(d, sec_dict_ids, above_of, dict_to_local);
+                    encode_non_uniform_voxel(
+                        i,
+                        l,
+                        b,
+                        d,
+                        dr,
+                        df,
+                        grid[i - 17],
+                        grid[i - 257],
+                        grid[i - 272],
+                        ab_loc,
+                        sub,
+                        target_u16,
+                        is_lit,
+                        &mut prev_lit,
+                        models,
+                        enc,
+                        escapes,
+                        mtf,
+                    );
+                    grid[i] = target;
+                    if target != d {
+                        above_of[sec_dict_ids[d as usize]] = sec_dict_ids[target as usize] as i16;
+                    }
+                }
+            }
+            encode_block_voxel_general(
+                (row_idx | 15) + 256,
+                15,
+                z,
+                vals[row_idx | 15],
+                sec_dict_ids,
+                above_of,
+                dict_to_local,
+                grid,
+                is_lit,
+                &mut run,
+                &mut prev_lit,
+                models,
+                enc,
+                escapes,
+                mtf,
+            );
+        }
+        for x in 0..16usize {
+            let idx = y_off | (15 << 4) | x;
+            encode_block_voxel_general(
+                idx + 256,
+                x,
+                15,
+                vals[idx],
+                sec_dict_ids,
+                above_of,
+                dict_to_local,
+                grid,
+                is_lit,
+                &mut run,
+                &mut prev_lit,
+                models,
+                enc,
+                escapes,
+                mtf,
+            );
+        }
     }
 
     for (xz, slot) in prev_top.iter_mut().enumerate() {
@@ -575,78 +939,109 @@ fn encode_block_section_v5(
     }
 }
 
-fn unpack_longs_i64(packed: &[i64], count: usize, bits: u8) -> Vec<u16> {
-    let bits_usize = usize::from(bits);
-    let per_long = 64 / bits_usize;
-    let mask = (1u64 << bits_usize) - 1;
-    let mut out = Vec::with_capacity(count);
-    for &word in packed {
-        let mut v = word as u64;
+fn unpack_longs_i64_into(longs: &[i64], bits: u8, out: &mut [u16; 4096]) {
+    let per_long = 64 / usize::from(bits);
+    let mask = (1u64 << bits) - 1;
+    let mut idx = 0usize;
+    for &raw in longs {
+        let mut val = raw as u64;
         for _ in 0..per_long {
-            if out.len() >= count {
-                break;
+            if idx >= 4096 {
+                return;
             }
-            out.push((v & mask) as u16);
-            v >>= bits_usize;
+            out[idx] = (val & mask) as u16;
+            val >>= bits;
+            idx += 1;
         }
     }
-    out.resize(count, 0);
-    out
+    if idx < 4096 {
+        out[idx..4096].fill(0);
+    }
 }
 
 fn deduplicate_palette(
     palette: &[u16],
-    vals: &mut [u16],
+    vals: &mut [u16; 4096],
     seen: &mut FxHashMap<u16, u16>,
     remap: &mut Vec<u16>,
-) -> Vec<u16> {
+    unique: &mut Vec<u16>,
+) {
+    unique.clear();
     seen.clear();
     remap.clear();
-    remap.reserve(palette.len());
-    let mut unique = Vec::with_capacity(palette.len());
-    for &id in palette {
-        let next = *seen.entry(id).or_insert_with(|| {
+    let mut changed = false;
+    for (old_idx, &state_id) in palette.iter().enumerate() {
+        let new_idx = *seen.entry(state_id).or_insert_with(|| {
             let idx = unique.len() as u16;
-            unique.push(id);
+            unique.push(state_id);
             idx
         });
-        remap.push(next);
+        if usize::from(new_idx) != old_idx {
+            changed = true;
+        }
+        remap.push(new_idx);
     }
-    if unique.len() != palette.len() {
-        for slot in vals.iter_mut() {
-            *slot = remap.get(usize::from(*slot)).copied().unwrap_or(0);
+    if changed {
+        for v in vals.iter_mut() {
+            if let Some(&mapped) = remap.get(usize::from(*v)) {
+                *v = mapped;
+            }
         }
     }
-    unique
 }
 
-enum SectionBlocks {
-    Uniform(u16),
-    Dense(Vec<u16>),
+#[derive(Clone, Copy)]
+enum SectionLightProps {
+    Uniform { op: u8, em: u8 },
+    Slab { offset: usize, any_emissive: bool },
 }
 
 #[inline]
-fn state_opacity(state_id: u16) -> u8 {
+fn state_opacity_and_emission(state_id: u16) -> (u8, u8) {
     if state_id == 0 {
-        0
+        (0, 0)
     } else {
-        BlockStateId::new(state_id).map_or(0, |s| s.to_state().opacity)
+        BlockStateId::new(state_id).map_or((0, 0), |s| {
+            let st = s.to_state();
+            (st.opacity.min(15), st.luminance.min(15))
+        })
     }
 }
 
 #[inline]
-fn state_emission(state_id: u16) -> u8 {
-    if state_id == 0 {
-        0
-    } else {
-        BlockStateId::new(state_id).map_or(0, |s| s.to_state().luminance)
-    }
+fn section_has_non_uniform_full(sections: &[LightContainer], block_section_count: usize) -> bool {
+    sections
+        .iter()
+        .take(block_section_count)
+        .any(|section| match section {
+            LightContainer::Empty(_) | LightContainer::Uniform(_) => false,
+            LightContainer::Full(data) => {
+                let slice = data.as_slice();
+                let first = slice[0];
+                !slice.iter().all(|&b| b == first)
+            }
+        })
 }
 
-fn propagate_light_bfs(light: &mut [u8], op: &[u8], height: usize) {
-    let total = height << 8;
-    let mut buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
-    for idx in 0..total {
+fn propagate_light_bfs_bounded(
+    light: &mut [u8],
+    op: &[u8],
+    height: usize,
+    seed_min_y: usize,
+    seed_max_y: usize,
+    buckets: &mut [Vec<u32>; 16],
+    cur_bucket: &mut Vec<u32>,
+) {
+    if seed_min_y >= seed_max_y {
+        return;
+    }
+    for b in buckets.iter_mut() {
+        b.clear();
+    }
+    let start_idx = seed_min_y << 8;
+    let end_idx = (seed_max_y.min(height)) << 8;
+
+    for idx in start_idx..end_idx {
         let lvl = light[idx];
         if lvl < 2 {
             continue;
@@ -654,30 +1049,36 @@ fn propagate_light_bfs(light: &mut [u8], op: &[u8], height: usize) {
         let x = idx & 15;
         let z = (idx >> 4) & 15;
         let y = idx >> 8;
-        let has_lower = (x > 0 && light[idx - 1] + 1 < lvl)
-            || (x < 15 && light[idx + 1] + 1 < lvl)
-            || (z > 0 && light[idx - 16] + 1 < lvl)
-            || (z < 15 && light[idx + 16] + 1 < lvl)
-            || (y > 0 && light[idx - 256] + 1 < lvl)
-            || (y + 1 < height && light[idx + 256] + 1 < lvl);
-        if has_lower {
+        let has_relaxable = (x > 0 && light[idx - 1] + op[idx - 1].max(1) < lvl)
+            || (x < 15 && light[idx + 1] + op[idx + 1].max(1) < lvl)
+            || (z > 0 && light[idx - 16] + op[idx - 16].max(1) < lvl)
+            || (z < 15 && light[idx + 16] + op[idx + 16].max(1) < lvl)
+            || (y > 0 && light[idx - 256] + op[idx - 256].max(1) < lvl)
+            || (y + 1 < height && light[idx + 256] + op[idx + 256].max(1) < lvl);
+        if has_relaxable {
             buckets[usize::from(lvl)].push(idx as u32);
         }
     }
-    for lvl in (2usize..=15).rev() {
-        let q = std::mem::take(&mut buckets[lvl]);
-        for idx_u32 in q {
+
+    for lvl in (2u8..=15).rev() {
+        let lvl_idx = usize::from(lvl);
+        if buckets[lvl_idx].is_empty() {
+            continue;
+        }
+        cur_bucket.clear();
+        std::mem::swap(cur_bucket, &mut buckets[lvl_idx]);
+        for &idx_u32 in cur_bucket.iter() {
             let idx = idx_u32 as usize;
-            if usize::from(light[idx]) != lvl {
+            if light[idx] != lvl {
                 continue;
             }
             let x = idx & 15;
             let z = (idx >> 4) & 15;
             let y = idx >> 8;
             let mut relax = |n: usize| {
-                let cost = usize::from(op[n]).max(1);
+                let cost = op[n].max(1);
                 if lvl > cost {
-                    let next = (lvl - cost) as u8;
+                    let next = lvl - cost;
                     if next > light[n] {
                         light[n] = next;
                         if next >= 2 {
@@ -708,82 +1109,306 @@ fn propagate_light_bfs(light: &mut [u8], op: &[u8], height: usize) {
     }
 }
 
-fn compute_chunk_light_predictions(sections: &[SectionBlocks]) -> (Vec<u8>, Vec<u8>) {
+fn fill_chunk_opacity(sections: &[SectionLightProps], slab: &[u8], op: &mut Vec<u8>) {
+    let total = sections.len() << 12;
+    op.resize(total, 0);
+    for (s, &sec) in sections.iter().enumerate() {
+        let base = s << 12;
+        match sec {
+            SectionLightProps::Uniform { op: o, .. } => {
+                op[base..base + 4096].fill(o);
+            }
+            SectionLightProps::Slab { offset, .. } => {
+                let src = &slab[offset..offset + 4096];
+                let dst = &mut op[base..base + 4096];
+                for (d, &packed) in dst.iter_mut().zip(src.iter()) {
+                    *d = packed & 0x0F;
+                }
+            }
+        }
+    }
+}
+
+fn compute_sky_light_prediction(
+    sections: &[SectionLightProps],
+    op: &[u8],
+    sky: &mut Vec<u8>,
+    buckets: &mut [Vec<u32>; 16],
+    cur_bucket: &mut Vec<u32>,
+) {
     let n = sections.len();
     let total = n << 12;
     let height = n << 4;
-    let mut op = vec![0u8; total];
-    let mut blk = vec![0u8; total];
-    let mut any_emissive = false;
-    for (s, sec) in sections.iter().enumerate() {
-        let base = s << 12;
-        match sec {
-            SectionBlocks::Uniform(id) => {
-                if *id != 0 {
-                    let o = state_opacity(*id);
-                    if o != 0 {
-                        op[base..base + 4096].fill(o);
+    sky.resize(total, 0);
+
+    let Some(top_opaque_sec) = sections
+        .iter()
+        .rposition(|s| !matches!(s, SectionLightProps::Uniform { op: 0, .. }))
+    else {
+        sky[..total].fill(15);
+        return;
+    };
+
+    let above_start = (top_opaque_sec + 1) << 12;
+    if above_start < total {
+        sky[above_start..total].fill(15);
+    }
+
+    let mut col_lit = [15u8; 256];
+    let mut lowest_lit_y = (top_opaque_sec + 1) << 4;
+
+    'down: for s in (0..=top_opaque_sec).rev() {
+        let base_s = s << 12;
+        match sections[s] {
+            SectionLightProps::Uniform { op: 0, .. } => {
+                for y in 0..16 {
+                    let row = base_s | (y << 8);
+                    sky[row..row + 256].copy_from_slice(&col_lit);
+                }
+                lowest_lit_y = s << 4;
+            }
+            SectionLightProps::Uniform { op: 15, .. } => {
+                sky[..base_s + 4096].fill(0);
+                break 'down;
+            }
+            SectionLightProps::Uniform { op: o, .. } => {
+                for y in (0..16).rev() {
+                    let row = base_s | (y << 8);
+                    let mut any_lit = 0u8;
+                    for xz in 0..256 {
+                        let v = col_lit[xz].saturating_sub(o);
+                        col_lit[xz] = v;
+                        sky[row | xz] = v;
+                        any_lit |= v;
                     }
-                    let e = state_emission(*id);
-                    if e != 0 {
-                        blk[base..base + 4096].fill(e);
-                        any_emissive = true;
+                    if any_lit == 0 {
+                        sky[..row].fill(0);
+                        break 'down;
                     }
+                    lowest_lit_y = (s << 4) | y;
                 }
             }
-            SectionBlocks::Dense(ids) => {
-                for (i, &id) in ids.iter().enumerate() {
-                    if id != 0 {
-                        let o = state_opacity(id);
-                        if o != 0 {
-                            op[base + i] = o;
-                        }
-                        let e = state_emission(id);
-                        if e != 0 {
-                            blk[base + i] = e;
-                            any_emissive = true;
-                        }
+            SectionLightProps::Slab { .. } => {
+                for y in (0..16).rev() {
+                    let row = base_s | (y << 8);
+                    let op_row = &op[row..row + 256];
+                    let sky_row = &mut sky[row..row + 256];
+                    let mut any_lit = 0u8;
+                    for xz in 0..256 {
+                        let o = op_row[xz];
+                        let v = if o > 0 {
+                            let next = col_lit[xz].saturating_sub(o);
+                            col_lit[xz] = next;
+                            next
+                        } else {
+                            col_lit[xz]
+                        };
+                        sky_row[xz] = v;
+                        any_lit |= v;
+                    }
+                    if any_lit == 0 {
+                        sky[..row].fill(0);
+                        break 'down;
+                    }
+                    lowest_lit_y = (s << 4) | y;
+                }
+            }
+        }
+    }
+
+    let seed_max_y = ((top_opaque_sec + 1) << 4).min(height);
+    propagate_light_bfs_bounded(
+        sky,
+        op,
+        height,
+        lowest_lit_y,
+        seed_max_y,
+        buckets,
+        cur_bucket,
+    );
+}
+
+fn compute_block_light_prediction(
+    sections: &[SectionLightProps],
+    slab: &[u8],
+    op: &[u8],
+    blk: &mut Vec<u8>,
+    buckets: &mut [Vec<u32>; 16],
+    cur_bucket: &mut Vec<u32>,
+) -> bool {
+    let mut min_em_sec = usize::MAX;
+    let mut max_em_sec = 0usize;
+    for (s, &sec) in sections.iter().enumerate() {
+        let has_em = match sec {
+            SectionLightProps::Uniform { em, .. } => em != 0,
+            SectionLightProps::Slab { any_emissive, .. } => any_emissive,
+        };
+        if has_em {
+            min_em_sec = min_em_sec.min(s);
+            max_em_sec = max_em_sec.max(s);
+        }
+    }
+    if min_em_sec == usize::MAX {
+        return false;
+    }
+
+    let n = sections.len();
+    let total = n << 12;
+    let height = n << 4;
+    blk.resize(total, 0);
+    blk[..total].fill(0);
+
+    for (s, &sec) in sections
+        .iter()
+        .enumerate()
+        .take(max_em_sec + 1)
+        .skip(min_em_sec)
+    {
+        let base = s << 12;
+        match sec {
+            SectionLightProps::Uniform { em, .. } => {
+                if em != 0 {
+                    blk[base..base + 4096].fill(em);
+                }
+            }
+            SectionLightProps::Slab {
+                offset,
+                any_emissive,
+            } => {
+                if any_emissive {
+                    let src = &slab[offset..offset + 4096];
+                    let dst = &mut blk[base..base + 4096];
+                    for (d, &packed) in dst.iter_mut().zip(src.iter()) {
+                        *d = packed >> 4;
                     }
                 }
             }
         }
     }
 
-    let mut sky = vec![0u8; total];
-    let mut col_lit = [15u8; 256];
-    for s in (0..n).rev() {
-        let base_s = s << 12;
-        for y in (0..16).rev() {
-            let row = base_s | (y << 8);
-            for xz in 0..256 {
-                let o = op[row | xz];
-                if o > 0 {
-                    col_lit[xz] = col_lit[xz].saturating_sub(o);
-                }
-                sky[row | xz] = col_lit[xz];
-            }
+    propagate_light_bfs_bounded(
+        blk,
+        op,
+        height,
+        min_em_sec << 4,
+        (max_em_sec + 1) << 4,
+        buckets,
+        cur_bucket,
+    );
+    true
+}
+
+struct V5Scratch {
+    enc: BinRangeEncoder,
+    block_models: V5BlockModels,
+    light_models: V5LightModels,
+    literal_escapes: Vec<u8>,
+    dict: Vec<u16>,
+    dict_map: FxHashMap<u16, i32>,
+    chunk_headers: Vec<u8>,
+    light_headers: Vec<u8>,
+    all_decoded: Vec<Vec<SectionLightProps>>,
+    op_em_slab: Vec<u8>,
+    dedup_seen: FxHashMap<u16, u16>,
+    dedup_remap: Vec<u16>,
+    unique_pal: Vec<u16>,
+    mtf: Vec<u16>,
+    sec_dict_ids: Vec<usize>,
+    above_of: Vec<i16>,
+    dict_to_local: Vec<i16>,
+    prev_biome_wire: Vec<u8>,
+    cur_biome_wire: Vec<u8>,
+    op: Vec<u8>,
+    light: Vec<u8>,
+    buckets: [Vec<u32>; 16],
+    cur_bucket: Vec<u32>,
+    vals: Box<[u16; 4096]>,
+    grid: Box<[i16; 4352]>,
+    is_lit: Box<[u8; 4352]>,
+    nibs: Box<[u8; 4096]>,
+    res: Box<[u8; 4096]>,
+}
+
+impl V5Scratch {
+    fn new() -> Self {
+        Self {
+            enc: BinRangeEncoder::new(),
+            block_models: V5BlockModels::new(),
+            light_models: V5LightModels::new(),
+            literal_escapes: Vec::with_capacity(256),
+            dict: Vec::with_capacity(128),
+            dict_map: FxHashMap::default(),
+            chunk_headers: Vec::with_capacity(4096),
+            light_headers: Vec::with_capacity(512),
+            all_decoded: Vec::with_capacity(16),
+            op_em_slab: Vec::with_capacity(64 * 1024),
+            dedup_seen: FxHashMap::default(),
+            dedup_remap: Vec::with_capacity(64),
+            unique_pal: Vec::with_capacity(64),
+            mtf: Vec::with_capacity(64),
+            sec_dict_ids: Vec::with_capacity(64),
+            above_of: Vec::with_capacity(128),
+            dict_to_local: Vec::with_capacity(128),
+            prev_biome_wire: Vec::with_capacity(64),
+            cur_biome_wire: Vec::with_capacity(64),
+            op: Vec::new(),
+            light: Vec::new(),
+            buckets: std::array::from_fn(|_| Vec::new()),
+            cur_bucket: Vec::new(),
+            vals: Box::new([0u16; 4096]),
+            grid: Box::new([-1i16; 4352]),
+            is_lit: Box::new([0u8; 4352]),
+            nibs: Box::new([0u8; 4096]),
+            res: Box::new([0u8; 4096]),
         }
     }
-    propagate_light_bfs(&mut sky, &op, height);
-    if any_emissive {
-        propagate_light_bfs(&mut blk, &op, height);
+
+    fn reset_and_trim(&mut self) {
+        self.enc.reset();
+        self.block_models.reset();
+        self.light_models.reset();
+        self.literal_escapes.clear();
+        self.dict.clear();
+        self.dict_map.clear();
+        self.chunk_headers.clear();
+        self.light_headers.clear();
+        self.all_decoded.clear();
+        self.op_em_slab.clear();
+        self.above_of.clear();
+        self.dict_to_local.clear();
+        if self.op_em_slab.capacity() > 512 * 1024 {
+            self.op_em_slab.shrink_to(256 * 1024);
+        }
+        if self.chunk_headers.capacity() > 128 * 1024 {
+            self.chunk_headers.shrink_to(32 * 1024);
+        }
     }
-    (sky, blk)
+}
+
+thread_local! {
+    static V5_SCRATCH: RefCell<V5Scratch> = RefCell::new(V5Scratch::new());
 }
 
 /// Encodes a batch of chunks into one `moddedmc:compact_chunk` v5 custom-payload body.
-#[expect(clippy::too_many_lines)]
 pub fn encode_compact_chunk_batch_payload_v5(
+    chunks: &[&ChunkData],
+    version: JavaMinecraftVersion,
+    shapes: Option<&mut Vec<SectionSnapshot>>,
+) -> Result<Vec<u8>, WritingError> {
+    V5_SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        encode_compact_chunk_batch_payload_v5_with_scratch(&mut s, chunks, version, shapes)
+    })
+}
+
+#[expect(clippy::too_many_lines)]
+fn encode_compact_chunk_batch_payload_v5_with_scratch(
+    s: &mut V5Scratch,
     chunks: &[&ChunkData],
     version: JavaMinecraftVersion,
     mut shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
-    let mut enc = BinRangeEncoder::new();
-    let mut block_models = V5BlockModels::new();
-    let mut light_models = V5LightModels::new();
-    let mut literal_escapes = Vec::new();
-    let mut dict: Vec<u16> = Vec::with_capacity(64);
-    let mut dict_map: FxHashMap<u16, i32> = FxHashMap::default();
+    s.reset_and_trim();
     let intern_state =
         |dict: &mut Vec<u16>, dict_map: &mut FxHashMap<u16, i32>, state_id: u16| -> i32 {
             *dict_map.entry(state_id).or_insert_with(|| {
@@ -793,200 +1418,243 @@ pub fn encode_compact_chunk_batch_payload_v5(
             })
         };
 
-    let mut chunk_headers = Vec::with_capacity(chunks.len() * 512);
-    let mut all_decoded: Vec<Vec<SectionBlocks>> = Vec::with_capacity(chunks.len());
-    let mut dedup_seen: FxHashMap<u16, u16> = FxHashMap::default();
-    let mut dedup_remap: Vec<u16> = Vec::new();
-    let mut mtf_scratch: Vec<u16> = Vec::new();
-    let mut sec_dict_ids: Vec<usize> = Vec::with_capacity(64);
-    let mut above_of: Vec<i16> = Vec::with_capacity(128);
-    let mut dict_to_local: Vec<i16> = Vec::with_capacity(128);
-
-    // Pass 1: block & biome headers + block entities + v5 binary range-coded block sections.
     for chunk in chunks {
-        chunk_headers.write_i32_be(chunk.x)?;
-        chunk_headers.write_i32_be(chunk.z)?;
+        s.chunk_headers.write_i32_be(chunk.x)?;
+        s.chunk_headers.write_i32_be(chunk.z)?;
 
-        let decoded_sections: Vec<SectionBlocks> = {
-            let block_sections =
-                chunk.section.block_sections.read().map_err(|_| {
+        let decoded_sections: Vec<SectionLightProps> =
+            {
+                let block_sections = chunk.section.block_sections.read().map_err(|_| {
                     WritingError::Message("block_sections read lock poisoned".into())
                 })?;
-            let biome_sections =
-                chunk.section.biome_sections.read().map_err(|_| {
+                let biome_sections = chunk.section.biome_sections.read().map_err(|_| {
                     WritingError::Message("biome_sections read lock poisoned".into())
                 })?;
 
-            let mut sec_blocks = Vec::with_capacity(block_sections.len());
-            let mut prev_biome_wire: Vec<u8> = Vec::new();
-            let mut cur_biome_wire: Vec<u8> = Vec::with_capacity(64);
-            let mut prev_top = [-1i16; 256];
-            chunk_headers.write_u8(block_sections.len() as u8)?;
-            for (section_index, (block_palette, biome_palette)) in
-                block_sections.iter().zip(biome_sections.iter()).enumerate()
-            {
-                if let Some(sidecar) = shapes.as_deref_mut()
-                    && let Some(snapshot) = logical_shapes::snapshot(
-                        Vector3::new(
-                            chunk.x,
-                            chunk.section.min_y.div_euclid(16) + section_index as i32,
-                            chunk.z,
-                        ),
-                        block_palette,
-                    )
+                let mut sec_props = Vec::with_capacity(block_sections.len());
+                s.prev_biome_wire.clear();
+                let mut prev_top = [-1i16; 256];
+                s.chunk_headers.write_u8(block_sections.len() as u8)?;
+                for (section_index, (block_palette, biome_palette)) in
+                    block_sections.iter().zip(biome_sections.iter()).enumerate()
                 {
-                    sidecar.push(snapshot);
-                }
-
-                let block_net = block_palette.convert_network();
-                match block_net.palette {
-                    NetworkPalette::Single(registry_id) => {
-                        let d = intern_state(&mut dict, &mut dict_map, registry_id);
-                        chunk_headers.write_u8(0)?;
-                        chunk_headers.write_var_int(&VarInt(d))?;
-                        prev_top.fill(d as i16);
-                        sec_blocks.push(SectionBlocks::Uniform(registry_id));
-                    }
-                    NetworkPalette::Indirect(palette)
-                        if palette.len() > 1
-                            && palette.len() <= 256
-                            && block_net.bits_per_entry >= 4 =>
+                    if let Some(sidecar) = shapes.as_deref_mut()
+                        && let Some(snapshot) = logical_shapes::snapshot(
+                            Vector3::new(
+                                chunk.x,
+                                chunk.section.min_y.div_euclid(16) + section_index as i32,
+                                chunk.z,
+                            ),
+                            block_palette,
+                        )
                     {
-                        let mut vals = unpack_longs_i64(
-                            &block_net.packed_data,
-                            4096,
-                            block_net.bits_per_entry,
-                        );
-                        let unique = deduplicate_palette(
-                            &palette,
-                            &mut vals,
-                            &mut dedup_seen,
-                            &mut dedup_remap,
-                        );
-                        if unique.len() == 1 {
-                            let d = intern_state(&mut dict, &mut dict_map, unique[0]);
-                            chunk_headers.write_u8(0)?;
-                            chunk_headers.write_var_int(&VarInt(d))?;
-                            prev_top.fill(d as i16);
-                            sec_blocks.push(SectionBlocks::Uniform(unique[0]));
-                        } else {
-                            let bits = ((unique.len() - 1).ilog2() as u8 + 1).max(4);
-                            chunk_headers.write_u8(1)?;
-                            chunk_headers.write_u8(bits)?;
-                            chunk_headers.write_var_int(&VarInt(unique.len() as i32))?;
-                            sec_dict_ids.clear();
-                            for &id in &unique {
-                                let d = intern_state(&mut dict, &mut dict_map, id);
-                                chunk_headers.write_var_int(&VarInt(d))?;
-                                sec_dict_ids.push(d as usize);
-                            }
-                            if above_of.len() < dict.len() {
-                                above_of.resize(dict.len(), -1);
-                                dict_to_local.resize(dict.len(), -1);
-                            }
-                            encode_block_section_v5(
-                                &vals,
-                                &sec_dict_ids,
-                                &mut prev_top,
-                                &mut above_of,
-                                &mut dict_to_local,
-                                &mut block_models,
-                                &mut enc,
-                                &mut literal_escapes,
-                                &mut mtf_scratch,
-                            );
-                            for slot in &mut vals {
-                                *slot = unique[usize::from(*slot)];
-                            }
-                            sec_blocks.push(SectionBlocks::Dense(vals));
-                        }
+                        sidecar.push(snapshot);
                     }
-                    NetworkPalette::Indirect(palette) => {
-                        chunk_headers.write_u8(2)?;
-                        chunk_headers.write_u8(block_net.bits_per_entry)?;
-                        chunk_headers.write_var_int(&VarInt(palette.len() as i32))?;
-                        for &id in &palette {
-                            chunk_headers.write_var_int(&id.into())?;
-                        }
-                        chunk_headers.write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                        for packed in &block_net.packed_data {
-                            chunk_headers.write_i64_be(*packed)?;
-                        }
-                        let mut vals = unpack_longs_i64(
-                            &block_net.packed_data,
-                            4096,
-                            block_net.bits_per_entry,
-                        );
-                        for slot in &mut vals {
-                            *slot = palette.get(usize::from(*slot)).copied().unwrap_or(0);
-                        }
-                        prev_top.fill(-1);
-                        sec_blocks.push(SectionBlocks::Dense(vals));
-                    }
-                    NetworkPalette::Direct => {
-                        chunk_headers.write_u8(2)?;
-                        chunk_headers.write_u8(block_net.bits_per_entry)?;
-                        chunk_headers.write_var_int(&VarInt(0))?;
-                        chunk_headers.write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                        for packed in &block_net.packed_data {
-                            chunk_headers.write_i64_be(*packed)?;
-                        }
-                        let vals = unpack_longs_i64(
-                            &block_net.packed_data,
-                            4096,
-                            block_net.bits_per_entry,
-                        );
-                        prev_top.fill(-1);
-                        sec_blocks.push(SectionBlocks::Dense(vals));
-                    }
-                }
 
-                // Biomes (deduplicated against the previous section in this chunk).
-                cur_biome_wire.clear();
-                let biome_net = biome_palette.convert_network();
-                cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
-                match biome_net.palette {
-                    NetworkPalette::Single(id) => cur_biome_wire.write_var_int(&id.into())?,
-                    NetworkPalette::Indirect(palette) => {
-                        cur_biome_wire.write_var_int(&VarInt(palette.len() as i32))?;
-                        for id in palette {
-                            cur_biome_wire.write_var_int(&id.into())?;
+                    let block_net = block_palette.convert_network();
+                    match block_net.palette {
+                        NetworkPalette::Single(registry_id) => {
+                            let d = intern_state(&mut s.dict, &mut s.dict_map, registry_id);
+                            s.chunk_headers.write_u8(0)?;
+                            s.chunk_headers.write_var_int(&VarInt(d))?;
+                            prev_top.fill(d as i16);
+                            let (op, em) = state_opacity_and_emission(registry_id);
+                            sec_props.push(SectionLightProps::Uniform { op, em });
                         }
-                        cur_biome_wire
-                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                        for packed in &biome_net.packed_data {
-                            cur_biome_wire.write_i64_be(*packed)?;
+                        NetworkPalette::Indirect(palette)
+                            if palette.len() > 1
+                                && palette.len() <= 256
+                                && block_net.bits_per_entry >= 4 =>
+                        {
+                            unpack_longs_i64_into(
+                                &block_net.packed_data,
+                                block_net.bits_per_entry,
+                                &mut s.vals,
+                            );
+                            deduplicate_palette(
+                                &palette,
+                                &mut s.vals,
+                                &mut s.dedup_seen,
+                                &mut s.dedup_remap,
+                                &mut s.unique_pal,
+                            );
+                            if s.unique_pal.len() == 1 {
+                                let id = s.unique_pal[0];
+                                let d = intern_state(&mut s.dict, &mut s.dict_map, id);
+                                s.chunk_headers.write_u8(0)?;
+                                s.chunk_headers.write_var_int(&VarInt(d))?;
+                                prev_top.fill(d as i16);
+                                let (op, em) = state_opacity_and_emission(id);
+                                sec_props.push(SectionLightProps::Uniform { op, em });
+                            } else {
+                                let bits = ((s.unique_pal.len() - 1).ilog2() as u8 + 1).max(4);
+                                s.chunk_headers.write_u8(1)?;
+                                s.chunk_headers.write_u8(bits)?;
+                                s.chunk_headers
+                                    .write_var_int(&VarInt(s.unique_pal.len() as i32))?;
+                                s.sec_dict_ids.clear();
+                                let mut pal_oe = [0u8; 256];
+                                let mut any_em = false;
+                                for (pi, &id) in s.unique_pal.iter().enumerate() {
+                                    let d = intern_state(&mut s.dict, &mut s.dict_map, id);
+                                    s.chunk_headers.write_var_int(&VarInt(d))?;
+                                    s.sec_dict_ids.push(d as usize);
+                                    let (o, e) = state_opacity_and_emission(id);
+                                    pal_oe[pi] = o | (e << 4);
+                                    if e != 0 {
+                                        any_em = true;
+                                    }
+                                }
+                                if s.above_of.len() < s.dict.len() {
+                                    s.above_of.resize(s.dict.len(), -1);
+                                    s.dict_to_local.resize(s.dict.len(), -1);
+                                }
+                                encode_block_section_v5(
+                                    &s.vals,
+                                    &s.sec_dict_ids,
+                                    &mut prev_top,
+                                    &mut s.above_of,
+                                    &mut s.dict_to_local,
+                                    &mut s.grid,
+                                    &mut s.is_lit,
+                                    &mut s.block_models,
+                                    &mut s.enc,
+                                    &mut s.literal_escapes,
+                                    &mut s.mtf,
+                                );
+                                let first_oe = pal_oe[0];
+                                if pal_oe[..s.unique_pal.len()].iter().all(|&x| x == first_oe) {
+                                    sec_props.push(SectionLightProps::Uniform {
+                                        op: first_oe & 0x0F,
+                                        em: first_oe >> 4,
+                                    });
+                                } else {
+                                    let offset = s.op_em_slab.len();
+                                    s.op_em_slab.reserve(4096);
+                                    for &v in &*s.vals {
+                                        s.op_em_slab.push(pal_oe[usize::from(v)]);
+                                    }
+                                    sec_props.push(SectionLightProps::Slab {
+                                        offset,
+                                        any_emissive: any_em,
+                                    });
+                                }
+                            }
+                        }
+                        NetworkPalette::Indirect(palette) => {
+                            s.chunk_headers.write_u8(2)?;
+                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
+                            s.chunk_headers
+                                .write_var_int(&VarInt(palette.len() as i32))?;
+                            for &id in &palette {
+                                s.chunk_headers.write_var_int(&id.into())?;
+                            }
+                            s.chunk_headers
+                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                            for packed in &block_net.packed_data {
+                                s.chunk_headers.write_i64_be(*packed)?;
+                            }
+                            unpack_longs_i64_into(
+                                &block_net.packed_data,
+                                block_net.bits_per_entry,
+                                &mut s.vals,
+                            );
+                            prev_top.fill(-1);
+                            let offset = s.op_em_slab.len();
+                            s.op_em_slab.reserve(4096);
+                            let mut any_em = false;
+                            for &v in &*s.vals {
+                                let id = palette.get(usize::from(v)).copied().unwrap_or(0);
+                                let (o, e) = state_opacity_and_emission(id);
+                                if e != 0 {
+                                    any_em = true;
+                                }
+                                s.op_em_slab.push(o | (e << 4));
+                            }
+                            sec_props.push(SectionLightProps::Slab {
+                                offset,
+                                any_emissive: any_em,
+                            });
+                        }
+                        NetworkPalette::Direct => {
+                            s.chunk_headers.write_u8(2)?;
+                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
+                            s.chunk_headers.write_var_int(&VarInt(0))?;
+                            s.chunk_headers
+                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                            for packed in &block_net.packed_data {
+                                s.chunk_headers.write_i64_be(*packed)?;
+                            }
+                            unpack_longs_i64_into(
+                                &block_net.packed_data,
+                                block_net.bits_per_entry,
+                                &mut s.vals,
+                            );
+                            prev_top.fill(-1);
+                            let offset = s.op_em_slab.len();
+                            s.op_em_slab.reserve(4096);
+                            let mut any_em = false;
+                            for &id in &*s.vals {
+                                let (o, e) = state_opacity_and_emission(id);
+                                if e != 0 {
+                                    any_em = true;
+                                }
+                                s.op_em_slab.push(o | (e << 4));
+                            }
+                            sec_props.push(SectionLightProps::Slab {
+                                offset,
+                                any_emissive: any_em,
+                            });
                         }
                     }
-                    NetworkPalette::Direct => {
-                        cur_biome_wire
-                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                        for packed in &biome_net.packed_data {
-                            cur_biome_wire.write_i64_be(*packed)?;
+
+                    s.cur_biome_wire.clear();
+                    let biome_net = biome_palette.convert_network();
+                    s.cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
+                    match biome_net.palette {
+                        NetworkPalette::Single(id) => s.cur_biome_wire.write_var_int(&id.into())?,
+                        NetworkPalette::Indirect(palette) => {
+                            s.cur_biome_wire
+                                .write_var_int(&VarInt(palette.len() as i32))?;
+                            for id in palette {
+                                s.cur_biome_wire.write_var_int(&id.into())?;
+                            }
+                            s.cur_biome_wire
+                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                            for packed in &biome_net.packed_data {
+                                s.cur_biome_wire.write_i64_be(*packed)?;
+                            }
+                        }
+                        NetworkPalette::Direct => {
+                            s.cur_biome_wire
+                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                            for packed in &biome_net.packed_data {
+                                s.cur_biome_wire.write_i64_be(*packed)?;
+                            }
                         }
                     }
+                    if section_index > 0 && s.cur_biome_wire == s.prev_biome_wire {
+                        s.chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
+                    } else {
+                        s.chunk_headers.write_slice(&s.cur_biome_wire)?;
+                        s.prev_biome_wire.clear();
+                        s.prev_biome_wire.extend_from_slice(&s.cur_biome_wire);
+                    }
                 }
-                if section_index > 0 && cur_biome_wire == prev_biome_wire {
-                    chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
-                } else {
-                    chunk_headers.write_slice(&cur_biome_wire)?;
-                    prev_biome_wire.clear();
-                    prev_biome_wire.extend_from_slice(&cur_biome_wire);
-                }
-            }
-            sec_blocks
-        };
-        all_decoded.push(decoded_sections);
+                sec_props
+            };
+        s.all_decoded.push(decoded_sections);
 
         let block_entities = chunk
             .pending_block_entities
             .lock()
             .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-        chunk_headers.write_var_int(&VarInt(block_entities.len() as i32))?;
+        s.chunk_headers
+            .write_var_int(&VarInt(block_entities.len() as i32))?;
         for (pos, nbt) in block_entities.iter() {
             let local_xz = ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
-            chunk_headers.write_u8(local_xz as u8)?;
-            chunk_headers.write_i16_be(pos.0.y as i16)?;
+            s.chunk_headers.write_u8(local_xz as u8)?;
+            s.chunk_headers.write_i16_be(pos.0.y as i16)?;
             let id = nbt.get_string("id").map_or(0, |id_str| {
                 let name = id_str.split(':').next_back().unwrap_or(id_str);
                 pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
@@ -994,132 +1662,164 @@ pub fn encode_compact_chunk_batch_payload_v5(
                     .position(|&n| n == name)
                     .unwrap_or(0)
             });
-            chunk_headers.write_var_int(&VarInt(id as i32))?;
+            s.chunk_headers.write_var_int(&VarInt(id as i32))?;
             let client_nbt: NbtCompound = block_entity_client_nbt(nbt);
-            write_compound_nbt(&mut chunk_headers, &client_nbt, version)?;
+            write_compound_nbt(&mut s.chunk_headers, &client_nbt, version)?;
         }
     }
 
-    // Pass 2: sky and block light headers + v5 binary range-coded light residuals/nibbles.
-    let mut light_headers = Vec::with_capacity(chunks.len() * 64);
-    let mut nibs = [0u8; 4096];
-    let mut res = [0u8; 4096];
-    for (chunk, decoded_sections) in chunks.iter().zip(all_decoded.iter()) {
-        let (base_sky, base_blk) = compute_chunk_light_predictions(decoded_sections);
+    for (chunk_idx, chunk) in chunks.iter().enumerate() {
         let light_engine = chunk
             .light_engine
             .lock()
             .map_err(|_| WritingError::Message("light_engine lock poisoned".into()))?;
         let num_sections = light_engine.sky_light.len();
-        light_headers.write_u8(num_sections as u8)?;
+        s.light_headers.write_u8(num_sections as u8)?;
 
+        let block_sec_len = s.all_decoded[chunk_idx].len();
+        let need_sky = section_has_non_uniform_full(&light_engine.sky_light, block_sec_len);
+        let need_blk = section_has_non_uniform_full(&light_engine.block_light, block_sec_len);
+
+        if need_sky || need_blk {
+            fill_chunk_opacity(&s.all_decoded[chunk_idx], &s.op_em_slab, &mut s.op);
+        }
+
+        if need_sky {
+            compute_sky_light_prediction(
+                &s.all_decoded[chunk_idx],
+                &s.op,
+                &mut s.light,
+                &mut s.buckets,
+                &mut s.cur_bucket,
+            );
+        }
         for (sec_idx, section) in light_engine.sky_light.iter().enumerate() {
             match section {
-                LightContainer::Empty(_) => light_headers.write_u8(0)?,
+                LightContainer::Empty(_) => s.light_headers.write_u8(0)?,
                 LightContainer::Uniform(level) => {
-                    light_headers.write_u8(1)?;
-                    light_headers.write_u8((*level << 4) | *level)?;
+                    s.light_headers.write_u8(1)?;
+                    s.light_headers.write_u8((*level << 4) | *level)?;
                 }
                 LightContainer::Full(data) => {
                     let slice = data.as_slice();
                     let first = slice[0];
                     if slice.iter().all(|&b| b == first) {
-                        light_headers.write_u8(1)?;
-                        light_headers.write_u8(first)?;
-                    } else if sec_idx < decoded_sections.len() {
-                        let pred = &base_sky[(sec_idx << 12)..((sec_idx + 1) << 12)];
+                        s.light_headers.write_u8(1)?;
+                        s.light_headers.write_u8(first)?;
+                    } else if sec_idx < block_sec_len {
+                        let pred = &s.light[(sec_idx << 12)..((sec_idx + 1) << 12)];
                         let mut exact = true;
                         for (bi, &bv) in slice.iter().enumerate().take(2048) {
                             let r0 = (bv & 0xF).wrapping_sub(pred[bi * 2]) & 0xF;
                             let r1 = (bv >> 4).wrapping_sub(pred[bi * 2 + 1]) & 0xF;
-                            res[bi * 2] = r0;
-                            res[bi * 2 + 1] = r1;
+                            s.res[bi * 2] = r0;
+                            s.res[bi * 2 + 1] = r1;
                             if (r0 | r1) != 0 {
                                 exact = false;
                             }
                         }
                         if exact {
-                            light_headers.write_u8(3)?;
+                            s.light_headers.write_u8(3)?;
                         } else {
-                            light_headers.write_u8(4)?;
-                            light_models.encode_residual(&res, true, &mut enc);
+                            s.light_headers.write_u8(4)?;
+                            s.light_models.encode_residual(&s.res, true, &mut s.enc);
                         }
                     } else {
                         for (bi, &bv) in slice.iter().enumerate().take(2048) {
-                            nibs[bi * 2] = bv & 0xF;
-                            nibs[bi * 2 + 1] = bv >> 4;
+                            s.nibs[bi * 2] = bv & 0xF;
+                            s.nibs[bi * 2 + 1] = bv >> 4;
                         }
-                        light_headers.write_u8(2)?;
-                        light_models.encode_nibbles(&nibs, true, &mut enc);
+                        s.light_headers.write_u8(2)?;
+                        s.light_models.encode_nibbles(&s.nibs, true, &mut s.enc);
                     }
                 }
             }
         }
 
+        let has_blk_pred = if need_blk {
+            compute_block_light_prediction(
+                &s.all_decoded[chunk_idx],
+                &s.op_em_slab,
+                &s.op,
+                &mut s.light,
+                &mut s.buckets,
+                &mut s.cur_bucket,
+            )
+        } else {
+            false
+        };
         for (sec_idx, section) in light_engine.block_light.iter().enumerate() {
             match section {
-                LightContainer::Empty(_) => light_headers.write_u8(0)?,
+                LightContainer::Empty(_) => s.light_headers.write_u8(0)?,
                 LightContainer::Uniform(level) => {
-                    light_headers.write_u8(1)?;
-                    light_headers.write_u8((*level << 4) | *level)?;
+                    s.light_headers.write_u8(1)?;
+                    s.light_headers.write_u8((*level << 4) | *level)?;
                 }
                 LightContainer::Full(data) => {
                     let slice = data.as_slice();
                     let first = slice[0];
                     if slice.iter().all(|&b| b == first) {
-                        light_headers.write_u8(1)?;
-                        light_headers.write_u8(first)?;
-                    } else if sec_idx < decoded_sections.len() {
-                        let pred = &base_blk[(sec_idx << 12)..((sec_idx + 1) << 12)];
+                        s.light_headers.write_u8(1)?;
+                        s.light_headers.write_u8(first)?;
+                    } else if sec_idx < block_sec_len {
                         let mut exact = true;
-                        for (bi, &bv) in slice.iter().enumerate().take(2048) {
-                            let r0 = (bv & 0xF).wrapping_sub(pred[bi * 2]) & 0xF;
-                            let r1 = (bv >> 4).wrapping_sub(pred[bi * 2 + 1]) & 0xF;
-                            res[bi * 2] = r0;
-                            res[bi * 2 + 1] = r1;
-                            if (r0 | r1) != 0 {
-                                exact = false;
+                        if has_blk_pred {
+                            let pred = &s.light[(sec_idx << 12)..((sec_idx + 1) << 12)];
+                            for (bi, &bv) in slice.iter().enumerate().take(2048) {
+                                let r0 = (bv & 0xF).wrapping_sub(pred[bi * 2]) & 0xF;
+                                let r1 = (bv >> 4).wrapping_sub(pred[bi * 2 + 1]) & 0xF;
+                                s.res[bi * 2] = r0;
+                                s.res[bi * 2 + 1] = r1;
+                                if (r0 | r1) != 0 {
+                                    exact = false;
+                                }
+                            }
+                        } else {
+                            exact = false;
+                            for (bi, &bv) in slice.iter().enumerate().take(2048) {
+                                s.res[bi * 2] = bv & 0xF;
+                                s.res[bi * 2 + 1] = bv >> 4;
                             }
                         }
                         if exact {
-                            light_headers.write_u8(3)?;
+                            s.light_headers.write_u8(3)?;
                         } else {
-                            light_headers.write_u8(4)?;
-                            light_models.encode_residual(&res, false, &mut enc);
+                            s.light_headers.write_u8(4)?;
+                            s.light_models.encode_residual(&s.res, false, &mut s.enc);
                         }
                     } else {
                         for (bi, &bv) in slice.iter().enumerate().take(2048) {
-                            nibs[bi * 2] = bv & 0xF;
-                            nibs[bi * 2 + 1] = bv >> 4;
+                            s.nibs[bi * 2] = bv & 0xF;
+                            s.nibs[bi * 2 + 1] = bv >> 4;
                         }
-                        light_headers.write_u8(2)?;
-                        light_models.encode_nibbles(&nibs, false, &mut enc);
+                        s.light_headers.write_u8(2)?;
+                        s.light_models.encode_nibbles(&s.nibs, false, &mut s.enc);
                     }
                 }
             }
         }
     }
 
-    let rc_bytes = enc.finish();
+    let rc_bytes = s.enc.finish_slice();
     let mut out = Vec::with_capacity(
-        32 + dict.len() * 3
-            + chunk_headers.len()
-            + light_headers.len()
-            + literal_escapes.len()
+        32 + s.dict.len() * 3
+            + s.chunk_headers.len()
+            + s.light_headers.len()
+            + s.literal_escapes.len()
             + rc_bytes.len(),
     );
     out.push(VERSION);
     out.write_var_int(&VarInt(chunks.len() as i32))?;
-    out.write_var_int(&VarInt(dict.len() as i32))?;
-    for state_id in dict {
+    out.write_var_int(&VarInt(s.dict.len() as i32))?;
+    for &state_id in &s.dict {
         out.write_var_int(&state_id.into())?;
     }
-    out.write_slice(&chunk_headers)?;
-    out.write_slice(&light_headers)?;
-    out.write_var_int(&VarInt(literal_escapes.len() as i32))?;
-    out.write_slice(&literal_escapes)?;
+    out.write_slice(&s.chunk_headers)?;
+    out.write_slice(&s.light_headers)?;
+    out.write_var_int(&VarInt(s.literal_escapes.len() as i32))?;
+    out.write_slice(&s.literal_escapes)?;
     out.write_var_int(&VarInt(rc_bytes.len() as i32))?;
-    out.write_slice(&rc_bytes)?;
+    out.write_slice(rc_bytes)?;
 
     Ok(out)
 }
